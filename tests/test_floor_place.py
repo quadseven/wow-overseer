@@ -4,14 +4,16 @@ bag_floor_sales keeps about four places and fills them cheapest first.
 Tier 0 is "nobody in the family fits it". Before that cut, a piece takes
 no place when the writer would refuse it, when its facts cannot be read,
 when a bank or auction piece has no readable price, when a route row or a
-pending give, mail, or trade already names it, when the writer's own
-reservation refuses it, or when the bank policy keeps it. The clock keeps
-running. Only a failed read of the whole batch sells nothing from the
-floor relief.
+pending give, mail, trade, or disenchant already names it, when the
+writer's own reservation refuses it, or when the bank policy keeps it.
+The clock keeps running. Only a failed read of the whole batch sells
+nothing from the floor relief.
 """
 
 from __future__ import annotations
 
+import re
+import sqlite3
 import unittest
 from unittest import mock
 
@@ -20,6 +22,7 @@ import disposition
 import keep
 import lootpolicy
 from test_bag_floor_vendor_sales import _gear
+from test_command_log_reads import NOW, as_sqlite
 from test_loot_further_copies import NOT_STOCK, BridgeCase
 from test_loot_policy import EVERY_CLASS
 
@@ -287,6 +290,74 @@ class TheRefusedPieceTakesNoPlace(BridgeCase):
         self.assertIn("'trade'", sql)
         self.assertIn("guid:1", params)
 
+    def test_a_pending_plan_disenchant_row_is_not_picked_and_gets_no_grant(self):
+        # guid:N count:1 is the command the item plan writes for a breakdown.
+        # The row is pending from the plan's own source, so the piece is
+        # already on its way: it takes no place and gets no grant. The read
+        # runs over SQLite, so the query itself decides.
+        rows = [piece(1, 100), piece(4, 900)]
+        for row in rows:
+            self.verdicts[row["item_guid"]] = SHELVED
+        self.real_trade = True
+        log = _CommandLog()
+        self.addCleanup(log.db.close)
+        log.seed_plan_disenchant(1, "pending")
+        patcher = mock.patch.object(self.bridge, "_connect", side_effect=log.connection)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.assertEqual(self.sell(rows, free=3), [4])
+        self.assertNotIn(1, self.granted())
+        self.assertEqual(self.granted(), {4})
+
+    def test_a_price_good_at_the_pick_and_unread_at_the_write_writes_nothing(self):
+        # One pass, the same piece: the pick prices it, so it takes a place
+        # and draws its grant; the write cannot price it, and the grant does
+        # not sell it. No row of any kind goes out (#4581).
+        rows = [piece(1, 100), piece(4, 900)]
+        for row in rows:
+            self.verdicts[row["item_guid"]] = SHELVED
+        self.rows = list(rows)
+        # The hand-off earlier in this pass has already read the reservations.
+        self.bridge._KEEP._seen = True
+        log = _CommandLog()
+        self.addCleanup(log.db.close)
+        connect = mock.patch.object(self.bridge, "_connect", side_effect=log.connection)
+        connect.start()
+        self.addCleanup(connect.stop)
+        route_on = mock.patch.object(self.bridge, "DISENCHANT_ROUTE", True)
+        route_on.start()
+        self.addCleanup(route_on.stop)
+        asked = []
+
+        def facts(item_guid):
+            asked.append(int(item_guid))
+            return bag_pressure.DisenchantFacts(4, 2, 60, 25, False)
+
+        route = mock.patch.object(self.bridge, "_disenchant_facts", side_effect=facts)
+        route.start()
+        self.addCleanup(route.stop)
+        enchanters = mock.patch.object(
+            self.bridge, "_family_enchanters", return_value={"Og": 60}
+        )
+        enchanters.start()
+        self.addCleanup(enchanters.stop)
+        fits = {int(row["item_guid"]): disposition.FIT_NOBODY for row in rows}
+        sales = self.bridge._bag_floor_relief_sales(
+            ["Grug"], {"Grug": 0}, rows, fits, {}
+        )
+        # Picked with a readable price, both granted.
+        self.assertEqual(sorted(sale.item_guid for sale in sales), [1, 4])
+        self.assertEqual(self.granted(), {1, 4})
+        # At the write the price read fails for both.
+        self.unpriced.update(sale.item_guid for sale in sales)
+        wrote = [self.bridge._insert_sell(sale) for sale in sales]
+        self.assertEqual(wrote, [0, 0])
+        self.assertEqual(
+            [dict(row) for row in log.db.execute("SELECT * FROM overseer_command")],
+            [],
+        )
+        self.assertEqual(asked, [])
+
 
 class OneQueryForCopiesOnTheWay(BridgeCase):
     def test_one_query_names_every_guid(self):
@@ -329,6 +400,83 @@ class OneQueryForCopiesOnTheWay(BridgeCase):
         pattern = params[-1]
         # The longer guid is tried before a shorter one that is its prefix.
         self.assertLess(pattern.index("(12|"), pattern.index("|1|"))
+
+
+class _CommandLog:
+    """The bridge's command log over SQLite, so a read itself decides.
+
+    `as_sqlite` (test_command_log_reads) is the translation. `NOW` reads a
+    fixed time and `REGEXP` is Python's `re.search`: the two things the
+    copies-on-the-way read asks of MySQL that SQLite lacks.
+    """
+
+    def __init__(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.create_function("NOW", 0, lambda: NOW)
+        self.db.create_function(
+            "REGEXP",
+            2,
+            lambda pattern, value: re.search(pattern, str(value)) is not None,
+        )
+        self.db.executescript(
+            "CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, "
+            "target_arg DEFAULT '', command DEFAULT '', kind, source, status, "
+            "detail DEFAULT '', result, created_at INTEGER, updated_at INTEGER);"
+        )
+
+    def seed_plan_disenchant(self, guid, status):
+        """The row the item plan writes for a breakdown of `guid`."""
+        self.db.execute(
+            "INSERT INTO overseer_command "
+            "(target_name, command, kind, target_arg, source, status, "
+            "created_at, updated_at) VALUES "
+            "('Og', ?, 'disenchant', '', 'itemplan-disenchant', ?, ?, ?)",
+            ("guid:%d count:1" % guid, status, NOW, NOW),
+        )
+
+    def connection(self):
+        return _LogConnection(self.db)
+
+
+class _LogCursor:
+    def __init__(self, db):
+        self._db = db
+        self._cursor = None
+        self.rowcount = 0
+        self.lastrowid = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=()):
+        self._cursor = self._db.execute(as_sqlite(sql), tuple(params))
+        self.rowcount = self._cursor.rowcount
+        self.lastrowid = self._cursor.lastrowid
+
+    def fetchone(self):
+        row = self._cursor.fetchone()
+        return None if row is None else dict(row)
+
+    def fetchall(self):
+        return [dict(row) for row in self._cursor.fetchall()]
+
+
+class _LogConnection:
+    def __init__(self, db):
+        self._db = db
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return _LogCursor(self._db)
 
 
 if __name__ == "__main__":

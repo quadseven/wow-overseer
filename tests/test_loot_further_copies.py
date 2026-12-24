@@ -490,7 +490,6 @@ class TheCountIsWhatTheWriterWrites(BridgeCase):
             _rare_wanted_by=("Zrog",),
             _carried_copies=copies(101, 102, 103)(None),
             _bank_policy=self.banked,
-            _disenchant_instead=None,
         )
         for target, name, answer in (
             (
