@@ -90,6 +90,7 @@ import os
 import zlib
 from dataclasses import dataclass
 
+import armory
 import guildrun
 import guildsocial
 
@@ -97,6 +98,10 @@ ENV_SWITCH = "GUILD_PUGS"
 SOURCE = "overseer:guildpug"
 # mod-overseer's chat channel for the faction's public channel.
 CHANNEL = "lfg"
+# The finder locks a death knight by its starting quests (Alliance 13188, Horde
+# 13189), not its class: reward one and it may go.
+DK_FIRST_QUESTS = (13188, 13189)
+DK_LOCKED = "the finder locks a death knight out until its starting quests are done"
 
 # The most pugs a finder row takes (mod-overseer GUILD_FINDER_MAX_PUGS): the
 # rest of the five are the guild's, and at least one of them anchors the row.
@@ -327,6 +332,8 @@ def why_not_pug(
         return "a guildmate, who answers in guild chat"
     if not faction or guildrun.faction_of([member]) != faction:
         return "the other side"
+    if member.class_id == armory.DEATH_KNIGHT and not mate.first_quests_done:
+        return DK_LOCKED
     if not guildsocial.can_take(member, seat):
         return "does not play the %s seat" % seat
     if not guildrun.carries(member, door):

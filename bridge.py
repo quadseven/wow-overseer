@@ -38676,6 +38676,12 @@ _GUILD_RUN_MEMBERS_SQL = guildfacts.MEMBERS_SQL
 # world and in the level range of the asks that may want one.
 _GUILD_PUGS_SQL = (
     _GUILD_RUN_MEMBERS_SQL[: _GUILD_RUN_MEMBERS_SQL.index("FROM overseer_snapshot s")]
+    + ", (CASE WHEN s.class = "
+    + str(armory.DEATH_KNIGHT)
+    + " THEN EXISTS (SELECT 1 FROM character_queststatus_rewarded r "
+    + "WHERE r.guid = s.guid AND r.quest IN ("
+    + ", ".join(str(q) for q in guildpug.DK_FIRST_QUESTS)
+    + ")) ELSE 1 END) AS first_quests_done "
     + "FROM overseer_snapshot s JOIN characters c ON c.guid = s.guid "
     "LEFT JOIN guild g ON g.guildid = s.guild_id "
     "WHERE s.updated_at > NOW() - INTERVAL 60 SECOND AND s.is_bot = 1 "
