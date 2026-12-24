@@ -164,6 +164,9 @@ class Extras:
     drive_verdict: Mapping[str, Mapping[int, str]] | None = None
     worn: Mapping[str, dict] | None = None
     market: Mapping[int, tuple] | None = None
+    # History failed, or the whole price read did. Live listings still stand
+    # in `market`. The plan uses this only to refuse a destroy.
+    history_unread: bool = False
     guild_free: Mapping[tuple, int] | None = None
     # family -> stacks its guild's bankers can take (guildledger); None is unread,
     # which offers no banker route.
@@ -343,6 +346,7 @@ def _context(extras: Extras, verdicts) -> itemplan.Context:
         open_quest_items=extras.open_quest_items,
         gear_verdict=verdicts or {},
         market=extras.market or {},
+        history_unread=bool(extras.history_unread),
         guild_free=extras.guild_free or {},
         guild_crafters=extras.guild_crafters or (),
         guild_class_members=extras.guild_class_members,

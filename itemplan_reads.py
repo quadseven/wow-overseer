@@ -137,11 +137,28 @@ def _failed_listings(cur, rows) -> dict:
     return itemplan_data.failed_listings(history, rows)
 
 
+class _PriceRead(tuple):
+    """(prices, absent), plus whether the history read itself failed.
+
+    Two-value unpacking is unchanged. A non-strict history failure keeps the
+    live listings and sets `history_unread`. Strict still raises, so a shared
+    plan can retry entries without caching an incomplete price map.
+    """
+
+    history_unread = False
+
+    def __new__(cls, prices, absent, history_unread=False):
+        self = super().__new__(cls, (prices, absent))
+        self.history_unread = bool(history_unread)
+        return self
+
+
 def _prices(cur, names, entries, *, strict=False) -> tuple:
     """(prices, why empty): live buyouts first, then history, no price invented.
 
     Strict reads propagate history failures so a shared plan can retry entries
-    individually without caching an incomplete price map.
+    individually without caching an incomplete price map. A non-strict history
+    failure keeps the live listings and marks the pair history_unread.
     """
     races = _fetch(
         cur,
@@ -160,6 +177,7 @@ def _prices(cur, names, entries, *, strict=False) -> tuple:
             if _int(r.get("entry")) in wanted
         ]
     history: list = []
+    history_unread = False
     if entries:
         try:
             history = _fetch(
@@ -171,8 +189,11 @@ def _prices(cur, names, entries, *, strict=False) -> tuple:
             if strict:
                 raise
             history = []  # no history table is not a failed live read
+            history_unread = True
     prices = itemplan_data.auction_prices(listings, history, house)
-    return prices, itemplan_data.absent_reason(listings, history)
+    return _PriceRead(
+        prices, itemplan_data.absent_reason(listings, history), history_unread
+    )
 
 
 def _bank_free(names, bank_rows) -> dict:
@@ -461,6 +482,9 @@ def read(
     quest, templates = got.get(shadow.QUEST_LOG), got.get(shadow.BINDING)
     worn, priced = got.get(shadow.WORN_GEAR), got.get(shadow.AUCTION_PRICES)
     market = _market_input(priced, reads)
+    # A failed history keeps the live prices. The whole price read failing is
+    # the same fact: an entry with no quote is not destroyed either.
+    history_unread = priced is None or bool(getattr(priced, "history_unread", False))
     if templates is None and worn is not None:
         reads.unread.setdefault(
             shadow.WORN_GEAR, "needs the binding read, which failed"
@@ -483,6 +507,7 @@ def read(
         open_quest_items=quest,
         worn=worn,
         market=market,
+        history_unread=history_unread,
         guild_free=guild_free,
         guild_crafters=guild_crafters,
         guild_roster=guild_roster,

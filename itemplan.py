@@ -64,9 +64,13 @@ leaves first" is one fixed order, not a mood.
   R11 everything else with a vendor price: AUCTION when a price beats the
       vendor by `AUCTION_BEATS_VENDOR_BY`, else SELL_VENDOR.
   R12 no price, no use: DESTROY, and only then, after bank and give.
+      An unread auction history leaves every other route as it is and
+      refuses that destroy.
 
 THE SAFE LINE (requirement 5). DESTROY needs a vendor price of 0, no market
 price, quality 2 or less, no binding that someone could use and no claimant.
+An unread history, or a price read that failed outright, refuses destroy
+for a stack that has no price. A stack that does have a price is unchanged.
 Every SELL_VENDOR, DISENCHANT and DESTROY row is `irreversible` and
 `refusable`: the executor may skip it and the next pass asks again. A stack
 worth `CONFIRM_VALUE` copper or more, or of quality 3 or better, is marked
@@ -87,6 +91,7 @@ needed `AUCTION_BEATS_VENDOR_BY` to start.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Mapping
 
@@ -98,6 +103,8 @@ import disposition
 import guildbank
 import guildshare
 import raidsupply
+
+log = logging.getLogger("wow-overseer.itemplan")
 
 # ---------------------------------------------------------------------------
 # Routes, goals, tiers.
@@ -453,6 +460,14 @@ class Context:
     gear_verdict: Mapping[tuple, str] = field(default_factory=dict)
     # entry -> (copper per unit, live listings). Absent means no price data.
     market: Mapping[int, tuple] = field(default_factory=dict)
+    # True when auction history failed, or the whole price read did. The
+    # market above is still the live listings. Destroy is the only route
+    # this closes.
+    history_unread: bool = False
+    # Stack keys destroy refused only because history_unread is set. This
+    # plan fills the set while it builds options and logs each key once,
+    # after the route is chosen. One line per stack, not per allocate pass.
+    history_holds: set = field(default_factory=set)
     # (family, tab id) -> free slots. Absent means unknown, treated as full.
     guild_free: Mapping[tuple, int] = field(default_factory=dict)
     # guildmates outside the family who work a trade: ((name, trade, skill), ...)
@@ -724,7 +739,7 @@ def _vendor_options(stack: Stack, rule: str, why: str, goal=ROOM) -> list:
 
 
 def _destroy_allowed(stack: Stack, ctx: Context) -> bool:
-    return (
+    allowed = (
         stack.sell <= 0
         and stack.quality <= 2
         and stack.entry not in ctx.market
@@ -732,6 +747,12 @@ def _destroy_allowed(stack: Stack, ctx: Context) -> bool:
         and stack.item_class
         not in (C_QUEST, C_KEY, C_CONTAINER, C_RECIPE, C_GEM, C_TRADE, C_REAGENT)
     )
+    # The flag is asked only here. A price, a vendor value, or any other
+    # refusal is the same answer as on main, and it is not logged.
+    if allowed and ctx.history_unread:
+        ctx.history_holds.add(stack.key)
+        return False
+    return allowed
 
 
 class _World:
@@ -2071,7 +2092,7 @@ def plan(
     stacks: Iterable[Stack], members: Iterable[Member], ctx: Context | None = None
 ) -> Plan:
     """The plan for every stack of every member. Deterministic."""
-    ctx = ctx or Context()
+    ctx = replace(ctx, history_holds=set()) if ctx is not None else Context()
     stacks = sorted(stacks, key=lambda s: s.key)
     members = sorted(members, key=lambda m: m.name)
     w = _World(stacks, members, ctx)
@@ -2086,7 +2107,34 @@ def plan(
             break
         pinned |= newly
     out = tuple(_to_decision(s, result[s.key], opts[s.key], ctx) for s in todo)
+    _log_history_holds(out, {s.key: s for s in todo}, ctx)
     return Plan(out, tuple(members))
+
+
+def _log_history_holds(decisions, stacks_by_key, ctx: Context) -> None:
+    """One line per stack destroy refused because history was unread.
+
+    The route is the one this plan chose. bank_full is 1 when that route
+    did not take a bank slot here. The allocate loop may have run more than
+    once; the set already holds each stack once.
+    """
+    if not ctx.history_holds:
+        return
+    chosen = {d.key: d for d in decisions}
+    for key in sorted(ctx.history_holds):
+        decision = chosen.get(key)
+        stack = stacks_by_key.get(key)
+        if decision is None or stack is None:
+            continue
+        bank_full = 0 if decision.route in (BANK_PERSONAL, GUILD_BANK) else 1
+        log.info(
+            "item plan: history unread holder=%s guid=%d sell=%d bank_full=%d route=%s",
+            stack.holder,
+            stack.guid,
+            stack.sell,
+            bank_full,
+            decision.route,
+        )
 
 
 def _allocate(w: _World, todo: list, opts: dict, pinned: set):
