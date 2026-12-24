@@ -133,9 +133,15 @@ NEW_ASKS_PER_PASS = 2
 # asks came from members at 50 or more and formed 7 runs (2.1 percent), 297 came
 # from raid seats under 50 and formed 75 (25.3 percent). A seat that has levels
 # to gain asks before other members under the gate, with approved healer seats
-# first within that group. Gear need ranks within a tier as before.
-# SEATS_LEVEL_FIRST=off restores the old order.
+# first within that group. Gear need ranks within a tier as before. A member
+# under the gate keeps that tier only while its guild has ASKER_COMPANY_MIN
+# members, itself included, who could come now; else it stands in tier 3 with
+# everyone else and its need decides. Random bots are not guildmates and do
+# not count. SEATS_LEVEL_FIRST=off restores the old order.
 SEATS_LEVEL_FIRST_ENV = "SEATS_LEVEL_FIRST"
+# A levelling ask asks first only while its guild could fill a dungeon group
+# around it: five members within the spread, itself included.
+ASKER_COMPANY_MIN = 5
 # The Molten Core order's gate: every seat at 50 or more.
 ORDER_LEVEL_GATE = 50
 ANSWERS_PER_PASS = 4
@@ -2252,7 +2258,24 @@ def _recent_doors(asks: list, now) -> set:
     }
 
 
-def _best_askers(board: _Board, guild: str, barred: set, asked: set) -> list:
+def _near_guildmates(board: _Board, guild: str, spoken: set, level: int) -> int:
+    """How many members of `guild` who could come now stand within
+    BAND_SPREAD of `level`, the asker included. Lent members and members spoken
+    for by another ask do not count; recent askers still do."""
+    return sum(
+        1
+        for name, mate in board.free_mates.items()
+        if mate.member.guild == guild
+        and name not in board.lent
+        and name not in spoken
+        and seatable(mate.member)
+        and abs(int(mate.member.level) - int(level)) <= guildrun.BAND_SPREAD
+    )
+
+
+def _best_askers(
+    board: _Board, guild: str, barred: set, asked: set, spoken: set
+) -> list:
     """This guild's members with a need to ask for, strongest first."""
     choices = []
     for name, mate in board.free_mates.items():
@@ -2262,21 +2285,45 @@ def _best_askers(board: _Board, guild: str, barred: set, asked: set) -> list:
             continue
         choice = _asker_choice(board, name, mate, guild, asked)
         if choice:
-            choices.append(choice)
-    return sorted(choices, key=lambda c: (_asker_tier(c[2].member), c[0], c[1]))
+            company = _near_guildmates(board, guild, spoken, mate.member.level)
+            choices.append(
+                (
+                    _asker_tier(mate.member, company=company >= ASKER_COMPANY_MIN),
+                    choice,
+                )
+            )
+    choices.sort(key=lambda c: (c[0], c[1][0], c[1][1]))
+    return [choice for _tier, choice in choices]
 
 
-def _asker_tier(member: guildrun.Member, environ=None) -> int:
+def _pass_askers(board: _Board, guild: str, barred: set, asked: set, spoken: set):
+    """This guild's askers for one pass, at most NEW_ASKS_PER_PASS of them.
+
+    Each is chosen after the ones before it count as spoken for, so they are
+    not company for it and do not ask twice. `barred` and `asked` stay as they
+    stood at the start of the pass.
+    """
+    taken: set = set()
+    for _ in range(NEW_ASKS_PER_PASS):
+        choices = _best_askers(board, guild, barred | taken, asked, spoken | taken)
+        if not choices:
+            return
+        taken.add(choices[0][1])
+        yield choices[0]
+
+
+def _asker_tier(member: guildrun.Member, environ=None, company=True) -> int:
     """Rank under-level healers, other raid seats, then other members.
 
     Use the approved tree for raid seats and put members at the gate last.
-    With SEATS_LEVEL_FIRST off, every member shares a tier.
+    A member under the gate keeps its tier only with enough company; else it
+    joins tier 3. With SEATS_LEVEL_FIRST off, every member shares a tier.
     """
     env = os.environ if environ is None else environ
     raw = str(env.get(SEATS_LEVEL_FIRST_ENV, "") or "").strip().lower()
     if raw in ("off", "0", "false", "no"):
         return 0
-    if int(member.level) >= ORDER_LEVEL_GATE:
+    if int(member.level) >= ORDER_LEVEL_GATE or not company:
         return 3
     if not member.target_tree:
         return 2
@@ -2315,9 +2362,9 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
             break
         if open_in[guild] >= MAX_OPEN_ASKS_PER_GUILD:
             continue
-        for _rank, name, mate, options, band, shape in _best_askers(
-            board, guild, barred, asked
-        )[:NEW_ASKS_PER_PASS]:
+        for _rank, name, mate, options, band, shape in _pass_askers(
+            board, guild, barred, asked, spoken
+        ):
             post = replace(
                 _post(guild, name, mate, options, band, shape),
                 rested=_rested_words(board, name, mate, guild),
