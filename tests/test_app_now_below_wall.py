@@ -452,6 +452,97 @@ class GuildProgressFoot(unittest.TestCase):
         self.assertNotIn("seats at level 60", foot.all_text())
 
 
+@needs_node
+class RemovedSectionsAreExchangedNotDropped(unittest.TestCase):
+    """The port removed the fold's sections: the spectate camera card
+    (idle and active states, its operator link and its closed fold), the
+    campaigns block, the last-roll block and the guild ladder. The tests
+    that pinned those sections are exchanged, not dropped: each one here
+    pins the removed markup's absence and the section that replaced it
+    rendering, so a regression that brings a removed section back, or
+    loses its replacement, fails."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.markup = render(full_reads(), families=("Grug", "Zug"))
+        cls.tree = Tree(cls.markup)
+
+    def test_no_camera_card_no_spectate_no_operator_link_watcher_line_instead(self):
+        # Exchanges the three idle-camera tests: the card that said the
+        # camera was on, off, or that operator actions were off is gone,
+        # and the watcher is the one line that replaced it.
+        self.assertEqual(self.tree.find("sp-stage"), [])
+        self.assertNotIn("data-spectate", self.markup)
+        operators = [
+            n
+            for n in self.tree.root.walk()
+            if n.tag == "a" and n.attrs.get("href") == "#/operator"
+        ]
+        self.assertEqual(operators, [])
+        lines = [
+            n for n in self.tree.root.walk() if n.attrs.get("aria-label") == "Watcher"
+        ]
+        self.assertEqual(len(lines), 1)
+
+    def test_no_camera_fold_and_no_camera_explanation(self):
+        # Exchanges the active-card fold test: no closed <details> fold
+        # carries the camera's permanent explanation any more.
+        folds = [n for n in self.tree.root.walk() if n.tag == "details"]
+        self.assertEqual(folds, [])
+        self.assertNotIn("belongs to the camera", self.markup)
+
+    def test_campaigns_with_a_queued_campaign_show_no_campaign_rows(self):
+        # Exchanges the active-plus-summary campaigns test: Grug's agenda
+        # has an active queue entry, and still no campaign row is drawn;
+        # the families and the guild foot render instead.
+        self.assertEqual([n for n in self.tree.root.walk() if "crow" in n.classes], [])
+        self.assertIn('data-family="Grug"', self.markup)
+        self.assertEqual(len(self.tree.find("guildfoot")), 1)
+
+    def test_campaigns_with_empty_queues_show_no_campaign_rows(self):
+        # Exchanges the no-campaigns collapse test: with every queue
+        # empty there is still no campaigns block and no summary row.
+        reads = full_reads()
+        reads["/api/agenda?family=Grug"]["queue"] = {
+            "line": "",
+            "done": 0,
+            "entries": [],
+        }
+        markup = render(reads, families=("Grug", "Zug"))
+        tree = Tree(markup)
+        self.assertEqual([n for n in tree.root.walk() if "crow" in n.classes], [])
+        self.assertEqual(tree.find("nfold"), [])
+        self.assertIn('data-family="Grug"', markup)
+        self.assertEqual(len(tree.find("guildfoot")), 1)
+
+    def test_last_roll_block_is_gone_and_the_foot_renders(self):
+        # Exchanges the last-roll test: no shipped list and no build
+        # line; the guild progress foot is the block at the page's foot.
+        self.assertEqual(self.tree.find("shipped"), [])
+        self.assertNotIn("Last roll", self.markup)
+        self.assertNotIn("build-", self.markup)
+        (foot,) = self.tree.find("guildfoot")
+        rows = [n for n in foot.walk() if "gf-row" in n.classes]
+        self.assertEqual(len(rows), 1)
+
+    def test_the_ladder_is_gone_from_the_progress_surface(self):
+        # Exchanges the ladder-legend test: the progress surface is the
+        # guild foot, and it carries no ladder axis, key or bar.
+        (foot,) = self.tree.find("guildfoot")
+        for cls in ("lad-axis", "lad-key", "lad-bar"):
+            self.assertEqual([n for n in foot.walk() if cls in n.classes], [], cls)
+        self.assertIn("28 of 40 seats at level 60", foot.all_text())
+
+    def test_live_cards_have_no_jump_in_action_row(self):
+        # Exchanges the 44px Jump-in row test: the live run card renders
+        # with no spectate action row in it.
+        (live,) = self.tree.find("sp-live")
+        self.assertEqual([n for n in live.walk() if "sp-live-act" in n.classes], [])
+        cards = [n for n in live.walk() if "sp-live-group" in n.classes]
+        self.assertEqual(len(cards), 1)
+        self.assertNotIn("Jump in", self.markup)
+
+
 class LayoutRules(unittest.TestCase):
     def test_ladder_axis_stays_single_line_at_390px(self):
         m = re.search(r"(?m)^\.lad-axis\s*\{([^}]*)\}", NOW_CSS)

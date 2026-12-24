@@ -173,6 +173,24 @@ def envelope(runs, runs_state="ok"):
     }
 
 
+RAID = {
+    "id": 301,
+    "guild": "Cave",
+    "place": "Molten Core",
+    "keyword": "mc",
+    "band": "raid",
+    "live": True,
+    "bosses_done": 2,
+    "bosses_total": 10,
+    "deaths": 0,
+    "seconds_inside": 1800,
+    "party": [
+        {"name": "Tanky", "seat": "tank", "class": "Warrior", "level": 60},
+        {"name": "Heely", "seat": "healer", "class": "Priest", "level": 60},
+    ],
+}
+
+
 def live_section(read):
     files = {k: (v if v is not None else app_file(k)) for k, v in FILES.items()}
     for path in (
@@ -211,6 +229,31 @@ class TheLiveList(unittest.TestCase):
         self.assertIn('href="#/runs/285"', m)
         # The camera is not offered from this list any more: the Now page
         # carries the watcher as a line, and no row jumps the camera in.
+        self.assertNotIn("Jump in", m)
+        self.assertNotIn("data-spectate", m)
+
+    def test_a_raid_is_listed_with_progress_and_seat_chips_and_no_jump_in(self):
+        # Exchange for the deleted every-kind listing test: a raid-band
+        # compact renders through the same run row as a dungeon (title,
+        # boss progress, seat chips, time inside), and no row of any
+        # band offers the camera any more.
+        m = live_section({"data": envelope([RAID]), "at": 1})
+        self.assertIn("Cave | Molten Core", m)
+        self.assertIn("2 of 10 bosses down", m)
+        self.assertIn("30m inside", m)
+        self.assertIn("seat-chips", m)
+        self.assertIn("Tanky", m)
+        self.assertIn('href="#/runs/301"', m)
+        self.assertNotIn("Jump in", m)
+        self.assertNotIn("data-spectate", m)
+
+    def test_the_group_on_screen_is_not_marked_and_not_offered(self):
+        # Exchange for the deleted on-screen marking test: the camera
+        # left the Now page, so the live list neither marks a run as
+        # being watched nor offers a Jump in for it.
+        m = live_section({"data": envelope([RUN]), "at": 1})
+        self.assertIn("Bonkers | Scarlet Monastery", m)
+        self.assertNotIn("Now watching", m)
         self.assertNotIn("Jump in", m)
         self.assertNotIn("data-spectate", m)
 

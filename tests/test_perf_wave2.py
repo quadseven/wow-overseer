@@ -161,8 +161,10 @@ const state = {
 const ctx = { get: (p) => state[p] || { data: null, at: 0 } };
 const first = now.stamp(ctx);
 const second = now.stamp(ctx);
-// Same ghost set under a fresh payload object keeps the stamp identical.
-state["/api/v3/now"] = v3([{ name: "Alpha", life: "alive", line: "Doing: something else. Waiting for: nothing." }, { name: "Beta", life: "ghost" }], 2);
+// Same ghost set and the same member facts under a fresh payload object
+// keep the stamp identical. (A changed member line restamps now; that is
+// pinned in tests/test_app_now_stage.py.)
+state["/api/v3/now"] = v3([{ name: "Alpha", life: "alive" }, { name: "Beta", life: "ghost" }], 2);
 const sameGhosts = now.stamp(ctx);
 // New ghost changes the stamp.
 state["/api/v3/now"] = v3([{ name: "Alpha", life: "ghost" }, { name: "Beta", life: "ghost" }], 3);
