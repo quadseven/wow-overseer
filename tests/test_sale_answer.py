@@ -321,6 +321,60 @@ class TheWriterAnswersOnce(unittest.TestCase):
         self.assertTrue(seen)
         self.assertTrue(seen[0])
 
+    def test_an_unread_price_leaves_a_granted_piece(self):
+        # A bank or auction piece a floor grant would sell, whose auction
+        # price cannot be read at the write: no sale, the route is not even
+        # asked, so no disenchant and no give (#4581). The same question
+        # `_floor_relief_kept_rows` asks at the pick, asked at the write.
+        guid = 7115
+        self.inner.facts[guid] = piece(
+            item_guid=guid, quality=2, sell_price=100, quest_needed=False
+        )
+        self.inner.wanted[guid] = ()
+        self.grant(guid, free=0)
+        asked = []
+
+        def facts(item_guid):
+            asked.append(int(item_guid))
+            return FACTS
+
+        verdict = lootpolicy.Verdict(
+            lootpolicy.BANK_OR_AUCTION, lootpolicy.BANK_OR_AUCTION
+        )
+        with (
+            mock.patch.object(self.bridge, "_policy_verdict", return_value=verdict),
+            mock.patch.object(
+                self.bridge, "_expected_auction_copper", return_value=None
+            ),
+            mock.patch.object(self.bridge, "_disenchant_facts", side_effect=facts),
+        ):
+            wrote = self.sell(guid)
+        self.assertFalse(wrote)
+        self.assertEqual(self.inner.inserts(), [])
+        self.assertEqual(asked, [])
+
+    def test_a_readable_price_keeps_the_grant_selling_as_today(self):
+        # The control: the same grant on the same piece, with a price the
+        # write can read, sells as before the gate (#4581).
+        guid = 7116
+        self.inner.facts[guid] = piece(
+            item_guid=guid, quality=2, sell_price=100, quest_needed=False
+        )
+        self.inner.wanted[guid] = ()
+        self.grant(guid, free=0)
+        verdict = lootpolicy.Verdict(
+            lootpolicy.BANK_OR_AUCTION, lootpolicy.BANK_OR_AUCTION
+        )
+        with (
+            mock.patch.object(self.bridge, "_policy_verdict", return_value=verdict),
+            mock.patch.object(
+                self.bridge, "_expected_auction_copper", return_value=800
+            ),
+        ):
+            wrote = self.sell(guid)
+        self.assertTrue(wrote)
+        self.assertEqual(kinds(self.inner.inserts()), ["give"])
+
     def test_no_route_sells_only_when_the_verdict_allowed_it(self):
         # The core will not break this down, so there is no route.
         none = bag_pressure.DisenchantFacts(4, 2, 60, 500, False)

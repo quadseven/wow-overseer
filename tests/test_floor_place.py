@@ -309,6 +309,55 @@ class TheRefusedPieceTakesNoPlace(BridgeCase):
         self.assertNotIn(1, self.granted())
         self.assertEqual(self.granted(), {4})
 
+    def test_a_price_good_at_the_pick_and_unread_at_the_write_writes_nothing(self):
+        # One pass, the same piece: the pick prices it, so it takes a place
+        # and draws its grant; the write cannot price it, and the grant does
+        # not sell it. No row of any kind goes out (#4581).
+        rows = [piece(1, 100), piece(4, 900)]
+        for row in rows:
+            self.verdicts[row["item_guid"]] = SHELVED
+        self.rows = list(rows)
+        # The hand-off earlier in this pass has already read the reservations.
+        self.bridge._KEEP._seen = True
+        log = _CommandLog()
+        self.addCleanup(log.db.close)
+        connect = mock.patch.object(self.bridge, "_connect", side_effect=log.connection)
+        connect.start()
+        self.addCleanup(connect.stop)
+        route_on = mock.patch.object(self.bridge, "DISENCHANT_ROUTE", True)
+        route_on.start()
+        self.addCleanup(route_on.stop)
+        asked = []
+
+        def facts(item_guid):
+            asked.append(int(item_guid))
+            return bag_pressure.DisenchantFacts(4, 2, 60, 25, False)
+
+        route = mock.patch.object(self.bridge, "_disenchant_facts", side_effect=facts)
+        route.start()
+        self.addCleanup(route.stop)
+        enchanters = mock.patch.object(
+            self.bridge, "_family_enchanters", return_value={"Og": 60}
+        )
+        enchanters.start()
+        self.addCleanup(enchanters.stop)
+        fits = {int(row["item_guid"]): disposition.FIT_NOBODY for row in rows}
+        sales = self.bridge._bag_floor_relief_sales(
+            ["Grug"], {"Grug": 0}, rows, fits, {}
+        )
+        # Picked with a readable price, both granted.
+        self.assertEqual(sorted(sale.item_guid for sale in sales), [1, 4])
+        self.assertEqual(self.granted(), {1, 4})
+        # At the write the price read fails for both.
+        self.unpriced.update(sale.item_guid for sale in sales)
+        wrote = [self.bridge._insert_sell(sale) for sale in sales]
+        self.assertEqual(wrote, [0, 0])
+        self.assertEqual(
+            [dict(row) for row in log.db.execute("SELECT * FROM overseer_command")],
+            [],
+        )
+        self.assertEqual(asked, [])
+
 
 class OneQueryForCopiesOnTheWay(BridgeCase):
     def test_one_query_names_every_guid(self):

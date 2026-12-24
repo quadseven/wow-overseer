@@ -43315,7 +43315,10 @@ def _loot_policy_blocks(holder: str, command: str, kind: str = "sell", answer: b
     only for gray and junk; a `disenchant` row only for a bound piece nobody
     can use. Everything else keeps its place and is routed (an upgrade to the
     guildmate it upgrades, the rest to the guild bank or the auction house).
-    Logs one line per refusal. Fail closed: a failed read writes nothing.
+    Logs one line per refusal. Fail closed: a failed read writes nothing. A
+    floor grant does not sell a bank or auction piece the write cannot price:
+    it is refused with its own verdict, the same question
+    `_floor_relief_kept_rows` asked at the pick (#4581).
 
     `answer=True` returns `(verdict, may_sell)` from that same single read,
     including when the sale is allowed (#4581). Callers that only ask whether
@@ -43347,8 +43350,16 @@ def _loot_policy_blocks(holder: str, command: str, kind: str = "sell", answer: b
             relief_reader = globals().get("_floor_relief_context")
             relief = (relief_reader(holder, int(row.get("item_guid") or 0))
                       if relief_reader else None)
-            if relief and lootpolicy.floor_relief_allows(
-                    verdict, row, holder, **relief):
+            granted = relief and lootpolicy.floor_relief_allows(
+                verdict, row, holder, **relief)
+            # The price question `_floor_relief_kept_rows` asks at the pick,
+            # asked again at the write (#4581): a grant does not sell a bank
+            # or auction piece no readable price stands behind. Vendored on a
+            # guess, its auction value is gone for good.
+            if granted and (
+                verdict.route != lootpolicy.BANK_OR_AUCTION
+                or _expected_auction_copper(holder, row) is not None
+            ):
                 may_sell = True
         if not may_sell:
             log.info("%s", lootpolicy.kept_line(row, holder, verdict, kind))
