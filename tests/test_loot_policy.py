@@ -377,11 +377,14 @@ class TheGate(unittest.TestCase):
         self.facts(5005, instance_flags=1, **UNWEARABLE)
         self.inner.wanted[5005] = ()
         with mock.patch.object(
-            self.bridge, "_disenchant_instead", return_value=77
+            self.bridge,
+            "_disenchant_instead",
+            return_value=self.bridge._SaleAnswer.ROUTE,
         ) as route:
             wrote = self.bridge._insert_sell(self.inner.candidate("Zrog", 5005, 3))
-        self.assertEqual(wrote, 77)
-        route.assert_called_once_with("Zrog", 5005)
+        self.assertTrue(wrote)
+        self.assertEqual(route.call_args.args[:2], ("Zrog", 5005))
+        self.assertEqual(route.call_args.args[2].route, lootpolicy.DISENCHANT)
         self.assertEqual(self.inner.inserts(), [])
 
     def test_a_failed_class_read_holds_a_wearable_epic(self):
@@ -394,7 +397,9 @@ class TheGate(unittest.TestCase):
             wrote = self.bridge._insert_sell(self.inner.candidate("Zrog", 5010, 4))
             blocked = self.bridge._epic_blocks("Zrog", "guid:5010", "disenchant")
         self.assertFalse(wrote)
-        route.assert_not_called()
+        route.assert_called_once()
+        self.assertEqual(route.call_args.args[2].route, lootpolicy.HOLD)
+        self.assertFalse(route.call_args.args[2].stays)
         self.assertTrue(blocked)
         self.assertEqual(self.inner.inserts(), [])
 

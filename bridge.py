@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import dataclasses
+import enum
 import json
 import logging
 import math
@@ -4937,14 +4938,15 @@ def _floor_row_guid(row):
 
 
 def _floor_copies_on_the_way(guids) -> set:
-    """Guids a route row, or a pending give, mail, or trade, already names.
+    """Guids a route row, or a pending give, mail, trade, or disenchant,
+    already names.
 
     One query for the whole set. A route row is either command form
-    (`guid:N`, `guid:N count:1`). A give, mail, or trade is pending or
-    claimed and is not limited to this route's source. A trade from the
-    gear hand-off or the recipe hand-off names the instance as `guid:N`.
-    Item guids are unique, so the route row's holder is the holder of
-    that guid.
+    (`guid:N`, `guid:N count:1`). A give, mail, trade, or disenchant is
+    pending or claimed and is not limited to this route's source. A trade
+    from the gear hand-off or the recipe hand-off names the instance as
+    `guid:N`. Item guids are unique, so the route row's holder is the
+    holder of that guid.
     """
     ids = []
     for guid in guids:
@@ -4973,7 +4975,8 @@ def _floor_copies_on_the_way(guids) -> set:
         "OR created_at > NOW() - INTERVAL %%s HOUR) "
         "AND command IN (%s)"
         ") OR ("
-        "kind IN ('give', 'mail', 'trade') AND status IN ('pending', 'claimed') "
+        "kind IN ('give', 'mail', 'trade', 'disenchant') "
+        "AND status IN ('pending', 'claimed') "
         "AND (command IN (%s) OR command REGEXP %%s)"
         ")"
     ) % (",".join(["%s"] * len(exact)), ",".join(["%s"] * len(bare)))
@@ -43305,7 +43308,7 @@ def _loot_route(holder: str, item_guid: int):
         return None
 
 
-def _loot_policy_blocks(holder: str, command: str, kind: str = "sell"):
+def _loot_policy_blocks(holder: str, command: str, kind: str = "sell", answer: bool = False):
     """The `lootpolicy.Verdict` that refuses this row, or None to write it.
 
     ONE POLICY IN FRONT OF EVERY SELLER. A `sell` or destroy row is written
@@ -43313,29 +43316,45 @@ def _loot_policy_blocks(holder: str, command: str, kind: str = "sell"):
     can use. Everything else keeps its place and is routed (an upgrade to the
     guildmate it upgrades, the rest to the guild bank or the auction house).
     Logs one line per refusal. Fail closed: a failed read writes nothing.
+
+    `answer=True` returns `(verdict, may_sell)` from that same single read,
+    including when the sale is allowed (#4581). Callers that only ask whether
+    the row is refused leave it false.
     """
     guids, _entries = keep.items_named(command)
     if not guids:
-        return None
+        return (None, True) if answer else None
     try:
         rows = _fetch_epic_facts(guids)
     except Exception:
         log.exception("loot policy: cannot read the item in %r for %s, so the "
                       "row is not written", command, holder)
-        return lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
+        held = lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
+        return (held, False) if answer else held
     unread = set(int(g) for g in guids) - {int(r["item_guid"]) for r in rows}
     if unread:
         # A fact that is missing holds the item; it never blesses a sale.
         log.info("loot policy: no facts for item %s of %r for %s, so the row "
                  "is not written", sorted(unread)[0], command, holder)
-        return lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
+        held = lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
+        return (held, False) if answer else held
     classes = _guild_classes() if rows else frozenset()
     for row in rows:
-        verdict = _policy_refusal(holder, row, classes, kind)
-        if verdict is not None:
+        verdict = _policy_verdict(holder, row, classes)
+        may_sell = lootpolicy.allowed(verdict, kind)
+        if not may_sell and kind == "sell":
+            relief_reader = globals().get("_floor_relief_context")
+            relief = (relief_reader(holder, int(row.get("item_guid") or 0))
+                      if relief_reader else None)
+            if relief and lootpolicy.floor_relief_allows(
+                    verdict, row, holder, **relief):
+                may_sell = True
+        if not may_sell:
             log.info("%s", lootpolicy.kept_line(row, holder, verdict, kind))
-            return verdict
-    return None
+            return (verdict, False) if answer else verdict
+        if answer:
+            return verdict, True
+    return (None, True) if answer else None
 
 
 def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):
@@ -43565,27 +43584,106 @@ def _family_enchanters(holder: str) -> dict:
     return found
 
 
-def _disenchant_instead(holder: str, item_guid: int):
-    """Row id written instead of a sale, 0 when the item already has its
-    route row (no sale either), or None to let the sale stand. A database or
-    connection fault falls back to the sale, changing nothing about today's
-    behaviour; a programming error raises rather than hiding as one."""
+class _SaleAnswer(enum.Enum):
+    """What the sale writer does with one carried stack (#4581)."""
+
+    ROUTE = "route"
+    SELL = "sell"
+    LEAVE = "leave"
+
+
+def _log_floor_substitution(holder, item_guid, verdict, substitute) -> None:
+    """One line for a floor grant, before the write that carries it out.
+
+    Only a piece that has a grant. `free` is that grant's free slots.
+    The substitute is route, sell, or leave (#4581).
+    """
+    relief = _floor_relief_context(holder, item_guid)
+    if not relief:
+        return
+    route = verdict.route if verdict is not None else ""
+    log.info(
+        "floor relief: holder=%s guid=%d free=%d verdict=%s substitute=%s",
+        holder, int(item_guid), int(relief["free_slots"]), route,
+        substitute.value,
+    )
+
+
+def _disenchant_instead(
+    holder: str, item_guid: int, verdict=None, may_sell: bool = False,
+):
+    """ROUTE, SELL, or LEAVE. The verdict was read once by the caller.
+
+    An upgrade or a hold is never routed; after the granted wait it is
+    sold. A bank or auction piece the sale was refused is left before any
+    route is asked. The route is asked only when the sale was allowed, or
+    the verdict is disenchant. With no route, a sale stands only when this
+    verdict allowed it. A floor grant logs that substitution before the
+    write. Anything unread, the disenchant facts included, is left. A
+    reservation list that was never read leaves the piece. A database or
+    connection fault leaves the piece. A programming error raises (#4581).
+    """
+    logged = False
+
+    def tell(substitute):
+        nonlocal logged
+        if logged:
+            return
+        logged = True
+        _log_floor_substitution(holder, item_guid, verdict, substitute)
+
+    if _reservation_unread(holder, "guid:%d" % int(item_guid)):
+        return _SaleAnswer.LEAVE
     if not DISENCHANT_ROUTE:
-        return None
+        answer = _SaleAnswer.SELL if may_sell else _SaleAnswer.LEAVE
+        tell(answer)
+        return answer
+    if verdict is None or (
+        verdict.route == lootpolicy.HOLD and not verdict.stays
+    ):
+        tell(_SaleAnswer.LEAVE)
+        return _SaleAnswer.LEAVE
+    if (
+        verdict.route in (lootpolicy.UPGRADE, lootpolicy.HOLD)
+        or verdict.out_of_reach
+    ):
+        answer = _SaleAnswer.SELL if may_sell else _SaleAnswer.LEAVE
+        tell(answer)
+        return answer
+    if verdict.route not in (
+        lootpolicy.BANK_OR_AUCTION, lootpolicy.DISENCHANT, lootpolicy.VENDOR,
+    ):
+        answer = _SaleAnswer.SELL if may_sell else _SaleAnswer.LEAVE
+        tell(answer)
+        return answer
+    # A bank or auction piece the policy refused, and a vendor sale the
+    # policy refused, are left here. The route is not asked.
+    if not (may_sell or verdict.route == lootpolicy.DISENCHANT):
+        tell(_SaleAnswer.LEAVE)
+        return _SaleAnswer.LEAVE
     try:
+        facts = _disenchant_facts(item_guid)
+        if facts is None:
+            log.info("disenchant route: %s's item %d could not be read, "
+                     "so it is left", holder, int(item_guid))
+            tell(_SaleAnswer.LEAVE)
+            return _SaleAnswer.LEAVE
         route = bag_pressure.disenchant_route(
-            holder, _disenchant_facts(item_guid), _family_enchanters(holder))
+            holder, facts, _family_enchanters(holder))
         if route is None:
-            return None
+            answer = _SaleAnswer.SELL if may_sell else _SaleAnswer.LEAVE
+            tell(answer)
+            return answer
         kind, enchanter = route
         command = "guid:%d" % int(item_guid)
         if kind == bag_pressure.DISENCHANT:
             command += " count:1"
+        tell(_SaleAnswer.ROUTE)
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(_DISENCHANT_ROUTED_SQL, (
                 DISENCHANT_ROUTE_SOURCE, holder, command, DISENCHANT_ROUTE_HOURS))
             if int((cur.fetchone() or {}).get("n") or 0):
-                return 0
+                return _SaleAnswer.LEAVE
             if kind == bag_pressure.GIVE_TO_ENCHANTER:
                 # One atomic check-and-insert: another writer (the plan's
                 # gift) may already be moving this copy, and then nothing is
@@ -43594,7 +43692,7 @@ def _disenchant_instead(holder: str, item_guid: int):
                     cur, item_guid, holder, command, kind, enchanter,
                     DISENCHANT_ROUTE_SOURCE)
                 if not row_id:
-                    return 0
+                    return _SaleAnswer.LEAVE
             else:
                 cur.execute(
                     "INSERT INTO overseer_command "
@@ -43603,6 +43701,8 @@ def _disenchant_instead(holder: str, item_guid: int):
                     (holder, command, kind, "", DISENCHANT_ROUTE_SOURCE),
                 )
                 row_id = cur.lastrowid or 0
+                if not row_id:
+                    return _SaleAnswer.LEAVE
             # The enchanter's half is NOT written now (#2411). A named
             # disenchant written with the give starts the module's window
             # while the item is still in transit, and a slow transfer (or
@@ -43613,11 +43713,12 @@ def _disenchant_instead(holder: str, item_guid: int):
         log.info("economy: %s %s %s instead of selling it (enchanter %s)",
                  holder, "disenchants" if kind == bag_pressure.DISENCHANT
                  else "gives", command, enchanter)
-        return row_id
+        return _SaleAnswer.ROUTE
     except (pymysql.err.MySQLError, OSError):
         log.exception("disenchant route: cannot route %s's item %d, so it is "
-                      "sold as before", holder, int(item_guid))
-        return None
+                      "left", holder, int(item_guid))
+        tell(_SaleAnswer.LEAVE)
+        return _SaleAnswer.LEAVE
 
 
 def _write_arrived_disenchant(enchanter: str, item_guid: int) -> int:
@@ -43877,36 +43978,89 @@ def _carry_out_enchant_for(jobs) -> int:
     return wrote
 
 
+def _reservation_unread(holder: str, command: str) -> bool:
+    """Whether the reservation list has never been read (#4581).
+
+    `now` is the only fetch, on the reload clock it already has. A keeper
+    the tests stand in for, with no such fact, counts as read. One line
+    when the piece is left.
+    """
+    keeper = _KEEP
+    if not hasattr(keeper, "unread"):
+        return False
+    now = getattr(keeper, "now", None)
+    if now is not None:
+        now()
+    if not keeper.unread:
+        return False
+    log.info(
+        "not writing %r for %s: the reservation list was never read, so it is left",
+        command,
+        holder,
+    )
+    return True
+
+
+# The sale row is written only when no route row, give, mail, trade, or
+# disenchant is pending for the guid.
 def _insert_sell(candidate: bag_pressure.SellCandidate) -> int:
-    """Queue one explicitly chosen stack for the world-side vendor executor."""
+    """Queue one chosen stack. One verdict, then route, sell, or leave (#4581)."""
     command = "guid:%d count:%d" % (candidate.item_guid, candidate.count)
     if _KEEP.blocks(candidate.holder, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, candidate.holder)
         return 0
-    blocked = _loot_policy_blocks(candidate.holder, command)
-    if blocked is not None:
-        # A bound piece nobody can use is broken down, never sold: the
-        # route writes the disenchant row, or nothing while it is off.
-        if blocked.route == lootpolicy.DISENCHANT:
-            return _disenchant_instead(candidate.holder, candidate.item_guid) or 0
+    if _reservation_unread(candidate.holder, command):
         return 0
-    routed = _disenchant_instead(candidate.holder, candidate.item_guid)
-    if routed is not None:
-        return routed
+    verdict, may_sell = _loot_policy_blocks(
+        candidate.holder, command, answer=True)
+    choice = _disenchant_instead(
+        candidate.holder, candidate.item_guid, verdict, may_sell)
+    if choice is _SaleAnswer.ROUTE:
+        return 1
+    if choice is not _SaleAnswer.SELL:
+        return 0
+    guid = int(candidate.item_guid)
     with _connect() as conn, conn.cursor() as cur:
         try:
-            cur.execute(
-                "INSERT INTO overseer_command "
-                "(target_name, command, kind, target_arg, source) "
-                "VALUES (%s, %s, 'sell', '', %s)",
-                (candidate.holder, command, "economy"),
-            )
+            with _GIVE_WRITE_LOCK:
+                cur.execute(
+                    "INSERT INTO overseer_command "
+                    "(target_name, command, kind, target_arg, source) "
+                    "SELECT %s, %s, 'sell', '', %s FROM (SELECT 1) AS one "
+                    "WHERE NOT EXISTS ("
+                    "SELECT 1 FROM (SELECT id FROM overseer_command "
+                    "WHERE ("
+                    "kind IN ('give', 'mail', 'trade', 'disenchant') "
+                    "AND status IN ('pending', 'claimed') "
+                    "AND (command = %s OR command LIKE %s OR command LIKE %s)"
+                    ") OR ("
+                    "kind IN ('disenchant', 'give') AND source = %s "
+                    "AND (status IN ('pending', 'claimed') "
+                    "OR created_at > NOW() - INTERVAL %s HOUR) "
+                    "AND command IN (%s, %s)"
+                    ") LIMIT 1) AS pending)",
+                    (
+                        candidate.holder, command, "economy",
+                        "guid:%d" % guid,
+                        "guid:%d %%" % guid,
+                        "send item:%d %%" % guid,
+                        DISENCHANT_ROUTE_SOURCE, DISENCHANT_ROUTE_HOURS,
+                        "guid:%d" % guid,
+                        "guid:%d count:1" % guid,
+                    ),
+                )
         except pymysql.err.MySQLError as exc:
             if exc.args and exc.args[0] in (1146, 1265):
                 log.warning("sell command unavailable on this world image")
                 return 0
-            raise
-        return cur.lastrowid or 0
+            log.exception("sell: cannot write %s's %s, so it is left",
+                          candidate.holder, command)
+            return 0
+        except OSError:
+            log.exception("sell: cannot write %s's %s, so it is left",
+                          candidate.holder, command)
+            return 0
+        return (cur.lastrowid or 0) if cur.rowcount else 0
 
 
 # Hoisted for the same reason as _BOT_HELD_SQL: ruff anchors S608 at the START

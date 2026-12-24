@@ -502,7 +502,8 @@ class WriterGateTest(unittest.TestCase):
         ):
             wrote = self.bridge._insert_sell(self.candidate("Ugga", FLEETFOOT_GUID, 3))
         self.assertFalse(wrote)
-        route.assert_called_once_with("Ugga", FLEETFOOT_GUID)
+        route.assert_called_once()
+        self.assertEqual(route.call_args.args[:2], ("Ugga", FLEETFOOT_GUID))
         self.assertEqual(self.inserts(), [])
 
     def test_a_soulbound_rare_nobody_can_break_down_is_sold(self):
