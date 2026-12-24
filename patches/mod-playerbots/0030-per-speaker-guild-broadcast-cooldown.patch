@@ -19,6 +19,10 @@ option Playerbots.BroadcastGuildCooldownSeconds, default 300 (seconds; 0
 disables the hold). A held global chance line still goes to the other
 channels of its list.
 
+The speaker map stays bounded: past 1024 speakers, taking a window first
+drops those whose window has passed, under the same mutex. A running window
+is never dropped. With the option at 0 the map is emptied.
+
 WHEN THIS PATCH SHOULD BE DELETED
 
 When the fork's guild-channel broadcasts carry a per-speaker cooldown of
@@ -87,7 +91,7 @@ index 5e89efa..967e60e 100644
      uint32 BroadcastChanceLootingItemPoor;
      uint32 BroadcastChanceLootingItemNormal;
 diff --git a/src/Util/BroadcastHelper.cpp b/src/Util/BroadcastHelper.cpp
-index 9f69855..7833cd2 100644
+index 9f69855..2cc24b9 100644
 --- a/src/Util/BroadcastHelper.cpp
 +++ b/src/Util/BroadcastHelper.cpp
 @@ -14,6 +14,8 @@
@@ -99,7 +103,7 @@ index 9f69855..7833cd2 100644
  
  BroadcastHelper::BroadcastHelper() {}
  
-@@ -47,6 +49,57 @@ namespace
+@@ -47,6 +49,74 @@ namespace
      }
  }
  
@@ -111,17 +115,34 @@ index 9f69855..7833cd2 100644
 +    // Playerbots.BroadcastGuildCooldownSeconds; 0 disables the hold.
 +    std::mutex guildBroadcastMutex;
 +    std::unordered_map<ObjectGuid, time_t> lastGuildBroadcast;
++    // Past this many speakers, passed windows are dropped before a new one is
++    // taken. Running windows stay, however many there are.
++    size_t const GUILD_BROADCAST_PRUNE_ABOVE = 1024;
 +
 +    // Takes the speaker's window: the check and the stamp are one step, so a
 +    // second caller that arrives while the line is being sent is held.
 +    bool ClaimGuildBroadcast(Player* bot)
 +    {
 +        time_t const window = sPlayerbotAIConfig.BroadcastGuildCooldownSeconds;
-+        if (!window)
-+            return true;
-+
 +        std::lock_guard<std::mutex> guard(guildBroadcastMutex);
++        if (!window)
++        {
++            lastGuildBroadcast.clear();
++            return true;
++        }
++
 +        time_t const now = time(nullptr);
++        if (lastGuildBroadcast.size() > GUILD_BROADCAST_PRUNE_ABOVE)
++        {
++            for (auto itr = lastGuildBroadcast.begin(); itr != lastGuildBroadcast.end();)
++            {
++                if (now - itr->second >= window)
++                    itr = lastGuildBroadcast.erase(itr);
++                else
++                    ++itr;
++            }
++        }
++
 +        auto const claimed = lastGuildBroadcast.emplace(bot->GetGUID(), now);
 +        if (claimed.second)
 +            return true;
@@ -157,7 +178,7 @@ index 9f69855..7833cd2 100644
  uint8 BroadcastHelper::GetLocale()
  {
      uint8 locale = sWorld->GetDefaultDbcLocale();
-@@ -122,7 +175,7 @@ bool BroadcastHelper::BroadcastToChannelWithGlobalChance(PlayerbotAI* botAI, std
+@@ -122,7 +192,7 @@ bool BroadcastHelper::BroadcastToChannelWithGlobalChance(PlayerbotAI* botAI, std
              {
                  if (roll <= chance
                      && broadcastRoll <= sPlayerbotAIConfig.BroadcastToGuildGlobalChance
@@ -166,7 +187,7 @@ index 9f69855..7833cd2 100644
                  {
                      return true;
                  }
-@@ -660,7 +713,7 @@ bool BroadcastHelper::BroadcastGuildMemberPromotion(PlayerbotAI* botAI, Player*
+@@ -660,7 +730,7 @@ bool BroadcastHelper::BroadcastGuildMemberPromotion(PlayerbotAI* botAI, Player*
          placeholders["%other_race"] = botAI->GetChatHelper()->FormatRace(player->getRace());
          placeholders["%other_level"] = std::to_string(player->GetLevel());
  
@@ -175,7 +196,7 @@ index 9f69855..7833cd2 100644
      }
  
      return false;
-@@ -676,7 +729,7 @@ bool BroadcastHelper::BroadcastGuildMemberDemotion(PlayerbotAI* botAI, Player* /
+@@ -676,7 +746,7 @@ bool BroadcastHelper::BroadcastGuildMemberDemotion(PlayerbotAI* botAI, Player* /
          placeholders["%other_race"] = botAI->GetChatHelper()->FormatRace(player->getRace());
          placeholders["%other_level"] = std::to_string(player->GetLevel());
  
@@ -184,7 +205,7 @@ index 9f69855..7833cd2 100644
      }
  
      return false;
-@@ -698,11 +751,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
+@@ -698,11 +768,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
      {
          if (urand(0, 3))
          {
@@ -198,7 +219,7 @@ index 9f69855..7833cd2 100644
          }
      }
      else
-@@ -710,11 +763,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
+@@ -710,11 +780,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
          //(bot->GetTeam() == ALLIANCE ? LANG_COMMON : LANG_ORCISH)
          if (urand(0, 3))
          {

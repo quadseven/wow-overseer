@@ -91,6 +91,9 @@ def units(tree):
         "std::string const ChatHelper::FormatClass(Player* player, int8 spec)",
     )
     code += guild_reply(read(tree, SAY_ACTION))
+    # How many speakers the cooldown holds; the pin has no cooldown.
+    kept = "lastGuildBroadcast.size()" if "lastGuildBroadcast" in helper else "0"
+    code += "static size_t kept_speakers() { return " + kept + "; }\n"
     return {
         "under_test.inc": code,
         # The fork's own class declaration; Define.h's types are the harness's.
@@ -226,6 +229,34 @@ class GuildCooldownTest(Compiled):
                 "line_then_toxic_reply": "1",
             }
         )
+
+
+class GuildCooldownMapTest(Compiled):
+    """The map behind the window does not grow with every speaker ever seen.
+
+    Past 1024 speakers, taking a window first drops those whose window passed.
+    """
+
+    def test_passed_windows_leave_once_the_map_is_large(self):
+        # 2000 speakers, then the whole window later only the next one is left.
+        self.assert_seen({"kept_after_all_passed": "1"})
+
+    def test_a_running_window_is_never_thrown_out(self):
+        # 600 passed, 600 running and the new speaker: 601 stay. Then 1500
+        # running windows, more than the limit, all stay.
+        self.assert_seen(
+            {
+                "kept_with_some_running": "601",
+                "oldest_running_still_held": "0",
+                "newest_running_still_held": "0",
+                "kept_all_running": "1500",
+                "first_of_the_crowd_still_held": "0",
+            }
+        )
+
+    def test_nothing_is_kept_with_the_option_at_zero(self):
+        # Also what was stamped before the option changed to 0.
+        self.assert_seen({"kept_with_window_zero": "0"})
 
 
 class OnThePinAloneTest(Compiled):

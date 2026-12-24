@@ -445,6 +445,44 @@ static void other_guild_broadcasts()
     report("line_then_toxic_reply", guild_lines());
 }
 
+// The cooldown map over a long run: many speakers come and go.
+static void speakers(ObjectGuid from, int count)
+{
+    for (int i = 0; i < count; ++i)
+        Speaker(from + i).guild();
+}
+
+static void cooldown_map()
+{
+    g_time += 1000;
+    speakers(10000, 2000);
+    g_time += 300;
+    speakers(20000, 1);
+    report("kept_after_all_passed", std::to_string(kept_speakers()));
+
+    // Older windows pass while younger ones still run.
+    g_time += 1000;
+    speakers(30000, 600);
+    g_time += 200;
+    speakers(40000, 600);
+    g_time += 100;
+    speakers(50000, 1);
+    report("kept_with_some_running", std::to_string(kept_speakers()));
+    report("oldest_running_still_held", Speaker(40000).guild());
+    report("newest_running_still_held", Speaker(40599).guild());
+
+    // More running windows than the limit: every one of them stays.
+    g_time += 1000;
+    speakers(60000, 1500);
+    report("kept_all_running", std::to_string(kept_speakers()));
+    report("first_of_the_crowd_still_held", Speaker(60000).guild());
+
+    sPlayerbotAIConfig.BroadcastGuildCooldownSeconds = 0;
+    speakers(70000, 1);
+    report("kept_with_window_zero", std::to_string(kept_speakers()));
+    sPlayerbotAIConfig.BroadcastGuildCooldownSeconds = 300;
+}
+
 int main()
 {
     reputation();
@@ -452,5 +490,6 @@ int main()
     spec();
     cooldown();
     other_guild_broadcasts();
+    cooldown_map();
     return 0;
 }
