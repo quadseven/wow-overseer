@@ -462,6 +462,87 @@ class TheTravelSpot(unittest.TestCase):
             out.append((jm.rooted(facts), facts.rooted_readings, facts.rooted_seconds))
         return out
 
+    def test_a_new_aim_closes_from_the_reading_that_named_it(self):
+        # Aim A at the first counted reading, then B. He closes on B by 60
+        # yards over two readings, under 50 a step and under 150 in all: a
+        # real closing on B, so never a cast.
+        a = sit.Goal("at:0:0.0,2000.0,132.0", sit.Point(0, 0.0, 2000.0, 132.0))
+        b = sit.Goal("at:0:0.0,1000.0,132.0", sit.Point(0, 0.0, 1000.0, 132.0))
+        binds = {"Tug": self.BIND}
+        rows = [
+            (0, 0.0, 0.0, sit.STUCK, a),
+            (1200, 0.0, 30.0, sit.STUCK, b),
+            (2400, 0.0, 60.0, sit.STUCK, b),
+            (3600, 0.0, 90.0, sit.STUCK, b),
+        ]
+        got = self.play(rows, binds)
+        self.assertEqual([""] * 4, [name for name, _, _ in got])
+
+    def test_tugs_three_real_aims_cast_at_2203_0042_and_0449(self):
+        # 20:01, 20:30, 20:52, 22:03, 22:24, 23:51, 00:11, 00:42, 02:48,
+        # 03:29, 04:13, 04:49, 05:06, 06:38, 07:09, as seconds after 20:01.
+        a = sit.Goal("at:0:-9248.4,-2144.2,63.9", sit.Point(0, -9248.4, -2144.2, 63.9))
+        b = sit.Goal("at:0:-8997.2,-650.4,134.2", sit.Point(0, -8997.2, -650.4, 134.2))
+        c = sit.Goal("at:0:-8873.4,-911.6,132.0", sit.Point(0, -8873.4, -911.6, 132.0))
+        rows = [
+            (0, -7792, -1516, a),
+            (1740, -7780, -1524, a),
+            (3060, -7758, -1522, b),
+            (7320, -7748, -1531, a),
+            (8580, -7748, -1558, c),
+            (13800, -7739, -1573, b),
+            (15000, -7751, -1610, a),
+            (16860, -7738, -1644, a),
+            (24420, -7731, -1664, c),
+            (26880, -7728, -1673, a),
+            (29520, -7720, -1708, b),
+            (31680, -7711, -1728, c),
+            (32700, -7710, -1740, a),
+            (38220, -7687, -1762, a),
+            (40080, -7677, -1862, c),
+        ]
+        stands = {}
+        base = 1_000_000.0
+        casts = []
+        for seconds, x, y, goal in rows:
+            at = sit.Point(0, x, y, 132.0)
+            facts = _facts("Tug", at, goal, sit.STUCK, {"Tug": self.BIND})
+            jm.drop_left(stands, facts.where.bodies)
+            facts = jm.with_stand(stands, facts, base + seconds)
+            if jm.rooted(facts):
+                casts.append(seconds)
+                stands.pop("Tug", None)
+        self.assertEqual([7320, 16860, 31680], casts)
+
+    def test_the_readings_from_2224_cast_at_0042(self):
+        # 22:24, 23:51, 00:11, 00:42, 02:48, 03:29, 04:13, 04:49, 05:06,
+        # 06:38, 07:09, as seconds after 22:24.
+        rows = [
+            (0, -7748, -1558),
+            (5220, -7739, -1573),
+            (6420, -7751, -1610),
+            (8280, -7738, -1644),
+            (15840, -7731, -1664),
+            (18300, -7728, -1673),
+            (20940, -7720, -1708),
+            (23100, -7711, -1728),
+            (24120, -7710, -1740),
+            (29640, -7687, -1762),
+            (31500, -7677, -1862),
+        ]
+        stands = {}
+        base = 1_000_000.0
+        casts = []
+        for seconds, x, y in rows:
+            at = sit.Point(0, x, y, 132.0)
+            facts = _facts("Tug", at, self.MAIL, sit.STUCK, {"Tug": self.BIND})
+            jm.drop_left(stands, facts.where.bodies)
+            facts = jm.with_stand(stands, facts, base + seconds)
+            if jm.rooted(facts):
+                casts.append(seconds)
+                stands.pop("Tug", None)
+        self.assertEqual([8280, 23100], casts)
+
     def test_tug_casts_at_the_fourth_stuck_reading(self):
         # 20:01, 20:30, 20:52 stuck; 21:19 and 21:45 still, the aim a role
         # with no place; 22:03 stuck again. 22:03 is 7318s after 20:01.
@@ -587,6 +668,50 @@ class TheTravelSpot(unittest.TestCase):
         self.assertEqual(1, got[-1][1])
         self.assertEqual(0.0, got[-1][2])
         self.assertEqual(sit.STILL_YARDS, stands["Rug"].spot)
+
+    def test_a_leader_making_sixty_yards_between_readings_never_casts(self):
+        far = sit.Goal("at:0:-14416.0,522.1,5.0", sit.Point(0, -14416.0, 522.1, 5.0))
+        binds = {"Tug": self.BIND}
+        rows = [(1200.0 * i, 60.0 * i, 0.0, sit.STUCK, far) for i in range(6)]
+        got = self.play(rows, binds)
+        self.assertEqual([""] * 6, [name for name, _, _ in got])
+        self.assertTrue(all(readings == 1 for _, readings, _ in got))
+
+    def test_one_who_creeps_past_150_in_all_starts_anew(self):
+        far = sit.Goal("at:0:-14416.0,522.1,5.0", sit.Point(0, -14416.0, 522.1, 5.0))
+        binds = {"Tug": self.BIND}
+        rows = [(1000.0 * i, 40.0 * i, 0.0, sit.STUCK, far) for i in range(5)]
+        got = self.play(rows, binds)
+        self.assertEqual([""] * 5, [name for name, _, _ in got])
+        self.assertEqual([1, 2, 3, 4, 1], [readings for _, readings, _ in got])
+        self.assertEqual(0.0, got[-1][2])
+
+    def test_stored_rows_of_eight_and_eleven_read_last_place_as_the_first(self):
+        eight = [0, 1.0, 2.0, 100.0, 200.0, 2, None, False]
+        narrow = jm.stand_from_memo(eight, 0.0)
+        self.assertEqual((1.0, 2.0), (narrow.last_x, narrow.last_y))
+        self.assertEqual(sit.STILL_YARDS, narrow.spot)
+        eleven = [
+            0,
+            1.0,
+            2.0,
+            100.0,
+            200.0,
+            2,
+            None,
+            False,
+            jm.ROOTED_TRAVEL_YARDS,
+            "far",
+            500.0,
+        ]
+        wide = jm.stand_from_memo(eleven, 0.0)
+        self.assertEqual((1.0, 2.0), (wide.last_x, wide.last_y))
+        self.assertEqual(jm.ROOTED_TRAVEL_YARDS, wide.spot)
+        moved = wide._replace(last_x=30.0, last_y=40.0)
+        row = jm.stand_memo(moved, 5.0)
+        self.assertEqual(13, len(row))
+        self.assertEqual([30.0, 40.0], row[-2:])
+        self.assertEqual(moved, jm.stand_from_memo(row, 5.0))
 
     def test_jug_never_casts_when_the_stone_is_on_another_map(self):
         # Jug stands on map 0. His stone, and Oj's and Ujja's, land on map 1.

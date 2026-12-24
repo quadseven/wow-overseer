@@ -135,7 +135,7 @@ ROOTED_RECAST_SECONDS = 6 * 3600.0
 # both lie above 200, so both take the wide spot.
 ROOTED_FAR_GOAL_YARDS = 200.0
 # A leader told to a goal on his own map, farther than ROOTED_FAR_GOAL_YARDS,
-# who has not closed on it by more than this since the count began, is
+# who has not closed on it by more than this since the aim was stored, is
 # shuffling on the walk he cannot finish. That shuffle is the same spot. The
 # one read on 2026-12-23 stood 13.7, then 35.5, then 46.7 yards from the
 # place the first stuck reading found him, so eight yards began a new count
@@ -144,6 +144,10 @@ ROOTED_FAR_GOAL_YARDS = 200.0
 # near or far; ROOTED_FAR_GOAL_YARDS only decides whether it applies. A goal
 # no farther than ROOTED_FAR_GOAL_YARDS keeps STILL_YARDS.
 ROOTED_TRAVEL_YARDS = 50.0
+# A wide spot keeps its count while the leader stays inside ROOTED_TRAVEL_YARDS
+# of the place of the last counted reading and never more than this from where
+# the count began.
+ROOTED_TRAVEL_SPAN_YARDS = 150.0
 
 NOT_MOVING = frozenset({situation.STILL, situation.STUCK})
 # A hearthstone cannot be used on a flight or mid-teleport.
@@ -197,7 +201,8 @@ class Stand(NamedTuple):
     """The spot a leader was first found stuck on, when that was, when it was
     last counted there, and how many times (monotonic seconds). `cast` is when
     its stone was asked for there, and `told` whether the bridge has said that
-    the cast did not move it."""
+    the cast did not move it. `last_x` and `last_y` are the place of the last
+    counted stuck reading."""
 
     map: int
     x: float
@@ -210,19 +215,33 @@ class Stand(NamedTuple):
     # How far he may shuffle and still be here, decided from the goal when he
     # was last read. The sampler between passes has no goal, so it uses this.
     spot: float = situation.STILL_YARDS
-    # The aim and the yards to it when the count began. A later reading of the
-    # same aim that is nearer by more than ROOTED_TRAVEL_YARDS has left.
+    # The aim and the yards to it when this aim was stored: when the count
+    # began, or at the counted reading that took up a new aim on his map. A
+    # later reading of the same aim that is nearer by more than
+    # ROOTED_TRAVEL_YARDS has left.
     goal_aim: str = ""
     goal_yards: float | None = None
+    last_x: float | None = None
+    last_y: float | None = None
+
+
+def _last_place(stand: Stand) -> tuple:
+    """The place of the last counted stuck reading, or the first place."""
+    if stand.last_x is None or stand.last_y is None:
+        return stand.x, stand.y
+    return stand.last_x, stand.last_y
 
 
 def stand_memo(stand: Stand, offset: float) -> list:
     """The memo store's value for a Stand; `offset` is wall minus monotonic."""
+    last_x, last_y = _last_place(stand)
     return list(
         stand._replace(
             since=stand.since + offset,
             last=stand.last + offset,
             cast=None if stand.cast is None else stand.cast + offset,
+            last_x=last_x,
+            last_y=last_y,
         )
     )
 
@@ -231,12 +250,32 @@ def stand_from_memo(value, offset: float) -> Stand:
     """stand_memo undone. Raises TypeError or ValueError on another shape.
 
     A row written before the travel spot carried eight fields. It comes back
-    as a narrow spot, which is what that row was counted with.
+    as a narrow spot, which is what that row was counted with. A row written
+    before the last counted place carried eleven fields, and either old row is
+    read with its last place where its first was.
     """
     value = list(value)
     if len(value) == 8:
         value.extend([situation.STILL_YARDS, "", None])
-    at_map, x, y, since, last, readings, cast, told, spot, goal_aim, goal_yards = value
+    if len(value) == 11:
+        value.extend([value[1], value[2]])
+    if len(value) != 13:
+        raise ValueError("a stand row has 8, 11 or 13 fields, not %d" % len(value))
+    (
+        at_map,
+        x,
+        y,
+        since,
+        last,
+        readings,
+        cast,
+        told,
+        spot,
+        goal_aim,
+        goal_yards,
+        last_x,
+        last_y,
+    ) = value
     return Stand(
         int(at_map),
         float(x),
@@ -249,6 +288,8 @@ def stand_from_memo(value, offset: float) -> Stand:
         float(spot),
         str(goal_aim or ""),
         None if goal_yards is None else float(goal_yards),
+        float(last_x),
+        float(last_y),
     )
 
 
@@ -310,7 +351,7 @@ def _spot_yards(f: Facts, stand: Stand | None = None) -> float:
 
 
 def _got_nearer(stand: Stand, f: Facts) -> bool:
-    """The same aim is closer by more than the wide spot since the count began."""
+    """The same aim is closer by more than the wide spot since it was stored."""
     if not stand.goal_aim or stand.goal_yards is None:
         return False
     goal = f.where.goal
@@ -327,13 +368,20 @@ def _left_spot(stand: Stand, at: situation.Point, f: Facts | None = None) -> boo
 
     With the facts, the goal decides the radius and a real closing of the
     same aim counts as leaving. Without them, the sampler uses the radius the
-    last pass stored on the stand.
+    last pass stored on the stand. A wide spot is left at ROOTED_TRAVEL_YARDS
+    from the last counted reading or more than ROOTED_TRAVEL_SPAN_YARDS from
+    the first; a narrow one at its radius from the first.
     """
     if stand.map != at.map:
         return True
     if f is not None and _got_nearer(stand, f):
         return True
     radius = _spot_yards(f, stand) if f is not None else stand.spot
+    if radius == ROOTED_TRAVEL_YARDS:
+        last_x, last_y = _last_place(stand)
+        if math.hypot(last_x - at.x, last_y - at.y) >= ROOTED_TRAVEL_YARDS:
+            return True
+        return math.hypot(stand.x - at.x, stand.y - at.y) > ROOTED_TRAVEL_SPAN_YARDS
     return math.hypot(stand.x - at.x, stand.y - at.y) >= radius
 
 
@@ -357,10 +405,14 @@ def with_stand(stands: dict, f: Facts, now: float) -> Facts:
     """`f` with how long its leader has failed to leave one spot (#4106).
 
     `stands` maps a leader to its Stand and is updated here. A leader read
-    outside the spot's radius, or on another map, is dropped from it. The
-    radius is STILL_YARDS, or ROOTED_TRAVEL_YARDS when he was told to a goal
-    on his own map farther than ROOTED_FAR_GOAL_YARDS and is not getting
-    nearer. A leader with no reading keeps its Stand and is judged on
+    outside the spot is dropped from it, as is one long stale. The narrow
+    radius is STILL_YARDS from the first reading. The wide radius is
+    ROOTED_TRAVEL_YARDS, when he was told to a goal on his own map farther
+    than ROOTED_FAR_GOAL_YARDS and is not getting nearer; it is measured from
+    the last counted stuck reading and the count is lost more than
+    ROOTED_TRAVEL_SPAN_YARDS from the first. A counted reading whose goal is
+    placed on his map and has a new aim stores that aim and its yards for the
+    closing test. A leader with no reading keeps its Stand and is judged on
     nothing, and so is one whose stone was already asked for on this spot.
     """
     leader, lead = f.where.leader, f.where.lead_body
@@ -386,10 +438,22 @@ def with_stand(stands: dict, f: Facts, now: float) -> Facts:
                 spot=spot,
                 goal_aim=goal.aim if goal is not None else "",
                 goal_yards=_goal_yards(f),
+                last_x=lead.at.x,
+                last_y=lead.at.y,
             )
             stands[leader] = stand
         elif now - stand.last >= ROOTED_APART_SECONDS:
-            stand = stand._replace(last=now, readings=stand.readings + 1, spot=spot)
+            goal = f.where.goal
+            if _placed_on_his_map(f) and goal.aim != stand.goal_aim:
+                # Closing is measured from this reading, where this aim began.
+                stand = stand._replace(goal_aim=goal.aim, goal_yards=_goal_yards(f))
+            stand = stand._replace(
+                last=now,
+                readings=stand.readings + 1,
+                spot=spot,
+                last_x=lead.at.x,
+                last_y=lead.at.y,
+            )
             stands[leader] = stand
         else:
             stand = stand._replace(spot=spot)
