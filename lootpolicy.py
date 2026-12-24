@@ -95,8 +95,8 @@ TRASH_CEILING = 10_000
 # are one rule stated in two modules and must move together.
 FAILED_LISTINGS_BEFORE_VENDOR = 2
 # Bounded time a carried guildmate-upgrade piece waits for gear routing before
-# a member at or below the bag floor may vendor it (#3731). At 0 free slots the
-# guildmate UPGRADE keep yields immediately so hand-offs cannot deadlock.
+# a member at or below the bag floor may vendor it (#3731). Zero free slots
+# does not skip this wait.
 GUILDMATE_UPGRADE_WAIT_SECONDS = 1800.0
 # item_template.InventoryType values one member can wear two of: finger,
 # trinket and one-hand weapon. A copy count allows each member two of these.
@@ -555,8 +555,8 @@ def floor_relief_allows(
         declined / non-upgrade gear (BANK_OR_AUCTION, DISENCHANT, or bound
         HOLD with stays=True), or a piece that upgrades only other members (an
         UPGRADE, or one shelved because they are out of reach) and
-        has waited at least `GUILDMATE_UPGRADE_WAIT_SECONDS` or sits on a
-        member at 0 free slots;
+        has waited at least `GUILDMATE_UPGRADE_WAIT_SECONDS`. Zero free slots
+        alone does not open that sale;
       * recipes marked `recipe_useless` (already known by the holder or
         unlearnable by any family member).
 
@@ -575,10 +575,7 @@ def floor_relief_allows(
         return False
     if _is_equipment(row):
         if upgrade:
-            return (
-                free_slots == 0
-                or float(waited_seconds or 0.0) >= GUILDMATE_UPGRADE_WAIT_SECONDS
-            )
+            return float(waited_seconds or 0.0) >= GUILDMATE_UPGRADE_WAIT_SECONDS
         return verdict.route in (BANK_OR_AUCTION, DISENCHANT) or (
             verdict.route == HOLD and verdict.stays
         )

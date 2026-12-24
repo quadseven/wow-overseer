@@ -4841,8 +4841,9 @@ def _floor_waited(names, at_floor, gear_rows) -> dict:
     """item guid -> seconds it has waited on a member at the bag floor (#4485).
 
     `lootpolicy.floor_relief_allows` releases a guildmate's upgrade after
-    GUILDMATE_UPGRADE_WAIT_SECONDS at one to three free slots, and nothing
-    told it how long that was. A member that leaves the floor, or a piece that
+    GUILDMATE_UPGRADE_WAIT_SECONDS, at zero free slots as well as at one to
+    three. A full bag does not open that sale. Nothing told the policy how
+    long the piece had waited. A member that leaves the floor, or a piece that
     leaves its bags, loses its clock."""
     now = time.monotonic()
     carried = {(str(r["holder"]), int(r["item_guid"])) for r in gear_rows
@@ -4928,6 +4929,180 @@ def _floor_relief_recipe_inputs(names):
     return recipes, known, _fetch_recipe_skills(names)
 
 
+def _floor_row_guid(row):
+    try:
+        return int(row["item_guid"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _floor_copies_on_the_way(guids) -> set:
+    """Guids a route row, or a pending give, mail, or trade, already names.
+
+    One query for the whole set. A route row is either command form
+    (`guid:N`, `guid:N count:1`). A give, mail, or trade is pending or
+    claimed and is not limited to this route's source. A trade from the
+    gear hand-off or the recipe hand-off names the instance as `guid:N`.
+    Item guids are unique, so the route row's holder is the holder of
+    that guid.
+    """
+    ids = []
+    for guid in guids:
+        try:
+            number = int(guid)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            ids.append(number)
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return set()
+    exact = []
+    bare = []
+    for guid in ids:
+        bare.append("guid:%d" % guid)
+        exact.append("guid:%d" % guid)
+        exact.append("guid:%d count:1" % guid)
+    # Longer ids first so the pattern cannot take a prefix of a longer guid.
+    body = "|".join(str(guid) for guid in sorted(ids, key=lambda n: (-len(str(n)), n)))
+    pattern = "guid:(%s)([^0-9]|$)|send item:(%s)([^0-9]|$)" % (body, body)
+    sql = (  # noqa: S608 - only placeholder lists are formatted in; values are bound
+        "SELECT command FROM overseer_command WHERE ("
+        "kind IN ('disenchant', 'give') AND source = %%s "
+        "AND (status IN ('pending', 'claimed') "
+        "OR created_at > NOW() - INTERVAL %%s HOUR) "
+        "AND command IN (%s)"
+        ") OR ("
+        "kind IN ('give', 'mail', 'trade') AND status IN ('pending', 'claimed') "
+        "AND (command IN (%s) OR command REGEXP %%s)"
+        ")"
+    ) % (",".join(["%s"] * len(exact)), ",".join(["%s"] * len(bare)))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, (
+            DISENCHANT_ROUTE_SOURCE, DISENCHANT_ROUTE_HOURS, *exact, *bare, pattern))
+        rows = cur.fetchall()
+    wanted = set(ids)
+    moving = set()
+    for row in rows:
+        command = str((row or {}).get("command") or "")
+        for match in re.finditer(r"(?:guid:|send item:)(\d+)", command):
+            guid = int(match.group(1))
+            if guid in wanted:
+                moving.add(guid)
+    return moving
+
+
+def _floor_relief_kept_rows(free_slots, waited, gear_rows, recipe_rows,
+                            bank_keeps=None):
+    """Gear and recipe rows this pass's writer would sell now, or None when
+    the whole read fails.
+
+    The verdict loop runs inside one plan box, primed with these rows, so the
+    upgrade judge, the price and the enchanters are read once per holder.
+    The box closes before this returns: the writer asks again later, fresh.
+    A failed read is not stored. One guid with no row, an unreadable verdict,
+    an unreadable auction price, a copy already on its way, a piece the
+    writer's reservation refuses, or a piece the bank policy keeps takes no
+    place. The others go on. The clock for every piece is already running.
+    """
+    gear_rows = list(gear_rows or ())
+    recipe_rows = list(recipe_rows or ())
+    guids = []
+    for row in (*gear_rows, *recipe_rows):
+        guid = _floor_row_guid(row)
+        if guid is not None:
+            guids.append(guid)
+    if not guids:
+        return gear_rows, recipe_rows
+    try:
+        with _PlanReads():
+            candidates = [*gear_rows, *recipe_rows]
+            _prime_plan_item_reads(
+                [str(row.get("holder") or "") for row in candidates], candidates)
+            found = {}
+            fact_rows = []
+            for row in _fetch_epic_facts(guids):
+                guid = _floor_row_guid(row)
+                if guid is not None:
+                    found[guid] = row
+                    fact_rows.append(row)
+            _prime_plan_item_reads(
+                [str(row.get("holder") or "") for row in fact_rows], fact_rows)
+            classes = _guild_classes()
+            moving = _floor_copies_on_the_way(guids)
+            recipe_guids = {
+                guid for guid in (_floor_row_guid(row) for row in recipe_rows)
+                if guid is not None
+            }
+            # Looked up: the plan-read test loads this function alone.
+            # _insert_sell asks _KEEP.blocks(holder, "guid:N count:M").
+            # now() is once for the batch, so a cold list is not a query
+            # per piece, and a list this pass already read is not read again.
+            keeper = globals().get("_KEEP")
+            if keeper is not None:
+                keeper.now()
+            banked = bank_keeps or {}
+            refused = set()
+            for row in candidates:
+                guid = _floor_row_guid(row)
+                if guid is None:
+                    continue
+                holder = str(row.get("holder") or "")
+                try:
+                    count = int(row.get("count", 1) or 1)
+                except (TypeError, ValueError):
+                    count = 1
+                if guid in banked or (
+                    keeper is not None
+                    and keeper.blocks(
+                        holder, "guid:%d count:%d" % (guid, count))
+                ):
+                    refused.add(guid)
+                    continue
+                facts = found.get(guid)
+                if facts is None or guid in moving:
+                    refused.add(guid)
+                    continue
+                holder = str(row.get("holder") or facts.get("holder") or "")
+                relief = {
+                    "free_slots": free_slots.get(holder),
+                    "waited_seconds": waited.get(guid, 0.0),
+                    "recipe_useless": guid in recipe_guids,
+                }
+                try:
+                    verdict = _policy_verdict(holder, facts, classes)
+                    if (
+                        verdict.route == lootpolicy.BANK_OR_AUCTION
+                        and _expected_auction_copper(holder, facts) is None
+                    ):
+                        refused.add(guid)
+                        continue
+                    if lootpolicy.allowed(verdict, "sell"):
+                        continue
+                    if lootpolicy.floor_relief_allows(
+                            verdict, facts, holder, **relief):
+                        continue
+                except Exception:
+                    log.exception(
+                        "bag floor: cannot judge item %d, so it takes no place",
+                        guid)
+                refused.add(guid)
+            if refused:
+                log.info(
+                    "bag floor: %d piece(s) the writer would refuse take no place",
+                    len(refused))
+                gear_rows = [
+                    row for row in gear_rows if _floor_row_guid(row) not in refused]
+                recipe_rows = [
+                    row for row in recipe_rows
+                    if _floor_row_guid(row) not in refused]
+            return gear_rows, recipe_rows
+    except Exception:
+        log.exception("bag floor: cannot read the relief rows, so the floor "
+                      "relief sells nothing this pass")
+        return None
+
+
 def _bag_floor_relief_sales(
     names: list, free_slots: dict, gear_rows: list,
     fits: dict, sellable_counts: dict, bank_keeps=None, queued=(),
@@ -4968,6 +5143,15 @@ def _bag_floor_relief_sales(
         return ()
     holder_upgrades, declined_guids = _floor_relief_gear_inputs(names, gear_rows, fits)
     recipe_rows, known_spells, family_skills = _floor_relief_recipe_inputs(names)
+    # A piece the writer would refuse takes no place. Empty rows skip the
+    # read; the helper is the bridge's, and an isolated exec of this function
+    # never reaches the name.
+    if gear_rows or recipe_rows:
+        kept = _floor_relief_kept_rows(
+            free_slots, waited, gear_rows, recipe_rows, bank_keeps)
+        if kept is None:
+            return ()
+        gear_rows, recipe_rows = kept
     sales = bag_pressure.bag_floor_sales(
         free_slots, gear_rows, recipe_rows,
         fits=fits, holder_upgrades=holder_upgrades,

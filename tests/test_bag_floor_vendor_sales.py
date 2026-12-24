@@ -5,8 +5,7 @@ Proves the first two acceptance criteria of quadseven/wow-overseer#3731:
      items at 0 free slots; plus Tahomi's foodless/drinkless full bag), the
      bag-room pass sells enough items to reach the town-run floor while keeping
      equipped gear, real upgrades for the holder itself, and quest items an
-     open quest needs — and the UPGRADE keep for a guildmate does not hold a
-     0-free-slot member.
+     open quest needs. Zero free slots alone does not open a guildmate upgrade.
   2. A recipe the member already knows, or that no family member's profession
      can learn, is sold rather than kept at the floor, while a learnable
      unknown family recipe is kept.
@@ -272,14 +271,32 @@ class UselessRecipesBoxTwo(unittest.TestCase):
 class LootPolicyFloorRelief(unittest.TestCase):
     """lootpolicy.floor_relief_allows unblocks floor sales and stays fail-closed."""
 
-    def test_guildmate_upgrade_does_not_hold_zero_slot_member(self):
+    def test_guildmate_upgrade_waits_even_at_zero_slots(self):
         row = _gear(901, holder="Oz")
         verdict = lootpolicy.decide(row, EVERY_CLASS, lambda _r: ("Zug",))
         self.assertEqual(verdict.route, lootpolicy.UPGRADE)
         self.assertFalse(lootpolicy.allowed(verdict, "sell"))
-        # At 0 free slots, guildmate-only UPGRADE yields.
-        self.assertTrue(
+        # Zero free slots alone does not open the sale.
+        self.assertFalse(
             lootpolicy.floor_relief_allows(verdict, row, "Oz", free_slots=0)
+        )
+        self.assertFalse(
+            lootpolicy.floor_relief_allows(
+                verdict,
+                row,
+                "Oz",
+                free_slots=0,
+                waited_seconds=lootpolicy.GUILDMATE_UPGRADE_WAIT_SECONDS - 1,
+            )
+        )
+        self.assertTrue(
+            lootpolicy.floor_relief_allows(
+                verdict,
+                row,
+                "Oz",
+                free_slots=0,
+                waited_seconds=lootpolicy.GUILDMATE_UPGRADE_WAIT_SECONDS,
+            )
         )
         # Above the floor, normal keep stands.
         self.assertFalse(
@@ -332,11 +349,14 @@ class LootPolicyFloorRelief(unittest.TestCase):
         }
         row = _gear(906, holder="Oz")
         verdict = lootpolicy.decide(row, EVERY_CLASS, lambda _r: ("Zug",))
+        waited = {"seconds": 0.0}
         ns = {
             "lootpolicy": lootpolicy,
             "_policy_verdict": lambda holder, r, classes: verdict,
             "_floor_relief_context": lambda holder, guid: (
-                {"free_slots": 0} if (holder, guid) == ("Oz", 906) else None
+                {"free_slots": 0, "waited_seconds": waited["seconds"]}
+                if (holder, guid) == ("Oz", 906)
+                else None
             ),
         }
         self.assertIn("_policy_refusal", found, "bridge policy refusal was not found")
@@ -345,6 +365,9 @@ class LootPolicyFloorRelief(unittest.TestCase):
             exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
         except Exception as exc:
             self.fail(f"bridge policy refusal could not be loaded: {exc}")
+        # Zero free slots alone keeps the upgrade.
+        self.assertIsNotNone(ns["_policy_refusal"]("Oz", row, EVERY_CLASS, "sell"))
+        waited["seconds"] = lootpolicy.GUILDMATE_UPGRADE_WAIT_SECONDS
         self.assertIsNone(ns["_policy_refusal"]("Oz", row, EVERY_CLASS, "sell"))
         # Still refused for an open quest item even if listed in relief.
         quest_row = _gear(906, holder="Oz", quest_needed=True)
