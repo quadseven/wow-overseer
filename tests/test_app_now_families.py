@@ -325,6 +325,47 @@ class EachFamilyIsItsOwnCard(unittest.TestCase):
             self.assertIn(fam + "'s family", card.all_text())
             self.assertEqual(head.all_text(), headline)
 
+    def test_nameplates_use_the_stitch_class_colours(self):
+        payload = v3_payload()
+        payload["data"]["families"] = [
+            {
+                "key": "Grug",
+                "leader": "Grug",
+                "guild": "Cave",
+                "online": 2,
+                "stalled": False,
+                "members": [
+                    {
+                        "name": "Grug",
+                        "class": "Warrior",
+                        "level": 60,
+                        "lead": True,
+                        "life": "alive",
+                        "online": True,
+                        "line": "Doing: Guarding camp. Waiting for: nothing.",
+                    },
+                    {
+                        "name": "Bork",
+                        "class": "Priest",
+                        "level": 58,
+                        "life": "alive",
+                        "online": True,
+                        "line": "Doing: Healing. Waiting for: nothing.",
+                    },
+                ],
+            }
+        ]
+        markup = render(
+            ["Grug"],
+            {"Grug": agenda("Grug")},
+            wall=wall_read(("Grug", True)),
+            now3=payload,
+        )
+        self.assertIn("var(--class-warrior)", markup)
+        self.assertIn("var(--class-priest)", markup)
+        self.assertNotIn("var(--cls-warrior)", markup)
+        self.assertNotIn("var(--cls-priest)", markup)
+
     def test_the_featured_unit_is_the_player_then_the_card_and_map_under_it(self):
         # The wall read has not answered in this fixture, so the player slot
         # holds the stream state; with a ready wall it holds the tile. The

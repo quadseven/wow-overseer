@@ -187,6 +187,16 @@ function v3Head(family) {
   return family.members.find((x) => x && x.lead) || family.members.find((x) => x && x.name === family.leader) || family.members[0];
 }
 
+// The ported screens colour names with the Stitch class tokens; the
+// rest of the site keeps the --cls-* ramp the shared components use. A
+// class the Stitch set does not carry falls back to the shared ramp.
+const STITCH_CLASSES = new Set(["warrior", "priest", "mage", "warlock", "hunter", "druid", "shaman", "paladin", "rogue"]);
+
+function stitchClassVar(cls) {
+  const k = String(cls || "").toLowerCase().replace(/\s+/g, "-");
+  return STITCH_CLASSES.has(k) ? "var(--class-" + k + ")" : classVar(cls);
+}
+
 // The featured family's nameplates: one per member, the name in its class
 // colour, its level, and its state when it is not simply alive and moving.
 function nameplates(family) {
@@ -198,7 +208,7 @@ function nameplates(family) {
     else if (x.life && x.life !== "alive") marks.push(x.life);
     if (x.stuck) marks.push("stuck");
     if (x.online === false) marks.push("offline");
-    return html`<a class="plate" href="${memberHref(x.name)}"><span class="plate-name" style="color:${classVar(x["class"])}">${x.name}</span><span class="plate-lv">${typeof x.level === "number" ? x.level : ""}</span>${marks.length ? html`<span class="plate-state">${marks.join(", ")}</span>` : ""}</a>`;
+    return html`<a class="plate" href="${memberHref(x.name)}"><span class="plate-name" style="color:${stitchClassVar(x["class"])}">${x.name}</span><span class="plate-lv">${typeof x.level === "number" ? x.level : ""}</span>${marks.length ? html`<span class="plate-state">${marks.join(", ")}</span>` : ""}</a>`;
   });
   return html`<div class="plates" role="group" aria-label="${family.key + "'s family"}">${plates}</div>`;
 }
@@ -215,9 +225,9 @@ function infoBar(fam, m) {
   const initials = String(head.name || "?").slice(0, 2).toUpperCase();
   const sub = [fam + " family", family.guild || "", (head["class"] || "") + (typeof head.level === "number" ? " level " + head.level : "")].filter(Boolean).join(", ");
   return html`<div class="infobar">
-<span class="ib-avatar" style="border-color:${classVar(head["class"])}" aria-hidden="true">${initials}</span>
+<span class="ib-avatar" style="border-color:${stitchClassVar(head["class"])}" aria-hidden="true">${initials}</span>
 <div class="ib-main">
-<div class="ib-name"><a href="${memberHref(head.name)}" style="color:${classVar(head["class"])}">${head.name}</a><span class="ib-sub">${sub}</span></div>
+<div class="ib-name"><a href="${memberHref(head.name)}" style="color:${stitchClassVar(head["class"])}">${head.name}</a><span class="ib-sub">${sub}</span></div>
 ${dw && dw.doing ? html`<div class="ib-line"><span class="dim">Doing:</span> ${dw.doing}</div>` : html`<div class="ib-line"><span class="dim">Doing:</span> ${notMeasured()}</div>`}
 ${dw && dw.waiting ? html`<div class="ib-line"><span class="dim">Waiting for:</span> ${dw.waiting}</div>` : ""}
 </div>
