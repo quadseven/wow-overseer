@@ -8258,7 +8258,9 @@ def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
     walk is `walk-to-spawn creature:` naming the flight master's spawn, at the
     pass's cap. When the hub lies across the water, from map 530 or from a
     continent, the step is its side's boat or zeppelin (level_cross_step) or
-    orb (level_orb_step) instead.
+    orb (level_orb_step) instead. From Teldrassil to a mainland spot on the
+    same map, the step is the Rut'theran boat (island_boat_step), the ride
+    class_boat_step already writes.
 
     With `loop` (a deathloop.Loop) the loop's zone is never the hub chosen,
     and a member standing in it has outgrown it on the deaths alone.
@@ -8371,6 +8373,23 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         name=master.name or choice.place,
         why=why,
     )
+    # Teldrassil and the mainland hub are one map and one guildlevel ground
+    # (no pocket), so choose() names this walk. The module refuses it
+    # (classquest.ACROSS_WATER_REASON). The boat is the one class_boat_step
+    # writes. A hearthstone bound on the island is not the way off
+    # (hearth_cross stays false).
+    if across_the_water(m, spot):
+        step, doing, note = island_boat_step(
+            m,
+            classquest.Move(kind="walk", quest=int(master.spawn), said=said),
+            spot,
+            recent,
+            guildlevel.ACTION,
+            guildlevel.CROSS_ACTION,
+            crossing_cooling,
+            hearth_cross=False,
+        )
+        return step, doing, note, ""
     return _spot_step(m, spot, guildlevel.ACTION, cap, said), said, "", ""
 
 
