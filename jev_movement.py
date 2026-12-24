@@ -127,6 +127,23 @@ ROOTED_FORGET_SECONDS = 7200.0
 # bridge says so once and asks nothing more there for this long; then the count
 # starts again from nothing.
 ROOTED_RECAST_SECONDS = 6 * 3600.0
+# A goal on the leader's own map counts as a walk to run only when it lies
+# farther than this. The stuck counts this wide spot replaces began on goals
+# 1,298 to 1,658 yards off; a town errand walk runs 482 to 662; a hunter's
+# next target is 50 to 150 yards off, and shuffling between such targets is
+# work where he stands, not a root. 200 sits above the town walks and well
+# below the goals the miscounted leader was given.
+ROOTED_FAR_GOAL_YARDS = 200.0
+# A leader told to a goal on his own map, farther than ROOTED_FAR_GOAL_YARDS,
+# who has not closed on it by more than this since the count began, is
+# shuffling on the walk he cannot finish. That shuffle is the same spot. The
+# one read on 2026-12-23 stood 13.7, then 35.5, then 46.7 yards from the
+# place the first stuck reading found him, so eight yards began a new count
+# at every reading and the fourth, two hours on, still had a count of one.
+# Fifty yards holds those four. The radius stays this whether the goal is
+# near or far; ROOTED_FAR_GOAL_YARDS only decides whether it applies. A goal
+# no farther than ROOTED_FAR_GOAL_YARDS keeps STILL_YARDS.
+ROOTED_TRAVEL_YARDS = 50.0
 
 NOT_MOVING = frozenset({situation.STILL, situation.STUCK})
 # A hearthstone cannot be used on a flight or mid-teleport.
@@ -190,6 +207,13 @@ class Stand(NamedTuple):
     readings: int
     cast: float | None = None
     told: bool = False
+    # How far he may shuffle and still be here, decided from the goal when he
+    # was last read. The sampler between passes has no goal, so it uses this.
+    spot: float = situation.STILL_YARDS
+    # The aim and the yards to it when the count began. A later reading of the
+    # same aim that is nearer by more than ROOTED_TRAVEL_YARDS has left.
+    goal_aim: str = ""
+    goal_yards: float | None = None
 
 
 def stand_memo(stand: Stand, offset: float) -> list:
@@ -204,8 +228,15 @@ def stand_memo(stand: Stand, offset: float) -> list:
 
 
 def stand_from_memo(value, offset: float) -> Stand:
-    """stand_memo undone. Raises TypeError or ValueError on another shape."""
-    at_map, x, y, since, last, readings, cast, told = value
+    """stand_memo undone. Raises TypeError or ValueError on another shape.
+
+    A row written before the travel spot carried eight fields. It comes back
+    as a narrow spot, which is what that row was counted with.
+    """
+    value = list(value)
+    if len(value) == 8:
+        value.extend([situation.STILL_YARDS, "", None])
+    at_map, x, y, since, last, readings, cast, told, spot, goal_aim, goal_yards = value
     return Stand(
         int(at_map),
         float(x),
@@ -215,6 +246,9 @@ def stand_from_memo(value, offset: float) -> Stand:
         int(readings),
         None if cast is None else float(cast) - offset,
         bool(told),
+        float(spot),
+        str(goal_aim or ""),
+        None if goal_yards is None else float(goal_yards),
     )
 
 
@@ -234,11 +268,73 @@ def _walk_failing(f: Facts) -> bool:
     )
 
 
-def _left_spot(stand: Stand, at: situation.Point) -> bool:
-    return (
-        stand.map != at.map
-        or math.hypot(stand.x - at.x, stand.y - at.y) >= situation.STILL_YARDS
+def _goal_yards(f: Facts) -> float | None:
+    """Yards from the leader to the goal's place, or None when it has none."""
+    lead, goal = f.where.lead_body, f.where.goal
+    if lead is None or lead.at is None or goal is None or goal.at is None:
+        return None
+    return situation.yards(lead.at, goal.at)
+
+
+def _placed_on_his_map(f: Facts) -> bool:
+    """The goal has a place on the leader's own map."""
+    lead, goal = f.where.lead_body, f.where.goal
+    away = _goal_yards(f)
+    return not (
+        away is None
+        or lead is None
+        or lead.at is None
+        or goal is None
+        or goal.at is None
+        or goal.at.map != lead.at.map
     )
+
+
+def _spot_yards(f: Facts, stand: Stand | None = None) -> float:
+    """The radius that is still the spot this count began on.
+
+    A goal on the leader's own map and farther than ROOTED_FAR_GOAL_YARDS
+    uses the wide radius. A nearer placed goal, work where he stands, keeps
+    the narrow one. A reading whose aim has no place keeps the radius already
+    stored: the goal may change from a mailbox to a vendor between readings,
+    and the place he stands is what decides.
+    """
+    if _placed_on_his_map(f):
+        away = _goal_yards(f)
+        if away > ROOTED_FAR_GOAL_YARDS:
+            return ROOTED_TRAVEL_YARDS
+        return situation.STILL_YARDS
+    if stand is not None:
+        return stand.spot
+    return situation.STILL_YARDS
+
+
+def _got_nearer(stand: Stand, f: Facts) -> bool:
+    """The same aim is closer by more than the wide spot since the count began."""
+    if not stand.goal_aim or stand.goal_yards is None:
+        return False
+    goal = f.where.goal
+    if goal is None or goal.aim != stand.goal_aim:
+        return False
+    now = _goal_yards(f)
+    if now is None:
+        return False
+    return stand.goal_yards - now > ROOTED_TRAVEL_YARDS
+
+
+def _left_spot(stand: Stand, at: situation.Point, f: Facts | None = None) -> bool:
+    """Whether `at` has left the spot `stand` is counting.
+
+    With the facts, the goal decides the radius and a real closing of the
+    same aim counts as leaving. Without them, the sampler uses the radius the
+    last pass stored on the stand.
+    """
+    if stand.map != at.map:
+        return True
+    if f is not None and _got_nearer(stand, f):
+        return True
+    radius = _spot_yards(f, stand) if f is not None else stand.spot
+    return math.hypot(stand.x - at.x, stand.y - at.y) >= radius
 
 
 def drop_left(stands: dict, bodies) -> None:
@@ -261,26 +357,46 @@ def with_stand(stands: dict, f: Facts, now: float) -> Facts:
     """`f` with how long its leader has failed to leave one spot (#4106).
 
     `stands` maps a leader to its Stand and is updated here. A leader read
-    situation.STILL_YARDS away from the spot, or on another map, is dropped
-    from it. A leader with no reading keeps its Stand and is judged on nothing,
-    and so is one whose stone was already asked for on this spot.
+    outside the spot's radius, or on another map, is dropped from it. The
+    radius is STILL_YARDS, or ROOTED_TRAVEL_YARDS when he was told to a goal
+    on his own map farther than ROOTED_FAR_GOAL_YARDS and is not getting
+    nearer. A leader with no reading keeps its Stand and is judged on
+    nothing, and so is one whose stone was already asked for on this spot.
     """
     leader, lead = f.where.leader, f.where.lead_body
     if lead is None or lead.at is None:
         return f
     stand = stands.get(leader)
-    if stand is not None and (_left_spot(stand, lead.at) or _stale(stand, now)):
+    if stand is not None and (_left_spot(stand, lead.at, f) or _stale(stand, now)):
         stands.pop(leader, None)
         stand = None
     if stand is not None and stand.cast is not None:
         return f
+    spot = _spot_yards(f, stand)
     if _walk_failing(f):
         if stand is None:
-            stand = Stand(lead.at.map, lead.at.x, lead.at.y, now, now, 1)
+            goal = f.where.goal
+            stand = Stand(
+                lead.at.map,
+                lead.at.x,
+                lead.at.y,
+                now,
+                now,
+                1,
+                spot=spot,
+                goal_aim=goal.aim if goal is not None else "",
+                goal_yards=_goal_yards(f),
+            )
             stands[leader] = stand
         elif now - stand.last >= ROOTED_APART_SECONDS:
-            stand = stand._replace(last=now, readings=stand.readings + 1)
+            stand = stand._replace(last=now, readings=stand.readings + 1, spot=spot)
             stands[leader] = stand
+        else:
+            stand = stand._replace(spot=spot)
+            stands[leader] = stand
+    elif stand is not None:
+        stand = stand._replace(spot=spot)
+        stands[leader] = stand
     if stand is None:
         return f
     return replace(f, rooted_seconds=now - stand.since, rooted_readings=stand.readings)
@@ -429,12 +545,18 @@ def rooted(f: Facts) -> str:
     over ROOTED_READINGS readings, and its stone would take it off, or "".
 
     The stone must land on the leader's own map, so its members are not left on
-    another one, and more than INN_YARDS from where it stands.
+    another one, and more than INN_YARDS from where it stands. The count holds
+    through readings that are not a failed walk, so the walk must be failing
+    on the reading that asks: a leader whose goal this reading lies on another
+    map, or who is not stuck short of a placed goal, waits and is not offered
+    the stone.
     """
     if f.rooted_seconds < ROOTED_SECONDS or f.rooted_readings < ROOTED_READINGS:
         return ""
     leader = f.where.leader
     if not _ready(f, leader):
+        return ""
+    if not _walk_failing(f):
         return ""
     away = situation.yards(f.where.lead_body.at, f.binds[leader])
     return leader if away is not None and away > INN_YARDS else ""
