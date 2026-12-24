@@ -219,10 +219,11 @@ class GhostsAreOneCount(unittest.TestCase):
             ],
         )
 
-    def test_the_chip_is_the_only_ghost_count(self):
+    def test_the_chip_is_the_only_ghost_count_and_no_fold_attention_row_exists(self):
         markup = render3(self.payload())["markup"]
         self.assertEqual(count(chip_text(markup, "ghost"), "ghost"), 4)
         self.assertNotIn('class="arow"', markup)
+        self.assertNotIn('class="needs-note', markup)
 
     def test_it_is_every_corpse_and_spirit_of_both_guilds(self):
         # Not the families only, and a corpse counts with a released spirit.
@@ -238,6 +239,24 @@ class GhostsAreOneCount(unittest.TestCase):
         self.assertIn("4 ghosts", text)
         self.assertNotIn("Grug, Og", text)
 
+    def test_a_roster_not_answered_is_not_measured(self):
+        # No payload at all: the roster never answered, so the ghost
+        # count is not measured in the chip or the summary, never zero.
+        markup = render({})["markup"]
+        self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
+        text = summary_text(markup)
+        self.assertIn("ghosts", text.lower())
+        self.assertIn("not measured", text.lower())
+
+    def test_a_roster_with_no_life_read_is_not_measured(self):
+        # The roster source says ok, but a guild row carries no ghost
+        # number: the sum is unmeasured, so the chip says so too.
+        markup = render3(v3(guilds=[guild("Cave", ghosts=None)]))["markup"]
+        self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
+        text = summary_text(markup)
+        self.assertIn("ghosts", text.lower())
+        self.assertIn("not measured", text.lower())
+
     def test_a_failed_roster_source_is_not_measured(self):
         markup = render3(v3(roster="failed"))["markup"]
         self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
@@ -245,11 +264,15 @@ class GhostsAreOneCount(unittest.TestCase):
         self.assertIn("ghosts", text.lower())
         self.assertIn("not measured", text.lower())
 
-    def test_no_quick_timer_refreshes_one_count_alone(self):
-        # The 5 s pace reads the one payload only; every answer redraws the
-        # whole page, so the chip and the summary move together.
+    def test_no_quick_timer_refreshes_the_roster_alone(self):
+        # The 5 s pace reads the one payload only; the roster and the
+        # stuck list are not refreshed on their own, and every answer
+        # redraws the whole page, so the chip and the summary move
+        # together.
         got = render3(v3())
         self.assertEqual(sorted(got["quick"]["reads"]), ["/api/v3/now"])
+        self.assertNotIn("/api/v2/roster", got["quick"]["reads"])
+        self.assertNotIn("/api/v2/stuck", got["quick"]["reads"])
 
     def test_the_view_reads_the_payload_once_per_draw(self):
         src = (APP / "views" / "now.js").read_text(encoding="utf-8")
@@ -318,7 +341,7 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
         self.assertIn("1 leads a stalled family", text)
         self.assertEqual(text.count("."), 1, text)
 
-    def test_summary_omits_zone_when_the_row_has_no_zone(self):
+    def test_summary_omits_zone_when_roster_has_no_zone_for_longest_stuck_bot(self):
         p = v3(
             guilds=[guild("Cave", stuck=1)],
             attention=[row("stuck", "Og", "bag room", since=400)],

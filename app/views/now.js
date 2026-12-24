@@ -438,9 +438,10 @@ function refId(value) {
 // page actually draws from it: the ghost set, who is stuck and for how
 // long (in the same buckets the page prints), who is offline, every
 // attention row's kind, subject and problem (with the stuck rows' ages),
-// each family's state, each guild's counts and the live runs. It is
-// cached on the payload object, so a repeat stamp of one fetch is free
-// and a fresh payload with the same content signs the same.
+// each member's Doing/Waiting line and level, each family's state, each
+// guild's counts and the live runs. It is cached on the payload object,
+// so a repeat stamp of one fetch is free and a fresh payload with the
+// same content signs the same.
 const sigCache = new WeakMap();
 
 function v3Sig(read) {
@@ -464,6 +465,8 @@ function v3Sig(read) {
           bits.push("s:" + mb.name + ":" + (age === null ? "" : duration(age)));
         }
         if (mb.online === false) bits.push("o:" + mb.name);
+        const dw = D.doingWaiting(mb);
+        bits.push("m:" + mb.name + ":" + (mb.level ?? "") + ":" + (dw ? (dw.doing || "") + ">" + (dw.waiting || "") : ""));
       }
     }
     bits.push("a:" + (m.attentionTotal === null ? "x" : m.attentionTotal));
