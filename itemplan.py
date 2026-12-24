@@ -2121,7 +2121,7 @@ def _log_history_holds(decisions, stacks_by_key, ctx: Context) -> None:
     if not ctx.history_holds:
         return
     chosen = {d.key: d for d in decisions}
-    for key in ctx.history_holds:
+    for key in sorted(ctx.history_holds):
         decision = chosen.get(key)
         stack = stacks_by_key.get(key)
         if decision is None or stack is None:

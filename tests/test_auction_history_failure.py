@@ -74,6 +74,18 @@ class Cursor:
             ]
         if self.sql.startswith("SELECT race FROM characters"):
             return [{"race": 1}]
+        if self.sql.startswith("SELECT house, item_entry") and self.history == "quote":
+            return [
+                {
+                    "house": 2,
+                    "item_entry": ENTRY,
+                    "item_count": 1,
+                    "bid": 0,
+                    "buyout": 8000,
+                    "price_paid": 8000,
+                    "outcome": "sold",
+                }
+            ]
         if self.sql.startswith("SELECT a.id AS auction_id") and self.live:
             return [
                 {
@@ -198,6 +210,20 @@ class HistoryFailure(unittest.TestCase):
         self.assertTrue(extras.history_unread)
         self.assertEqual(extras.market[ENTRY][0], 8000)
         self.assertEqual(decision.route, itemplan.AUCTION)
+
+    def test_a_history_quote_of_8000_copper_prevents_the_destroy(self):
+        row = carried(sell=0, quality=0, count=3)
+        extras, plan = plan_of("quote", [row], bank_free=0, bag_free=0, live=None)
+        decision = next(d for d in plan.decisions if d.entry == ENTRY)
+        who = guildjobs.Member(name=HOLDER, guild="Cave", role=guildjobs.RAIDER)
+        seat_plan = seatbags.plan_for([HOLDER], "Fam", [row], {HOLDER: 0}, extras)
+        (attached,) = seatbags.attach([who], seat_plan, [], 500)
+
+        # The ticket's successful history quote rules out destroy at both entry points.
+        self.assertFalse(extras.history_unread)
+        self.assertEqual(extras.market[ENTRY][0], 8000)
+        self.assertNotEqual(decision.route, itemplan.DESTROY)
+        self.assertEqual(attached.plan_destroy, ())
 
     def test_the_tickets_full_bank_leaves_plan_destroy_empty(self):
         # count 3, quality 0, class 15, sell 0, bank full: the live case.
