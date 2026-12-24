@@ -117,6 +117,62 @@ process.exit(0);
         # Every read in the fixture is still loading, so the page words
         # its counts as not measured rather than as zeroes.
         self.assertIn("not measured", got["markup"])
+        # With a populated v3 read the guild foot renders its measured
+        # counts instead: the populated-render seam this test guarded
+        # before the port, now on the v3 fixture.
+        populated = _run_node(
+            NODE_DOM_PRELUDE
+            + r"""
+const { learn } = await import("./app/families.js");
+learn({
+  families: [{ key: "Grug" }],
+  guilds: [{ name: "Cave", slug: "cave" }],
+});
+const now = (await import("./app/views/now.js")).default;
+const v3 = {
+  generated_at: 1766000000, version: "v3", partial: false,
+  sources: {
+    shell: { state: "ok" }, eye: { state: "ok" }, roster: { state: "ok" },
+    runs: { state: "ok" }, readiness: { Cave: { state: "ok" } },
+  },
+  unknowns: [],
+  data: {
+    shell: { families: [], guilds: [] },
+    realm: {
+      verdict: { tone: "ok", label: "The realm is answering" },
+      worst_tier: "REALM", tiers: [], strip: [], honest: {},
+    },
+    attention: [], attention_total: 0,
+    guilds: [{
+      name: "Cave", size: 81, online: 81, at_60: 59, stuck: 0, ghosts: 0,
+      levels: {}, families: [], active_runs: 0,
+      readiness: {
+        milestones: [
+          { key: "C", label: "40 seats at level 60", unit: "seats", have: 28, want: 40, percent: 70, measured: true, unread: false, seats_short: 12 },
+          { key: "F", label: "Fire resistance and supplies", unit: "members", have: 0, want: 40, percent: 0, measured: true, unread: false, seats_short: 40 },
+        ],
+        top_blocker: "no Attunement to the Core",
+      },
+    }],
+    runs: [], families: [], recent_runs: [],
+  },
+};
+const ctx = {
+  get: (p) => p === "/api/v3/now"
+    ? { data: v3, at: 1, error: null, loading: false }
+    : { data: undefined, at: 0, error: null, loading: true },
+  isPhone: false,
+  previousVisit: 0,
+  params: {},
+  query: {},
+};
+console.log(JSON.stringify({ markup: String(now.render(ctx).s) }));
+process.exit(0);
+"""
+        )
+        self.assertIn("28 of 40 seats at level 60", populated["markup"])
+        self.assertIn("no Attunement to the Core", populated["markup"])
+        self.assertNotIn("Guild progress not measured", populated["markup"])
 
     def test_map_reads_omits_guildgear_when_roster_healthy_and_falls_back_on_error(
         self,

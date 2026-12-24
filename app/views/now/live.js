@@ -8,6 +8,7 @@ import { html, plural, state } from "../../ui.js";
 import { seatChips, inside } from "../_runs.js";
 
 function bossPips(done, total) {
+  if (!total) return "";
   const cells = [];
   for (let i = 0; i < total; i++) cells.push(html`<span class="pip${i < done ? " on" : ""}"></span>`);
   return html`<div class="pips" role="img" aria-label="${done} of ${total} bosses down">${cells}</div>`;

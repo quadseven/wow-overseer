@@ -207,6 +207,18 @@
   --cls-hunter: #456c18;
   --cls-warlock: #5052b8;
   --cls-death-knight: #9b1028;
+  /* The Stitch class colours on the light ground: the same darkened
+     values as the --cls-* ramp, so a name in its class colour still
+     reads at 4.5:1 or better here. */
+  --class-warrior: #8a5a2b;
+  --class-paladin: #b03a78;
+  --class-rogue: #6e6000;
+  --class-priest: #4a4d5a;
+  --class-mage: #0b6f8a;
+  --class-shaman: #0050b0;
+  --class-druid: #a84d00;
+  --class-hunter: #456c18;
+  --class-warlock: #5052b8;
 }
 
 @media (prefers-color-scheme: light) {
@@ -274,5 +286,14 @@
     --cls-hunter: #456c18;
     --cls-warlock: #5052b8;
     --cls-death-knight: #9b1028;
+    --class-warrior: #8a5a2b;
+    --class-paladin: #b03a78;
+    --class-rogue: #6e6000;
+    --class-priest: #4a4d5a;
+    --class-mage: #0b6f8a;
+    --class-shaman: #0050b0;
+    --class-druid: #a84d00;
+    --class-hunter: #456c18;
+    --class-warlock: #5052b8;
   }
 }

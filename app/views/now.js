@@ -187,6 +187,16 @@ function v3Head(family) {
   return family.members.find((x) => x && x.lead) || family.members.find((x) => x && x.name === family.leader) || family.members[0];
 }
 
+// The ported screens colour names with the Stitch class tokens; the
+// rest of the site keeps the --cls-* ramp the shared components use. A
+// class the Stitch set does not carry falls back to the shared ramp.
+const STITCH_CLASSES = new Set(["warrior", "priest", "mage", "warlock", "hunter", "druid", "shaman", "paladin", "rogue"]);
+
+function stitchClassVar(cls) {
+  const k = String(cls || "").toLowerCase().replace(/\s+/g, "-");
+  return STITCH_CLASSES.has(k) ? "var(--class-" + k + ")" : classVar(cls);
+}
+
 // The featured family's nameplates: one per member, the name in its class
 // colour, its level, and its state when it is not simply alive and moving.
 function nameplates(family) {
@@ -198,7 +208,7 @@ function nameplates(family) {
     else if (x.life && x.life !== "alive") marks.push(x.life);
     if (x.stuck) marks.push("stuck");
     if (x.online === false) marks.push("offline");
-    return html`<a class="plate" href="${memberHref(x.name)}"><span class="plate-name" style="color:${classVar(x["class"])}">${x.name}</span><span class="plate-lv">${typeof x.level === "number" ? x.level : ""}</span>${marks.length ? html`<span class="plate-state">${marks.join(", ")}</span>` : ""}</a>`;
+    return html`<a class="plate" href="${memberHref(x.name)}"><span class="plate-name" style="color:${stitchClassVar(x["class"])}">${x.name}</span><span class="plate-lv">${typeof x.level === "number" ? x.level : ""}</span>${marks.length ? html`<span class="plate-state">${marks.join(", ")}</span>` : ""}</a>`;
   });
   return html`<div class="plates" role="group" aria-label="${family.key + "'s family"}">${plates}</div>`;
 }
@@ -215,9 +225,9 @@ function infoBar(fam, m) {
   const initials = String(head.name || "?").slice(0, 2).toUpperCase();
   const sub = [fam + " family", family.guild || "", (head["class"] || "") + (typeof head.level === "number" ? " level " + head.level : "")].filter(Boolean).join(", ");
   return html`<div class="infobar">
-<span class="ib-avatar" style="border-color:${classVar(head["class"])}" aria-hidden="true">${initials}</span>
+<span class="ib-avatar" style="border-color:${stitchClassVar(head["class"])}" aria-hidden="true">${initials}</span>
 <div class="ib-main">
-<div class="ib-name"><a href="${memberHref(head.name)}" style="color:${classVar(head["class"])}">${head.name}</a><span class="ib-sub">${sub}</span></div>
+<div class="ib-name"><a href="${memberHref(head.name)}" style="color:${stitchClassVar(head["class"])}">${head.name}</a><span class="ib-sub">${sub}</span></div>
 ${dw && dw.doing ? html`<div class="ib-line"><span class="dim">Doing:</span> ${dw.doing}</div>` : html`<div class="ib-line"><span class="dim">Doing:</span> ${notMeasured()}</div>`}
 ${dw && dw.waiting ? html`<div class="ib-line"><span class="dim">Waiting for:</span> ${dw.waiting}</div>` : ""}
 </div>
@@ -426,10 +436,11 @@ function refId(value) {
 // The v3 payload is rebuilt on every poll, so its build stamp changes
 // even when nothing on the page would. This signature covers what the
 // page actually draws from it: the ghost set, who is stuck and for how
-// long (in the same buckets the page prints), the attention rows the
-// summary reads, each family's state, each guild's counts and the live
-// runs. It is cached on the payload object, so a repeat stamp of one
-// fetch is free and a fresh payload with the same content signs the same.
+// long (in the same buckets the page prints), who is offline, every
+// attention row's kind, subject and problem (with the stuck rows' ages),
+// each family's state, each guild's counts and the live runs. It is
+// cached on the payload object, so a repeat stamp of one fetch is free
+// and a fresh payload with the same content signs the same.
 const sigCache = new WeakMap();
 
 function v3Sig(read) {
@@ -452,14 +463,18 @@ function v3Sig(read) {
           const age = ageOf(mb.since, m.generatedAt);
           bits.push("s:" + mb.name + ":" + (age === null ? "" : duration(age)));
         }
+        if (mb.online === false) bits.push("o:" + mb.name);
       }
     }
     bits.push("a:" + (m.attentionTotal === null ? "x" : m.attentionTotal));
     for (const r of m.attention || []) {
-      if (r && (r.kind === "stuck" || r.kind === "stalled_family")) {
+      if (!r) continue;
+      let bit = "r:" + (r.kind || "") + ":" + (r.subject || "") + ":" + (r.problem || "");
+      if (r.kind === "stuck" || r.kind === "stalled_family") {
         const age = ageOf(r.since, m.generatedAt);
-        bits.push("r:" + r.subject + ":" + (age === null ? "" : duration(age)));
+        bit += ":" + (age === null ? "" : duration(age));
       }
+      bits.push(bit);
     }
     for (const g of m.guilds) {
       if (g) bits.push("G" + g.name + ":" + g.at_60 + ":" + g.stuck + ":" + g.ghosts + ":" + (g.readiness ? g.readiness.total_percent : "x"));
