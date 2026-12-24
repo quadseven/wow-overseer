@@ -15,7 +15,6 @@ import unittest
 
 import classquest
 import guildjobs
-import guildlevel
 import modsource
 from test_classquest import class_plan, class_steps, who
 from test_guildlevel import world as level_world
@@ -145,7 +144,7 @@ class TheHold(unittest.TestCase):
         late = boat_row("Isle", classquest.CROSS_WALL_MINUTES + 1, WALL, "error")
         self.assertEqual(len(rides(class_plan([island()], recent=recent(late)))), 1)
 
-    def test_a_walled_boat_lets_an_outgrown_member_level_and_clears_class_held(self):
+    def test_a_walled_boat_names_the_level_hold_and_clears_class_held(self):
         refused = boat_row("Isle", 30, WALL, "error")
         held = class_plan([island()], recent=recent(refused))
         self.assertEqual(guildjobs.class_held(held.lines), set())
@@ -154,11 +153,26 @@ class TheHold(unittest.TestCase):
             recent=recent(refused),
             leveling=level_world(),
         )
-        self.assertEqual(
-            [s.action for s in leveled.steps if s.holder == "Isle"],
-            [guildlevel.ACTION],
-        )
+        # The transport refusal leaves no route from this island fixture.
+        self.assertEqual([s for s in leveled.steps if s.holder == "Isle"], [])
+        notes = " ".join(leveled.notes) + " " + leveled.lines.get("Isle", "")
+        self.assertIn("across the water", notes)
+        self.assertIn("no boat step available", notes)
         self.assertEqual(guildjobs.class_held(leveled.lines), set())
+
+    def test_an_islander_with_a_class_quest_gets_one_ride_after_the_wall_expires(self):
+        # The crossing refusal expires after the class quest wall window.
+        expired = boat_row("Isle", classquest.CROSS_WALL_MINUTES + 1, WALL, "error")
+        leveled = class_plan(
+            [island(zone_id=1657)],
+            recent=recent(expired),
+            leveling=level_world(),
+        )
+        steps = [step for step in leveled.steps if step.holder == "Isle"]
+        self.assertEqual(len(steps), 1)
+        self.assertIsNone(steps[0].walk)
+        # The same first-leg stop as the module-wording test below.
+        self.assertEqual([row.command for row in steps[0].rows], [boat_command()])
 
 
 class TheRefusalBackoff(unittest.TestCase):

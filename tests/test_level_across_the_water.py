@@ -107,6 +107,23 @@ def refused_walk(age=REFUSED_AGE_MINUTES):
     )
 
 
+def refused_boat(age):
+    # The no-transport refusal in classquest.CROSS_WALLS.
+    reason = (
+        "no transport the module knows sails from this map to that map for this faction"
+    )
+    return guildjobs.Recent(
+        "Pokka",
+        guildlevel.CROSS_ACTION,
+        age,
+        status="error",
+        refusal=reason,
+        reason=reason,
+        command=BOAT,
+        dest=KALIMDOR,
+    )
+
+
 def level_row(member, recent=()):
     step, _said, _note = guildjobs.level_step(
         member, world(), recent, guildroute.FAR_WALK_YARDS
@@ -115,6 +132,31 @@ def level_row(member, recent=()):
 
 
 class TheLevelBoat(unittest.TestCase):
+    def test_level_only_member_holds_then_retries_the_boat_after_the_wall_expires(self):
+        member = pokka()
+        leveling = world()
+        # The six-hour wall in classquest.CROSS_WALL_MINUTES covers 30 and 359
+        # minutes. At 361 minutes the level-only planner can ask again.
+        for age in (30, 359):
+            with self.subTest(age=age):
+                step, _, note = guildjobs.level_step(
+                    member, leveling, (refused_boat(age),), guildroute.FAR_WALK_YARDS
+                )
+                self.assertIsNone(step)
+                self.assertIn("across the water", note)
+                self.assertIn("no boat step available", note)
+
+        step, _, _ = guildjobs.level_step(
+            member, leveling, (refused_boat(361),), guildroute.FAR_WALK_YARDS
+        )
+        self.assertIsNotNone(step)
+        self.assertEqual(step.action, guildlevel.ACTION)
+        self.assertIsNone(step.walk)
+        self.assertEqual(
+            [(row.command, row.source) for row in step.rows],
+            [(BOAT, "guildjobs:level-cross:Pokka")],
+        )
+
     def test_pokka_on_teldrassil_rides_the_ruttheran_boat(self):
         step = level_row(pokka())
         self.assertIsNotNone(step)
