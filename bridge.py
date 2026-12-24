@@ -26866,6 +26866,10 @@ class Bridge(discord.Client):
                  ", ".join(r.command for r in rest))
         # A new walk, so a new hold: the crossing may have used most of the old.
         self._job_steps[step.holder] = time.monotonic()
+        # Follow the landing walk by its own cap, which may be past the crossing's.
+        named = guildroute.walk_max(rest[0].command) if rest else None
+        if named is not None:
+            cap = max(cap, named)
         await self._run_job_step(ashore, cap, ashore=True)
 
     async def _class_use_row(self, step, row, cap: float) -> bool:

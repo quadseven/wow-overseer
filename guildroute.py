@@ -253,6 +253,15 @@ def errand_cap_word(cap) -> str:
     return " max:%d" % int(cap) if float(cap) > TRAINER_WALK_YARDS else ""
 
 
+_WALK_MAX = re.compile(r"\bmax:(\d+)\b")
+
+
+def walk_max(command):
+    """The `max:` yards a walk row's command names, or None when it names none."""
+    found = str(command or "").startswith("walk-to-") and _WALK_MAX.search(command)
+    return float(found.group(1)) if found else None
+
+
 def follow_seconds(cap) -> float:
     """How long a walk row at this cap is followed."""
     return (
