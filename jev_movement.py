@@ -128,11 +128,11 @@ ROOTED_FORGET_SECONDS = 7200.0
 # starts again from nothing.
 ROOTED_RECAST_SECONDS = 6 * 3600.0
 # A goal on the leader's own map counts as a walk to run only when it lies
-# farther than this. The stuck counts this wide spot replaces began on goals
-# 1,298 to 1,658 yards off; a town errand walk runs 482 to 662; a hunter's
-# next target is 50 to 150 yards off, and shuffling between such targets is
-# work where he stands, not a root. 200 sits above the town walks and well
-# below the goals the miscounted leader was given.
+# farther than this. A hunter's next target is 50 to 150 yards off, and
+# shuffling between such targets is work where he stands, not a root, so
+# 200 sits above that range. A town errand walk runs 482 to 662 yards, and
+# the goals of the leader this wide spot was missed on ran 1,298 to 1,658;
+# both lie above 200, so both take the wide spot.
 ROOTED_FAR_GOAL_YARDS = 200.0
 # A leader told to a goal on his own map, farther than ROOTED_FAR_GOAL_YARDS,
 # who has not closed on it by more than this since the count began, is
