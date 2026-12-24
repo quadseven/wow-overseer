@@ -37250,26 +37250,9 @@ _BANKED_SCORED_GEAR_SQL = _SCORED_GEAR_SQL.replace(
 
 
 def _fetch_scored_gear(names: list, *, banked: bool = False) -> list:
-    """Scored item facts: worn/carried by default, or banked when requested.
-
-    During one plan the family's rows are read once (`_itemplan_reads` asks
-    for every name). A later ask for one holder, which the upgrade judge
-    used to make per stack, is that read filtered (#4095)."""
+    """Scored item facts: worn/carried by default, or banked when requested."""
     if not names:
         return []
-    cache = _plan_cache()
-    key = (bool(banked), tuple(sorted(str(n) for n in names)))
-    if cache is not None and not banked:
-        gear = cache.get("gear") or {}
-        hit = gear.get(key)
-        if hit is not None:
-            return list(hit)
-        want = set(key[1])
-        for (was_bank, who), rows in gear.items():
-            if not was_bank and want <= set(who):
-                holders = {str(r.get("holder") or "") for r in rows}
-                if want <= holders:
-                    return [r for r in rows if str(r.get("holder") or "") in want]
     template = _BANKED_SCORED_GEAR_SQL if banked else _SCORED_GEAR_SQL
     sql = template % ",".join(["%s"] * len(names))
     with _connect() as conn, conn.cursor() as cur:
@@ -37281,11 +37264,7 @@ def _fetch_scored_gear(names: list, *, banked: bool = False) -> list:
                             "the item-level judge decides")
                 return []
             raise
-        found = [dict(row) for row in cur.fetchall()]
-    if cache is not None and not banked:
-        cache.setdefault("gear", {})[key] = found
-        return list(found)
-    return found
+        return [dict(row) for row in cur.fetchall()]
 
 
 def _fetch_wearers(names: list) -> list:
@@ -42729,90 +42708,16 @@ _EPIC_CLASSES_SECONDS = 300.0
 _EPIC_CLASSES_READ: dict = {}
 _RARE_WEARERS_READ: dict = {}
 
-# ONE PLAN'S ITEM READS (#4095). `_plan_bank` asks the item plan twice, and
-# each gear stack asks the loot policy. Those asks used to open a connection
-# apiece for the item's facts, the holder's scored gear, its auction quote
-# and the family's enchanters: about five reads a stack, and one plan took
-# minutes. None of those answers changes while the plan runs. A plan turns
-# this on and every later ask in it reuses the first read. Off, each call
-# reads as it always did.
-_PLAN_READS = threading.local()
-
-
-class _PlanReads:
-    """The reads one `_plan_bank` shares. An inner use keeps the outer's."""
-
-    def __enter__(self):
-        self.owned = not getattr(_PLAN_READS, "on", False)
-        if self.owned:
-            _PLAN_READS.on = True
-            _PLAN_READS.box = {}
-        return self
-
-    def __exit__(self, *_exc):
-        if self.owned:
-            _PLAN_READS.on = False
-            _PLAN_READS.box = None
-        return False
-
-
-def _plan_cache():
-    if getattr(_PLAN_READS, "on", False):
-        return _PLAN_READS.box
-    return None
-
-
-def _prime_plan_item_reads(names, rows) -> None:
-    """Read every guid's policy facts once, and remember the entries to price.
-
-    Called with the rows the plan is about to judge. A second call in the
-    same plan, the routes after the leaves, adds only guids it has not seen.
-    """
-    cache = _plan_cache()
-    if cache is None or not rows:
-        return
-    found = set()
-    ids = []
-    for row in rows:
-        try:
-            guid = int(row.get("item_guid") or 0)
-            entry = int(row.get("entry") or 0)
-        except (TypeError, ValueError):
-            continue
-        if guid > 0:
-            ids.append(guid)
-        if entry > 0:
-            found.add(entry)
-    have = set(cache.get("entries") or ())
-    if not found <= have:
-        # A quote read for a shorter list would miss an entry added later.
-        cache.pop("prices", None)
-    cache["entries"] = sorted(have | found)
-    asked = cache.get("facts_asked", set())
-    missing = [i for i in dict.fromkeys(ids) if i not in asked]
-    if missing:
-        _fetch_epic_facts(missing)
-
 
 def _fetch_epic_facts(guids) -> list:
     """Every item among `guids` that exists, with what the loot policy reads."""
     ids = [int(guid) for guid in guids]
     if not ids:
         return []
-    cache = _plan_cache()
-    if cache is not None and set(ids) <= cache.get("facts_asked", set()):
-        found = cache.get("facts") or {}
-        return [found[i] for i in ids if i in found]
     sql = _EPIC_FACTS_SQL.format(holes=",".join(["%s"] * len(ids)))
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(sql, (*ids, lootpolicy.POOR))
-        rows = [dict(row) for row in cur.fetchall()]
-    if cache is not None:
-        facts = cache.setdefault("facts", {})
-        for row in rows:
-            facts[int(row["item_guid"])] = row
-        cache.setdefault("facts_asked", set()).update(ids)
-    return rows
+        return [dict(row) for row in cur.fetchall()]
 
 
 def _fetch_guild_classes() -> frozenset:
@@ -42874,38 +42779,21 @@ def _guild_wearers() -> tuple:
 
 def _rare_wanted_by(holder: str, row: dict):
     """The guild members whose equip judge would put this rare on over what
-    they wear now (#2389), or None when that cannot be read, which keeps it.
-
-    One plan judges the same holder and guid from the leaves, the routes
-    and the route judge. Subsequent asks reuse a successful read; an
-    exception keeps the piece and permits the next ask to retry (#4095)."""
+    they wear now (#2389), or None when that cannot be read, which keeps it."""
     try:
         guid = int(row.get("item_guid") or 0)
-    except (TypeError, ValueError):
-        guid = 0
-    cache = _plan_cache()
-    key = (holder, guid)
-    if cache is not None and guid > 0 and key in cache.get("wanted", {}):
-        return cache["wanted"][key]
-    try:
         piece = [r for r in _fetch_scored_gear([holder])
                  if int(r.get("item_guid") or 0) == guid]
         if not piece:
-            result = None
-        else:
-            wearers, worn = _guild_wearers()
-            if not wearers:
-                result = None
-            else:
-                result = equipscore.wanted_by(
-                    piece[0], wearers, worn, _jev_item_book())
+            return None
+        wearers, worn = _guild_wearers()
+        if not wearers:
+            return None
+        return equipscore.wanted_by(piece[0], wearers, worn, _jev_item_book())
     except Exception:
         log.exception("rare keep: cannot judge %s for the guilds, so it is kept",
                       row.get("name") or row.get("item_guid"))
         return None
-    if cache is not None and guid > 0:
-        cache.setdefault("wanted", {})[key] = result
-    return result
 
 
 def _names_in_reach(holder: str, names) -> tuple:
@@ -42916,67 +42804,20 @@ def _names_in_reach(holder: str, names) -> tuple:
         names, holder, _RARE_WEARERS_READ.get("wearers", ()))
 
 
-def _shared_auction_prices(holder, cache):
-    """Price primed entries once per holder, or retry singly after a failed batch."""
-    failed = cache.setdefault("price_failed", set())
-    if holder in failed:
-        return None
-    prices = cache.setdefault("prices", {})
-    if holder not in prices:
-        try:
-            with _connect() as conn, conn.cursor() as cur:
-                got, _absent = itemplan_reads._prices(
-                    cur, [holder], cache["entries"], strict=True)
-        except Exception:
-            log.exception("loot policy: cannot price the plan for %s; reading singly",
-                          holder)
-            failed.add(holder)
-            return None
-        prices[holder] = got or {}
-    return prices[holder]
-
-
 def _expected_auction_copper(holder: str, row: dict):
     """What one unit of this item would fetch at the holder's auction house, net
     of the cut: the plan's own price read (`itemplan_reads._prices`, live
     buyouts then history) through `itemplan.expected_auction_copper`. None when
-    the read fails, which keeps the piece shelved rather than called trash.
-
-    During one plan the first ask for a holder prices every entry the plan
-    primed, and the rest of that holder's stacks reuse it. A quote is per
-    entry, so the longer list does not change this entry's price. An entry
-    the plan did not prime is read on its own, once, instead of coming back
-    with no quote. A failed batch reads entries singly for that holder
-    for the remainder of the plan. A failed single read keeps the piece and
-    permits the next ask to retry (#4095)."""
+    the read fails, which keeps the piece shelved rather than called trash."""
     try:
         entry = int(row.get("entry") or 0)
-        sell = int(row.get("sell_price") or 0)
-        cache = _plan_cache()
-        if cache is not None and cache.get("entries"):
-            prices = _shared_auction_prices(holder, cache)
-            if prices is not None:
-                # An unprimed entry read as missing gives no quote and can make
-                # it count as trash. Read it on its own and keep the answer.
-                if entry not in cache["entries"]:
-                    single = cache.setdefault("single", {})
-                    key = (holder, entry)
-                    if key not in single:
-                        with _connect() as conn, conn.cursor() as cur:
-                            one, _absent = itemplan_reads._prices(
-                                cur, [holder], [entry], strict=True)
-                        single[key] = (one or {}).get(entry)
-                    quote = single[key]
-                else:
-                    quote = prices.get(entry)
-                return itemplan.expected_auction_copper(quote, sell)
         with _connect() as conn, conn.cursor() as cur:
-            prices, _absent = itemplan_reads._prices(
-                cur, [holder], [entry], strict=True)
-        return itemplan.expected_auction_copper((prices or {}).get(entry), sell)
-    except Exception:
-        log.exception("loot policy: cannot price an item for %s, so it is shelved",
-                      holder)
+            prices, _absent = itemplan_reads._prices(cur, [holder], [entry])
+        return itemplan.expected_auction_copper(
+            (prices or {}).get(entry), int(row.get("sell_price") or 0))
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("loot policy: cannot price %s for %s, so it is shelved",
+                      row.get("name") or row.get("item_guid"), holder)
         return None
 
 
@@ -43366,19 +43207,10 @@ def _disenchant_facts(item_guid: int):
 
 def _family_enchanters(holder: str) -> dict:
     """{name: Enchanting skill} for the enabled enchanters of the holder's
-    family or guild, so a guild member with no family feeds them too.
-
-    The policy asks this once per stack it might break down. The answer
-    names no item, so one plan keeps it by holder (#4095)."""
-    cache = _plan_cache()
-    if cache is not None and holder in cache.get("enchanters", {}):
-        return dict(cache["enchanters"][holder])
+    family or guild, so a guild member with no family feeds them too."""
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(_FAMILY_ENCHANTERS_SQL, (holder, holder))
-        found = {str(r["name"]): int(r["skill"] or 0) for r in cur.fetchall()}
-    if cache is not None:
-        cache.setdefault("enchanters", {})[holder] = found
-    return found
+        return {str(r["name"]): int(r["skill"] or 0) for r in cur.fetchall()}
 
 
 def _disenchant_instead(holder: str, item_guid: int):
@@ -48904,59 +48736,57 @@ def _bank_plan_leaves(names: list) -> tuple:
     gives to a named eligible member (#2418), the only leaves the bank
     pass may clear room for. Blocking.
     """
-    with _PlanReads():
-        routes = itemplan_shadow.carried_out_routes()
-        key = tuple(sorted(str(n) for n in names or ()))
-        if not routes or not key:
-            return {}, False, {}
-        now = time.monotonic()
-        hit = _BANK_LEAVES_CACHE.get(key)
-        if hit is not None and now - hit[0] < BANK_LEAVES_SECONDS and hit[1] == routes:
-            return hit[2], hit[3], hit[4]
-        try:
-            rows = _fetch_vendor_items(list(key))
-            free_slots = _fetch_free_slots(list(key))
-            gear_rows = _fetch_surplus_gear(list(key))
-            worn_rows = _fetch_family_equipped(list(key))
-            family = key[0]
-            banked_rows = _banked_rows(list(key))
-            _prime_plan_item_reads(list(key), list(rows) + list(banked_rows))
-            extras = _itemplan_reads(
-                list(key), family, rows + banked_rows, gear_rows, worn_rows)
-            report = itemplan_shadow.shadow(
-                list(key), family, rows, free_slots, gear_rows=gear_rows,
-                worn_rows=worn_rows, extras=extras)
-            stacks = itemplan_shadow.build_stacks(
-                rows, gear_rows, extras.templates, extras.instance_soulbound)
-            guild_names = (
-                {m[0] for m in (extras.guild_roster or ())}
-                | {m[0] for m in (extras.guild_crafters or ())}
-                | {m[0] for m in (extras.guild_class_members or ())}
-            )
-            gift_books = {}
-            leaves = itemplan_shadow.leaving(
-                report.plan, list(zip(stacks, rows, strict=True)), routes, key,
-                guild_names=guild_names)
-            if banked_rows:
-                # A BANKED STACK THE PLAN SELLS OR ROUTES OUT (#2603, #2418).
-                banked, pairs = itemplan_shadow.banked_plan(
-                    list(key), family, banked_rows, rows, free_slots, extras,
-                    gear_rows=gear_rows, worn_rows=worn_rows)
-                if itemplan.SELL_VENDOR in routes:
-                    leaves.update(itemplan_shadow.sold_from_bank(banked, pairs))
-                leaves.update(
-                    itemplan_shadow.class9_from_bank(banked, pairs, routes))
-                gift_books = {
-                    guid: taker for guid, taker in
-                    itemplan_shadow.class_book_gifts_from_bank(
-                        banked, pairs, routes).items() if guid in leaves}
-            unread = False
-        except Exception:
-            log.exception("bank: the item plan could not be read; nothing new is "
-                          "stored on the keeper rule's word this pass")
-            leaves, unread, gift_books = {}, True, {}
-        _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books)
-        return leaves, unread, gift_books
+    routes = itemplan_shadow.carried_out_routes()
+    key = tuple(sorted(str(n) for n in names or ()))
+    if not routes or not key:
+        return {}, False, {}
+    now = time.monotonic()
+    hit = _BANK_LEAVES_CACHE.get(key)
+    if hit is not None and now - hit[0] < BANK_LEAVES_SECONDS and hit[1] == routes:
+        return hit[2], hit[3], hit[4]
+    try:
+        rows = _fetch_vendor_items(list(key))
+        free_slots = _fetch_free_slots(list(key))
+        gear_rows = _fetch_surplus_gear(list(key))
+        worn_rows = _fetch_family_equipped(list(key))
+        family = key[0]
+        banked_rows = _banked_rows(list(key))
+        extras = _itemplan_reads(
+            list(key), family, rows + banked_rows, gear_rows, worn_rows)
+        report = itemplan_shadow.shadow(
+            list(key), family, rows, free_slots, gear_rows=gear_rows,
+            worn_rows=worn_rows, extras=extras)
+        stacks = itemplan_shadow.build_stacks(
+            rows, gear_rows, extras.templates, extras.instance_soulbound)
+        guild_names = (
+            {m[0] for m in (extras.guild_roster or ())}
+            | {m[0] for m in (extras.guild_crafters or ())}
+            | {m[0] for m in (extras.guild_class_members or ())}
+        )
+        gift_books = {}
+        leaves = itemplan_shadow.leaving(
+            report.plan, list(zip(stacks, rows, strict=True)), routes, key,
+            guild_names=guild_names)
+        if banked_rows:
+            # A BANKED STACK THE PLAN SELLS OR ROUTES OUT (#2603, #2418).
+            banked, pairs = itemplan_shadow.banked_plan(
+                list(key), family, banked_rows, rows, free_slots, extras,
+                gear_rows=gear_rows, worn_rows=worn_rows)
+            if itemplan.SELL_VENDOR in routes:
+                leaves.update(itemplan_shadow.sold_from_bank(banked, pairs))
+            leaves.update(
+                itemplan_shadow.class9_from_bank(banked, pairs, routes))
+            gift_books = {
+                guid: taker for guid, taker in
+                itemplan_shadow.class_book_gifts_from_bank(
+                    banked, pairs, routes).items() if guid in leaves}
+        unread = False
+    except Exception:
+        log.exception("bank: the item plan could not be read; nothing new is "
+                      "stored on the keeper rule's word this pass")
+        leaves, unread, gift_books = {}, True, {}
+    _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books)
+    return leaves, unread, gift_books
 
 
 # Whether the item plan wants more guild bank slots than are free (#4485).
@@ -49012,57 +48842,53 @@ def _itemplan_bank_routes(names: list) -> "itemplan_route.Routed":
     pass `_quest_log_holds` when written. Empty when ITEMPLAN_BANK is off or
     the plan could not be read: nothing is moved on a guess. Blocking.
     """
-    with _PlanReads():
-        key = tuple(sorted(str(n) for n in names or ()))
-        if not key or not itemplan_route.enabled():
+    key = tuple(sorted(str(n) for n in names or ()))
+    if not key or not itemplan_route.enabled():
+        return itemplan_route.Routed()
+    try:
+        rows = _fetch_vendor_items(list(key))
+        free_slots = _fetch_free_slots(list(key))
+        gear_rows = _fetch_surplus_gear(list(key))
+        worn_rows = _fetch_family_equipped(list(key))
+        banked_rows = _banked_rows(list(key))
+        extras = _itemplan_reads(
+            list(key), key[0], rows + banked_rows, gear_rows, worn_rows)
+        report = itemplan_shadow.shadow(
+            list(key), key[0], rows, free_slots, gear_rows=gear_rows,
+            worn_rows=worn_rows, keep_names=OWNER_KEEPS, extras=extras)
+        if report is None:
             return itemplan_route.Routed()
-        try:
-            rows = _fetch_vendor_items(list(key))
-            free_slots = _fetch_free_slots(list(key))
-            gear_rows = _fetch_surplus_gear(list(key))
-            worn_rows = _fetch_family_equipped(list(key))
-            banked_rows = _banked_rows(list(key))
-            _prime_plan_item_reads(list(key), list(rows) + list(banked_rows))
-            extras = _itemplan_reads(
-                list(key), key[0], rows + banked_rows, gear_rows, worn_rows)
-            report = itemplan_shadow.shadow(
-                list(key), key[0], rows, free_slots, gear_rows=gear_rows,
-                worn_rows=worn_rows, keep_names=OWNER_KEEPS, extras=extras)
-            if report is None:
-                return itemplan_route.Routed()
-            stacks = itemplan_shadow.build_stacks(
-                rows, gear_rows, extras.templates, extras.instance_soulbound)
-            pairs = list(zip(stacks, rows, strict=True))
-            guids = sorted({int(r["item_guid"]) for _s, r in pairs
-                            if r.get("item_guid")})
-            facts = (
-                {int(f["item_guid"]): f for f in _fetch_epic_facts(guids)}
-                if guids else {})
-            classes = _guild_classes()
+        stacks = itemplan_shadow.build_stacks(
+            rows, gear_rows, extras.templates, extras.instance_soulbound)
+        pairs = list(zip(stacks, rows, strict=True))
+        guids = sorted({int(r["item_guid"]) for _s, r in pairs
+                        if r.get("item_guid")})
+        facts = {int(f["item_guid"]): f for f in _fetch_epic_facts(guids)}             if guids else {}
+        classes = _guild_classes()
 
-            def judge(row, holder):
-                fact = facts.get(int(row.get("item_guid") or 0))
-                if fact is None:
-                    return lootpolicy.Verdict(
-                        lootpolicy.HOLD, "its facts could not be read")
-                try:
-                    return _policy_verdict(holder, fact, classes)
-                except (pymysql.err.MySQLError, OSError) as exc:
-                    raise itemplan_route.JudgeError(str(exc)) from exc
+        def judge(row, holder):
+            fact = facts.get(int(row.get("item_guid") or 0))
+            if fact is None:
+                return lootpolicy.Verdict(
+                    lootpolicy.HOLD, "its facts could not be read")
+            try:
+                return _policy_verdict(holder, fact, classes)
+            except (pymysql.err.MySQLError, OSError) as exc:
+                raise itemplan_route.JudgeError(str(exc)) from exc
 
-            routed = itemplan_route.routes_for(
-                report.plan, pairs, judge, keep_names=OWNER_KEEPS)
-            _note_tab_want(key, report.plan, pairs, judge, routed, extras.guild_free)
-            # THE DRY RUN, LOGGED: what the bank routes will move, one line per
-            # move, before the bank pass writes a row for it.
-            for holder, item, guid, where, command in itemplan_route.dry_run(routed):
-                log.info("%s %s would put %s (guid %d) in %s: %s",
-                         itemplan_route.PREFIX, holder, item, guid, where, command)
-            return routed
-        except Exception:
-            log.exception("bank: the item plan's bank routes could not be read; "
-                          "nothing is added to the bank plan this pass")
-            return itemplan_route.Routed()
+        routed = itemplan_route.routes_for(
+            report.plan, pairs, judge, keep_names=OWNER_KEEPS)
+        _note_tab_want(key, report.plan, pairs, judge, routed, extras.guild_free)
+        # THE DRY RUN, LOGGED: what the bank routes will move, one line per
+        # move, before the bank pass writes a row for it.
+        for holder, item, guid, where, command in itemplan_route.dry_run(routed):
+            log.info("%s %s would put %s (guid %d) in %s: %s",
+                     itemplan_route.PREFIX, holder, item, guid, where, command)
+        return routed
+    except Exception:
+        log.exception("bank: the item plan's bank routes could not be read; "
+                      "nothing is added to the bank plan this pass")
+        return itemplan_route.Routed()
 
 
 def _plan_bank(names: list) -> "bank.Plan":
@@ -49074,52 +48900,51 @@ def _plan_bank(names: list) -> "bank.Plan":
     between the two banks is decided once and cannot disagree between them.
     Blocking: the passes call it through `asyncio.to_thread`.
     """
-    with _PlanReads():
-        rows = _fetch_bank_items(names)
-        held = _fetch_trade_skills(names)
-        plan_leaves, plan_unread, gift_books = _bank_plan_leaves(names)
-        # A recipe the designated crafters route to somebody stays in the bags
-        # for the hand-off, and comes back out of the bank for it (#248).
-        storage = bank.storage_from(
-            held, _worked_by(names), REAGENT_TRADES, _fetch_guild_bank_setup(names),
-            routed=_bank_role_routes(names) | _crafter_plan(names).routed | _tidy_routes(names)
-            | _withdrawn_for_sale_routes(names),
-            guild_later=dict(_GUILD_BANK_KEEPS),
-            policy=_bank_policy(names),
-            spare=_bank_spare(names),
-            # WHAT THE GUILD ALREADY HOLDS PAST ITS TARGET NEVER GOES TO THE
-            # GUILD VAULT (bankforecast); the holder's own bank takes it as before.
-            over_target=_bank_forecast(names).over_target,
-            # A REAGENT THE CRAFTER'S OWN ERRAND IS SHORT OF COMES OUT (#774).
-            craft_wants=reagentplan.bank_wants(_craft_plans_of(names)),
-            dropped_second_sets=_bank_dropped_second_sets(names),
-            # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604).
-            plan_leaves=plan_leaves, plan_unread=plan_unread,
-            gift_books=gift_books,
-        )
-        # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
-        # the resume floor puts its trade goods down, and nothing is fetched back
-        # below it. The bank keeps the larger run-room floor (the town hold itself
-        # waits only for CAMPAIGN_ADMIT_FREE_SLOTS, #2116), so the bank makes at
-        # least the room the hold is waiting for.
-        room_floor = (bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS
-                      if _campaign_waiting(names) else 0)
-        # THE ITEM PLAN'S DEPOSITS ARE PLANNED FIRST (#2502): a crafter's fetch of
-        # its own reagent counts the room they make, and merge sends them ahead.
-        routed = _itemplan_bank_routes(names)
-        members = bank.members_from_rows(rows, names)
-        bag_facts = bankbags.with_bank_state(
-            _fetch_bank_bag_facts(names), members)
-        plan = bank.plan(
-            members, bank.family_from_skills(held),
-            storage=storage, room_floor=room_floor,
-            # A bag placed on this visit is sent before the deposits (#2263).
-            room_gain=bankbags.room_gain(bag_facts),
-            planned_deposits=itemplan_route.personal_room(routed.moves),
-        )
-        # WHAT THE ITEM PLAN BANKS IS BANKED (#2136): its GUILD_BANK and
-        # BANK_PERSONAL routes had no executor, so full bags stayed full.
-        return itemplan_route.merge(plan, routed)
+    rows = _fetch_bank_items(names)
+    held = _fetch_trade_skills(names)
+    plan_leaves, plan_unread, gift_books = _bank_plan_leaves(names)
+    # A recipe the designated crafters route to somebody stays in the bags
+    # for the hand-off, and comes back out of the bank for it (#248).
+    storage = bank.storage_from(
+        held, _worked_by(names), REAGENT_TRADES, _fetch_guild_bank_setup(names),
+        routed=_bank_role_routes(names) | _crafter_plan(names).routed | _tidy_routes(names)
+        | _withdrawn_for_sale_routes(names),
+        guild_later=dict(_GUILD_BANK_KEEPS),
+        policy=_bank_policy(names),
+        spare=_bank_spare(names),
+        # WHAT THE GUILD ALREADY HOLDS PAST ITS TARGET NEVER GOES TO THE
+        # GUILD VAULT (bankforecast); the holder's own bank takes it as before.
+        over_target=_bank_forecast(names).over_target,
+        # A REAGENT THE CRAFTER'S OWN ERRAND IS SHORT OF COMES OUT (#774).
+        craft_wants=reagentplan.bank_wants(_craft_plans_of(names)),
+        dropped_second_sets=_bank_dropped_second_sets(names),
+        # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604).
+        plan_leaves=plan_leaves, plan_unread=plan_unread,
+        gift_books=gift_books,
+    )
+    # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
+    # the resume floor puts its trade goods down, and nothing is fetched back
+    # below it. The bank keeps the larger run-room floor (the town hold itself
+    # waits only for CAMPAIGN_ADMIT_FREE_SLOTS, #2116), so the bank makes at
+    # least the room the hold is waiting for.
+    room_floor = (bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS
+                  if _campaign_waiting(names) else 0)
+    # THE ITEM PLAN'S DEPOSITS ARE PLANNED FIRST (#2502): a crafter's fetch of
+    # its own reagent counts the room they make, and merge sends them ahead.
+    routed = _itemplan_bank_routes(names)
+    members = bank.members_from_rows(rows, names)
+    bag_facts = bankbags.with_bank_state(
+        _fetch_bank_bag_facts(names), members)
+    plan = bank.plan(
+        members, bank.family_from_skills(held),
+        storage=storage, room_floor=room_floor,
+        # A bag placed on this visit is sent before the deposits (#2263).
+        room_gain=bankbags.room_gain(bag_facts),
+        planned_deposits=itemplan_route.personal_room(routed.moves),
+    )
+    # WHAT THE ITEM PLAN BANKS IS BANKED (#2136): its GUILD_BANK and
+    # BANK_PERSONAL routes had no executor, so full bags stayed full.
+    return itemplan_route.merge(plan, routed)
 
 
 # THE GUILD'S BANK FORECAST, READ ONCE PER GUILD BANK CYCLE PER FAMILY

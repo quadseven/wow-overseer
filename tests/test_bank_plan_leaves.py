@@ -411,7 +411,6 @@ class TheBridgeReadsThePlanForTheBank(unittest.TestCase):
             mock.patch.object(b, "_fetch_free_slots", return_value=free),
             mock.patch.object(b, "_fetch_surplus_gear", return_value=gear),
             mock.patch.object(b, "_fetch_family_equipped", return_value=worn),
-            mock.patch.object(b, "_fetch_epic_facts", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=extras()),
         ):
             leaves, unread, _gifts = b._bank_plan_leaves(["Ana"])

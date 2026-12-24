@@ -137,12 +137,8 @@ def _failed_listings(cur, rows) -> dict:
     return itemplan_data.failed_listings(history, rows)
 
 
-def _prices(cur, names, entries, *, strict=False) -> tuple:
-    """(prices, why empty): live buyouts first, then history, no price invented.
-
-    Strict reads propagate history failures so a shared plan can retry entries
-    individually without caching an incomplete price map.
-    """
+def _prices(cur, names, entries) -> tuple:
+    """(prices, why empty): live buyouts first, then history, no price invented."""
     races = _fetch(
         cur,
         "SELECT race FROM characters WHERE name IN (%s) ORDER BY name LIMIT 1"  # noqa: S608 - placeholders from a COUNT, values still bound
@@ -168,8 +164,6 @@ def _prices(cur, names, entries, *, strict=False) -> tuple:
                 list(entries),
             )
         except Exception:
-            if strict:
-                raise
             history = []  # no history table is not a failed live read
     prices = itemplan_data.auction_prices(listings, history, house)
     return prices, itemplan_data.absent_reason(listings, history)
