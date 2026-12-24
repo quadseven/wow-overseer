@@ -324,6 +324,11 @@ class TheReliefSeesCommonGear(BridgeCase):
         )
         fits.start()
         self.addCleanup(fits.stop)
+        way = mock.patch.object(
+            self.bridge, "_floor_copies_on_the_way", return_value=set()
+        )
+        way.start()
+        self.addCleanup(way.stop)
         self.addCleanup(self.bridge._drop_floor_relief, ["Mule"])
 
     def relieve(self, free=0, **over):
@@ -341,11 +346,21 @@ class TheReliefSeesCommonGear(BridgeCase):
         row = next(r for r in self.shields if r["item_guid"] == guid)
         return self.bridge._policy_refusal("Mule", row, EVERY_CLASS) is None
 
-    def test_a_full_member_may_sell_them_and_the_writer_agrees(self):
+    def test_a_full_member_waits_before_the_writer_agrees(self):
         self.assertFalse(self.written(101))
-        # Four free slots is the target (the floor of 3, plus one).
-        self.assertEqual(self.relieve(), [101, 102, 103])
-        self.assertTrue(all(self.written(g) for g in (101, 102, 103)))
+        # A guildmate upgrade the writer would refuse takes no place. The
+        # clock still starts, and after the wait the writer agrees.
+        clock = mock.Mock(return_value=5000.0)
+        with mock.patch.object(self.bridge.time, "monotonic", clock):
+            self.assertEqual(self.relieve(), [])
+            self.assertFalse(any(self.written(g) for g in (101, 102, 103)))
+            self.assertEqual(
+                set(self.bridge._FLOOR_WAIT_SINCE),
+                {("Mule", 101), ("Mule", 102), ("Mule", 103)},
+            )
+            clock.return_value = 5000.0 + lootpolicy.GUILDMATE_UPGRADE_WAIT_SECONDS
+            self.assertEqual(self.relieve(), [101, 102, 103])
+            self.assertTrue(all(self.written(g) for g in (101, 102, 103)))
 
     def test_the_copy_the_policy_keeps_is_released_last(self):
         # One slot short of the target of four: of three equal copies the
@@ -371,20 +386,40 @@ class TheReliefSeesCommonGear(BridgeCase):
         self.assertEqual(self.relieve(rows=quest), [])
 
     def test_a_piece_the_bank_keeps_is_not_sold(self):
-        self.assertEqual(
-            self.relieve(bank_keeps={101: object()}),
-            [102, 103],
-        )
+        # The shields upgrade a guildmate, so the writer allows them only
+        # once the wait is over. The bank then still keeps 101.
+        clock = mock.Mock(return_value=5000.0)
+        with mock.patch.object(self.bridge.time, "monotonic", clock):
+            self.relieve()
+            clock.return_value = 5000.0 + lootpolicy.GUILDMATE_UPGRADE_WAIT_SECONDS
+            self.assertEqual(
+                self.relieve(bank_keeps={101: object()}),
+                [102, 103],
+            )
 
     def test_a_grant_is_made_again_on_the_next_pass(self):
-        for _pass in range(2):
-            self.assertEqual(self.relieve(), [101, 102, 103])
-            self.assertTrue(self.written(101))
+        # The permission is given again on the next pass once the wait is over.
+        clock = mock.Mock(return_value=5000.0)
+        with mock.patch.object(self.bridge.time, "monotonic", clock):
+            self.relieve()
+            self.assertFalse(self.written(101))
+            clock.return_value = 5000.0 + lootpolicy.GUILDMATE_UPGRADE_WAIT_SECONDS
+            for _pass in range(2):
+                self.assertEqual(self.relieve(), [101, 102, 103])
+                self.assertIn(("Mule", 101), self.bridge._FLOOR_RELIEF_SALES)
+                self.assertTrue(self.written(101))
 
     def test_the_drop_leaves_another_family_alone(self):
-        self.relieve()
-        self.bridge._drop_floor_relief(["Og"])
-        self.assertTrue(self.written(101))
+        # After the wait the other family's permission is kept.
+        clock = mock.Mock(return_value=5000.0)
+        with mock.patch.object(self.bridge.time, "monotonic", clock):
+            self.relieve()
+            clock.return_value = 5000.0 + lootpolicy.GUILDMATE_UPGRADE_WAIT_SECONDS
+            self.relieve()
+            self.assertTrue(self.written(101))
+            self.bridge._drop_floor_relief(["Og"])
+            self.assertIn(("Mule", 101), self.bridge._FLOOR_RELIEF_SALES)
+            self.assertTrue(self.written(101))
 
     def test_a_guildmates_upgrade_is_released_after_the_wait(self):
         # Two free slots: the relief releases it after the thirty minutes

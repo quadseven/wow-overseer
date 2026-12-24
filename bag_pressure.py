@@ -2869,8 +2869,8 @@ def floor_release_lines(before, after, gear_rows) -> list:
 
 
 # Bounded wait for a guildmate-upgrade piece before a member at or below the
-# town-run floor may vendor it (#3731). At 0 free slots the guildmate keep
-# yields immediately so hand-offs cannot deadlock.
+# town-run floor may vendor it (#3731). The wait stands at zero free slots.
+# A full bag does not open the sale.
 GUILDMATE_UPGRADE_WAIT_SECONDS = 1800.0
 _FLOOR_EPIC_QUALITY = 4
 
@@ -3002,6 +3002,9 @@ def _floor_sale_candidate(row, holder, tier):
 
 
 def _floor_gear_tier(guid, fit, free, declined, waited_seconds):
+    # Listing order only. Zero free slots does not open a guildmate sale:
+    # that sale waits GUILDMATE_UPGRADE_WAIT_SECONDS. This tier is not
+    # that permission.
     if guid in declined or fit == disposition.FIT_NOBODY:
         return 0
     if fit == disposition.FIT_SIBLING and (
@@ -3082,9 +3085,11 @@ def bag_floor_sales(
     Order per holder at or below `floor`:
       1. Carried gear the gear drive declined (`declined_guids` or FIT_NOBODY),
          then carried gear kept for a guildmate (FIT_SIBLING) that has waited
-         at least `GUILDMATE_UPGRADE_WAIT_SECONDS` or sits on a member at 0
-         free slots (or FIT_UNJUDGEABLE at 0 free slots). Cheapest / lowest
-         quality and item level first.
+         at least `GUILDMATE_UPGRADE_WAIT_SECONDS`. Zero free slots does not
+         open that sale. The raw list still includes a guildmate piece on a
+         member at 0 free slots, and FIT_UNJUDGEABLE at 0 free slots, so the
+         relief can see them; that listing is not the old immediate yield.
+         Cheapest / lowest quality and item level first.
       2. Recipes the holder already knows or no family member's profession can
          learn (`recipe_useless_for_family`).
 
