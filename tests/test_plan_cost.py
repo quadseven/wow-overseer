@@ -502,21 +502,36 @@ class RareReadCache(unittest.TestCase):
 class FailedSharedReadsKeepItems(unittest.TestCase):
     def test_each_failed_shared_read_preserves_a_kept_piece(self):
         cases = (
-            ("facts", "DisenchantID", ("Haggo",), lootpolicy.UPGRADE),
-            ("gear", "InventoryType IN", ("Haggo",), lootpolicy.UPGRADE),
-            ("prices", "FROM overseer_auction_history", (), lootpolicy.BANK_OR_AUCTION),
-            ("enchanters", "s.skill = 333", (), lootpolicy.BANK_OR_AUCTION),
+            ("facts", "DisenchantID", lootpolicy.UPGRADE),
+            ("gear", "InventoryType IN", lootpolicy.UPGRADE),
+            ("prices", "FROM overseer_auction_history", lootpolicy.BANK_OR_AUCTION),
+            ("enchanters", "s.skill = 333", lootpolicy.BANK_OR_AUCTION),
         )
-        for kind, query, wanted, good_route in cases:
+        for kind, query, good_route in cases:
             with self.subTest(read=kind):
-                self._assert_kept_after_failed_read(kind, query, wanted, good_route)
+                self._assert_kept_after_failed_read(kind, query, good_route)
 
-    def _assert_kept_after_failed_read(self, kind, query, wanted, good_route):
+    def _assert_kept_after_failed_read(self, kind, query, good_route):
         row = _piece("Brakk", 9, 5)
         other = _piece("Brakk", 10, 5)
         facts = {9: row, 10: other}
-        ns = _load(facts, [row, other])
-        ns["wearers_box"][0] = [object()]
+        # Haggo has an empty chest slot for the upgrade cases, and a much
+        # stronger worn chest for the price and enchanter cases.
+        gear = [row, other]
+        if good_route == lootpolicy.BANK_OR_AUCTION:
+            gear.append(_piece("Haggo", 11, 5, slot=4, level=60, extra=1000))
+        ns = _load(facts, gear)
+        ns["wearers_box"][0] = [
+            dict(
+                name="Haggo",
+                class_id=1,
+                level=60,
+                race=2,
+                talent_spells=PROTECTION,
+                target_tree="",
+                skills=SKILLS,
+            )
+        ]
         answer = _answer
         failures = []
 
@@ -539,8 +554,11 @@ class FailedSharedReadsKeepItems(unittest.TestCase):
                     ]
                 return []
             if "s.skill = 333" in sql:
-                # Skill zero cannot break down this skill-1 piece.
-                return [{"name": "Haggo", "skill": 0}]
+                # The upgrades and expensive piece must be kept even with a
+                # qualified enchanter. The enchanter case uses a cheap piece
+                # and insufficient skill, so a fabricated qualified answer
+                # would break down the piece. An empty list also keeps it.
+                return [{"name": "Haggo", "skill": 0 if kind == "enchanters" else 300}]
             return answer(sql, params, facts, gear_rows)
 
         routes = []
@@ -550,10 +568,7 @@ class FailedSharedReadsKeepItems(unittest.TestCase):
             routes.append(route)
             return route
 
-        with (
-            mock.patch(__name__ + "._answer", side_effect=read),
-            mock.patch.object(equipscore, "wanted_by", return_value=wanted),
-        ):
+        with mock.patch(__name__ + "._answer", side_effect=read):
             for fail in (False, True):
                 with ns["_PlanReads"]():
                     # The item-facts row exercises the policy's first
@@ -591,6 +606,11 @@ class FailedSharedReadsKeepItems(unittest.TestCase):
                             self.assertNotIn(
                                 route, (lootpolicy.DISENCHANT, lootpolicy.VENDOR)
                             )
+                        # A raised read error must not be cached as success:
+                        # the next lookup should see the real upgrade. This
+                        # is an OSError, not a missing-schema MySQL response.
+                        if kind in ("facts", "gear"):
+                            self.assertEqual(good_route, ns["_loot_route"]("Brakk", 9))
 
 
 if __name__ == "__main__":
