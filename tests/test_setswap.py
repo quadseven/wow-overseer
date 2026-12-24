@@ -27,6 +27,7 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
         import ast
         import pathlib
         import types
+        import threading
         from unittest.mock import Mock
 
         import itemplan_route
@@ -42,8 +43,18 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
         functions = [
             node
             for node in ast.parse(source.read_text()).body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in {"_plan_bank", "_bank_role_routes"}
+            if (
+                isinstance(node, (ast.FunctionDef, ast.ClassDef))
+                and node.name
+                in {"_plan_bank", "_bank_role_routes", "_PlanReads", "_plan_cache"}
+            )
+            or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "_PLAN_READS"
+                    for target in node.targets
+                )
+            )
         ]
         healer = member("Mender", 2, 60, talents="20473", skills="415")
         worn = piece(
@@ -88,6 +99,7 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             )
         }
         namespace = dict(
+            threading=threading,
             bank=bank,
             bankbags=bankbags,
             setswap=setswap,
@@ -208,6 +220,7 @@ class ScoredBankReadsKeepTheInventoryBoundaries(unittest.TestCase):
         import ast
         import pathlib
         from unittest.mock import MagicMock
+        import threading
 
         source = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
         nodes = []
@@ -218,19 +231,22 @@ class ScoredBankReadsKeepTheInventoryBoundaries(unittest.TestCase):
                 in {
                     "_SCORED_GEAR_SQL",
                     "_BANKED_SCORED_GEAR_SQL",
+                    "_PLAN_READS",
                 }
                 for t in node.targets
             ):
                 nodes.append(node)
-            elif (
-                isinstance(node, ast.FunctionDef) and node.name == "_fetch_scored_gear"
-            ):
+            elif isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in {
+                "_fetch_scored_gear",
+                "_plan_cache",
+                "_PlanReads",
+            }:
                 nodes.append(node)
         conn, cursor = MagicMock(), MagicMock()
         conn.__enter__.return_value = conn
         conn.cursor.return_value.__enter__.return_value = cursor
         cursor.fetchall.return_value = []
-        namespace = {"_connect": lambda: conn}
+        namespace = {"_connect": lambda: conn, "threading": threading}
         exec(
             compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
             namespace,

@@ -243,6 +243,8 @@ class TheBankMakesRoom(unittest.TestCase):
 class TheBridgeAsksForRoom(unittest.TestCase):
     def test_the_bank_plan_keeps_run_room_only_while_a_campaign_waits(self):
         body = ast.get_source_segment(BRIDGE, _functions("_plan_bank")[0])
+        # Ignore the extra indentation from the plan read context.
+        body = body.replace("\n    ", "\n")
         self.assertIn(
             "bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS\n"
             "                  if _campaign_waiting(names) else 0",
