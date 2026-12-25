@@ -6415,7 +6415,7 @@ def _apply_order(order) -> int:
                 changed += _apply_priorities(cur, order.priorities)
             if order.guild_run is not None:
                 changed += _apply_guild_run(cur, order.guild_run)
-            if order.talk is not None:
+            if getattr(order, "talk", None) is not None:
                 changed += _apply_talk_order(cur, order.talk)
     finally:
         conn.close()
@@ -7724,19 +7724,20 @@ class Handler(BaseHTTPRequestHandler):
             # answer built before it is dropped rather than served stale for
             # its window (#3624). A refusal wrote nothing and keeps it.
             SHARED_READS.discard(_shared_key("/api/decree", {}))
-            if order.talk is not None:
+            talk_order = getattr(order, "talk", None)
+            if talk_order is not None:
                 SHARED_READS.discard(_shared_key("/api/v2/run-orders", {}))
             log.info("decree: section=%s asked=%d changed=%d",
                      order.section, order.asked, changed)
             result = decree.order_result(order, changed)
-            if order.talk is not None:
+            if talk_order is not None:
                 result["order"] = {
-                    "family": order.talk.family,
-                    "keyword": order.talk.keyword,
-                    "dungeon": order.talk.dungeon,
-                    "party": list(order.talk.party),
-                    "extra_members": list(order.talk.extra_members),
-                    "text": order.talk.text,
+                    "family": talk_order.family,
+                    "keyword": talk_order.keyword,
+                    "dungeon": talk_order.dungeon,
+                    "party": list(talk_order.party),
+                    "extra_members": list(talk_order.extra_members),
+                    "text": talk_order.text,
                     "state": "accepted",
                 }
             self._send(200, "application/json", json.dumps(result).encode())

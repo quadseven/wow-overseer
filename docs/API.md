@@ -444,6 +444,12 @@ body is read.
 - Answers: one guild run, whenever it ran.
 - Example: `overseer get /api/v2/run id=1`
 
+## `GET /api/v2/run-orders`
+
+- Query: none
+- Answers: live status and run records for talk-ordered runs.
+- Example: `overseer get /api/v2/run-orders`
+
 ## `GET /api/v2/search`
 
 - Query: `q`

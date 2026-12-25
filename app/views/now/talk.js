@@ -67,8 +67,8 @@ export function section() {
 <span class="talk-hint">One dungeon, one family, optionally up to 5 named extras (10 seats max for UBRS).</span>
 </div>
 <form class="talk-form" data-talk-order-form>
-<input class="talk-input" type="text" name="text" autocomplete="off" maxlength="300" aria-label="Run order" placeholder="run UBRS with Grug's family and Krag, Morn, Tusk, Vex, Zul now">
-<button class="talk-submit" type="submit">Order run</button>
+<input class="talk-input" type="text" name="text" data-talk-input autocomplete="off" maxlength="300" aria-label="Run order" placeholder="run UBRS with Grug's family and Krag, Morn, Tusk, Vex, Zul now">
+<button class="talk-submit" type="submit" data-talk-submit>Order run</button>
 </form>
 <div class="talk-feedback" data-talk-feedback role="status" aria-live="polite"></div>
 <ul class="talk-orders" data-talk-orders></ul>
@@ -82,8 +82,8 @@ export function mount(main) {
   if (!form || form.dataset.talkBound === "1") return;
   form.dataset.talkBound = "1";
 
-  const input = form.querySelector("input[name='text']");
-  const submit = form.querySelector("button[type='submit']");
+  const input = form.querySelector("[data-talk-input]");
+  const submit = form.querySelector("[data-talk-submit]");
   const feedback = main.querySelector("[data-talk-feedback]");
   const list = main.querySelector("[data-talk-orders]");
 
@@ -148,7 +148,11 @@ export function mount(main) {
     }
   });
 
-  refreshOrders();
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(refreshOrders, POLL_MS);
+  if (typeof fetch === "function") {
+    refreshOrders();
+    if (pollTimer) clearInterval(pollTimer);
+    if (typeof setInterval === "function") {
+      pollTimer = setInterval(refreshOrders, POLL_MS);
+    }
+  }
 }

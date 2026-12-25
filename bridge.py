@@ -6010,10 +6010,8 @@ def _plan_raid_seats(cur, keyword: str, family: str, names: list,
                 tuple(missing_extras),
             )
             members.extend(_with_readiness(cur, [dict(row) for row in cur.fetchall()]))
-    lineup, short = (
-        raidrun.lineup_for_order(keyword, members, names, extras=extras)
-        if extras
-        else raidrun.lineup_for_order(keyword, members, names)
+    lineup, short = raidrun.lineup_for_order(
+        keyword, members, names, *([extras] if extras else [])
     )
     if short:
         log.info("raid: %s has no ten for %s: %s",
