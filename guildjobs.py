@@ -707,6 +707,8 @@ class Member:
     # (quest id -> itemcount1..6 in slot order, classquest.py), including
     # items sitting in the bank, which the carried read never sees.
     quest_items: dict = field(default_factory=dict)
+    # Per-creature credits in quest template slot order (mobcount1..4).
+    quest_kills: dict = field(default_factory=dict)
     # The talent tree played ("Protection", "Holy"), "" when unread or a tie.
     tree: str = ""
     # False for a dead member or a ghost; a dead member is walked nowhere.
@@ -9924,7 +9926,7 @@ def _leave_resting(m, book, resting, merged) -> None:
     for quest in book.quests.values() if book is not None else ():
         places = tuple(
             (int(s.map_id), float(s.x), float(s.y))
-            for s in quest.fields
+            for s in classquest.remaining(quest, m).fields
             if s.entry in resting
         )
         if not places:
@@ -9994,8 +9996,11 @@ def class_asking(m, book, hunts=None, now=0.0, recent=(), asks=()) -> tuple:
             else:
                 yields.append(_streak_yield(m, h, left, count, yeses))
             continue
+        # The social pass has the leader's position but no quest counters.
+        quest = book.quests.get(h.quest)
+        objective = classquest.remaining(quest, m) if quest is not None else None
         helps.append(
-            classquest.Help(m.name, m.guild, int(m.level), int(m.map_id), h, count)
+            classquest.Help(m.name, m.guild, int(m.level), int(m.map_id), h, count, objective)
         )
     return helps, yields
 
@@ -11592,7 +11597,10 @@ def _hunt_step(m, move, spot, book, cap, hunts, arrived):
     quest = book.quests.get(int(move.quest)) if book is not None else None
     row = (
         classhunt.command(
-            quest, move.spot.entry, m.count, getattr(hunts, "items", True)
+            classquest.remaining(quest, m),
+            move.spot.entry,
+            m.count,
+            getattr(hunts, "items", True),
         )
         if quest is not None
         else ""

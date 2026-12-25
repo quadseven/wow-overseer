@@ -674,6 +674,8 @@ class PartyRun:
     level: int = 0
     map_id: int = 0
     route_context: dict = field(default_factory=dict)
+    # The leader's remaining objectives from the pass that chose this pack.
+    objective: classquest.Quest | None = None
 
     def names(self) -> tuple:
         return (self.leader,) + tuple(self.helpers)
@@ -970,6 +972,7 @@ def _run(ask, need, standing, spot, free) -> PartyRun:
         level=int(getattr(need, "level", 0) or 0),
         map_id=int(getattr(need, "map_id", 0) or 0),
         route_context=route_context,
+        objective=need.objective,
     )
 
 
@@ -983,7 +986,9 @@ def _plan_ask(ask, need, board, taken, filled, yes_by_ask, gone, free, now, book
     standing = _standing(ask, yes_by_ask, gone, free, taken)
     if not _ready(ask, standing, now):
         return None, None
-    spot = classquest.objective_spot(book, need.move, _at(free[ask.asker]))
+    spot = classquest.objective_spot(
+        book, need.move, _at(free[ask.asker]), objective=need.objective
+    )
     if spot is None:
         return None, _skip_note(
             ask, need, "its objective has no spawn for a party to walk to"

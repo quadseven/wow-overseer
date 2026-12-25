@@ -5,14 +5,187 @@ item keep the hunt there. The module's total includes unrelated loot.
 """
 
 import unittest
+from dataclasses import replace
 from unittest import mock
 
+import classhunt
 import classquest
 import guildjobs
 from test_classquest import book, qrow, who
 from test_classquest_tried_memory import HUNTER, PACK_A, PACK_B, hunt, recent, two_packs
 
 STALL_SECONDS = classquest.HUNT_STALL_MINUTES * 60
+
+
+TAR = (3267, 3268, 3269, 3271, 3458)
+POUCH = 3199
+
+
+def objective_book(qid=1525, items=(5026, 6652), drops=None, **extra):
+    if drops is None:
+        drops = [(5026, entry) for entry in TAR] + [(6652, POUCH)]
+    title = "Call of Fire" if qid == 1525 else "Hearts of the Pure"
+    quest = qrow(qid, title, reward=8121, **extra)
+    for slot, item in enumerate(items, 1):
+        quest["item%d" % slot] = item
+        quest["item_count%d" % slot] = 1
+    entries = list(dict.fromkeys([entry for _, entry in drops] + [quest["npc1"]]))
+    return book(
+        quest_rows=[quest],
+        giver_rows=[dict(PACK_A, quest=qid, role=role) for role in ("start", "end")],
+        spawn_rows=[
+            dict(PACK_A, guid=entry, entry=entry, x=-280.0 + i * 200)
+            for i, entry in enumerate(entries)
+            if entry
+        ],
+        loot_rows=[dict(item=item, entry=entry) for item, entry in drops],
+    )
+
+
+def collecting(qid=1525, items=(0, 0), **over):
+    return who(
+        quest_log={qid: 3},
+        quest_items={qid: items},
+        quest_progress={qid: sum(items)},
+        level=10,
+        **over,
+    )
+
+
+class MissingObjectives(unittest.TestCase):
+    def hunt_command(self, member, world):
+        move, _ = classquest.next_move(world, member)
+        hunts = classquest.Hunts()
+        hunts.slots = classhunt.Slots(1)
+        step, _ = guildjobs._hunt_step(
+            member, move, guildjobs._class_spot(move), world, 0, hunts, True
+        )
+        return step.rows[0].command
+
+    def test_call_of_fire_skips_every_nearer_tar_pack(self):
+        world = objective_book()
+        for held in (dict(carried=(guildjobs.Carried(1, 5026),)), dict(items=(1, 0))):
+            member = collecting(**held)
+            move, _ = classquest.next_move(world, member)
+            self.assertEqual(move.spot.entry, POUCH)
+            self.assertIn(
+                "creature:3199 item:6652 count:1", self.hunt_command(member, world)
+            )
+
+    def test_both_missing_or_only_tar_missing_still_picks_nearby_tar(self):
+        for counts in ((0, 0), (0, 1)):
+            move, _ = classquest.next_move(objective_book(), collecting(items=counts))
+            self.assertEqual(move.spot.entry, 3267)
+
+    def test_hearts_of_the_pure_leaves_the_held_heart(self):
+        world = objective_book(1476, (6312, 6313), [(6313, 5683), (6312, 5682)])
+        move, _ = classquest.next_move(world, collecting(1476, (0, 1)))
+        self.assertEqual(move.spot.entry, 5682)
+
+    def test_only_the_remaining_source_can_block_or_call_a_party(self):
+        world = objective_book()
+        quest = world.quests[1525]
+        member = collecting(items=(1, 0))
+        for changes, reason in (
+            (dict(map_id=0), classquest.MAP),
+            (dict(rank=1), classquest.GROUP),
+        ):
+            fields = tuple(
+                replace(s, **changes) if s.entry == POUCH else s for s in quest.fields
+            )
+            changed = replace(quest, fields=fields)
+            self.assertEqual(classquest.blocker_of(changed, member)[0], reason)
+            if reason == classquest.GROUP:
+                blocked = classquest.moves(
+                    replace(world, quests={1525: changed}), member
+                )[0]
+                self.assertEqual(blocked.spot.entry, POUCH)
+
+    def test_retry_and_party_help_cannot_reopen_the_nearer_tar(self):
+        world = objective_book()
+        member = collecting(items=(1, 0))
+        quest = world.quests[1525]
+        pouch = next(s for s in quest.fields if s.entry == POUCH)
+        avoid = ((pouch.map_id, pouch.x, pouch.y),)
+        self.assertTrue(classquest.all_tried(member, quest, avoid))
+        move = classquest.moves(world, member, avoid={1525: avoid})[0]
+        self.assertEqual(move.blocker, classquest.STALLED)
+        self.assertEqual(classquest.objective_spot(world, move, member), pouch)
+
+    def test_shared_dropper_names_only_the_unfinished_banked_objective(self):
+        world = objective_book(drops=[(5026, 3267), (6652, 3267)])
+        member = collecting(items=(1, 0))
+        self.assertIn(
+            "creature:3267 item:6652 count:1", self.hunt_command(member, world)
+        )
+
+    def test_four_done_rows_on_tar_never_plan_another_tar_hunt(self):
+        world = objective_book()
+        rows = []
+        for rid in range(1, 5):
+            row = hunt(rid, "Aa", "applied", 1, "done", "", 0, 0, entry=3267)
+            row["command"] = "hunt-spawn creature:3267 item:5026 count:1 max:480"
+            rows.append(row)
+        member = collecting(items=(1, 0))
+        move, _ = guildjobs._class_move(
+            member, world, recent(*rows), classquest.Hunts(), 240.0
+        )
+        self.assertEqual(move.spot.entry, POUCH)
+
+    def test_kill_only_and_mixed_objectives_keep_the_missing_kill(self):
+        for items, drops in (((), []), ((5026,), [(5026, 3267)])):
+            world = objective_book(items=items, drops=drops, npc1=3267, npc_count1=2)
+            move, _ = classquest.next_move(world, collecting(items=(1, 0)))
+            self.assertEqual(move.spot.entry, 3267)
+
+    def test_finished_kill_leaves_the_missing_item_in_a_mixed_quest(self):
+        world = objective_book(
+            items=(6652,), drops=[(6652, POUCH)], npc1=3267, npc_count1=2
+        )
+        member = who(quest_log={1525: 3}, quest_kills={1525: (2, 0, 0, 0)}, x=-80)
+        self.assertEqual(classquest.next_move(world, member)[0].spot.entry, POUCH)
+
+    def test_a_finished_kill_on_the_same_dropper_gets_an_item_command(self):
+        world = objective_book(
+            items=(5026,), drops=[(5026, 3267)], npc2=3267, npc_count2=2
+        )
+        member = collecting(quest_kills={1525: (0, 2, 0, 0)})
+        self.assertIn("item:5026 count:1", self.hunt_command(member, world))
+
+    def test_partial_credit_keeps_the_original_absolute_requirement(self):
+        world = objective_book()
+        quest = replace(world.quests[1525], items=((5026, 3), (6652, 1)))
+        world = replace(world, quests={1525: quest})
+        member = collecting(items=(2, 1), carried=(guildjobs.Carried(1, 5026, 2),))
+        self.assertIn("item:5026 count:3", self.hunt_command(member, world))
+
+    def test_credit_on_one_quest_keeps_the_book_intact_for_the_next_member(self):
+        world = objective_book()
+        member = collecting(items=(1, 0))
+        self.assertEqual(classquest.next_move(world, member)[0].spot.entry, POUCH)
+        other = collecting(items=(0, 1))
+        self.assertEqual(classquest.next_move(world, other)[0].spot.entry, TAR[0])
+        self.assertEqual(len(world.quests[1525].fields), 6)
+
+    def test_party_uses_the_leaders_credit_when_the_solo_hunt_stalls(self):
+        world = objective_book()
+        member = collecting(items=(1, 0))
+        hunts = classquest.Hunts()
+        hunts.give_up(member.name, 1525, 1.0)
+        (need,) = guildjobs.class_helps(member, world, hunts, now=2.0)
+        spot = classquest.objective_spot(
+            world, need.move, who(), objective=need.objective
+        )
+        self.assertEqual(spot.entry, POUCH)
+
+    def test_a_finished_call_goes_to_its_ender(self):
+        member = who(
+            quest_log={1525: 1},
+            quest_items={1525: (1, 1)},
+            carried=(guildjobs.Carried(1, 5026), guildjobs.Carried(2, 6652)),
+        )
+        move, _ = classquest.next_move(objective_book(), member)
+        self.assertEqual(move.kind, classquest.TURN_IN)
 
 
 def barren(rid, age):
