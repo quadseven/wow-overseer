@@ -8,6 +8,8 @@ joins each order's live state against `overseer_dungeon_queue`,
 
 from __future__ import annotations
 
+import json
+
 import council
 import raidrun
 import talkorder
@@ -19,15 +21,33 @@ _QUEUE_SQL = (
     "SELECT id, family, keyword, status, created_at, started_at, finished_at "
     "FROM overseer_dungeon_queue "
     "WHERE family = %s AND keyword = %s AND created_at >= %s - INTERVAL 10 SECOND "
-    "ORDER BY id DESC LIMIT 1"
+    "ORDER BY id ASC LIMIT 1"
+)
+
+_QUEUE_BOUNDED_SQL = (
+    "SELECT id, family, keyword, status, created_at, started_at, finished_at "
+    "FROM overseer_dungeon_queue "
+    "WHERE family = %s AND keyword = %s AND created_at >= %s - INTERVAL 10 SECOND "
+    "AND created_at < %s "
+    "ORDER BY id ASC LIMIT 1"
 )
 
 _RUN_SQL = (
     "SELECT id, leader_name, map_id, state, outcome, ended_reason, "
     "started_at, ended_at "
     "FROM overseer_dungeon_run "
-    "WHERE map_id = %s AND started_at >= %s - INTERVAL 10 SECOND "
-    "ORDER BY started_at DESC, id DESC LIMIT 1"
+    "WHERE leader_name = %s AND map_id = %s "
+    "AND started_at >= %s - INTERVAL 10 SECOND "
+    "ORDER BY started_at ASC, id ASC LIMIT 1"
+)
+
+_RUN_BOUNDED_SQL = (
+    "SELECT id, leader_name, map_id, state, outcome, ended_reason, "
+    "started_at, ended_at "
+    "FROM overseer_dungeon_run "
+    "WHERE leader_name = %s AND map_id = %s "
+    "AND started_at >= %s - INTERVAL 10 SECOND AND started_at < %s "
+    "ORDER BY started_at ASC, id ASC LIMIT 1"
 )
 
 _EVENTS_SQL = (
@@ -36,6 +56,26 @@ _EVENTS_SQL = (
     "WHERE family = %s AND created_at >= %s - INTERVAL 10 SECOND "
     "ORDER BY id ASC LIMIT 200"
 )
+
+_EVENTS_BOUNDED_SQL = (
+    "SELECT kind, detail, created_at "
+    "FROM overseer_dungeon_run_event "
+    "WHERE family = %s AND created_at >= %s - INTERVAL 10 SECOND "
+    "AND created_at < %s "
+    "ORDER BY id ASC LIMIT 200"
+)
+
+
+def _leader_for(row: dict, family: str) -> str:
+    raw = row.get("party_json")
+    if isinstance(raw, str) and raw:
+        try:
+            party = json.loads(raw)
+            if isinstance(party, list) and party and isinstance(party[0], str):
+                return party[0]
+        except (TypeError, ValueError):
+            pass
+    return family
 
 
 def _map_id_for(keyword: str) -> int | None:
@@ -62,40 +102,69 @@ def run_orders(query: dict, ctx) -> tuple[int, dict]:
     orders: list[dict] = []
     rd = ctx.read
     rows = rd.rows(talkorder.RECENT_SQL, (limit,), what=talkorder.TABLE)
+    # `rows` is newest-first; track the immediately newer order's `created_at`
+    # per (family, keyword) and per family so an older order never inherits a
+    # later order's queue row, run row, or events.
+    next_for_fk: dict[tuple[str, str], object] = {}
+    next_for_family: dict[str, object] = {}
     for row in rows:
         family = str(row.get("family") or "")
         keyword = str(row.get("keyword") or "")
+        leader = _leader_for(row, family)
         created_at = row.get("created_at")
-        q_rows = (
-            rd.rows(
-                _QUEUE_SQL,
-                (family, keyword, created_at),
-                what="overseer_dungeon_queue",
-            )
-            if created_at
-            else []
-        )
+        fk = (family.lower(), keyword.lower())
+        fk_upper = next_for_fk.get(fk)
+        fam_upper = next_for_family.get(family.lower())
+        if created_at:
+            next_for_fk[fk] = created_at
+            next_for_family[family.lower()] = created_at
+
+        if not created_at:
+            q_rows = []
+            r_rows = []
+            events = []
+        else:
+            if fk_upper is not None:
+                q_rows = rd.rows(
+                    _QUEUE_BOUNDED_SQL,
+                    (family, keyword, created_at, fk_upper),
+                    what="overseer_dungeon_queue",
+                )
+            else:
+                q_rows = rd.rows(
+                    _QUEUE_SQL,
+                    (family, keyword, created_at),
+                    what="overseer_dungeon_queue",
+                )
+            map_id = _map_id_for(keyword)
+            if map_id is None:
+                r_rows = []
+            elif fk_upper is not None:
+                r_rows = rd.rows(
+                    _RUN_BOUNDED_SQL,
+                    (leader, map_id, created_at, fk_upper),
+                    what="overseer_dungeon_run",
+                )
+            else:
+                r_rows = rd.rows(
+                    _RUN_SQL,
+                    (leader, map_id, created_at),
+                    what="overseer_dungeon_run",
+                )
+            if fam_upper is not None:
+                events = rd.rows(
+                    _EVENTS_BOUNDED_SQL,
+                    (family, created_at, fam_upper),
+                    what="overseer_dungeon_run_event",
+                )
+            else:
+                events = rd.rows(
+                    _EVENTS_SQL,
+                    (family, created_at),
+                    what="overseer_dungeon_run_event",
+                )
         queue_row = q_rows[0] if q_rows else None
-        map_id = _map_id_for(keyword)
-        r_rows = (
-            rd.rows(
-                _RUN_SQL,
-                (map_id, created_at),
-                what="overseer_dungeon_run",
-            )
-            if map_id is not None and created_at
-            else []
-        )
         run_row = r_rows[0] if r_rows else None
-        events = (
-            rd.rows(
-                _EVENTS_SQL,
-                (family, created_at),
-                what="overseer_dungeon_run_event",
-            )
-            if created_at
-            else []
-        )
         orders.append(
             talkorder.derive_state(
                 row,

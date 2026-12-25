@@ -440,6 +440,91 @@ class LiveStateAndEvidenceSeamTests(unittest.TestCase):
         self.assertEqual(payload["orders"][0]["state"], "inside")
         self.assertEqual(payload["orders"][0]["run_id"], 55)
 
+    def test_run_orders_scopes_sequential_and_concurrent_runs_distinctly(self):
+        first_order = dict(
+            self._base_order(),
+            id=1,
+            created_at="2026-12-25 10:00:00",
+        )
+        second_order = dict(
+            self._base_order(),
+            id=2,
+            party_json=json.dumps(list(FAMILIES["Grug"]) + list(EXTRAS_FIVE)),
+            extra_json=json.dumps(list(EXTRAS_FIVE)),
+            created_at="2026-12-25 10:30:00",
+        )
+        zug_order = dict(
+            self._base_order(),
+            id=3,
+            family="Zug",
+            party_json=json.dumps(list(FAMILIES["Zug"])),
+            extra_json="[]",
+            created_at="2026-12-25 10:31:00",
+        )
+        runs = [
+            {
+                "id": 101,
+                "leader_name": "Grug",
+                "map_id": 229,
+                "state": "ended",
+                "outcome": "complete",
+                "ended_reason": "Defeated General Drakkisath",
+                "started_at": "2026-12-25 10:01:00",
+                "ended_at": "2026-12-25 10:20:00",
+            },
+            {
+                "id": 102,
+                "leader_name": "Grug",
+                "map_id": 229,
+                "state": "ended",
+                "outcome": "wipe",
+                "ended_reason": "Wiped at Rend Blackhand",
+                "started_at": "2026-12-25 10:31:00",
+                "ended_at": "2026-12-25 10:40:00",
+            },
+            {
+                "id": 103,
+                "leader_name": "Zug",
+                "map_id": 229,
+                "state": "active",
+                "outcome": "",
+                "ended_reason": "",
+                "started_at": "2026-12-25 10:32:00",
+                "ended_at": None,
+            },
+        ]
+
+        class FakeRd:
+            def rows(self, sql, params=(), *, what=""):
+                if what == talkorder.TABLE:
+                    return [zug_order, second_order, first_order]
+                if what == "overseer_dungeon_queue":
+                    return [{"id": 1, "status": "done"}]
+                if what == "overseer_dungeon_run":
+                    leader, map_id, lo = params[0], params[1], params[2]
+                    hi = params[3] if len(params) > 3 else None
+                    matched = [
+                        r
+                        for r in runs
+                        if r["leader_name"] == leader
+                        and r["map_id"] == map_id
+                        and r["started_at"] >= lo
+                        and (hi is None or r["started_at"] < hi)
+                    ]
+                    return matched[:1]
+                return []
+
+        code, payload = run_orders.run_orders({}, SimpleNamespace(read=FakeRd()))
+        self.assertEqual(code, 200)
+        by_id = {o["id"]: o for o in payload["orders"]}
+        self.assertEqual(by_id[1]["state"], "finished")
+        self.assertEqual(by_id[1]["run_id"], 101)
+        self.assertEqual(by_id[2]["state"], "failed")
+        self.assertEqual(by_id[2]["run_id"], 102)
+        self.assertIn("Rend Blackhand", by_id[2]["failure_point"])
+        self.assertEqual(by_id[3]["state"], "inside")
+        self.assertEqual(by_id[3]["run_id"], 103)
+
 
 class DecreeHttpTalkSeamTests(unittest.TestCase):
     def _post(self, body: dict, *, operator_on: bool = True):
