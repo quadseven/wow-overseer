@@ -10000,7 +10000,9 @@ def class_asking(m, book, hunts=None, now=0.0, recent=(), asks=()) -> tuple:
         quest = book.quests.get(h.quest)
         objective = classquest.remaining(quest, m) if quest is not None else None
         helps.append(
-            classquest.Help(m.name, m.guild, int(m.level), int(m.map_id), h, count, objective)
+            classquest.Help(
+                m.name, m.guild, int(m.level), int(m.map_id), h, count, objective
+            )
         )
     return helps, yields
 

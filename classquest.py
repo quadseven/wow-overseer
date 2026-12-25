@@ -3250,7 +3250,9 @@ def _held_here(book: Book, member, move: Move) -> bool:
     if quest is None or member.map_id is None:
         return False
     here = int(member.map_id)
-    spots = list(remaining(quest, member).fields) + [s for u in quest.uses for s in u.spots]
+    spots = list(remaining(quest, member).fields) + [
+        s for u in quest.uses for s in u.spots
+    ]
     return any(int(s.map_id) == here for s in spots)
 
 
