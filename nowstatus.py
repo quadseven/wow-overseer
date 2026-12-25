@@ -448,6 +448,33 @@ def _owner(row: dict) -> str:
     return _OWNER_WORDS.get(owner, owner or "the module")
 
 
+# The leader's stored ended walks, read for the movement pass (#4558).
+WALK_ENDS_SQL = (
+    "SELECT id, doing, occurrences, UNIX_TIMESTAMP(first_seen) AS first_at, "
+    "UNIX_TIMESTAMP(last_seen) AS last_at, UNIX_TIMESTAMP() AS now_at "
+    "FROM overseer_now_step "
+    "WHERE subject = %s AND scope = 'character' AND kind = %s"
+)
+# Whose walks are errands: not a fetch, a regroup or a quest.
+_ERRAND_OWNERS = ("town trip", "travel column")
+
+
+def errand_walks(rows) -> list:
+    """(id, occurrences, seconds since the first, seconds since the last) for
+    each of WALK_ENDS_SQL's rows that is an errand walk's end."""
+    prefixes = tuple("%s ended (" % _OWNER_WORDS[o] for o in _ERRAND_OWNERS)
+    return [
+        (
+            int(r["id"]),
+            int(r["occurrences"]),
+            int(r["now_at"]) - int(r["first_at"]),
+            int(r["now_at"]) - int(r["last_at"]),
+        )
+        for r in rows
+        if str(r["doing"]).startswith(prefixes)
+    ]
+
+
 # --------------------------------------------------------------------- wording --
 
 

@@ -4632,6 +4632,9 @@ class _ClockMemo(dict):
                 continue
             try:
                 restored = self._decode(value, offset)
+                if restored is None:  # a shape this clock no longer keeps
+                    _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
+                    continue
                 spent = now - self._clock(restored)
             except (KeyError, TypeError, ValueError):
                 log.exception("bridge memo: invalid %s memo for %s", self.kind, subject)
@@ -9589,21 +9592,36 @@ def _insert_rebind(name: str) -> int:
     )
 
 
+def _leader_walk_ends(leader: str) -> list | None:
+    """The leader's ended errand walks as stored (#4558), or None when they
+    cannot be read, which offers no stone. Reads only."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(nowstatus.WALK_ENDS_SQL, (leader, nowstatus.INTENT_ENDED))
+            return nowstatus.errand_walks(cur.fetchall())
+    except pymysql.err.MySQLError:
+        log.exception("movement: %s's ended walks could not be read; its stone "
+                      "is not offered for them", leader)
+        return None
+
+
 async def _leader_stand_facts(stands: dict, facts, job: str, now: float):
-    """`facts` with how long the leader has failed to leave one spot (#4106).
+    """`facts` with the leader's ended walks and ground covered (#4106, #4558).
 
     A LEADER THE RUN OR RAID HOLDS IS NOT STUCK: it stands at a door on
-    purpose, so no reading counts while a raid job or a staging phase has it.
-    Dungeon jobs never reach here (_movement_due). Says once when a stone asked
-    for on this spot did not move the leader."""
+    purpose, so while a raid job or a staging phase has it the three hours
+    start anew. Dungeon jobs never reach here (_movement_due). Says once when a
+    stone asked for did not move the leader."""
     leader = facts.where.leader
     if jobs.is_raid_job(job) or await asyncio.to_thread(_staging_phase, leader):
+        jev_movement.start_anew(stands, leader, now)
         return facts
-    facts = jev_movement.with_stand(stands, facts, now)
+    ends = await asyncio.to_thread(_leader_walk_ends, leader)
+    facts = jev_movement.with_walks(stands, facts, ends, now)
     if jev_movement.cast_failed(stands, facts, now):
-        log.warning("movement: %s was asked to hearth off the spot it could not "
-                    "leave and still stands there; see its last kind='hearth' "
-                    "row. It is not asked again on that spot for %d hours",
+        log.warning("movement: %s was asked to hearth because its walks fail "
+                    "and still stands there; see its last kind='hearth' row. "
+                    "It is not asked again for %d hours",
                     leader, jev_movement.ROOTED_RECAST_SECONDS // 3600)
     return facts
 
@@ -12247,12 +12265,12 @@ class Bridge(discord.Client):
         # movement choice's own clock (jev_movement.ASK_SECONDS and
         # ACT_COOLDOWN_SECONDS). In memory; a restart may ask once early.
         self._movement_seen: dict = {}
-        # leader -> jev_movement.Stand, the spot it keeps failing to leave
-        # (#4106). In the memo store: with deploys closer together than the
-        # hour it is judged on, a clock in memory would never run out.
+        # leader -> jev_movement.Walks, its ended walks and ground covered
+        # (#4106, #4558). In the memo store: with deploys closer together than
+        # the three hours judged, a count in memory would never be full.
         self._leader_stands: dict = _ClockMemo(
-            "leader_stand", "stuck leader", jev_movement.stand_memo,
-            jev_movement.stand_from_memo, lambda stand: stand.since,
+            "leader_stand", "stuck leader", jev_movement.walks_memo,
+            jev_movement.walks_from_memo, lambda walks: walks.began,
             jev_movement.ROOTED_RECAST_SECONDS)
         # leader -> {"signature": the table last asked about, "asked": when},
         # monotonic, for the family intent choice (jev_family_intent). In
@@ -33362,6 +33380,12 @@ class Bridge(discord.Client):
             log.info("movement: %s hearths home together and meets at the inn "
                      "(%s, conf %.2f)", who, actor,
                      judgment.confidence or 0.0)
+        elif (chosen == jev_movement.HEARTH_LEADER and jev_movement.rooted(facts)
+              and not jev_movement.beneath(facts)):
+            await asyncio.to_thread(_insert_hearth, facts.where.leader)
+            log.info("movement: %s's walks fail: %s; %s", facts.where.leader,
+                     jev_movement.walks_words(facts),
+                     jev_movement.stone_distances(facts))
         elif chosen == jev_movement.HEARTH_LEADER:
             await asyncio.to_thread(_insert_hearth, facts.where.leader)
             log.info("movement: %s hearths home - %s; %s (%s)",
@@ -33573,8 +33597,9 @@ class Bridge(discord.Client):
                 names = [str(r["name"]) for r in rows]
                 bodies = situation.bodies_from_rows(names, rows)
                 self._situation_trail.record_bodies(bodies, time.monotonic())
-                jev_movement.drop_left(
-                    self.__dict__.setdefault("_leader_stands", {}), bodies)
+                jev_movement.sample_ground(
+                    self.__dict__.setdefault("_leader_stands", {}),
+                    self._situation_trail, time.monotonic())
             except Exception:
                 log.exception("situation: sampling failed; progress reads "
                               "unknown until it recovers")

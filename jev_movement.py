@@ -32,8 +32,8 @@ WHAT JEV IS OFFERED. Only what can be carried out now (`options`):
                     walk 5,000 yards back to it.
   hearth_leader     the leader uses the hearthstone. Offered when it stands
                     under the ground its members stand on (`beneath`), or
-                    when it has failed to leave one spot for an hour
-                    (`rooted`, #4106).
+                    when its walks end and no ground is covered (`rooted`,
+                    #4106, #4558).
   drop_errand       the leader's walk is given up: the travel column is
                     released (compare-and-swap on the aim) and the pass that
                     wrote it is not given that aim again for townslot's
@@ -108,46 +108,31 @@ HEARTH_COOLDOWN_SECONDS = 3600
 ASK_SECONDS = 300.0
 ACT_COOLDOWN_SECONDS = 1200.0
 
-# A LEADER THAT CANNOT LEAVE ONE SPOT (#4106). It stood off the walkable ground:
+# A LEADER WHOSE WALKS FAIL (#4106, #4558). It stood off the walkable ground:
 # each walk ended where it began, lost_errand_action dropped the errand, the
-# next pass wrote another, and nothing counted them, so a family whose far
-# member only the leader could fetch stood for as long as the leader did.
-# Both bounds must be met before the stone is used:
-#   an hour since the first reading that found it stuck on this spot, and
-#   four such readings, each at least fifteen minutes after the last, so one old
-#   failed walk and a long rest do not add up to an hour of failed walks. The
-#   last three span at least thirty minutes, longer than the 1200s the module
-#   holds a leader for a member that is walking back.
-ROOTED_SECONDS = 3600.0
-ROOTED_READINGS = 4
-ROOTED_APART_SECONDS = 900.0
-# With no such reading for this long, the next one starts the count again.
-ROOTED_FORGET_SECONDS = 7200.0
-# One cast per spot. If the leader is read on the same spot afterwards, the
-# bridge says so once and asks nothing more there for this long; then the count
-# starts again from nothing.
+# next pass wrote another, and nothing counted them. A count of readings on one
+# spot was then lost to any shuffle or new order, so the place is not the sign.
+# The walks are: they end, and no ground is covered. Both must hold over the
+# last WALKS_SPAN_SECONDS. Three hours and not two, because a healthy leader
+# can cover little ground for two.
+WALKS_SPAN_SECONDS = 3 * 3600.0
+# Errand walks of the leader that ended (nowstatus.errand_walks).
+WALKS_ENDED = 5
+# Yards walked an hour: the mean over the readings of the leader's trail.
+WALKS_PACE_YARDS = 600.0
+# One reading is taken each PROGRESS_SECONDS, the span one reading of the trail
+# covers, from a trail longer than the minimum: three hours give up to 36. No
+# answer until 24 are there, two hours really seen, and the oldest is nearly the
+# span old (three hours less room for the sampler). Half an hour of readings
+# after a landing would judge healthy leaders.
+WALKS_SAMPLES = 24
+WALKS_OLDEST_SECONDS = 165 * 60.0
+WALKS_SAMPLE_MIN_MINUTES = 2.0
+# One cast, then no other for this long.
 ROOTED_RECAST_SECONDS = 6 * 3600.0
-# A goal on the leader's own map counts as a walk to run only when it lies
-# farther than this. A hunter's next target is 50 to 150 yards off, and
-# shuffling between such targets is work where he stands, not a root, so
-# 200 sits above that range. A town errand walk runs 482 to 662 yards, and
-# the goals of the leader this wide spot was missed on ran 1,298 to 1,658;
-# both lie above 200, so both take the wide spot.
-ROOTED_FAR_GOAL_YARDS = 200.0
-# A leader told to a goal on his own map, farther than ROOTED_FAR_GOAL_YARDS,
-# who has not closed on it by more than this since the aim was stored, is
-# shuffling on the walk he cannot finish. That shuffle is the same spot. The
-# one read on 2026-12-23 stood 13.7, then 35.5, then 46.7 yards from the
-# place the first stuck reading found him, so eight yards began a new count
-# at every reading and the fourth, two hours on, still had a count of one.
-# Fifty yards holds those four. The radius stays this whether the goal is
-# near or far; ROOTED_FAR_GOAL_YARDS only decides whether it applies. A goal
-# no farther than ROOTED_FAR_GOAL_YARDS keeps STILL_YARDS.
-ROOTED_TRAVEL_YARDS = 50.0
-# A wide spot keeps its count while the leader stays inside ROOTED_TRAVEL_YARDS
-# of the place of the last counted reading and never more than this from where
-# the count began.
-ROOTED_TRAVEL_SPAN_YARDS = 150.0
+# A leader still this near the place it was asked to hearth from, ASK_SECONDS
+# later, was not moved by the cast.
+CAST_STAYED_YARDS = 100.0
 
 NOT_MOVING = frozenset({situation.STILL, situation.STUCK})
 # A hearthstone cannot be used on a flight or mid-teleport.
@@ -191,305 +176,209 @@ class Facts:
     errand: str = ""
     claimant: str = ""
     bind_zones: dict = field(default_factory=dict)
-    # How long the leader has failed to leave the spot it stands on, and how
-    # many separate readings found it stuck there (with_stand).
-    rooted_seconds: float = 0.0
-    rooted_readings: int = 0
+    # The leader's errand walks that ended in WALKS_SPAN_SECONDS, its yards
+    # walked an hour, the readings that mean is taken from and the age of the
+    # oldest of them (with_walks).
+    walks_ended: int = 0
+    walk_pace: float | None = None
+    walk_samples: int = 0
+    walk_oldest: float = 0.0
 
 
-class Stand(NamedTuple):
-    """The spot a leader was first found stuck on, when that was, when it was
-    last counted there, and how many times (monotonic seconds). `cast` is when
-    its stone was asked for there, and `told` whether the bridge has said that
-    the cast did not move it. `last_x` and `last_y` are the place of the last
-    counted stuck reading."""
+class Walks(NamedTuple):
+    """What is held about one leader's walks (monotonic seconds).
 
-    map: int
-    x: float
-    y: float
+    Nothing before `since` is counted: a flight or a cast moves it up.
+    `samples` are (time, yards an hour) readings of the trail, `ends` (time,
+    walks that ended), and `rows` (step id, occurrences) as last read, so a
+    row seen again adds only what it gained. `cast` is when the stone was
+    asked for, `at` the (map, x, y) it was asked from, `told` whether the
+    bridge has said the cast did not move the leader, and `hearthed` whether
+    the leader's stone read as used last time."""
+
+    began: float
     since: float
-    last: float
-    readings: int
+    samples: tuple = ()
+    ends: tuple = ()
+    rows: tuple = ()
     cast: float | None = None
+    at: tuple | None = None
     told: bool = False
-    # How far he may shuffle and still be here, decided from the goal when he
-    # was last read. The sampler between passes has no goal, so it uses this.
-    spot: float = situation.STILL_YARDS
-    # The aim and the yards to it when this aim was stored: when the count
-    # began, or at the counted reading that took up a new aim on his map. A
-    # later reading of the same aim that is nearer by more than
-    # ROOTED_TRAVEL_YARDS has left.
-    goal_aim: str = ""
-    goal_yards: float | None = None
-    last_x: float | None = None
-    last_y: float | None = None
+    hearthed: bool = False
 
 
-def _last_place(stand: Stand) -> tuple:
-    """The place of the last counted stuck reading, or the first place."""
-    if stand.last_x is None or stand.last_y is None:
-        return stand.x, stand.y
-    return stand.last_x, stand.last_y
+def walks_memo(walks: Walks, offset: float) -> dict:
+    """The memo store's value for a Walks; `offset` is wall minus monotonic."""
+    out = walks._asdict()
+    out["began"] += offset
+    out["since"] += offset
+    out["samples"] = [[t + offset, pace] for t, pace in walks.samples]
+    out["ends"] = [[t + offset, n] for t, n in walks.ends]
+    if walks.cast is not None:
+        out["cast"] += offset
+    return out
 
 
-def stand_memo(stand: Stand, offset: float) -> list:
-    """The memo store's value for a Stand; `offset` is wall minus monotonic."""
-    last_x, last_y = _last_place(stand)
-    return list(
-        stand._replace(
-            since=stand.since + offset,
-            last=stand.last + offset,
-            cast=None if stand.cast is None else stand.cast + offset,
-            last_x=last_x,
-            last_y=last_y,
-        )
-    )
-
-
-def stand_from_memo(value, offset: float) -> Stand:
-    """stand_memo undone. Raises TypeError or ValueError on another shape.
-
-    A row written before the travel spot carried eight fields. It comes back
-    as a narrow spot, which is what that row was counted with. A row written
-    before the last counted place carried eleven fields, and either old row is
-    read with its last place where its first was.
-    """
-    value = list(value)
-    if len(value) == 8:
-        value.extend([situation.STILL_YARDS, "", None])
-    if len(value) == 11:
-        value.extend([value[1], value[2]])
-    if len(value) != 13:
-        raise ValueError("a stand row has 8, 11 or 13 fields, not %d" % len(value))
-    (
-        at_map,
-        x,
-        y,
-        since,
-        last,
-        readings,
-        cast,
-        told,
-        spot,
-        goal_aim,
-        goal_yards,
-        last_x,
-        last_y,
-    ) = value
-    return Stand(
-        int(at_map),
-        float(x),
-        float(y),
-        float(since) - offset,
-        float(last) - offset,
-        int(readings),
-        None if cast is None else float(cast) - offset,
-        bool(told),
-        float(spot),
-        str(goal_aim or ""),
-        None if goal_yards is None else float(goal_yards),
-        float(last_x),
-        float(last_y),
-    )
-
-
-def _walk_failing(f: Facts) -> bool:
-    """The leader is stuck short of a goal on its own map, alive and in no fight.
-
-    A goal on another map is left out: a leader waiting for a boat stands still
-    on purpose."""
-    lead, goal = f.where.lead_body, f.where.goal
-    return (
-        f.where.progress.get(f.where.leader) == situation.STUCK
-        and not lead.dead
-        and not lead.in_combat
-        and goal is not None
-        and goal.at is not None
-        and goal.at.map == lead.at.map
-    )
-
-
-def _goal_yards(f: Facts) -> float | None:
-    """Yards from the leader to the goal's place, or None when it has none."""
-    lead, goal = f.where.lead_body, f.where.goal
-    if lead is None or lead.at is None or goal is None or goal.at is None:
+def walks_from_memo(value, offset: float) -> Walks | None:
+    """walks_memo undone. None for a row of the count by place, which was a
+    list: it says nothing about walks, so it is dropped. Raises KeyError,
+    TypeError or ValueError on any other shape."""
+    if isinstance(value, list):
         return None
-    return situation.yards(lead.at, goal.at)
-
-
-def _placed_on_his_map(f: Facts) -> bool:
-    """The goal has a place on the leader's own map."""
-    lead, goal = f.where.lead_body, f.where.goal
-    away = _goal_yards(f)
-    return not (
-        away is None
-        or lead is None
-        or lead.at is None
-        or goal is None
-        or goal.at is None
-        or goal.at.map != lead.at.map
+    return Walks(
+        began=float(value["began"]) - offset,
+        since=float(value["since"]) - offset,
+        samples=tuple((float(t) - offset, float(p)) for t, p in value["samples"]),
+        ends=tuple((float(t) - offset, int(n)) for t, n in value["ends"]),
+        rows=tuple((int(i), int(n)) for i, n in value["rows"]),
+        cast=None if value["cast"] is None else float(value["cast"]) - offset,
+        at=None if value["at"] is None else tuple(value["at"]),
+        told=bool(value["told"]),
+        hearthed=bool(value["hearthed"]),
     )
 
 
-def _spot_yards(f: Facts, stand: Stand | None = None) -> float:
-    """The radius that is still the spot this count began on.
+def _new_walks(now: float) -> Walks:
+    return Walks(began=now, since=now - WALKS_SPAN_SECONDS)
 
-    A goal on the leader's own map and farther than ROOTED_FAR_GOAL_YARDS
-    uses the wide radius. A nearer placed goal, work where he stands, keeps
-    the narrow one. A reading whose aim has no place keeps the radius already
-    stored: the goal may change from a mailbox to a vendor between readings,
-    and the place he stands is what decides.
+
+def _trimmed(walks: Walks, now: float) -> Walks:
+    """`walks` with nothing older than the span or than `since`."""
+    floor = max(walks.since, now - WALKS_SPAN_SECONDS)
+    return walks._replace(
+        samples=tuple(s for s in walks.samples if s[0] >= floor),
+        ends=tuple(e for e in walks.ends if e[0] >= floor),
+    )
+
+
+def _anew(walks: Walks, now: float) -> Walks:
+    """The three hours start again at `now`."""
+    return walks._replace(since=now, samples=(), ends=())
+
+
+def start_anew(clocks: dict, leader: str, now: float) -> None:
+    """Forget what was counted for `leader`, when anything is held."""
+    if leader in clocks:
+        clocks[leader] = _anew(clocks[leader], now)
+
+
+def _counted(walks: Walks, rows, now: float) -> Walks:
+    """`walks` with the ends read in `rows`: (id, occurrences, seconds since
+    the first, seconds since the last).
+
+    A row is bumped while the same walk keeps ending, so it may have begun
+    before the span. Such a row, met for the first time, counts once: only its
+    last end is known to lie inside. After that it counts what it gains.
     """
-    if _placed_on_his_map(f):
-        away = _goal_yards(f)
-        if away > ROOTED_FAR_GOAL_YARDS:
-            return ROOTED_TRAVEL_YARDS
-        return situation.STILL_YARDS
-    if stand is not None:
-        return stand.spot
-    return situation.STILL_YARDS
+    floor = max(walks.since, now - WALKS_SPAN_SECONDS)
+    seen = dict(walks.rows)
+    ends = list(walks.ends)
+    for row_id, total, first_ago, last_ago in rows:
+        first, last = now - first_ago, now - last_ago
+        if row_id in seen:
+            ends.append((last, total - seen[row_id]))
+        elif first >= floor:
+            ends += [(first, 1), (last, total - 1)]
+        else:
+            ends.append((last, 1))
+    return walks._replace(
+        ends=tuple((t, n) for t, n in ends if n > 0 and t >= floor),
+        rows=tuple((row[0], row[1]) for row in rows),
+    )
 
 
-def _got_nearer(stand: Stand, f: Facts) -> bool:
-    """The same aim is closer by more than the wide spot since it was stored."""
-    if not stand.goal_aim or stand.goal_yards is None:
-        return False
-    goal = f.where.goal
-    if goal is None or goal.aim != stand.goal_aim:
-        return False
-    now = _goal_yards(f)
-    if now is None:
-        return False
-    return stand.goal_yards - now > ROOTED_TRAVEL_YARDS
+def sample_ground(clocks: dict, trail: situation.Tracker, now: float) -> None:
+    """Take a reading of each held leader's trail, one per PROGRESS_SECONDS.
+
+    Run on the sampler's clock, not the movement pass's, which waits twenty
+    minutes after an act. A flight starts the three hours anew."""
+    for leader, walks in list(clocks.items()):
+        samples = [s for s in trail.trail(leader, now) if s.t >= walks.since]
+        read = situation.progress(samples)
+        if read.verdict == situation.FLYING:
+            clocks[leader] = _anew(walks, now)
+            continue
+        if (
+            read.verdict == situation.UNKNOWN
+            or read.minutes <= WALKS_SAMPLE_MIN_MINUTES
+        ):
+            continue
+        if walks.samples and now - walks.samples[-1][0] < situation.PROGRESS_SECONDS:
+            continue
+        pace = read.moved_yards * 60.0 / read.minutes
+        walks = walks._replace(samples=(*walks.samples, (now, pace)))
+        clocks[leader] = _trimmed(walks, now)
 
 
-def _left_spot(stand: Stand, at: situation.Point, f: Facts | None = None) -> bool:
-    """Whether `at` has left the spot `stand` is counting.
+def with_walks(clocks: dict, f: Facts, rows, now: float) -> Facts:
+    """`f` with its leader's ended walks and the ground it covered (#4558).
 
-    With the facts, the goal decides the radius and a real closing of the
-    same aim counts as leaving. Without them, the sampler uses the radius the
-    last pass stored on the stand. A wide spot is left at ROOTED_TRAVEL_YARDS
-    from the last counted reading or more than ROOTED_TRAVEL_SPAN_YARDS from
-    the first; a narrow one at its radius from the first.
-    """
-    if stand.map != at.map:
-        return True
-    if f is not None and _got_nearer(stand, f):
-        return True
-    radius = _spot_yards(f, stand) if f is not None else stand.spot
-    if radius == ROOTED_TRAVEL_YARDS:
-        last_x, last_y = _last_place(stand)
-        if math.hypot(last_x - at.x, last_y - at.y) >= ROOTED_TRAVEL_YARDS:
-            return True
-        return math.hypot(stand.x - at.x, stand.y - at.y) > ROOTED_TRAVEL_SPAN_YARDS
-    return math.hypot(stand.x - at.x, stand.y - at.y) >= radius
-
-
-def drop_left(stands: dict, bodies) -> None:
-    """Forget the Stand of every leader sampled away from its spot, so one that
-    goes out and comes back between two passes has left it."""
-    for body in bodies:
-        stand = stands.get(body.name)
-        if stand is not None and body.at is not None and _left_spot(stand, body.at):
-            stands.pop(body.name, None)
-
-
-def _stale(stand: Stand, now: float) -> bool:
-    """The count is over: long unread, or its one cast is long past."""
-    if stand.cast is not None:
-        return now - stand.cast >= ROOTED_RECAST_SECONDS
-    return now - stand.last > ROOTED_FORGET_SECONDS
-
-
-def with_stand(stands: dict, f: Facts, now: float) -> Facts:
-    """`f` with how long its leader has failed to leave one spot (#4106).
-
-    `stands` maps a leader to its Stand and is updated here. A leader read
-    outside the spot is dropped from it, as is one long stale. The narrow
-    radius is STILL_YARDS from the first reading. The wide radius is
-    ROOTED_TRAVEL_YARDS, when he was told to a goal on his own map farther
-    than ROOTED_FAR_GOAL_YARDS and is not getting nearer; it is measured from
-    the last counted stuck reading and the count is lost more than
-    ROOTED_TRAVEL_SPAN_YARDS from the first. A counted reading whose goal is
-    placed on his map and has a new aim stores that aim and its yards for the
-    closing test. A leader with no reading keeps its Stand and is judged on
-    nothing, and so is one whose stone was already asked for on this spot.
+    `clocks` maps a leader to its Walks and is updated here. `rows` is the
+    ended errand walks read from the stored steps, or None when they could not
+    be read, which gives no answer. Six hours after a cast nothing is said.
     """
     leader, lead = f.where.leader, f.where.lead_body
     if lead is None or lead.at is None:
         return f
-    stand = stands.get(leader)
-    if stand is not None and (_left_spot(stand, lead.at, f) or _stale(stand, now)):
-        stands.pop(leader, None)
-        stand = None
-    if stand is not None and stand.cast is not None:
+    walks = clocks.get(leader) or _new_walks(now)
+    stone_used = leader in f.hearthed
+    flying = f.where.progress.get(leader) == situation.FLYING
+    if flying or (stone_used and not walks.hearthed):
+        walks = _anew(walks, now)
+    walks = walks._replace(hearthed=stone_used)
+    if walks.cast is not None and now - walks.cast >= ROOTED_RECAST_SECONDS:
+        walks = walks._replace(cast=None, at=None, told=False)
+    if rows is not None:
+        walks = _counted(walks, rows, now)
+    walks = _trimmed(walks, now)
+    clocks[leader] = walks
+    if rows is None or walks.cast is not None:
         return f
-    spot = _spot_yards(f, stand)
-    if _walk_failing(f):
-        if stand is None:
-            goal = f.where.goal
-            stand = Stand(
-                lead.at.map,
-                lead.at.x,
-                lead.at.y,
-                now,
-                now,
-                1,
-                spot=spot,
-                goal_aim=goal.aim if goal is not None else "",
-                goal_yards=_goal_yards(f),
-                last_x=lead.at.x,
-                last_y=lead.at.y,
-            )
-            stands[leader] = stand
-        elif now - stand.last >= ROOTED_APART_SECONDS:
-            goal = f.where.goal
-            if _placed_on_his_map(f) and goal.aim != stand.goal_aim:
-                # Closing is measured from this reading, where this aim began.
-                stand = stand._replace(goal_aim=goal.aim, goal_yards=_goal_yards(f))
-            stand = stand._replace(
-                last=now,
-                readings=stand.readings + 1,
-                spot=spot,
-                last_x=lead.at.x,
-                last_y=lead.at.y,
-            )
-            stands[leader] = stand
-        else:
-            stand = stand._replace(spot=spot)
-            stands[leader] = stand
-    elif stand is not None:
-        stand = stand._replace(spot=spot)
-        stands[leader] = stand
-    if stand is None:
-        return f
-    return replace(f, rooted_seconds=now - stand.since, rooted_readings=stand.readings)
+    paces = [pace for _, pace in walks.samples]
+    return replace(
+        f,
+        walks_ended=sum(n for _, n in walks.ends),
+        walk_pace=sum(paces) / len(paces) if paces else None,
+        walk_samples=len(paces),
+        walk_oldest=now - walks.samples[0][0] if paces else 0.0,
+    )
 
 
-def note_cast(stands: dict, f: Facts, judgment: Judgment, now: float) -> None:
-    """Mark the spot when `judgment` had a `rooted` leader use its stone."""
-    stand = stands.get(f.where.leader)
-    if judgment.carried_out == HEARTH_LEADER and stand is not None and rooted(f):
-        stands[f.where.leader] = stand._replace(cast=now)
-
-
-def cast_failed(stands: dict, f: Facts, now: float) -> bool:
-    """True once per cast: the leader still stands on the spot its stone was
-    asked for on, ASK_SECONDS later. Call it after with_stand, which drops a
-    Stand its leader has left."""
+def note_cast(clocks: dict, f: Facts, judgment: Judgment, now: float) -> None:
+    """Mark the cast when `judgment` had a `rooted` leader use its stone."""
     leader, lead = f.where.leader, f.where.lead_body
-    stand = stands.get(leader)
+    walks = clocks.get(leader)
+    if judgment.carried_out == HEARTH_LEADER and walks is not None and rooted(f):
+        clocks[leader] = _anew(walks, now)._replace(
+            cast=now,
+            at=(lead.at.map, lead.at.x, lead.at.y),
+            told=False,
+            hearthed=True,
+        )
+
+
+def cast_failed(clocks: dict, f: Facts, now: float) -> bool:
+    """True once per cast: the leader still stands where its stone was asked
+    for, on the first reading ASK_SECONDS or more later."""
+    leader, lead = f.where.leader, f.where.lead_body
+    walks = clocks.get(leader)
     if (
-        stand is None
-        or stand.cast is None
-        or stand.told
+        walks is None
+        or walks.cast is None
+        or walks.told
         or lead is None
         or lead.at is None
-        or now - stand.cast < ASK_SECONDS
+        or now - walks.cast < ASK_SECONDS
     ):
         return False
-    stands[leader] = stand._replace(told=True)
-    return True
+    at_map, x, y = walks.at
+    stayed = (
+        lead.at.map == at_map
+        and math.hypot(x - lead.at.x, y - lead.at.y) <= CAST_STAYED_YARDS
+    )
+    # Judged once: a leader that left and later walks back did not stay.
+    clocks[leader] = walks._replace(told=True)
+    return stayed
 
 
 def _body(f: Facts, name: str):
@@ -605,25 +494,37 @@ def beneath(f: Facts) -> str:
 
 
 def rooted(f: Facts) -> str:
-    """The leader's name when it has failed to leave one spot for ROOTED_SECONDS
-    over ROOTED_READINGS readings, and its stone would take it off, or "".
+    """The leader's name when its walks fail and its stone would take it off,
+    or "".
 
-    The stone must land on the leader's own map, so its members are not left on
-    another one, and more than INN_YARDS from where it stands. The count holds
-    through readings that are not a failed walk, so the walk must be failing
-    on the reading that asks: a leader whose goal this reading lies on another
-    map, or who is not stuck short of a placed goal, waits and is not offered
-    the stone.
+    At least WALKS_ENDED errand walks ended and fewer than WALKS_PACE_YARDS
+    walked an hour, over at least WALKS_SAMPLES readings of which the oldest is
+    WALKS_OLDEST_SECONDS old (with_walks). The
+    stone must be ready and the leader free to use it, and it must land on the
+    leader's own map, so its members are not left on another one, and more than
+    INN_YARDS from where it stands.
     """
-    if f.rooted_seconds < ROOTED_SECONDS or f.rooted_readings < ROOTED_READINGS:
+    if (
+        f.walks_ended < WALKS_ENDED
+        or f.walk_samples < WALKS_SAMPLES
+        or f.walk_oldest < WALKS_OLDEST_SECONDS
+        or f.walk_pace >= WALKS_PACE_YARDS
+    ):
         return ""
     leader = f.where.leader
-    if not _ready(f, leader):
-        return ""
-    if not _walk_failing(f):
+    if not _free_to_hearth(f, leader):
         return ""
     away = situation.yards(f.where.lead_body.at, f.binds[leader])
     return leader if away is not None and away > INN_YARDS else ""
+
+
+def walks_words(f: Facts) -> str:
+    """What `rooted` counted, for the log and the record."""
+    return "%d ended in %d h, %d yards an hour" % (
+        f.walks_ended,
+        WALKS_SPAN_SECONDS // 3600,
+        round(f.walk_pace),
+    )
 
 
 def leader_lost(f: Facts) -> str:
@@ -631,10 +532,7 @@ def leader_lost(f: Facts) -> str:
     if beneath(f):
         return "it stands under the ground its family stands on and cannot walk up"
     if rooted(f):
-        return (
-            "it has not left one spot for %d minutes, and was found stuck there "
-            "%d times" % (f.rooted_seconds // 60, f.rooted_readings)
-        )
+        return "its walks fail: %s" % walks_words(f)
     return ""
 
 
@@ -739,9 +637,9 @@ def options(f: Facts) -> dict:
         )
     elif rooted(f):
         out[HEARTH_LEADER] = (
-            "The leader has failed to walk off the spot it stands on for %d "
-            "minutes, so the leader uses the hearthstone and the family "
-            "gathers again from there." % (f.rooted_seconds // 60)
+            "The leader's walks end and no ground is covered (%s), so the "
+            "leader uses the hearthstone and the family gathers again from "
+            "there." % walks_words(f)
         )
     if one_inn(f):
         out[HEARTH_FAMILY] = (
