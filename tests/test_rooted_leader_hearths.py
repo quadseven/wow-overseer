@@ -599,6 +599,18 @@ class ALeaderThatIsLeftAlone(unittest.TestCase):
         realm.binds[LEADER] = sit.Point(1, -7159.0, -3841.0, 8.7)
         self.assert_never(realm)
 
+    def test_one_that_waits_to_cross_to_another_map(self):
+        realm = Realm(aims=True)
+        realm.goal = realm.aim = "at:1:-7203.1,-3821.1,8.6"
+        self.assert_never(realm)
+
+    def test_six_ended_walks_and_then_a_goal_over_the_sea(self):
+        realm = Realm(aims=True)
+        realm.run(3 * HOUR)
+        realm.walks_ended(6)
+        realm.goal = realm.aim = "at:1:-7203.1,-3821.1,8.6"
+        self.assert_never(realm, seconds=2 * HOUR, each_minute=lambda: None)
+
     def test_one_whose_stone_lands_where_it_stands(self):
         realm = Realm()
         realm.binds[LEADER] = sit.Point(0, SPOT[0] + 20.0, SPOT[1], SPOT[2])

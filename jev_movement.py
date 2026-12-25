@@ -514,6 +514,9 @@ def rooted(f: Facts) -> str:
     leader = f.where.leader
     if not _free_to_hearth(f, leader):
         return ""
+    goal, lead = f.where.goal, f.where.lead_body
+    if goal is not None and goal.at is not None and goal.at.map != lead.at.map:
+        return ""
     away = situation.yards(f.where.lead_body.at, f.binds[leader])
     return leader if away is not None and away > INN_YARDS else ""
 
