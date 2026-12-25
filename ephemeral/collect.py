@@ -279,16 +279,15 @@ class Collector:
         """The unclear decision for a batch nothing can ever decide, or None.
 
         A record older than queue_max_age_seconds (the dispatcher's own
-        age-out) whose runs have no copied result and no Job left in the
-        namespace can only ever answer pending, and an undecided record
-        holds the decree's slot for ever (has_active_submission); such a
-        batch is decided `unclear` here (#4038). One copied result, one
-        live Job or a young record still may decide itself, and a failed
-        cluster read is "I do not know": in this client only the NotFound
-        of a job read (missing_ok) is the affirmative "no Job left", every
-        other answer raises KubeError and decides nothing. The decision is
-        a plain `unclear` one, so batchstore.MAX_UNCLEAR_BATCHES keeps its
-        usual limit of three.
+        age-out) holds its decree's slot for ever while it is undecided
+        (has_active_submission). It is decided `unclear` here (#4038) when
+        every run without a copied result has no Job left in the namespace,
+        also when other runs of the batch did copy one. A live Job of a
+        missing run, a young record or an unreadable record time decides
+        nothing. The Jobs are listed, not read one by one, and a list that
+        cannot be had is "I do not know" and decides nothing. The decision
+        is a plain `unclear` one, so batchstore.MAX_UNCLEAR_BATCHES keeps
+        its usual limit of three.
         """
         try:
             age = self.clock() - pathlib.Path(
