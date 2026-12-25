@@ -356,6 +356,12 @@ class Realm:
 
 
 class ALeaderWhoseWalksFail(unittest.TestCase):
+    def test_the_errands_are_dropped_as_before_until_then(self):
+        realm = Realm(aims=True)
+        realm.run(HOUR - 60)
+        self.assertEqual([], realm.hearths)
+        self.assertGreaterEqual(len(realm.released), 2)
+
     def test_a_loop_of_53_yards_under_new_orders_is_offered_the_stone(self):
         realm = Realm(aims=True, job="farm:herbalism")
         loop = realm.every(20, yards=53.0)
