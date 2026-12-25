@@ -234,7 +234,9 @@ ELIGIBILITY_SQL = (
 )
 
 
-def lineup_for_order(keyword: str, members: list, names: list) -> tuple[dict, str]:
+def lineup_for_order(
+    keyword: str, members: list, names: list, extras: list | tuple = ()
+) -> tuple[dict, str]:
     """Choose the raid's seat shape from its keyword and the guild roster.
 
     The raid type decides which pure lineup rules apply. Upper Spire is a ten
@@ -245,7 +247,7 @@ def lineup_for_order(keyword: str, members: list, names: list) -> tuple[dict, st
     if keyword == UPPER_SPIRE:
         import spirerun
 
-        ten = spirerun.lineup(members, list(names))
+        ten = spirerun.lineup(members, list(names), extras=list(extras))
         return ten.as_dict(), ten.short
 
     import raidlineup

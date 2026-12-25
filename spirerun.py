@@ -236,23 +236,41 @@ def _fill_role(placed: list, pool: list, seat: str, wanted: int) -> str:
     return ""
 
 
-def lineup(members: list, family: list) -> Lineup:
-    """Ten seats from `members` (a guild), the family guaranteed, or why not."""
+def lineup(members: list, family: list, extras: list | tuple = ()) -> Lineup:
+    """Ten seats from `members` (a guild), the family (and any named `extras`)
+    guaranteed, or why not."""
     short = family_short(members, family)
     if short:
         return Lineup((), short)
     rows = [raidroles.with_spec(m) for m in members]
-    mine = [m for m in rows if m.get("name") in set(family)]
+    family_set = set(family)
+    mine = [m for m in rows if m.get("name") in family_set]
     knights = [m for m in mine if _class(m) == DEATH_KNIGHT]
     if knights:
         return Lineup((), "a Death Knight never sits: %s" % _names(knights))
-    pool = _pool(rows, family)
-    placed = [_seated(m, _seat_of(m)) for m in mine]
-    shortfalls = [
-        _fill_role(placed, pool, raidroles.SEAT_TANK, TANKS_NEEDED),
-        _fill_role(placed, pool, raidroles.SEAT_HEALER, HEALERS_NEEDED),
+    extra_lower = {str(n).lower() for n in (extras or ())}
+    named_extras = [
+        m
+        for m in rows
+        if m.get("name") not in family_set
+        and str(m.get("name") or "").lower() in extra_lower
+        and _class(m) != DEATH_KNIGHT
     ]
-    placed += [_seated(m, raidroles.SEAT_DAMAGE) for m in pool[: SEATS - len(placed)]]
+    taken = family_set | {m.get("name") for m in named_extras}
+    pool = _pool(rows, list(taken))
+    placed = [_seated(m, _seat_of(m)) for m in mine]
+    placed += [
+        _seated(m, _seat_of(m)) for m in named_extras[: max(SEATS - len(placed), 0)]
+    ]
+    shortfalls = []
+    if len(placed) < SEATS:
+        shortfalls = [
+            _fill_role(placed, pool, raidroles.SEAT_TANK, TANKS_NEEDED),
+            _fill_role(placed, pool, raidroles.SEAT_HEALER, HEALERS_NEEDED),
+        ]
+        placed += [
+            _seated(m, raidroles.SEAT_DAMAGE) for m in pool[: SEATS - len(placed)]
+        ]
     if len(placed) < SEATS:
         shortfalls.append("%d of %d seats at level %d" % (len(placed), SEATS, FLOOR))
     said = "; ".join(line for line in shortfalls if line)

@@ -5985,7 +5985,36 @@ def _plan_raid_seats(cur, keyword: str, family: str, names: list,
     holes = ", ".join(["%s"] * len(names))
     cur.execute(raidrun.GUILD_MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608
     members = _with_readiness(cur, [dict(row) for row in cur.fetchall()])
-    lineup, short = raidrun.lineup_for_order(keyword, members, names)
+    extras: list = []
+    if keyword == raidrun.UPPER_SPIRE:
+        import talkorder as _talkorder
+
+        try:
+            cur.execute(_talkorder.ACTIVE_EXTRAS_SQL, (family, keyword))
+            extra_row = cur.fetchone()
+            if extra_row and extra_row.get("extra_json"):
+                extras = json.loads(extra_row["extra_json"])
+        except pymysql.err.MySQLError as exc:
+            if not (exc.args and exc.args[0] in (1054, 1146)):
+                raise
+        except (TypeError, ValueError):
+            extras = []
+    if extras:
+        have = {str(m.get("name") or "").lower() for m in members}
+        missing_extras = [n for n in extras if str(n).lower() not in have]
+        if missing_extras:
+            eholes = ", ".join(["%s"] * len(missing_extras))
+            cur.execute(
+                "SELECT c.name, c.level, c.class AS class_id, c.race "  # noqa: S608
+                "FROM characters c WHERE c.name IN (%s)" % eholes,
+                tuple(missing_extras),
+            )
+            members.extend(_with_readiness(cur, [dict(row) for row in cur.fetchall()]))
+    lineup, short = (
+        raidrun.lineup_for_order(keyword, members, names, extras=extras)
+        if extras
+        else raidrun.lineup_for_order(keyword, members, names)
+    )
     if short:
         log.info("raid: %s has no ten for %s: %s",
                  campaignqueue._family(family), keyword, short)

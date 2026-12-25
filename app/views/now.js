@@ -20,6 +20,7 @@ import { pickStaged, connectPlan } from "./now/stagechoice.js";
 import { swapKeeping } from "./now/keepslots.js";
 import { savedStage, saveStage, savedTheater, saveTheater } from "../store.js";
 import { section as liveSection } from "./now/live.js";
+import * as talk from "./now/talk.js";
 
 export const NOW_READ = "/api/v3/now";
 const READS = [NOW_READ, "/api/wall", "/api/map"];
@@ -502,7 +503,8 @@ export default {
     const m = model(ctx);
     const c = D.needsCounts(m);
     const head = html`${pageHead({ title: "Now", summary: buildSummary(m, c), tone: summaryTone(m, c), extra: realmLine(m), cls: "now-head" })}
-${chips(m, c)}`;
+${chips(m, c)}
+${talk.section()}`;
     const fams = familiesSection(ctx, agendas, m);
     const rest = html`${watcherSection(m)}${liveSection(m, readState(ctx.get(NOW_READ)) === "error")}${guildFoot(m)}`;
     return html`${head}${fams}${rest}`;
@@ -558,6 +560,7 @@ ${chips(m, c)}`;
       window.dispatchEvent(new Event("overseer:redraw"));
     }));
     drawMiniMaps(main, ctx);
+    talk.mount(main);
     main.querySelectorAll("button[data-stage-fam]").forEach((b) => b.addEventListener("click", () => {
       saveStage(b.getAttribute("data-stage-fam"));
       window.dispatchEvent(new Event("overseer:redraw"));

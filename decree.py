@@ -53,6 +53,7 @@ import individual
 import jobs
 import priorities
 import professions
+import talkorder
 import travel
 
 # --- what this page can and cannot write -------------------------------------
@@ -96,6 +97,7 @@ TRAVEL = "travel"
 WILL = "will"
 PRIORITIES = "priorities"
 GUILDRUN = "guildrun"
+TALK = "talk"
 
 
 @dataclass(frozen=True)
@@ -1321,6 +1323,8 @@ class Order:
     # A guildrun.Decision for the guild finder card, None for every other
     # card. One run, so one write.
     guild_run: object = None
+    # A talkorder.TalkOrder for a Now-page natural-language run order (#4623).
+    talk: object = None
 
     @property
     def asked(self) -> int:
@@ -1709,12 +1713,73 @@ PLANNERS = {
 FAMILY_WIDE = (JOB, CAMPAIGN, QUEUE)
 
 
+def _plan_talk(request: dict, roster_rows: list, talk_facts: dict) -> Order:
+    """Parse, pre-flight, and plan one natural-language run order (#4623).
+
+    Uses the existing campaign queue seam (`overseer_dungeon_queue`) so the
+    bridge drives the family through normal grouping, travel, and dungeon
+    execution with zero progression shortcuts.
+    """
+    text = request.get("text") if isinstance(request.get("text"), str) else ""
+    families: dict[str, tuple[str, ...]] = {}
+    for key in family_keys(roster_rows):
+        enabled = [
+            str(r["name"])
+            for r in agenda._enabled(_rows_of(roster_rows, key))
+            if r.get("name")
+        ]
+        if enabled:
+            families[key] = tuple(enabled)
+    parsed = talkorder.parse(text, families)
+    if not parsed.ok:
+        return _refuse(TALK, parsed.refusal)
+    check = talkorder.preflight(
+        parsed,
+        characters=talk_facts.get("characters") or {},
+        presence=talk_facts.get("presence") or {},
+        active_runs=talk_facts.get("active_runs") or {},
+    )
+    if not check.ok:
+        return _refuse(TALK, check.refusal)
+    entry = campaignqueue.Entry(keyword=parsed.keyword, runs=1)
+    says = "Ordered %s for %s's family (%d seats)." % (
+        parsed.dungeon_label,
+        parsed.family,
+        len(check.party),
+    )
+    plan = campaignqueue.Plan(
+        family=parsed.family,
+        refusal="",
+        entries=(entry,),
+        clear=False,
+        says=says,
+    )
+    talk = talkorder.TalkOrder(
+        family=parsed.family,
+        keyword=parsed.keyword,
+        dungeon=parsed.dungeon_label,
+        party=check.party,
+        extra_members=check.extra_members,
+        text=parsed.text,
+    )
+    return Order(
+        section=TALK,
+        refusal="",
+        rows=(),
+        updates=(),
+        says=says,
+        queue=plan,
+        talk=talk,
+    )
+
+
 def plan_order(
     request: dict,
     roster_rows: list,
     guild_members: list | None = None,
     guild_names: dict | None = None,
     guild_facts: dict | None = None,
+    talk_facts: dict | None = None,
 ) -> Order:
     """One order from the console: a refusal with a reason, or what to write.
 
@@ -1732,6 +1797,8 @@ def plan_order(
     section = request.get("section") if isinstance(request.get("section"), str) else ""
     if section == WILL:
         return _refuse(WILL, ORDER_REFUSALS["will"])
+    if section == TALK:
+        return _plan_talk(request, roster_rows, talk_facts or {})
     if section == GUILDRUN:
         return _plan_guildrun(
             request,
@@ -1807,6 +1874,10 @@ ORDER_NOTHING = {
         "Nothing changed. Either the family already had this order, or this "
         "realm has no place to keep it yet; it appears once the overseer has "
         "started."
+    ),
+    TALK: (
+        "Nothing was queued. This realm has no dungeon queue yet; it appears "
+        "once the overseer has started."
     ),
 }
 
