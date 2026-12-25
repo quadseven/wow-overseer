@@ -25,6 +25,7 @@ from _stub_modules import PYMYSQL, stub_modules
 with stub_modules(pymysql=PYMYSQL):
     import bank
     import classparty
+    import familycarry
     import guildbank
     import guildcorps
     import guildfund
@@ -63,6 +64,13 @@ def _composition():
         m(name="HealerA"),
         (m(name="DamageA"), m(name="DamageB"), m(name="DamageC")),
     )  # pyright: ignore[reportArgumentType]
+
+
+def _family_carry_command():
+    door = guildrun.Door("blackrock-depths", "Blackrock Depths", 50, 60, 230, 40)
+    return familycarry.Carry(
+        "TankA", "DamageC", _composition(), door, "DamageB"
+    ).command
 
 
 def _guild_deposit():
@@ -110,6 +118,9 @@ WRITERS = {
     ],
     ("bridge.py", "_start_guild_run", "comp.command(door.keyword)"): lambda: [
         _composition().command("dm")
+    ],
+    ("bridge.py", "_start_family_carry", "carry.command"): lambda: [
+        _family_carry_command()
     ],
     (
         "guildrun.py",
