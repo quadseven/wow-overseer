@@ -427,7 +427,9 @@ class LostBatchTest(Base):
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
     def holds(self):
-        return batchstore.has_active_submission(self.cfg.results_dir, "demo-decree", SHA)
+        return batchstore.has_active_submission(
+            self.cfg.results_dir, "demo-decree", SHA
+        )
 
     def test_a_lost_batch_past_the_age_is_decided_unclear(self):
         self.backdate()
@@ -487,11 +489,10 @@ class LostBatchTest(Base):
         ]
         self.save(rec2)
         self.backdate("bcd234")
-        self.assertEqual(
-            self.collect(), {"abc123": "unclear", "bcd234": "unclear"}
-        )
+        self.assertEqual(self.collect(), {"abc123": "unclear", "bcd234": "unclear"})
         job_lists = [
-            a for a, _ in self.c.calls
+            a
+            for a, _ in self.c.calls
             if "jobs" in a and "eph-" not in a and "-l" not in a
         ]
         self.assertEqual(len(job_lists), 1)
@@ -577,9 +578,7 @@ class DueLabelRemovalTest(Base):
     def test_after_a_verdict_only_the_due_label_is_taken_off(self):
         self.results(["PASS", None, None], ["PASS", None, None])
         self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
-        self.assertEqual(
-            self.removed(), [f"repos/{REPO}/issues/12/labels/prove-now"]
-        )
+        self.assertEqual(self.removed(), [f"repos/{REPO}/issues/12/labels/prove-now"])
 
     def test_no_setting_touches_no_label(self):
         self.cfg.due_label = ""

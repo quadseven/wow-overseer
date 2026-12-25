@@ -34,8 +34,11 @@ class FakeGh:
         m = re.match(r"repos/([^/]+/[^/]+)/issues/(\d+)$", path)
         if m:
             repo, number = m.group(1), int(m.group(2))
-            pool = (self.issues.get(repo, []) if isinstance(self.issues, dict)
-                    else self.issues)
+            pool = (
+                self.issues.get(repo, [])
+                if isinstance(self.issues, dict)
+                else self.issues
+            )
             return next((it for it in pool if it.get("number") == number), None)
         did = path.split("/decrees/")[1].split(".yaml")[0]
         text = self.decrees.get(did)
@@ -53,7 +56,9 @@ def decree(did, issue, repo=REPO):
 
 def issue(n, body, created_at="", labels=()):
     return {
-        "number": n, "body": body, "created_at": created_at,
+        "number": n,
+        "body": body,
+        "created_at": created_at,
         "labels": [{"name": name} for name in labels],
     }
 
@@ -279,10 +284,22 @@ class SubmitDueTest(unittest.TestCase):
 
     DAY = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 
-    def run_due(self, n, fn, opts=None, clock=lambda: datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)):
+    def run_due(
+        self,
+        n,
+        fn,
+        opts=None,
+        clock=lambda: datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc),
+    ):
         return due.submit_due(
-            self.cfg, self.gh, n, opts or {}, fn, (RuntimeError,),
-            out=self.out.append, clock=clock,
+            self.cfg,
+            self.gh,
+            n,
+            opts or {},
+            fn,
+            (RuntimeError,),
+            out=self.out.append,
+            clock=clock,
         )
 
     def test_submits_first_n_oldest_first(self):
@@ -360,6 +377,7 @@ class SubmitDueTest(unittest.TestCase):
         done, skipped = self.run_due(1, self.fake_submit())
         self.assertEqual([d[2] for d in done], ["alpha"])
         self.assertEqual(skipped, [])
+
     def test_a_second_decree_waits_for_the_first_batch(self):
         base = self.fake_submit()
 
@@ -392,7 +410,6 @@ class SubmitDueTest(unittest.TestCase):
         self.assertTrue(any("quiet" in line or "00:00" in line for line in self.out))
 
 
-
 class DueLabelTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -401,7 +418,13 @@ class DueLabelTest(unittest.TestCase):
             results_dir=tmp.name, decree_repo=REPO, due_label="prove-now"
         )
         self.gh = FakeGh(
-            [issue(1, "Proof: decree alpha", labels=("awaiting-live-check", "prove-now"))],
+            [
+                issue(
+                    1,
+                    "Proof: decree alpha",
+                    labels=("awaiting-live-check", "prove-now"),
+                )
+            ],
             {"alpha": decree("alpha", 1)},
         )
         self.calls = []
@@ -413,13 +436,20 @@ class DueLabelTest(unittest.TestCase):
             self.calls.append((did, opts["dry_run"]))
             self.assertTrue(pathlib.Path(path).exists())
             self.assertEqual(opts["control"], "auto")
+
         return fn
 
     def run_due(self, n=1, fn=None):
         day = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
         return due.submit_due(
-            self.cfg, self.gh, n, {}, fn or self.fake_submit(), (RuntimeError,),
-            out=self.out.append, clock=lambda: day,
+            self.cfg,
+            self.gh,
+            n,
+            {},
+            fn or self.fake_submit(),
+            (RuntimeError,),
+            out=self.out.append,
+            clock=lambda: day,
         )
 
     def test_only_one_label_means_not_sent(self):
@@ -476,8 +506,12 @@ class DueSettingsTest(unittest.TestCase):
         self.assertEqual(tuple(cfg.due_quiet_hours), (0, 7))
         self.assertEqual(cfg.due_label, "")
         cfg = runcfg.from_dict(
-            {**self.RAW, "due_one_at_a_time": False, "due_quiet_hours": [1, 2],
-             "due_label": "prove-now"}
+            {
+                **self.RAW,
+                "due_one_at_a_time": False,
+                "due_quiet_hours": [1, 2],
+                "due_label": "prove-now",
+            }
         )
         self.assertFalse(cfg.due_one_at_a_time)
         self.assertEqual(tuple(cfg.due_quiet_hours), (1, 2))
@@ -488,7 +522,6 @@ class DueSettingsTest(unittest.TestCase):
             runcfg.from_dict({**self.RAW, "due_quiet_hours": [0]})
         with self.assertRaises(runcfg.ConfigError):
             runcfg.from_dict({**self.RAW, "due_label": 3})
-
 
 
 if __name__ == "__main__":

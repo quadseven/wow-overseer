@@ -225,10 +225,14 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print, clock=None):
                     except (*errors, ValueError) as exc:
                         out(f"due: GitHub could not be read, nothing sent: {exc}")
                         return submitted, skipped
-                    if fresh is None or not {LABEL_WAITING, second} <= _issue_labels(fresh):
+                    if fresh is None or not {LABEL_WAITING, second} <= _issue_labels(
+                        fresh
+                    ):
                         skipped.append(
                             (
-                                repo, n, did,
+                                repo,
+                                n,
+                                did,
                                 f"the {second} label is no longer on the ticket",
                             )
                         )

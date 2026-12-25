@@ -210,9 +210,7 @@ class Collector:
                             f"{rec['decree_id']} batch {rec['batch']}: "
                             f"unclear ({lost['notes']})"
                         )
-                        batchstore.save_decision(
-                            self.cfg.results_dir, did, batch, lost
-                        )
+                        batchstore.save_decision(self.cfg.results_dir, did, batch, lost)
                 continue
             if post and not self._remove_due_labels(rec):
                 outcomes[rec["batch"]] = "pending"
@@ -254,9 +252,7 @@ class Collector:
                 self.gh.remove_label(repo, n, label)
             except (GhError, KubeError, OSError) as exc:
                 ok = False
-                self.out(
-                    f"due label: could not remove {label} from {repo}#{n}: {exc}"
-                )
+                self.out(f"due label: could not remove {label} from {repo}#{n}: {exc}")
         return ok
 
     def _live_job_names(self, cache):
@@ -290,9 +286,12 @@ class Collector:
         its usual limit of three.
         """
         try:
-            age = self.clock() - pathlib.Path(
-                batchstore.record_path(results_dir, did, batch)
-            ).stat().st_mtime
+            age = (
+                self.clock()
+                - pathlib.Path(batchstore.record_path(results_dir, did, batch))
+                .stat()
+                .st_mtime
+            )
         except OSError:
             return None
         if age <= self.cfg.queue_max_age_seconds:
