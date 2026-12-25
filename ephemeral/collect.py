@@ -176,6 +176,7 @@ class Collector:
         if post:
             require_identity(self.env)
         outcomes = {}
+        job_cache = {}
         for did, batch, rec in batchstore.iter_batches(self.cfg.results_dir):
             decision = batchstore.load_decision(self.cfg.results_dir, did, batch)
             if decision is not None:
@@ -198,7 +199,7 @@ class Collector:
             if d["outcome"] == "pending" or not post:
                 if post and d["outcome"] == "pending":
                     lost = self._lost_batch_decision(
-                        self.cfg.results_dir, did, batch, rec, res
+                        self.cfg.results_dir, did, batch, rec, res, job_cache
                     )
                     if lost is not None:
                         outcomes[rec["batch"]] = "unclear"
@@ -228,7 +229,23 @@ class Collector:
                 self.out(f"prune skipped: {exc}")
         return outcomes
 
-    def _lost_batch_decision(self, results_dir, did, batch, rec, res):
+    def _live_job_names(self, cache):
+        """The Jobs in the namespace, listed once per collect pass when needed."""
+        if "names" not in cache:
+            try:
+                jobs = self.kube.list("jobs")
+                names = set()
+                for job in jobs:
+                    name = ((job or {}).get("metadata") or {}).get("name")
+                    if not isinstance(name, str) or not name:
+                        raise ValueError("job list entry has no name")
+                    names.add(name)
+            except (KubeError, ValueError, TypeError, AttributeError):
+                names = None
+            cache["names"] = names
+        return cache["names"]
+
+    def _lost_batch_decision(self, results_dir, did, batch, rec, res, job_cache):
         """The unclear decision for a batch nothing can ever decide, or None.
 
         A record older than queue_max_age_seconds (the dispatcher's own
@@ -251,20 +268,18 @@ class Collector:
             return None
         if age <= self.cfg.queue_max_age_seconds:
             return None
-        if res:
+        missing = [run for run in rec["runs"] if run["run_id"] not in res]
+        if not missing:
             return None
-        for run in rec["runs"]:
-            try:
-                job = self.kube.get(
-                    "jobs", batchstore.job_name(run["run_id"]), missing_ok=True
-                )
-            except KubeError:
-                return None
-            if job is not None:
-                return None
+        names = self._live_job_names(job_cache)
+        if names is None:
+            return None
+        if any(batchstore.job_name(run["run_id"]) in names for run in missing):
+            return None
         return {
             "outcome": "unclear",
-            "notes": "no copied result and no Job left for any of its runs; "
+            "notes": f"no Job left for any run with no copied result "
+            f"({len(res)} of {len(rec['runs'])} results copied); "
             "nothing could ever decide it",
             "posted": False,
         }

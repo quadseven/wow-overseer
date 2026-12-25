@@ -448,11 +448,53 @@ class LostBatchTest(Base):
         self.assertIsNone(self.decision())
         self.assertTrue(self.holds())
 
-    def test_one_copied_result_decides_nothing(self):
+    def test_two_results_and_no_job_left_is_decided_unclear(self):
         self.results(["FAIL", None, None], ["PASS", None, None])
         self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        self.assertEqual(self.decision()["outcome"], "unclear")
+        self.assertFalse(self.holds())
+
+    def test_two_results_and_one_job_left_decides_nothing(self):
+        self.results(["FAIL", None, None], ["PASS", None, None])
+        self.backdate()
+        self.job("eph-abc123-t2")
         self.assertEqual(self.collect(), {"abc123": "pending"})
         self.assertIsNone(self.decision())
+        self.assertTrue(self.holds())
+
+    def test_a_first_valid_result_that_settles_goes_before_the_lost_rule(self):
+        self.results(["PASS", None, None], ["PASS", None, None])
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
+        self.assertEqual(self.decision()["outcome"], "non-discriminating")
+
+    def test_job_get_forbidden_but_list_allowed_decides_the_lost_batch(self):
+        self.c.forbid_named_get.add("jobs")
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        self.assertEqual(self.decision()["outcome"], "unclear")
+        self.assertFalse(any("eph-" in a for a, _ in self.c.calls if "jobs" in a))
+
+    def test_one_job_list_serves_two_old_undecided_batches(self):
+        self.c.forbid_named_get.add("jobs")
+        self.backdate()
+        rec2 = record()
+        rec2["batch"] = "bcd234"
+        rec2["runs"] = [
+            dict(r, run_id=r["run_id"].replace("abc123", "bcd234"))
+            for r in rec2["runs"]
+        ]
+        self.save(rec2)
+        self.backdate("bcd234")
+        self.assertEqual(
+            self.collect(), {"abc123": "unclear", "bcd234": "unclear"}
+        )
+        job_lists = [
+            a for a, _ in self.c.calls
+            if "jobs" in a and "eph-" not in a and "-l" not in a
+        ]
+        self.assertEqual(len(job_lists), 1)
 
     def test_a_young_record_decides_nothing(self):
         # Fresh record, no results, no Jobs: the age guard alone refuses.
