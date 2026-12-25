@@ -21272,9 +21272,13 @@ class Bridge(discord.Client):
         # The keep cap gives way too (#747), only by what the forecast allots
         # each holder, so the guild never drops below its target in one sweep.
         forecast = await asyncio.to_thread(_bank_forecast, names)
+        # The banked stacks share the allotment (#747): the bank pass takes
+        # the freed ones out, and they are listed once they are in the bags.
+        banked = await asyncio.to_thread(_fetch_banked_materials, names)
         over = clearance.material_surplus(
             materials_over, materials.REAGENTS,
-            over_target=forecast.over_target, release=forecast.release)
+            over_target=forecast.over_target, release=forecast.release,
+            banked=banked)
         surplus_rows = [dict(row, material_surplus=True)
                         for row in materials_over if row["item_guid"] in over]
         # WHAT A MEMBER TOOK OUT OF THE VAULT FOR THE HOUSE (bankforecast) is
@@ -42053,6 +42057,55 @@ def _fetch_clearance_materials(names: list) -> list:
         return [dict(row) for row in cur.fetchall()]
 
 
+# The same stacks on the other side of the counter: the personal bank's item
+# slots and the bags in its bank bag positions (Player.h).
+_BANKED_MATERIALS_SQL = _CLEARANCE_MATERIALS_SQL.replace(
+    "ci.slot BETWEEN 23 AND 38", "ci.slot BETWEEN 39 AND 66"
+).replace("bag.slot BETWEEN 19 AND 22", "bag.slot BETWEEN 67 AND 73")
+
+
+def _fetch_banked_materials(names: list) -> list:
+    """Rows of every banked stack of a named crafting material."""
+    if not names:
+        return []
+    reagents = sorted(materials.REAGENTS)
+    sql = _BANKED_MATERIALS_SQL % (
+        ",".join(["%s"] * len(names)), ",".join(["%s"] * len(reagents)))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, list(names) + reagents)
+        return [dict(row) for row in cur.fetchall()]
+
+
+def _banked_surplus_routes(names: list) -> dict:
+    """item guid -> 'the market' for each stack the forecast allots for sale.
+
+    The bank plan's `routed` map (#747): a banked one is taken out, and a
+    carried one is never put down, so clearance can list it. Only holders with
+    an allotment are named. Blocking.
+    """
+    forecast = _bank_forecast(names)
+    if not forecast.release:
+        return {}
+    carried = _fetch_clearance_materials(names)
+    banked = _fetch_banked_materials(names)
+    freed = clearance.material_surplus(
+        carried, materials.REAGENTS, over_target=forecast.over_target,
+        release=forecast.release, banked=banked)
+    return {
+        int(row["item_guid"]): "the market"
+        for row in carried + banked
+        if row["item_guid"] in freed
+        and row["holder"] in forecast.release.get(int(row["entry"]), {})
+    }
+
+
+def _without_deposits_of(routed, guids) -> "itemplan_route.Routed":
+    """`routed` less its deposits of `guids`, which are on their way out."""
+    return dataclasses.replace(routed, moves=tuple(
+        m for m in routed.moves
+        if not (m.verb == bank.DEPOSIT and m.guid in guids)))
+
+
 # The clearance shape of a carried stack the family took out of a guild vault
 # for the house, found by guid (bankforecast.read_withdrawn) rather than by
 # name, because whatever the forecast lists may be withdrawn.
@@ -49519,11 +49572,13 @@ def _plan_bank(names: list) -> "bank.Plan":
         rows = _fetch_bank_items(names)
         held = _fetch_trade_skills(names)
         plan_leaves, plan_unread, gift_books = _bank_plan_leaves(names)
+        for_market = _banked_surplus_routes(names)
         # A recipe the designated crafters route to somebody stays in the bags
         # for the hand-off, and comes back out of the bank for it (#248).
         storage = bank.storage_from(
             held, _worked_by(names), REAGENT_TRADES, _fetch_guild_bank_setup(names),
-            routed=_bank_role_routes(names) | _crafter_plan(names).routed | _tidy_routes(names)
+            routed=for_market | _bank_role_routes(names) | _crafter_plan(names).routed
+            | _tidy_routes(names)
             | _withdrawn_for_sale_routes(names),
             guild_later=dict(_GUILD_BANK_KEEPS),
             policy=_bank_policy(names),
@@ -49547,7 +49602,7 @@ def _plan_bank(names: list) -> "bank.Plan":
                       if _campaign_waiting(names) else 0)
         # THE ITEM PLAN'S DEPOSITS ARE PLANNED FIRST (#2502): a crafter's fetch of
         # its own reagent counts the room they make, and merge sends them ahead.
-        routed = _itemplan_bank_routes(names)
+        routed = _without_deposits_of(_itemplan_bank_routes(names), for_market)
         members = bank.members_from_rows(rows, names)
         bag_facts = bankbags.with_bank_state(
             _fetch_bank_bag_facts(names), members)
