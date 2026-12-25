@@ -516,7 +516,7 @@ class Dispatcher:
             self.log(f"pods unreadable ({type(exc).__name__}): {exc}")
             pods = None
         for name in self.cfg.nodes:
-            if name in self.cfg.never_nodes:
+            if name in self.cfg.never_nodes or self.cfg.nodes[name].max_worlds <= 0:
                 continue
             free[name] = None
             summary = self._node_summary(name)
@@ -650,7 +650,11 @@ class Dispatcher:
             if not rid or not self._waiting(j):
                 continue
             node = self.claim_node.get(job_claim(j))
-            if node is None or node.name in self.cfg.never_nodes:
+            if (
+                node is None
+                or node.name in self.cfg.never_nodes
+                or node.max_worlds <= 0
+            ):
                 continue
             name = node.name
             if name not in missing:

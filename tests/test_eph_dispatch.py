@@ -339,6 +339,19 @@ class DiskTest(Base):
         with self.assertRaises(runcfg.ConfigError):
             runcfg.from_dict({**raw, "min_free_hard_percent": 30})
 
+    def test_a_zero_cap_node_is_not_asked_for_its_disk(self):
+        self.cfg.nodes["node-b"].max_worlds = 0
+        del self.c.node_stats["node-b"]
+        self.add("444444-c1", "control", claim="client-data-b")
+        self.tick()
+        self.assertFalse(any("node stats unreadable" in line for line in self.logs))
+        self.assertFalse(
+            any(
+                "nodes/node-b/proxy/stats/summary" in " ".join(a)
+                for a, _ in self.c.calls
+            )
+        )
+
     def test_refuses_when_stats_cannot_be_read(self):
         del self.c.node_stats["node-a"]
         self.add("444444-c1", "control")

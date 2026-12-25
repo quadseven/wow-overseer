@@ -531,6 +531,77 @@ class LostBatchTest(Base):
         self.assertTrue(self.holds())
 
 
+class DueLabelRemovalTest(Base):
+    """The due label comes off every ticket the decree serves when a batch ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.due_label = "prove-now"
+        self.issue(labels=("awaiting-live-check", "prove-now"))
+
+    def backdate(self, batch="abc123", margin=100):
+        p = pathlib.Path(self.cfg.results_dir) / "demo-decree" / f"batch-{batch}.json"
+        old = 1794787200.0 - (self.cfg.queue_max_age_seconds + margin)
+        os.utime(p, (old, old))
+
+    def decision(self):
+        p = pathlib.Path(self.cfg.results_dir) / "demo-decree" / "decision-abc123.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+    def removed(self):
+        paths = []
+        for a, _ in self.fg.calls:
+            if "DELETE" not in a:
+                continue
+            path = next((x for x in a if "/labels/" in x), "")
+            if path:
+                paths.append(path)
+        return paths
+
+    def test_after_an_unclear_batch_the_due_label_comes_off_every_ticket(self):
+        self.rec["proves"] = [
+            {"repo": REPO, "issue": 12, "criterion": "c"},
+            {"repo": REPO, "issue": 13, "criterion": "c"},
+        ]
+        self.save(self.rec)
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        self.assertEqual(
+            self.removed(),
+            [
+                f"repos/{REPO}/issues/12/labels/prove-now",
+                f"repos/{REPO}/issues/13/labels/prove-now",
+            ],
+        )
+
+    def test_after_a_verdict_only_the_due_label_is_taken_off(self):
+        self.results(["PASS", None, None], ["PASS", None, None])
+        self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
+        self.assertEqual(
+            self.removed(), [f"repos/{REPO}/issues/12/labels/prove-now"]
+        )
+
+    def test_no_setting_touches_no_label(self):
+        self.cfg.due_label = ""
+        self.results(["PASS", None, None], ["PASS", None, None])
+        self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
+        self.assertEqual(self.removed(), [])
+
+    def test_a_failed_removal_is_logged_and_retried_before_sending(self):
+        self.results(["FAIL", None, None], ["FAIL", None, None])
+        key = ("DELETE", f"repos/{REPO}/issues/12/labels/prove-now")
+        self.fg.answers[key] = (1, "", "HTTP 500")
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+        self.assertEqual(self.fg.comments, {})
+        self.assertTrue(
+            any("prove-now" in line and "could not" in line for line in self.logs)
+        )
+        del self.fg.answers[key]
+        self.assertEqual(self.collect(), {"abc123": "disproven"})
+        self.assertIn(f"repos/{REPO}/issues/12/comments", self.fg.comments)
+
+
 class IdentityTest(Base):
     def test_empty_token_refuses_before_any_write(self):
         self.results(["FAIL"] * 3, ["PASS"] * 3)

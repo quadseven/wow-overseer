@@ -21,7 +21,7 @@ import pathlib
 import time
 
 from . import batchstore, decide
-from .ghx import require_identity
+from .ghx import GhError, require_identity
 from .kube import KubeError
 
 LABEL_WAITING = "awaiting-live-check"
@@ -202,6 +202,9 @@ class Collector:
                         self.cfg.results_dir, did, batch, rec, res, job_cache
                     )
                     if lost is not None:
+                        if not self._remove_due_labels(rec):
+                            outcomes[rec["batch"]] = "pending"
+                            continue
                         outcomes[rec["batch"]] = "unclear"
                         self.out(
                             f"{rec['decree_id']} batch {rec['batch']}: "
@@ -210,6 +213,9 @@ class Collector:
                         batchstore.save_decision(
                             self.cfg.results_dir, did, batch, lost
                         )
+                continue
+            if post and not self._remove_due_labels(rec):
+                outcomes[rec["batch"]] = "pending"
                 continue
             notes = self._act(rec, d, res)
             batchstore.save_decision(
@@ -228,6 +234,30 @@ class Collector:
             except KubeError as exc:
                 self.out(f"prune skipped: {exc}")
         return outcomes
+
+    def _remove_due_labels(self, rec):
+        """Take due_label off every ticket this decree serves, or say why not.
+
+        Only when the optional runner setting is set, and only that one label.
+        False means the batch must stay undecided so the next tick tries again
+        before anything is sent (#4038).
+        """
+        label = str(getattr(self.cfg, "due_label", "") or "").strip()
+        if not label:
+            return True
+        ok = True
+        for entry in self._proves_entries(rec):
+            repo, n = entry.get("repo"), entry.get("issue")
+            if not repo or not isinstance(n, int):
+                continue
+            try:
+                self.gh.remove_label(repo, n, label)
+            except (GhError, KubeError, OSError) as exc:
+                ok = False
+                self.out(
+                    f"due label: could not remove {label} from {repo}#{n}: {exc}"
+                )
+        return ok
 
     def _live_job_names(self, cache):
         """The Jobs in the namespace, listed once per collect pass when needed."""
