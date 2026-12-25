@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import council
 import raidrun
-import realmread
 import talkorder
 
 DEFAULT_LIMIT = 10
@@ -61,50 +60,50 @@ def run_orders(query: dict, ctx) -> tuple[int, dict]:
     """Return recent talk-ordered runs with their live derived state."""
     limit = _parse_limit(query or {})
     orders: list[dict] = []
-    with realmread.Session(ctx.connect) as rd:
-        rows = rd.rows(talkorder.RECENT_SQL, (limit,), what=talkorder.TABLE)
-        for row in rows:
-            family = str(row.get("family") or "")
-            keyword = str(row.get("keyword") or "")
-            created_at = row.get("created_at")
-            q_rows = (
-                rd.rows(
-                    _QUEUE_SQL,
-                    (family, keyword, created_at),
-                    what="overseer_dungeon_queue",
-                )
-                if created_at
-                else []
+    rd = ctx.read
+    rows = rd.rows(talkorder.RECENT_SQL, (limit,), what=talkorder.TABLE)
+    for row in rows:
+        family = str(row.get("family") or "")
+        keyword = str(row.get("keyword") or "")
+        created_at = row.get("created_at")
+        q_rows = (
+            rd.rows(
+                _QUEUE_SQL,
+                (family, keyword, created_at),
+                what="overseer_dungeon_queue",
             )
-            queue_row = q_rows[0] if q_rows else None
-            map_id = _map_id_for(keyword)
-            r_rows = (
-                rd.rows(
-                    _RUN_SQL,
-                    (map_id, created_at),
-                    what="overseer_dungeon_run",
-                )
-                if map_id is not None and created_at
-                else []
+            if created_at
+            else []
+        )
+        queue_row = q_rows[0] if q_rows else None
+        map_id = _map_id_for(keyword)
+        r_rows = (
+            rd.rows(
+                _RUN_SQL,
+                (map_id, created_at),
+                what="overseer_dungeon_run",
             )
-            run_row = r_rows[0] if r_rows else None
-            events = (
-                rd.rows(
-                    _EVENTS_SQL,
-                    (family, created_at),
-                    what="overseer_dungeon_run_event",
-                )
-                if created_at
-                else []
+            if map_id is not None and created_at
+            else []
+        )
+        run_row = r_rows[0] if r_rows else None
+        events = (
+            rd.rows(
+                _EVENTS_SQL,
+                (family, created_at),
+                what="overseer_dungeon_run_event",
             )
-            orders.append(
-                talkorder.derive_state(
-                    row,
-                    queue_row=queue_row,
-                    run_row=run_row,
-                    events=events,
-                )
+            if created_at
+            else []
+        )
+        orders.append(
+            talkorder.derive_state(
+                row,
+                queue_row=queue_row,
+                run_row=run_row,
+                events=events,
             )
+        )
     return 200, {"orders": orders}
 
 

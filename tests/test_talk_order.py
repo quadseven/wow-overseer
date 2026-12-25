@@ -422,12 +422,6 @@ class LiveStateAndEvidenceSeamTests(unittest.TestCase):
         events = [{"kind": "phase", "detail": "ENTER -> CLEARING (ubrs)"}]
 
         class FakeRd:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
             def rows(self, sql, params=(), *, what=""):
                 if what == talkorder.TABLE:
                     return [order_row]
@@ -439,9 +433,8 @@ class LiveStateAndEvidenceSeamTests(unittest.TestCase):
                     return events
                 return []
 
-        ctx = SimpleNamespace(connect=lambda: None)
-        with mock.patch.object(run_orders.realmread, "Session", return_value=FakeRd()):
-            code, payload = run_orders.run_orders({}, ctx)
+        ctx = SimpleNamespace(read=FakeRd())
+        code, payload = run_orders.run_orders({}, ctx)
         self.assertEqual(code, 200)
         self.assertEqual(len(payload["orders"]), 1)
         self.assertEqual(payload["orders"][0]["state"], "inside")
