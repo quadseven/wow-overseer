@@ -17,6 +17,7 @@ import sqlite3
 import types
 import unittest
 
+from _stub_modules import PYMYSQL as pymysql
 from test_bridge_clock_memos import Clock, Store, _clocks, _memo_module
 from test_campaign_queue import _function, _load
 from test_jev_items import FakeJev
@@ -26,7 +27,6 @@ import jev
 import jev_movement as jm
 import jobs
 import nowstatus
-import pymysql
 import situation as sit
 
 LEADER = "Leader"
