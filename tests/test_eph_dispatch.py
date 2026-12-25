@@ -1555,5 +1555,30 @@ class RelocateTest(Base):
                 )
 
 
+class LockedNodeTest(Base):
+    """A node locked for new work (spec.unschedulable) is left out."""
+
+    def test_locked_machine_is_left_out(self):
+        self.c.objs[("nodes", "", "node-b")]["spec"] = {"unschedulable": True}
+        self.add("b10001-c1", "control", claim="client-data-b")
+        self.tick()
+        self.assertTrue(self.suspended("b10001-c1"))
+        self.assertTrue(
+            any("locked" in line or "unschedulable" in line for line in self.logs)
+        )
+
+    def test_unlocked_machine_is_taken(self):
+        self.c.objs[("nodes", "", "node-b")]["spec"] = {"unschedulable": False}
+        self.add("b10002-c1", "control", claim="client-data-b")
+        self.assertEqual(self.tick(), ["b10002-c1"])
+
+    def test_no_answer_about_the_machine_means_as_today(self):
+        # The node object cannot be read (missing_ok -> None); the disk stats
+        # still stand, so it is not treated as gone and the job starts as before.
+        del self.c.objs[("nodes", "", "node-b")]
+        self.add("b10003-c1", "control", claim="client-data-b")
+        self.assertEqual(self.tick(), ["b10003-c1"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,8 +4,10 @@ import base64
 import hashlib
 import json
 import pathlib
+import re
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from ephemeral import due
@@ -19,13 +21,22 @@ class FakeGh:
     def __init__(self, issues, decrees):
         self.issues = issues
         self.decrees = decrees
+        self.error = None
 
     def api(self, path, method="GET", body=None, missing_ok=False, paginate=False):
+        if self.error:
+            raise self.error
         if "/issues?" in path:
             if isinstance(self.issues, dict):
                 repo = path.removeprefix("repos/").split("/issues?", 1)[0]
                 return self.issues.get(repo, [])
             return self.issues
+        m = re.match(r"repos/([^/]+/[^/]+)/issues/(\d+)$", path)
+        if m:
+            repo, number = m.group(1), int(m.group(2))
+            pool = (self.issues.get(repo, []) if isinstance(self.issues, dict)
+                    else self.issues)
+            return next((it for it in pool if it.get("number") == number), None)
         did = path.split("/decrees/")[1].split(".yaml")[0]
         text = self.decrees.get(did)
         if text is None:
@@ -40,8 +51,11 @@ def decree(did, issue, repo=REPO):
     return f'decree: v1\nid: {did}\nproves: [{{repo: {repo}, issue: {issue}, criterion: "x"}}]\n'
 
 
-def issue(n, body, created_at=""):
-    return {"number": n, "body": body, "created_at": created_at}
+def issue(n, body, created_at="", labels=()):
+    return {
+        "number": n, "body": body, "created_at": created_at,
+        "labels": [{"name": name} for name in labels],
+    }
 
 
 def versioned_batch(results_dir, did, name, decree_text, outcome):
@@ -235,10 +249,6 @@ class DueTest(unittest.TestCase):
         self.assertEqual(buf.getvalue(), f"{REPO}#7 a\n")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SubmitDueTest(unittest.TestCase):
     """`submit --due N` submits the first N due decrees, skipping failed preflights."""
 
@@ -267,9 +277,12 @@ class SubmitDueTest(unittest.TestCase):
 
         return fn
 
-    def run_due(self, n, fn, opts=None):
+    DAY = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+    def run_due(self, n, fn, opts=None, clock=lambda: datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)):
         return due.submit_due(
-            self.cfg, self.gh, n, opts or {}, fn, (RuntimeError,), out=self.out.append
+            self.cfg, self.gh, n, opts or {}, fn, (RuntimeError,),
+            out=self.out.append, clock=clock,
         )
 
     def test_submits_first_n_oldest_first(self):
@@ -347,3 +360,136 @@ class SubmitDueTest(unittest.TestCase):
         done, skipped = self.run_due(1, self.fake_submit())
         self.assertEqual([d[2] for d in done], ["alpha"])
         self.assertEqual(skipped, [])
+    def test_a_second_decree_waits_for_the_first_batch(self):
+        base = self.fake_submit()
+
+        def writing(path, opts):
+            base(path, opts)
+            if not opts["dry_run"]:
+                did = pathlib.Path(path).stem
+                d = pathlib.Path(self.cfg.results_dir) / did
+                d.mkdir(exist_ok=True)
+                (d / "batch-abc123.json").write_text("{}")
+
+        done, skipped = self.run_due(2, writing)
+        self.assertEqual([d[2] for d in done], ["alpha"])
+        self.assertEqual(skipped, [])
+        self.assertNotIn(("beta", True), self.calls)
+
+    def test_an_earlier_undecided_batch_stops_the_queue(self):
+        d = pathlib.Path(self.cfg.results_dir) / "delta"
+        d.mkdir()
+        (d / "batch-abc123.json").write_text("{}")
+        done, skipped = self.run_due(1, self.fake_submit())
+        self.assertEqual((done, skipped), ([], []))
+        self.assertEqual(self.calls, [])
+
+    def test_night_window_sends_nothing(self):
+        night = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
+        done, skipped = self.run_due(1, self.fake_submit(), clock=lambda: night)
+        self.assertEqual((done, skipped), ([], []))
+        self.assertEqual(self.calls, [])
+        self.assertTrue(any("quiet" in line or "00:00" in line for line in self.out))
+
+
+
+class DueLabelTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cfg = SimpleNamespace(
+            results_dir=tmp.name, decree_repo=REPO, due_label="prove-now"
+        )
+        self.gh = FakeGh(
+            [issue(1, "Proof: decree alpha", labels=("awaiting-live-check", "prove-now"))],
+            {"alpha": decree("alpha", 1)},
+        )
+        self.calls = []
+        self.out = []
+
+    def fake_submit(self):
+        def fn(path, opts):
+            did = pathlib.Path(path).stem
+            self.calls.append((did, opts["dry_run"]))
+            self.assertTrue(pathlib.Path(path).exists())
+            self.assertEqual(opts["control"], "auto")
+        return fn
+
+    def run_due(self, n=1, fn=None):
+        day = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        return due.submit_due(
+            self.cfg, self.gh, n, {}, fn or self.fake_submit(), (RuntimeError,),
+            out=self.out.append, clock=lambda: day,
+        )
+
+    def test_only_one_label_means_not_sent(self):
+        self.gh.issues[0]["labels"] = [{"name": "awaiting-live-check"}]
+        done, skipped = self.run_due()
+        self.assertEqual((done, skipped), ([], []))
+        self.assertEqual(self.calls, [])
+        self.assertTrue(any("prove-now" in line for line in self.out))
+
+    def test_both_labels_means_sent(self):
+        done, skipped = self.run_due()
+        self.assertEqual([d[2] for d in done], ["alpha"])
+        self.assertEqual(skipped, [])
+        self.assertEqual(self.calls, [("alpha", True), ("alpha", False)])
+
+    def test_label_taken_off_between_list_and_sending_is_not_sent(self):
+        def taking_off(path, opts):
+            did = pathlib.Path(path).stem
+            self.calls.append((did, opts["dry_run"]))
+            if opts["dry_run"]:
+                self.gh.issues[0]["labels"] = [{"name": "awaiting-live-check"}]
+
+        done, skipped = self.run_due(fn=taking_off)
+        self.assertEqual(done, [])
+        self.assertEqual(self.calls, [("alpha", True)])
+        self.assertTrue(skipped)
+
+    def test_github_unreadable_sends_nothing(self):
+        self.gh.error = RuntimeError("github down")
+        done, skipped = self.run_due()
+        self.assertEqual((done, skipped), ([], []))
+        self.assertEqual(self.calls, [])
+
+    def test_label_absent_is_as_today(self):
+        self.cfg.due_label = ""
+        self.gh.issues[0]["labels"] = []
+        done, _ = self.run_due()
+        self.assertEqual([d[2] for d in done], ["alpha"])
+
+
+class DueSettingsTest(unittest.TestCase):
+    RAW = {
+        "results_dir": "/r", "source_namespace": "s",
+        "tools_image": "t@sha256:" + "a" * 64,
+        "template_images": {"lean": "x", "full": "y"},
+        "nodes": {"n": {"claim": "c", "max_worlds": 1}},
+    }  # fmt: skip
+
+    def test_defaults_are_one_at_a_time_and_the_midnight_to_seven_window(self):
+        from ephemeral import runcfg
+
+        cfg = runcfg.from_dict(self.RAW)
+        self.assertTrue(cfg.due_one_at_a_time)
+        self.assertEqual(tuple(cfg.due_quiet_hours), (0, 7))
+        self.assertEqual(cfg.due_label, "")
+        cfg = runcfg.from_dict(
+            {**self.RAW, "due_one_at_a_time": False, "due_quiet_hours": [1, 2],
+             "due_label": "prove-now"}
+        )
+        self.assertFalse(cfg.due_one_at_a_time)
+        self.assertEqual(tuple(cfg.due_quiet_hours), (1, 2))
+        self.assertEqual(cfg.due_label, "prove-now")
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**self.RAW, "due_one_at_a_time": "yes"})
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**self.RAW, "due_quiet_hours": [0]})
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**self.RAW, "due_label": 3})
+
+
+
+if __name__ == "__main__":
+    unittest.main()

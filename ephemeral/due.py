@@ -12,6 +12,8 @@ import base64
 import pathlib
 import re
 import tempfile
+from datetime import datetime, timezone
+from urllib.parse import quote
 
 from . import batchstore
 from .miniyaml import YamlError, loads
@@ -63,6 +65,19 @@ def load_decree(gh, repo, decree_id):
         return None
 
 
+def _due_label(cfg):
+    return str(getattr(cfg, "due_label", "") or "").strip()
+
+
+def _issue_labels(issue):
+    names = set()
+    for item in (issue or {}).get("labels") or ():
+        name = item.get("name") if isinstance(item, dict) else item
+        if name:
+            names.add(str(name))
+    return names
+
+
 def due(gh, cfg, repos=None):
     """[(repo, issue number, decree id)] oldest issue first."""
     out = []
@@ -72,10 +87,13 @@ def due(gh, cfg, repos=None):
             if cfg.decree_repo == DEFAULT_TICKET_REPOS[0]
             else (cfg.decree_repo,)
         )
+    second = _due_label(cfg)
+    wanted_labels = [LABEL_WAITING] + ([second] if second else [])
+    label_query = quote(",".join(wanted_labels), safe=",")
     for repo in repos:
         issues = (
             gh.api(
-                f"repos/{repo}/issues?state=open&labels={LABEL_WAITING}"
+                f"repos/{repo}/issues?state=open&labels={label_query}"
                 "&sort=created&direction=asc&per_page=100",
                 paginate=True,
             )
@@ -83,6 +101,8 @@ def due(gh, cfg, repos=None):
         )
         for it in issues:
             if "pull_request" in it:
+                continue
+            if second and not set(wanted_labels) <= _issue_labels(it):
                 continue
             did = proof_decree(it.get("body"))
             if not did:
@@ -102,7 +122,33 @@ def due(gh, cfg, repos=None):
     return [(repo, number, did) for _, repo, number, did in out]
 
 
-def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):
+def _undecided_batch(results_dir):
+    """(decree id, batch id) of the first batch record with no decision, or None."""
+    for did, batch, _record in batchstore.iter_batches(results_dir):
+        try:
+            batchstore.load_decision(results_dir, did, batch)["outcome"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return did, batch
+    return None
+
+
+def _utc_now(clock):
+    value = clock() if clock is not None else datetime.now(timezone.utc)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _in_quiet_hours(cfg, clock):
+    start, end = getattr(cfg, "due_quiet_hours", (0, 7))
+    start, end = int(start), int(end)
+    if start == end:
+        return False
+    hour = _utc_now(clock).hour
+    return (start <= hour < end) if start < end else (hour >= start or hour < end)
+
+
+def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print, clock=None):
     """Submit the first `count` due decrees, oldest issue first.
 
     Each decree is read from the default branch and tried as a dry run first;
@@ -110,15 +156,54 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):
     reason printed, and the next due decree takes its slot. `opts` carries the
     submit options (`control` is forced to auto). Returns (submitted, skipped)
     as lists of (repo, issue, decree id) and (repo, issue, decree id, reason).
+
+    Three runner settings govern the loop: `due_quiet_hours` (UTC start, end)
+    sends nothing inside the window; `due_one_at_a_time` (default true) stops
+    when any earlier batch record has no decision yet; and `due_label` (default
+    unset) requires the issue to carry that label as well as
+    awaiting-live-check, read again directly before each real submission.
     """
     submitted, skipped = [], []
     if count < 1:
         return submitted, skipped
+    quiet = getattr(cfg, "due_quiet_hours", (0, 7))
+    if _in_quiet_hours(cfg, clock):
+        out(
+            "due: quiet hours %02d:00-%02d:00Z, nothing sent"
+            % (int(quiet[0]), int(quiet[1]))
+        )
+        return submitted, skipped
+    one_at_a_time = bool(getattr(cfg, "due_one_at_a_time", True))
+    second = _due_label(cfg)
+    if one_at_a_time:
+        pending = _undecided_batch(cfg.results_dir)
+        if pending:
+            out(
+                "due: batch %s of %s is undecided, nothing sent"
+                % (pending[1], pending[0])
+            )
+            return submitted, skipped
+    try:
+        due_list = due(gh, cfg)
+    except (*errors, ValueError) as exc:
+        out(f"due: GitHub could not be read, nothing sent: {exc}")
+        return submitted, skipped
+    if second and not due_list:
+        out(f"due: no due ticket carries the {second} label, nothing sent")
+        return submitted, skipped
     args = dict(opts, control="auto")
     dry = bool(args.get("dry_run"))
-    for repo, n, did in due(gh, cfg):
+    for repo, n, did in due_list:
         if len(submitted) >= count:
             break
+        if one_at_a_time:
+            pending = _undecided_batch(cfg.results_dir)
+            if pending:
+                out(
+                    "due: batch %s of %s is undecided, waiting"
+                    % (pending[1], pending[0])
+                )
+                break
         text = fetch_decree_text(gh, cfg.decree_repo, did)
         if text is None:
             skipped.append((repo, n, did, "decree unreadable on the default branch"))
@@ -134,6 +219,21 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):
                     cfg.results_dir, did, batchstore.decree_hash(text)
                 ):
                     raise ValueError("a submission appeared since the dry run")
+                if second and not dry:
+                    try:
+                        fresh = gh.api(f"repos/{repo}/issues/{n}")
+                    except (*errors, ValueError) as exc:
+                        out(f"due: GitHub could not be read, nothing sent: {exc}")
+                        return submitted, skipped
+                    if fresh is None or not {LABEL_WAITING, second} <= _issue_labels(fresh):
+                        skipped.append(
+                            (
+                                repo, n, did,
+                                f"the {second} label is no longer on the ticket",
+                            )
+                        )
+                        out(f"skipped {repo}#{n} {did}: {skipped[-1][3]}")
+                        continue
                 if not dry:
                     submit_fn(path, dict(args, dry_run=False))
         except (*errors, ValueError) as exc:
