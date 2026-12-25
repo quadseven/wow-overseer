@@ -25856,11 +25856,9 @@ class Bridge(discord.Client):
             sale_ok = {}
         # This pass already knows who left a loop or had a turn. Retire
         # those asks before the list from the previous pass gets a slot.
-        self._boats_waiting().refresh_loops(
-            _cohort_key(cohort), facts.get("death_loops") or {},
-            guildjobs.crossed_recently(
-                facts["recent"], facts.get("death_loops")))
-        await self._boats_first(cap)
+        loops = facts.get("death_loops") or {}
+        await self._boats_first(
+            cap, (_cohort_key(cohort), loops, facts["recent"]))
         cross_slots = await _cross_slots_to_plan()
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
         # the owing clock other tasks read, so it is not sent to a thread.
@@ -26377,11 +26375,19 @@ class Bridge(discord.Client):
         async with self._boat_lock():
             _CROSSINGS_STARTING.discard(name)
 
-    async def _boats_first(self, cap: float) -> None:
+    async def _boats_first(self, cap: float, refresh=None) -> None:
         """Offer the realm's free crossings to the loop escapes and finished quests waiting
-        for one, before the calling pass gives any to its own members. A failure
-        here is logged and the pass goes on."""
+        for one, before the calling pass gives any to its own members.
+
+        `refresh` is (guild, loops, recent): retire stale loop escapes first,
+        before any free place is offered. Without it (the trainer and quester
+        passes have no loops at hand) nothing is refreshed. A failure here is
+        logged and the pass goes on."""
         try:
+            if refresh is not None:
+                guild, loops, recent = refresh
+                self._boats_waiting().refresh_loops(
+                    guild, loops, guildjobs.crossed_recently(recent, loops))
             await self._give_waiting_boats(cap)
         except Exception:
             log.exception("boats: the waiting list was not served this pass")
@@ -26393,8 +26399,14 @@ class Bridge(discord.Client):
         facts = await asyncio.to_thread(_boat_facts, [w.name for w in waiting])
         ready = []
         for w in waiting:
-            if not boatqueue.ready(w, facts.get(w.name)):
-                if w.reason == "loop":
+            fact = facts.get(w.name)
+            if not boatqueue.ready(w, fact):
+                if w.reason == "loop" and fact and (
+                    (fact.get("map_id") is not None
+                     and int(fact["map_id"]) != int(w.map_id))
+                    or (fact.get("zone_id") is not None
+                        and int(fact["zone_id"]) != w.zone_id)
+                ):
                     self._boats_waiting().drop(w.name)
                 continue
             if not await self._retry_held("boats", w.step):

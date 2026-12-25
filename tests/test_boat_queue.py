@@ -315,6 +315,73 @@ class TheBridgeServesIt(unittest.TestCase):
         self.assertEqual(realm.rows, ["Aa", "Bb"])
         self.assertEqual(realm.left(), ["Aa"])
 
+    def test_a_refresh_error_is_logged_and_the_pass_still_plans(self):
+        from test_family_mount import CARRIED, FACTS, _bridge_stub, mount_seat, seat
+        from test_familyclass import book as class_book
+
+        guild_member = seat(
+            name="Mace", role=guildjobs.RAIDER, skills={}, level=60, money=0
+        )
+        fam = mount_seat(carried=(CARRIED,))
+        facts = dict(
+            masters={"Cave": "Mace"},
+            crafters={},
+            stones=(),
+            recent=(),
+            pending=(),
+            class_book=class_book(),
+            family_members=[fam],
+        )
+        this = _bridge_stub(facts)
+        this._boats_first = lambda cap, refresh=None: bridge.Bridge._boats_first(
+            this, cap, refresh
+        )
+        this._boats_waiting = lambda: bridge.Bridge._boats_waiting(this)
+        with (
+            mock.patch.multiple(
+                bridge,
+                _kept_with_bank_policy=lambda *args: {},
+                _with_purses_and_reserves=lambda members, *args: members,
+                _guild_campaign_door=lambda *args: "",
+                _family_class_state=lambda _facts: ([fam], {}),
+                _family_danger=lambda *args: {},
+                _fetch_mount_facts=lambda *args: {fam.name: FACTS},
+                _crossings_open=lambda: None,
+                _crossings_held=dict,
+                _job_mail_commands=lambda *args: {},
+                _job_leveling=lambda *args: None,
+                _keep_class_plan=lambda *args: None,
+            ),
+            mock.patch.object(
+                boatqueue.BoatQueue,
+                "refresh_loops",
+                side_effect=RuntimeError("bad loops"),
+            ),
+            self.assertLogs("wow-overseer", level="ERROR") as said,
+        ):
+            plan = asyncio.run(
+                bridge.Bridge._plan_guild_jobs(
+                    this, [guild_member], facts, set(), 100.0, False
+                )
+            )
+        self.assertIn("the waiting list was not served", "\n".join(said.output))
+        self.assertEqual([s.holder for s in plan.steps], ["Grugg"])
+
+    def test_died_on_the_way_spends_the_turn_and_asks_a_finished_quest(self):
+        realm = Realm(self, open_rows=1)
+        now = bridge.time.time() - 1500
+        realm.runner._boats_waiting().replace(
+            "Cave", [looping("Looper", zone=loop_of().zone), waiting("Done")], now
+        )
+        realm.facts["Looper"] = fact("Looper", zone_id=loop_of().zone, complete=set())
+        realm.answers["Looper"] = {
+            "status": "error",
+            "detail": "the character died on the way",
+        }
+        asyncio.run(realm.serve())
+        self.assertEqual(realm.rows, ["Looper", "Done"])
+        self.assertEqual(realm.left(), [])
+
     def test_a_failure_does_not_stop_the_calling_pass(self):
         realm = Realm(self)
         realm.wait("Aa")
@@ -498,6 +565,23 @@ class OneClaimForEveryPass(unittest.TestCase):
         self.assertEqual(realm.left(), [])
         self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 1)
         self.assertEqual(realm.rows, ["Trainer"])
+
+    def test_a_dead_loop_member_keeps_its_place_and_goes_when_alive(self):
+        realm = Realm(self, open_rows=1)
+        self.loop_waits(realm)
+        realm.facts["Looper"]["health"] = 0
+        asyncio.run(realm.serve())
+        self.assertEqual((realm.rows, realm.left()), ([], ["Looper"]))
+        realm.facts["Looper"]["health"] = 900
+        asyncio.run(realm.serve())
+        self.assertEqual((realm.rows, realm.left()), (["Looper"], []))
+
+    def test_a_loop_member_read_in_another_zone_is_dropped(self):
+        realm = Realm(self, open_rows=1)
+        self.loop_waits(realm)
+        realm.facts["Looper"]["zone_id"] = loop_of().zone + 1
+        asyncio.run(realm.serve())
+        self.assertEqual(realm.left(), [])
 
     def test_a_refusal_at_once_offers_the_loop_again(self):
         realm = Realm(self, open_rows=1)

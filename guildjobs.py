@@ -7188,6 +7188,7 @@ def crossed_recently(recent, loops=None) -> set:
             and r.action in CROSS_ACTIONS
             and int(r.age_minutes) < CROSS_TURN_MINUTES
             and classquest.cross_slot_empty(r.status, r.refusal)
+            and not classquest.cross_turn_taken(r.refusal)
         ):
             empties[r.name] = empties.get(r.name, 0) + 1
     spent = {name for name, count in empties.items() if count >= boatqueue.EMPTY_TURNS}
@@ -7200,6 +7201,7 @@ def crossed_recently(recent, loops=None) -> set:
         and not (
             r.name in names
             and classquest.cross_slot_empty(r.status, r.refusal)
+            and not classquest.cross_turn_taken(r.refusal)
             and r.name not in spent
         )
     }

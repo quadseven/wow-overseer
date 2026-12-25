@@ -477,14 +477,9 @@ def cross_wait_line(name) -> str:
 
 def cross_slot_empty(status, detail) -> bool:
     """Whether a crossing row's answer leaves the slot it was given free: the
-    module turned the member down at once (a fight, a flight) and not because
-    the realm is full. An ending that took the place (cross_turn_taken) spent
-    the turn. A row still under way keeps its slot."""
-    return (
-        str(status or "") == "error"
-        and not is_cross_cap_refusal(detail)
-        and not cross_turn_taken(detail)
-    )
+    module turned the member down (a fight, a flight) and not because the realm
+    is full. A row still under way keeps its slot."""
+    return str(status or "") == "error" and not is_cross_cap_refusal(detail)
 
 
 def is_cross_cap_refusal(refusal) -> bool:
