@@ -5747,7 +5747,7 @@ def _plan(
         boats=_Boats(
             classquest.CrossSlots(cross_slots, cross_held),
             loops,
-            crossed_recently(recent),
+            crossed_recently(recent, loops),
         ),
         busy=busy,
         preexisting_busy=set(busy),
@@ -6456,7 +6456,9 @@ def _finish_plan(inputs, state):
         boat_queue=tuple(
             w
             for _name, _first, w in cross_turns(
-                [(w.name, True, w) for w in state.boats.waiting], inputs.recent
+                [(w.name, True, w) for w in state.boats.waiting],
+                inputs.recent,
+                inputs.loops,
             )
         ),
         pigs=inputs.pigs,
@@ -7051,7 +7053,9 @@ def _level_crossing(step) -> bool:
 # That head start is spent by a crossing the member was not refused at the cap
 # inside CROSS_TURN_MINUTES, however it ended: with no such end, a few finished
 # quests whose crossings keep failing would hold every slot, and the isle and
-# everybody else would never sail.
+# everybody else would never sail. A loop's refusal at once does not spend it
+# until the third such refusal in that window (crossed_recently). The slot
+# stayed empty, and the member is first in line again.
 CROSS_TURN_MINUTES = 3 * 60
 # The most members a pass keeps standing by for a slot whose member was turned
 # down (_grant_crossings): a small bound on the asks one pass can add.
@@ -7157,23 +7161,56 @@ def off_mainland(map_id, x, y) -> bool:
     return weaponskill.ground_of(map_id, x, y) != weaponskill.MAINLAND
 
 
-def crossed_recently(recent) -> set:
-    """An attempt spends a turn even on failure, unless the realm was full."""
+def _loop_names(loops) -> set:
+    """The names in a pass's death loops, or any collection of those names."""
+    if not loops:
+        return set()
+    keys = loops.keys() if hasattr(loops, "keys") else loops
+    return {str(name) for name in keys}
+
+
+def crossed_recently(recent, loops=None) -> set:
+    """An attempt spends a turn even on failure, unless the realm was full.
+
+    A looped member's refusal at once does not, until the third such refusal
+    inside CROSS_TURN_MINUTES (boatqueue.EMPTY_TURNS). `loops` is the pass's
+    death loops or those names. The command rows are this count after a
+    restart: the waiting list is empty, and the rows are still there. A
+    crossing that set out still spends the turn. Callers that pass no loops
+    keep the old rule, which a raid flight still uses.
+    """
+    names = _loop_names(loops)
+    empties: dict[str, int] = {}
+    for r in recent or ():
+        if (
+            r.name in names
+            and r.action in CROSS_ACTIONS
+            and int(r.age_minutes) < CROSS_TURN_MINUTES
+            and classquest.cross_slot_empty(r.status, r.refusal)
+        ):
+            empties[r.name] = empties.get(r.name, 0) + 1
+    spent = {name for name, count in empties.items() if count >= boatqueue.EMPTY_TURNS}
     return {
         r.name
         for r in recent or ()
         if r.action in CROSS_ACTIONS
         and int(r.age_minutes) < CROSS_TURN_MINUTES
         and not classquest.is_cross_cap_refusal(r.refusal)
+        and not (
+            r.name in names
+            and classquest.cross_slot_empty(r.status, r.refusal)
+            and r.name not in spent
+        )
     }
 
 
-def cross_turns(asks, recent) -> list:
+def cross_turns(asks, recent, loops=None) -> list:
     """`asks`, (name, first, anything) triples, in the order the realm's free
     crossings go to them: `first` (_cross_first) ahead unless it had a turn
-    lately (CROSS_TURN_MINUTES), then _cross_order_key, then as they came."""
+    lately (CROSS_TURN_MINUTES), then _cross_order_key, then as they came.
+    A loop's refusal at once is not a turn until the third (crossed_recently)."""
     state = _cross_order_state(recent)
-    turned = crossed_recently(recent)
+    turned = crossed_recently(recent, loops)
     return sorted(
         asks,
         key=lambda ask: (
@@ -7241,7 +7278,7 @@ def _grant_crossings(inputs, state) -> None:
                 )
             )
     boats = state.boats
-    ordered = cross_turns(queue, inputs.recent)
+    ordered = cross_turns(queue, inputs.recent, inputs.loops)
     free = boats.slots.free
     due = (
         _raid_flight_due(ordered, inputs.recent)

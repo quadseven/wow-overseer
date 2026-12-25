@@ -35,6 +35,12 @@ def waiting(name, map_id=EASTERN, quest=1498):
     return boatqueue.Waiting(name, quest, map_id, boat(name))
 
 
+def looping(name, zone=44):
+    return boatqueue.Waiting(
+        name, None, EASTERN, boat(name), reason="loop", zone_id=zone
+    )
+
+
 def fact(name, **over):
     base = dict(name=name, online=1, health=900, map_id=EASTERN, complete={1498})
     return {**base, **over}
@@ -87,6 +93,70 @@ class TheList(unittest.TestCase):
             with self.subTest(over=over):
                 self.assertFalse(boatqueue.ready(w, fact("Aa", **over)))
         self.assertFalse(boatqueue.ready(w, None))
+
+
+class InTurns(unittest.TestCase):
+    """One loop, then one finished quest. A loop refused at once is not a turn
+    until the third such refusal. A quest refused at once keeps today's rule."""
+
+    def names(self, q, now=NOW):
+        return [w.name for w in q.waiting(now)]
+
+    def queue(self):
+        q = boatqueue.BoatQueue()
+        q.replace("Cave", [looping("L1"), looping("L2")], NOW)
+        q.replace("Oaks", [waiting("Q1"), waiting("Q2")], NOW)
+        return q
+
+    def test_both_kinds_alternate_and_a_loop_begins(self):
+        self.assertEqual(self.names(self.queue()), ["L1", "Q1", "L2", "Q2"])
+
+    def test_only_loops_take_every_place(self):
+        q = boatqueue.BoatQueue()
+        q.replace("Cave", [looping("L1"), looping("L2")], NOW)
+        self.assertEqual(self.names(q), ["L1", "L2"])
+
+    def test_only_quests_keep_their_order(self):
+        q = boatqueue.BoatQueue()
+        q.replace("Cave", [waiting("Aa"), waiting("Bb")], NOW)
+        q.replace("Oaks", [waiting("Cc"), waiting("Dd")], NOW)
+        self.assertEqual(self.names(q), ["Aa", "Cc", "Bb", "Dd"])
+
+    def test_a_loop_that_set_out_yields_the_next_place_to_a_quest(self):
+        q = self.queue()
+        q.give("L1")
+        q.back("L1")
+        self.assertEqual(self.names(q), ["Q1", "L2", "Q2"])
+
+    def test_one_refusal_at_once_leaves_the_loop_first(self):
+        q = self.queue()
+        q.give("L1")
+        q.note_empty("L1")
+        q.back("L1")
+        self.assertEqual(self.names(q), ["L1", "Q1", "L2", "Q2"])
+
+    def test_the_third_refusal_at_once_spends_the_turn(self):
+        q = self.queue()
+        for n in range(1, 4):
+            q.give("L1")
+            q.note_empty("L1")
+            q.back("L1")
+            names = self.names(q)
+            if n < 3:
+                self.assertEqual(names[0], "L1")
+                self.assertIn("L1", names)
+        self.assertEqual(self.names(q), ["Q1", "L2", "Q2"])
+
+    def test_a_quest_refused_at_once_keeps_its_place_and_asks_the_next(self):
+        realm = Realm(self, open_rows=1)
+        realm.answers["Aa"] = {
+            "status": "error",
+            "detail": "the character is in combat",
+        }
+        realm.wait("Aa", "Bb")
+        asyncio.run(realm.serve())
+        self.assertEqual(realm.rows, ["Aa", "Bb"])
+        self.assertEqual(realm.left(), ["Aa"])
 
 
 class ThePlanFillsIt(unittest.TestCase):
@@ -276,9 +346,29 @@ class LoopCrossings(unittest.TestCase):
         self.assertEqual([step.holder for step in result.steps], ["Looper"])
         self.assertEqual([w.name for w in result.boat_queue], ["Looper", "Done"])
 
-    def test_a_recent_escape_goes_back_in_line(self):
-        # A refused crossing still spends the turn, even against a trainer.
-        tried = row("Looper", 120, refusal="in combat", action=guildlevel.CROSS_ACTION)
+    def test_one_refusal_at_once_keeps_the_loop_on_the_list(self):
+        # The command row is still there after a restart. One immediate
+        # refusal does not spend the three hours, so the loop stays offered.
+        tried = row("Looper", 10, refusal="in combat", action=guildlevel.CROSS_ACTION)
+        loops = {"Looper": loop_of()}
+        self.assertNotIn("Looper", guildjobs.crossed_recently((tried,), loops))
+        result = escape_plan(1, (tried,), hand_in=True)
+        self.assertIn("Looper", [w.name for w in result.boat_queue])
+        self.assertIn("Done", [w.name for w in result.boat_queue])
+
+    def test_the_third_refusal_at_once_spends_the_turn_from_the_rows(self):
+        tried = tuple(
+            row("Looper", age, refusal="in combat", action=guildlevel.CROSS_ACTION)
+            for age in (10, 20, 30)
+        )
+        loops = {"Looper": loop_of()}
+        self.assertIn("Looper", guildjobs.crossed_recently(tried, loops))
+        result = escape_plan(1, tried, hand_in=True)
+        self.assertEqual([step.holder for step in result.steps], ["Done"])
+        self.assertEqual([w.name for w in result.boat_queue], ["Done"])
+
+    def test_a_crossing_that_set_out_still_spends_the_turn(self):
+        tried = row("Looper", 10, refusal="", action=guildlevel.CROSS_ACTION)
         result = escape_plan(1, (tried,), hand_in=True)
         self.assertEqual([step.holder for step in result.steps], ["Done"])
         self.assertEqual([w.name for w in result.boat_queue], ["Done"])
@@ -379,16 +469,31 @@ class OneClaimForEveryPass(unittest.TestCase):
         self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 1)
         self.assertEqual(realm.rows, ["Trainer"])
 
-    def test_a_refused_loop_gives_the_next_turn_to_the_trainer(self):
+    def test_a_refusal_at_once_offers_the_loop_again(self):
         realm = Realm(self, open_rows=1)
         self.loop_waits(realm)
         realm.answers["Looper"] = {"status": "error", "detail": "in combat"}
         asyncio.run(realm.serve())
         self.assertEqual(realm.rows, ["Looper"])
-        self.assertEqual(realm.left(), [])
+        self.assertEqual(realm.left(), ["Looper"])
+        realm.answers["Looper"] = {"status": "verifying", "detail": ""}
         asyncio.run(realm.serve())
+        self.assertEqual(realm.rows, ["Looper", "Looper"])
+        self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 0)
+        self.assertNotIn("Trainer", realm.rows)
+
+    def test_the_third_refusal_at_once_lets_the_trainer_go(self):
+        realm = Realm(self, open_rows=1)
+        self.loop_waits(realm)
+        realm.answers["Looper"] = {"status": "error", "detail": "in combat"}
+        for n in range(1, 4):
+            asyncio.run(realm.serve())
+            self.assertEqual(realm.rows, ["Looper"] * n)
+            if n < 3:
+                self.assertEqual(realm.left(), ["Looper"])
+        self.assertEqual(realm.left(), [])
         self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 1)
-        self.assertEqual(realm.rows, ["Looper", "Trainer"])
+        self.assertEqual(realm.rows, ["Looper", "Looper", "Looper", "Trainer"])
 
     def test_two_passes_that_counted_the_same_boat_use_it_once(self):
         realm = Realm(self, open_rows=1)

@@ -25858,7 +25858,8 @@ class Bridge(discord.Client):
         # those asks before the list from the previous pass gets a slot.
         self._boats_waiting().refresh_loops(
             _cohort_key(cohort), facts.get("death_loops") or {},
-            guildjobs.crossed_recently(facts["recent"]))
+            guildjobs.crossed_recently(
+                facts["recent"], facts.get("death_loops")))
         await self._boats_first(cap)
         cross_slots = await _cross_slots_to_plan()
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
@@ -26848,6 +26849,10 @@ class Bridge(discord.Client):
             self._boats_used().add(step.holder)
             if not classquest.is_cross_cap_refusal(answer.get("detail")):
                 self._boats_waiting().drop(step.holder)
+        else:
+            # Refused at once. back() reads this: a loop's first two do not
+            # spend the turn, and the third does (boatqueue.EMPTY_TURNS).
+            self._boats_waiting().note_empty(step.holder)
         log.info("guild jobs: %s (crossing row %d for %s): %s", step.said, row_id,
                  step.holder, str(answer.get("detail") or answer.get("status")
                                   or "under way"))

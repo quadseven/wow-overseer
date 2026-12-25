@@ -7,18 +7,31 @@ the next pass. A guild job pass now leaves those members here, in the order the
 crossings go to them (guildjobs.cross_turns), and every pass that crosses offers a
 free crossing to them first (bridge._boats_first).
 
+The places alternate: one loop, then one finished quest. A loop begins after a
+restart. A refusal at once is not a turn for a loop until the third one inside
+three hours. That count is kept here as the times of those refusals. It dies
+with the process. The command rows are the same count after a restart
+(guildjobs.crossed_recently): they are still there, and a loop with three of
+them is not put back on the list.
+
 Kept in memory only. After a restart it is empty until each guild's next job pass
 fills it; its facts would be old by the time they were read back.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
 from typing import Any
 
 # A member no guild pass has named for this long is let go: guild job passes come
 # up to an hour apart on a slow realm.
 KEEP_SECONDS = 60 * 60
+# The third refusal at once inside this window spends a loop's turn. The same
+# window as guildjobs.CROSS_TURN_MINUTES. The rows use the minutes; this clock
+# uses the seconds, so the two agree.
+TURN_SECONDS = 3 * 60 * 60
+EMPTY_TURNS = 3
 # character_queststatus.status of a quest whose objectives are done.
 COMPLETE = 1
 
@@ -43,6 +56,14 @@ class BoatQueue:
 
     def __init__(self):
         self._by_guild: dict = {}
+        # The kind last given a place: "loop", "quest", or None after a restart
+        # (a loop begins). _spent_before is that kind before the latest give.
+        self._last = None
+        self._spent_before = None
+        # Names whose crossing just asked was refused at once, read by back.
+        self._empty: set = set()
+        # name -> times of those refusals still inside TURN_SECONDS.
+        self._empties: dict = {}
 
     def replace(self, guild, waiting, now) -> None:
         """What `guild`'s newest pass left waiting, in place of what it left
@@ -73,25 +94,71 @@ class BoatQueue:
             ]
 
     def waiting(self, now) -> list:
-        """Escapes before hand-ins. Within each reason, alternate guilds
-        and break ties by the longest wait."""
-        ranked = [
-            (w.reason != "loop", rank, w.since, w.name, w)
-            for rows in self._by_guild.values()
-            for rank, w in enumerate(rows)
-            if not w.given and now - w.seen < KEEP_SECONDS
-        ]
-        return [row[-1] for row in sorted(ranked, key=lambda r: r[:-1])]
+        """One loop, then one finished quest. A kind that is alone takes
+        every place. Within a kind, alternate guilds and break ties by the
+        longest wait. A loop begins after a restart; a quest begins after
+        a loop was given the last place."""
+        loops = []
+        quests = []
+        for rows in self._by_guild.values():
+            for rank, w in enumerate(rows):
+                if w.given or now - w.seen >= KEEP_SECONDS:
+                    continue
+                kind = loops if w.reason == "loop" else quests
+                kind.append((rank, w.since, w.name, w))
+        loops = [row[-1] for row in sorted(loops)]
+        quests = [row[-1] for row in sorted(quests)]
+        if not loops or not quests:
+            return loops or quests
+        first, second = (quests, loops) if self._last == "loop" else (loops, quests)
+        out = []
+        i = j = 0
+        while i < len(first) or j < len(second):
+            if i < len(first):
+                out.append(first[i])
+                i += 1
+            if j < len(second):
+                out.append(second[j])
+                j += 1
+        return out
 
     def give(self, name) -> Waiting | None:
-        """Mark that `name` is asked now; its entry, None when it is not here."""
-        return self._mark(name, True)
+        """Mark that `name` is asked now; its entry, None when it is not here.
+
+        The kind asked becomes the last place given. back puts that back
+        when a loop is refused at once and the turn is not yet spent."""
+        entry = self._mark(name, True)
+        if entry is not None and not entry.given:
+            self._spent_before = self._last
+            self._last = "loop" if entry.reason == "loop" else "quest"
+        return entry
+
+    def note_empty(self, name) -> None:
+        """`name` was refused at once, so the crossing it was given is free."""
+        self._empty.add(name)
 
     def back(self, name) -> None:
-        """A quest keeps its place. A loop spent its turn even on refusal."""
+        """A quest keeps its place. A loop spends its turn when it set out,
+        or on the third refusal at once inside TURN_SECONDS. Fewer than that
+        leave the loop in line and put the last place back, so it is first
+        again at the next pass."""
+        empty = name in self._empty
+        self._empty.discard(name)
         entry = self._mark(name, False)
-        if entry is not None and entry.given and entry.reason == "loop":
-            self.drop(name)
+        if entry is None or not entry.given or entry.reason != "loop":
+            return
+        if empty and self._note_empty_turn(name) < EMPTY_TURNS:
+            self._last = self._spent_before
+            return
+        self.drop(name)
+
+    def _note_empty_turn(self, name) -> int:
+        """Record one refusal at once and return how many still sit in the window."""
+        now = time.time()
+        kept = [t for t in self._empties.get(name, ()) if now - t < TURN_SECONDS]
+        kept.append(now)
+        self._empties[name] = kept
+        return len(kept)
 
     def drop(self, name) -> None:
         """`name` is under way."""
