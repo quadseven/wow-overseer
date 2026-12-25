@@ -4,15 +4,34 @@ Kills show a pack can be reached. Quest counters and loot of the objective's
 item keep the hunt there. The module's total includes unrelated loot.
 """
 
+import types
 import unittest
 from dataclasses import replace
 from unittest import mock
 
 import classhunt
+import classparty
 import classquest
 import guildjobs
+import guildroute
+import guildsocial as gs
+from _stub_modules import PYMYSQL, fresh_import
+from test_classask import friends, qask
+from test_classparty import free_of
 from test_classquest import book, qrow, who
+from test_classquest_late_handins import (
+    CALL_OF_AIR,
+    CALL_OF_WATER,
+    INCOMPLETE,
+    KALIMDOR,
+    QUESTS,
+    SHAMAN,
+    Cursor,
+    insert,
+    realm,
+)
 from test_classquest_tried_memory import HUNTER, PACK_A, PACK_B, hunt, recent, two_packs
+from test_guildsocial import NOW, yes
 
 STALL_SECONDS = classquest.HUNT_STALL_MINUTES * 60
 
@@ -186,6 +205,131 @@ class MissingObjectives(unittest.TestCase):
         )
         move, _ = classquest.next_move(objective_book(), member)
         self.assertEqual(move.kind, classquest.TURN_IN)
+
+
+# Two kill objectives: the first pack stands nearer the seat than the second.
+FIRST_PREY, NEXT_PREY, FIRST_NEEDED = 501, 502, 8
+TWO_KILLS = {
+    "RequiredNpcOrGo1": FIRST_PREY,
+    "RequiredNpcOrGoCount1": FIRST_NEEDED,
+    "RequiredNpcOrGo2": NEXT_PREY,
+    "RequiredNpcOrGoCount2": 5,
+}
+
+
+class TheBridgePassesTheCredit(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        discord = types.ModuleType("discord")
+        discord.Client = object
+        cls.bridge = fresh_import("bridge", discord=discord, pymysql=PYMYSQL)
+
+    def hunted(self, killed):
+        """The hunt rows planned for a seat whose log row has `killed` of the
+        first creature, read by the bridge's own SQL."""
+        quests = {q: QUESTS[q] for q in (CALL_OF_WATER, CALL_OF_AIR)}
+        db = realm(quests, {CALL_OF_AIR: TWO_KILLS})
+        self.addCleanup(db.close)
+        insert(db, "character_queststatus_rewarded", guid=7, quest=CALL_OF_WATER)
+        map_id, x, y = KALIMDOR, -5200.0, -2780.0
+        for entry, at in ((FIRST_PREY, x), (NEXT_PREY, x + 300.0)):
+            insert(db, "acore_world.creature_template", entry=entry, name="Prey")
+            insert(
+                db,
+                "acore_world.creature",
+                guid=entry,
+                id=entry,
+                map=map_id,
+                position_x=at,
+                position_y=y,
+            )
+        insert(
+            db,
+            "character_queststatus",
+            guid=7,
+            quest=CALL_OF_AIR,
+            status=INCOMPLETE,
+            mobcount1=killed,
+        )
+        cur = Cursor(db)
+        with (
+            mock.patch.object(self.bridge, "_CLASS_BOOK", None),
+            mock.patch.object(self.bridge, "_connect", lambda: cur),
+        ):
+            world = self.bridge._class_book()
+        state = self.bridge._class_quest_state(
+            *self.bridge._class_member_reads(cur, world, "7")
+        )
+        row = dict(guid=7, name="Seatone", guild_name="Aguild", level=60)
+        row.update(class_id=SHAMAN, race=2, online=1, health=100)
+        row.update(map_id=map_id, pos_x=x, pos_y=y)
+        members, _ = self.bridge._guild_members_and_crafters(
+            [row],
+            set(),
+            {"Seatone": guildjobs.RAIDER},
+            {},
+            {},
+            {},
+            {"Seatone"},
+            state,
+        )
+        hunts = classquest.Hunts()
+        hunts.slots = classhunt.Slots(1)
+        plan = guildjobs.plan(
+            members,
+            masters={},
+            classes=world,
+            cap=guildroute.FAR_WALK_YARDS,
+            hunts=hunts,
+        )
+        return [
+            r.command
+            for s in plan.steps
+            for r in s.rows
+            if r.command.startswith("hunt-spawn")
+        ]
+
+    def test_kills_in_the_log_row_move_the_next_hunt_on(self):
+        for killed, prey in ((0, FIRST_PREY), (FIRST_NEEDED, NEXT_PREY)):
+            with self.subTest(killed=killed):
+                (command,) = self.hunted(killed)
+                self.assertIn("creature:%d " % prey, command)
+
+
+class ThePartyHuntsForItsLeader(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        discord = types.ModuleType("discord")
+        discord.Client = object
+        cls.bridge = fresh_import("bridge", discord=discord, pymysql=PYMYSQL)
+
+    def test_the_party_row_names_the_item_the_leader_still_misses(self):
+        # One creature drops both items. The book's quest names the first,
+        # which the leader already holds.
+        world = objective_book(drops=[(5026, 3267), (6652, 3267)])
+        leader = collecting(items=(1, 0))
+        hunts = classquest.Hunts()
+        hunts.give_up(leader.name, 1525, 1.0)
+        helps = guildjobs.class_helps(leader, world, hunts, now=2.0)
+        yeses = [
+            yes(1, 1, "Chill", "dps", "help"),
+            yes(2, 1, "Dread", "dps", "help"),
+        ]
+        (run,), _notes = classparty.plan(
+            [qask(1, target="quest:1525")],
+            yeses,
+            gs.Pass(),
+            helps,
+            free_of(friends()),
+            classparty.Board(),
+            NOW,
+            0.0,
+            book=world,
+        )
+        command = self.bridge.Bridge._class_party_hunt_command(
+            types.SimpleNamespace(_class_book=world), run
+        )
+        self.assertIn("creature:3267 item:6652 count:1", command)
 
 
 def barren(rid, age):
