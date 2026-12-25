@@ -3,13 +3,14 @@
 import base64
 import hashlib
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 from datetime import datetime, timezone
 
 from eph_fakes import FakeCluster, FakeGh, make_cfg
-from ephemeral import collect, ghx, kube
+from ephemeral import batchstore, collect, ghx, kube
 
 DECREE_TEXT = "decree: v1\nid: demo-decree\n"
 SHA = hashlib.sha256(DECREE_TEXT.encode()).hexdigest()
@@ -389,6 +390,103 @@ class NotProvenTest(Base):
         self.results(["FAIL"] * 3, ["PASS"] * 3)
         self.assertEqual(self.collect(post=False, env={}), {"abc123": "proven"})
         self.assertEqual(self.writes(), [])
+
+
+class LostBatchTest(Base):
+    """A stored batch nothing can ever decide is decided unclear (#4038).
+
+    A record older than queue_max_age_seconds whose runs have no copied
+    result and no Job left for any of them can only ever answer pending,
+    and an undecided record holds the decree's slot for ever. The guard
+    needs all three facts; one live Job, one copied result, a young record
+    or a failing cluster read is "I do not know" and decides nothing. The
+    limit of unclear batches a decree may hold stays the batchstore's own.
+    """
+
+    NOW = 1794787200.0  # the fixed clock Base.collect reads
+
+    def backdate(self, batch="abc123", margin=100):
+        p = pathlib.Path(self.cfg.results_dir) / "demo-decree" / f"batch-{batch}.json"
+        old = self.NOW - (self.cfg.queue_max_age_seconds + margin)
+        os.utime(p, (old, old))
+
+    def job(self, run_id="eph-abc123-c1"):
+        self.c.put(
+            "jobs",
+            "wow-ephemeral",
+            run_id,
+            {"metadata": {"labels": {"eph/batch": "abc123", "eph/arm": "control"}}},
+        )
+
+    def decision(self, batch="abc123"):
+        p = (
+            pathlib.Path(self.cfg.results_dir)
+            / "demo-decree"
+            / f"decision-{batch}.json"
+        )
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+    def holds(self):
+        return batchstore.has_active_submission(self.cfg.results_dir, "demo-decree", SHA)
+
+    def test_a_lost_batch_past_the_age_is_decided_unclear(self):
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        d = self.decision()
+        self.assertIsNotNone(d)
+        self.assertEqual(d["outcome"], "unclear")
+        self.assertFalse(d.get("posted", True))
+        self.assertIn("no Job", d["notes"])
+        self.assertEqual(self.fg.comments, {})
+        self.assertEqual(self.closes(), [])
+        self.assertFalse(self.holds())
+
+    def test_one_live_job_decides_nothing(self):
+        self.backdate()
+        self.job()
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+        self.assertTrue(self.holds())
+
+    def test_one_copied_result_decides_nothing(self):
+        self.results(["FAIL", None, None], ["PASS", None, None])
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+
+    def test_a_young_record_decides_nothing(self):
+        # Fresh record, no results, no Jobs: the age guard alone refuses.
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+
+    def test_a_cluster_error_decides_nothing(self):
+        self.backdate()
+        self.c.fail = {"jobs": 1}
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+        self.assertTrue(self.holds())
+
+    def test_the_third_unclear_batch_still_holds_the_decree(self):
+        # The guard writes plain `unclear` decisions: the batchstore's own
+        # MAX_UNCLEAR_BATCHES=3 keeps counting them, untouched here — two
+        # unclear batches let the decree come due again, the third holds it.
+        rec2, rec3 = record(), record()
+        for rec, batch in ((rec2, "bcd234"), (rec3, "cde345")):
+            rec["batch"] = batch
+            rec["runs"] = [
+                dict(r, run_id=r["run_id"].replace("abc123", batch))
+                for r in rec["runs"]
+            ]
+        self.backdate()
+        self.save(rec2)
+        self.backdate("bcd234")
+        self.assertEqual(self.collect(), {"abc123": "unclear", "bcd234": "unclear"})
+        self.assertFalse(self.holds())
+        self.save(rec3)
+        self.backdate("cde345")
+        # the second walk reports only what it newly decided
+        self.assertEqual(self.collect(), {"cde345": "unclear"})
+        self.assertTrue(self.holds())
 
 
 class IdentityTest(Base):

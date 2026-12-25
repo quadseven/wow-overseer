@@ -196,6 +196,19 @@ class Collector:
                     why = "; ".join((res.get(run["run_id"]) or {}).get("reasons") or [])
                     self.out(f"  {run['run_id']} INVALID: {why[:INVALID_LINE_CHARS]}")
             if d["outcome"] == "pending" or not post:
+                if post and d["outcome"] == "pending":
+                    lost = self._lost_batch_decision(
+                        self.cfg.results_dir, did, batch, rec, res
+                    )
+                    if lost is not None:
+                        outcomes[rec["batch"]] = "unclear"
+                        self.out(
+                            f"{rec['decree_id']} batch {rec['batch']}: "
+                            f"unclear ({lost['notes']})"
+                        )
+                        batchstore.save_decision(
+                            self.cfg.results_dir, did, batch, lost
+                        )
                 continue
             notes = self._act(rec, d, res)
             batchstore.save_decision(
@@ -214,6 +227,47 @@ class Collector:
             except KubeError as exc:
                 self.out(f"prune skipped: {exc}")
         return outcomes
+
+    def _lost_batch_decision(self, results_dir, did, batch, rec, res):
+        """The unclear decision for a batch nothing can ever decide, or None.
+
+        A record older than queue_max_age_seconds (the dispatcher's own
+        age-out) whose runs have no copied result and no Job left in the
+        namespace can only ever answer pending, and an undecided record
+        holds the decree's slot for ever (has_active_submission); such a
+        batch is decided `unclear` here (#4038). One copied result, one
+        live Job or a young record still may decide itself, and a failed
+        cluster read is "I do not know": in this client only the NotFound
+        of a job read (missing_ok) is the affirmative "no Job left", every
+        other answer raises KubeError and decides nothing. The decision is
+        a plain `unclear` one, so batchstore.MAX_UNCLEAR_BATCHES keeps its
+        usual limit of three.
+        """
+        try:
+            age = self.clock() - pathlib.Path(
+                batchstore.record_path(results_dir, did, batch)
+            ).stat().st_mtime
+        except OSError:
+            return None
+        if age <= self.cfg.queue_max_age_seconds:
+            return None
+        if res:
+            return None
+        for run in rec["runs"]:
+            try:
+                job = self.kube.get(
+                    "jobs", batchstore.job_name(run["run_id"]), missing_ok=True
+                )
+            except KubeError:
+                return None
+            if job is not None:
+                return None
+        return {
+            "outcome": "unclear",
+            "notes": "no copied result and no Job left for any of its runs; "
+            "nothing could ever decide it",
+            "posted": False,
+        }
 
     def _act(self, rec, d, res):
         status, _pr, commit = decree_status(self.gh, self.cfg, rec)
