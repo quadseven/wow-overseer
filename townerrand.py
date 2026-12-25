@@ -131,6 +131,10 @@ HOLD_CEILING_SECONDS = 45 * 60.0
 # the same 3 free slots as bag_pressure.TOWN_RUN_FREE_SLOTS, kept as its own
 # constant so this pure module imports nothing, and pinned equal by a test.
 FLOOR_FREE_SLOTS = 3
+# The bags an errand noted when it reached its first counter. A walk that
+# never arrives writes no note. A note this old no longer blocks another
+# start on the same bags.
+ERRAND_BAG_NOTE_SECONDS = 3 * 60 * 60
 BAG_PRESSURE_WHY = "campaign held at the dungeon door for bag room"
 
 
@@ -840,7 +844,9 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
     )
 
 
-def bank_first(why: str, sellable, bank_routed: int, free_slots=None) -> bool:
+def bank_first(
+    why: str, sellable, bank_routed: int, free_slots=None, deposits=None
+) -> bool:
     """Whether a bag-room errand should make its room at the bank, not a vendor.
 
     True for the bag-room errand when every member's sellable count is read and
@@ -860,9 +866,16 @@ def bank_first(why: str, sellable, bank_routed: int, free_slots=None) -> bool:
     free-slot reading, keeps the vendor, as an unread count always has; a
     member with nothing to sell cannot be lifted whatever his free count,
     so his reading is not needed. A member a vendor CAN lift past the
-    floor keeps the vendor: his sale is the room the errand goes for. The
-    lift test is bag_pressure's own (family_sale_slots): only a reading
-    inside 0..FLOOR_FREE_SLOTS can be lifted past it.
+    floor keeps the vendor when no deposit is read for a member at the
+    floor whom that sale cannot lift. `deposits` is {member: count} of the
+    plan's bank moves, beside the family total. A mixed family (one member
+    liftable, one not) banks first only for a deposit of a member at the
+    floor a sale cannot lift, and the vendor is the second step. Counts
+    that were not read (`deposits` left out) keep the vendor for that mixed
+    case. The old case, no member at the floor liftable, stays on the total
+    and does not read the per-member counts. The lift test is
+    bag_pressure's own (family_sale_slots): only a reading inside
+    0..FLOOR_FREE_SLOTS can be lifted past it.
     """
     if not room_errand(why) or int(bank_routed or 0) <= 0:
         return False
@@ -873,7 +886,9 @@ def bank_first(why: str, sellable, bank_routed: int, free_slots=None) -> bool:
         return True
     if free_slots is None:
         return False
-    return _vendor_cannot_free_the_floor(sellable, free_slots)
+    if _vendor_cannot_free_the_floor(sellable, free_slots):
+        return True
+    return _deposit_for_a_member_the_sale_cannot_lift(sellable, free_slots, deposits)
 
 
 def _vendor_cannot_free_the_floor(sellable, free_slots) -> bool:
@@ -895,6 +910,104 @@ def _vendor_cannot_free_the_floor(sellable, free_slots) -> bool:
         if 0 <= free <= FLOOR_FREE_SLOTS and free + int(count) > FLOOR_FREE_SLOTS:
             return False
     return True
+
+
+def deposit_only_at_floor(sellable, free_slots) -> bool:
+    """Whether any member at the floor can only be helped by a deposit.
+
+    A reading inside 0..FLOOR_FREE_SLOTS whose sale cannot lift it past the
+    floor (free + sellable stays at or under it, including nothing to sell).
+    An unread sellable count is not that member. A free count outside the
+    floor is not at the floor.
+    """
+    for name, count in (sellable or {}).items():
+        if count is None:
+            continue
+        try:
+            count = int(count)
+        except (TypeError, ValueError):
+            continue
+        free = (free_slots or {}).get(name)
+        if (
+            isinstance(free, int)
+            and 0 <= free <= FLOOR_FREE_SLOTS
+            and free + count <= FLOOR_FREE_SLOTS
+        ):
+            return True
+    return False
+
+
+def bag_reading(names, free_slots, sellable=None) -> tuple:
+    """A comparable reading of these bags: name, free slots, sellable count.
+
+    Unread counts stay None, so a later read is a different reading.
+    """
+    sellable = sellable or {}
+    free_slots = free_slots or {}
+    return tuple(
+        sorted((str(name), free_slots.get(name), sellable.get(name)) for name in names)
+    )
+
+
+def errand_note_holds(noted_at, now) -> bool:
+    """Whether a bag note taken at `noted_at` still blocks a start at `now`.
+
+    A note is taken when the errand reaches its first counter. It holds for
+    ERRAND_BAG_NOTE_SECONDS and then the same bags may start again.
+    """
+    if noted_at is None:
+        return False
+    try:
+        age = float(now) - float(noted_at)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age < ERRAND_BAG_NOTE_SECONDS
+
+
+def stuck_hold_may_start(prior, reading, *, deposit: bool, sale: bool) -> bool:
+    """Whether a stuck hold may start an errand on this bag reading.
+
+    One start when a member at the floor can only be helped by a deposit,
+    or when a sale would make room. The reading the last errand noted, once
+    it had reached its first counter, does not start another. A changed
+    free slot or sellable count may start again. `prior` is that earlier
+    reading, or None when no note holds. A sale that reopens does not ask
+    this: the start path leaves that sale alone.
+    """
+    if prior is not None and prior == reading:
+        return False
+    return bool(deposit or sale)
+
+
+def _deposit_for_a_member_the_sale_cannot_lift(sellable, free_slots, deposits) -> bool:
+    """Whether a mixed family banks for a deposit of a stuck floor member.
+
+    The old case, no member at the floor liftable, is already decided and
+    does not come here. Counts that were not read (`deposits` not a dict)
+    keep the vendor. A seller with no free-slot reading keeps the vendor.
+    A deposit counts only for a member at the floor whose sale cannot lift
+    them past it.
+    """
+    if not isinstance(deposits, dict):
+        return False
+    slots = free_slots or {}
+    for name, count in (sellable or {}).items():
+        if int(count) > 0 and not isinstance(slots.get(name), int):
+            return False
+    for name, count in (sellable or {}).items():
+        free = slots.get(name)
+        if not (isinstance(free, int) and 0 <= free <= FLOOR_FREE_SLOTS):
+            continue
+        if free + int(count) > FLOOR_FREE_SLOTS:
+            continue
+        owned = deposits.get(name, deposits.get(str(name), 0))
+        try:
+            owned = int(owned or 0)
+        except (TypeError, ValueError):
+            continue
+        if owned > 0:
+            return True
+    return False
 
 
 def auction_first(why: str, sellable, auction_routed: int) -> bool:
@@ -1000,6 +1113,7 @@ def bank_route(
     walled=None,
     hub_has_banker: bool = True,
     free_slots=None,
+    deposits=None,
 ) -> tuple:
     """(route, spot, line): where a bag-room errand aims to make room at the bank.
 
@@ -1016,7 +1130,7 @@ def bank_route(
     banker, then the vault, is the aim. Measured 2026-11-17: a family hearthed to
     such a camp and spent 48 minutes at counters that took nothing.
     """
-    if not bank_first(why, sellable, bank_routed, free_slots):
+    if not bank_first(why, sellable, bank_routed, free_slots, deposits):
         return "", {}, ""
     if not leader_at:
         return "", {}, "the leader's position is unread, so the vendor stands"

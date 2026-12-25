@@ -5277,19 +5277,45 @@ def _bag_errand_needed(
 ) -> bool:
     """Whether the town errand still runs for bag room past its ceiling.
 
-    Not once the hold is stuck, unless a vendor can now end it: otherwise the
-    family is questing, and an errand that took it back to town every cooldown
-    for an hour would be the same wait in instalments.
+    Not once the hold is stuck, unless a vendor can now end it or a member
+    at the floor can only be helped by a deposit the floor release's plan
+    already names. Otherwise the family is questing, and an errand that
+    took it back to town every cooldown for an hour would be the same wait
+    in instalments. A second start on the bags noted at the first counter
+    is refused by the start path.
+
+    The stuck reading records a hold, so it runs only once a bag errand
+    would otherwise start. A pass with no campaign, or with room above the
+    floor, leaves the hold and its memo alone. The reason, sale or deposit,
+    is made here on the released slots and handed on. The start path does
+    not judge the raw slots again and does not record the hold again.
     """
+    why_store = globals().setdefault("_BAG_ERRAND_WHY", {})
+    key = tuple(sorted(str(n) for n in names))
+    if isinstance(why_store, dict):
+        why_store.pop(key, None)
     release = globals().get("_floor_release")
     if release is not None:
         free_slots = release(names, free_slots)
-    return (bool(campaign_waiting)
-            and bag_pressure.family_town_run_needed(free_slots)
-            and (not _bag_hold_stuck(names, free_slots, claim_store)
-                 # Looked up: the campaign tests load this function in isolation.
-                 or globals().get("_sale_reopens_hold", lambda *a: False)(
-                     names, free_slots)))
+    if not (bool(campaign_waiting)
+            and bag_pressure.family_town_run_needed(free_slots)):
+        return False
+    stuck = _bag_hold_stuck(names, free_slots, claim_store)
+    if not stuck:
+        return True
+    # Looked up: the campaign tests load these functions in isolation.
+    # The reason is handed on for the note. A second call must not record.
+    if globals().get("_sale_reopens_hold", lambda *a: False)(
+            names, free_slots):
+        if isinstance(why_store, dict):
+            why_store[key] = "sale"
+        return True
+    if globals().get("_deposit_reopens_hold", lambda *a: False)(
+            names, free_slots):
+        if isinstance(why_store, dict):
+            why_store[key] = "deposit"
+        return True
+    return False
 
 
 def _sale_reopens_hold(names, free_slots: dict) -> bool:
@@ -5303,6 +5329,104 @@ def _sale_reopens_hold(names, free_slots: dict) -> bool:
     return bool(at_floor) and all(name in sellable for name in at_floor) and (
         bag_pressure.vendor_trip_makes_room(
             free_slots, {name: sellable.get(name, 0) for name in names}))
+
+
+# The bag reading an errand noted when its leader reached the first counter
+# (the mailbox, GO -> GATHER), per family: (reading, monotonic time). A walk
+# that never arrives writes nothing here. A note older than
+# townerrand.ERRAND_BAG_NOTE_SECONDS does not block another start, and the
+# entry is dropped when it is read as too old.
+_ERRAND_BAGS: dict = {}
+
+
+def _deposit_reopens_hold(names, free_slots: dict) -> bool:
+    """Whether a stuck hold has a floor member only a deposit can help.
+
+    The deposit has to be one the floor release already computed for that
+    member (`_FLOOR_BANK_PLAN_CACHE`, the same plan). A deposit named only
+    for a member who is not at the floor does not count. No second plan is
+    run here: the floor release has just made this one (#4095). No cached
+    plan means no reopen. Every member at the floor has to have a sellable
+    count.
+    """
+    sellable = globals().get("_VENDOR_SELLABLE", {})
+    at_floor = _at_floor(names, free_slots)
+    if not at_floor or any(sellable.get(name) is None for name in at_floor):
+        return False
+    if not townerrand.deposit_only_at_floor(
+            {name: sellable.get(name) for name in names}, free_slots):
+        return False
+    cache = globals().get("_FLOOR_BANK_PLAN_CACHE")
+    if not isinstance(cache, dict):
+        return False
+    cached = cache.get(tuple(sorted(str(n) for n in names)))
+    if not cached:
+        return False
+    try:
+        noted_at, bankable = cached
+        age = time.monotonic() - float(noted_at)
+    except (TypeError, ValueError):
+        return False
+    if age >= float(globals().get("FLOOR_BANK_PLAN_CACHE_SECONDS", 60.0)):
+        return False
+    bankable = {str(name) for name in bankable}
+    return any(
+        str(name) in bankable and townerrand.deposit_only_at_floor(
+            {name: sellable.get(name)}, {name: free_slots.get(name)})
+        for name in at_floor
+    )
+
+
+def _note_errand_bags(names, free_slots, now) -> None:
+    """Remember the bags this errand reached its first counter on."""
+    _ERRAND_BAGS[tuple(sorted(str(n) for n in names))] = (
+        townerrand.bag_reading(
+            names, free_slots, globals().get("_VENDOR_SELLABLE", {})),
+        float(now),
+    )
+
+
+def _noted_bags(names, now):
+    """The bag reading that still blocks a start, or None.
+
+    A note past ERRAND_BAG_NOTE_SECONDS is dropped here, not left in the
+    dict.
+    """
+    key = tuple(sorted(str(n) for n in names))
+    found = _ERRAND_BAGS.get(key)
+    if not found:
+        return None
+    reading, noted_at = found
+    if not townerrand.errand_note_holds(noted_at, now):
+        _ERRAND_BAGS.pop(key, None)
+        return None
+    return reading
+
+
+def _stuck_hold_start_allowed(names, free_slots, now) -> bool:
+    """Whether a stuck hold may start on this pass.
+
+    A sale that reopens starts as on main: the three-hour note is not
+    asked. Only a start that rests on the deposit alone asks the note
+    (deposit, not sale). The reason is the one already made on the
+    released slots. With none handed on, the sale is read from the slots
+    given, as the adapter tests do. This does not record a hold.
+    Looked up: the adapter tests load the start method without these names.
+    """
+    store = globals().get("_BAG_ERRAND_WHY")
+    key = tuple(sorted(str(n) for n in names))
+    handed = store.get(key) if isinstance(store, dict) else None
+    sale_opens = globals().get("_sale_reopens_hold", lambda *a: False)
+    if handed == "sale" or (handed is None and sale_opens(names, free_slots)):
+        return True
+    noted = globals().get("_noted_bags", lambda *a: None)
+    return townerrand.stuck_hold_may_start(
+        noted(names, now),
+        townerrand.bag_reading(
+            names, free_slots, globals().get("_VENDOR_SELLABLE", {})),
+        deposit=True,
+        sale=False,
+    )
 
 
 # THE FAMILY STAND-IN (standin.py). Who sits out its family's campaign to
@@ -28400,6 +28524,17 @@ class Bridge(discord.Client):
                 hub, positions.get(n), townerrand.GATHER_YARDS))
             log.info("town errand: %s%s (not standing at the mailbox: %s)",
                      line, label, ", ".join(away) or "nobody")
+        # THE ONE START IS SPENT AT THE MAILBOX, not at setting off. A walk
+        # released after 1200s, a death, or no way never reaches GATHER and
+        # changes no bag, so it must not be the note that blocks the next
+        # start. free_slots was read above for this bag-room errand.
+        if (state.why == townerrand.BAG_PRESSURE_WHY
+                and state.phase == townerrand.GO
+                and new.phase == townerrand.GATHER):
+            # Looked up: the errand tests load this pass without the note.
+            note_bags = globals().get("_note_errand_bags")
+            if note_bags is not None:
+                note_bags(names, free_slots, now)
         if new.phase != state.phase or new.step != state.step:
             # Looked up: the adapter tests load this method in isolation.
             note = globals().get("_note_town_pass")
@@ -28614,6 +28749,18 @@ class Bridge(discord.Client):
         bag_pressure_needed = await asyncio.to_thread(
             _bag_errand_needed, names, free_slots, campaign_waiting,
             self._claims)
+        # A STUCK HOLD'S SALE STARTS AS ON MAIN. The three-hour note is not
+        # asked for it. Only a start that rests on the deposit alone asks
+        # the note. The reason was made once, on the released slots, inside
+        # _bag_errand_needed. _bag_hold_stuck already ran there and wrote
+        # _BAG_HOLD_STUCK; it is not asked again (it records).
+        # Looked up: the adapter tests load this method without the helper.
+        if (bag_pressure_needed
+                and any(name in _BAG_HOLD_STUCK for name in names)):
+            allowed = globals().get(
+                "_stuck_hold_start_allowed", lambda *a: True)
+            if not allowed(names, free_slots, now):
+                bag_pressure_needed = False
         # Looked up: the adapter tests load this method in isolation.
         # Nor does a hold have to be released first when the writer would sell
         # a stack now (#4485).
@@ -28766,10 +28913,15 @@ class Bridge(discord.Client):
                 # stacks kept the family on a vendor aim that sold nothing.
                 here = townerrand.with_leader(
                     names, positions, leader, everyone=bool(hearth_reaches))
-                sellable, bank_routed, free_slots = await asyncio.to_thread(
+                got = await asyncio.to_thread(
                     bank_reads, list(names), here)
+                sellable, bank_routed, free_slots = got[:3]
+                # A 3-tuple has not read the per-member counts. The mixed
+                # case then stays on the vendor; the old case still uses
+                # the total.
+                deposits = got[3] if len(got) > 3 else None
                 if townerrand.bank_first(why, sellable, bank_routed,
-                                         free_slots):
+                                         free_slots, deposits):
                     side_mask = (
                         situation.ALLIANCE_MASK if teams.get(leader) == "alliance"
                         else situation.HORDE_MASK
@@ -28796,7 +28948,8 @@ class Bridge(discord.Client):
                         why, sellable, bank_routed, hub, banker_stops, vault,
                         standing, released, now, deaths=deaths,
                         hearth_reaches=hearth_reaches, walled=walled,
-                        hub_has_banker=hub_has_banker, free_slots=free_slots)
+                        hub_has_banker=hub_has_banker, free_slots=free_slots,
+                        deposits=deposits)
                     log.info("town errand: %s%s a vendor cannot free the bag "
                              "floor and %d stack(s) are routed to the bank; "
                              "%s (%s)", why, label,
@@ -50679,19 +50832,48 @@ def _fetch_errand_banker_stops(leader: str, standing) -> list:
 
 def _bank_first_reads(names: list, here=None) -> tuple:
     """({member: stacks a vendor would buy or None}, stacks the item plan routes
-    to the bank, {member: free slots}), for the errand's choice of counter.
-    Blocking.
+    to the bank, {member: free slots}, {member: deposit count}), for the
+    errand's choice of counter. Blocking.
 
     The sale counts are the vendor pass's own, after the loot policy's filter,
     and a member it has not read stays None. The route count is the bank
-    pass's: the plan's GUILD_BANK and BANK_PERSONAL moves. The free slots are
-    read for the same members, so the choice can tell a vendor that would
-    free the bag floor from one that cannot (#3805)."""
+    pass's: the plan's GUILD_BANK and BANK_PERSONAL moves, and those same
+    moves counted per member beside the total. For the mixed case a member
+    the kept floor plan names is also counted, fresh by the same rule as
+    the reopen. No new plan is computed for that, and the total stays the
+    item plan's move count. The free slots are read for the same members,
+    so the choice can tell a vendor that would free the bag floor from one
+    that cannot (#3805). A caller that stops at three values has not read
+    the per-member counts."""
     here = list(names) if here is None else list(here)
     sellable = {name: _VENDOR_SELLABLE.get(name) for name in here}
     moves = _itemplan_bank_routes(list(names)).moves
     free = _fetch_free_slots(here)
-    return sellable, sum(1 for m in moves if m.character in here), free
+    routed = [m for m in moves if m.character in here]
+    counts = {}
+    for move in routed:
+        who = str(move.character)
+        counts[who] = counts.get(who, 0) + 1
+    # Mixed case only reads these names. The old case uses the total.
+    cache = globals().get("_FLOOR_BANK_PLAN_CACHE")
+    cached = (
+        cache.get(tuple(sorted(str(n) for n in names)))
+        if isinstance(cache, dict) else None
+    )
+    if cached:
+        try:
+            noted_at, bankable = cached
+            age = time.monotonic() - float(noted_at)
+        except (TypeError, ValueError):
+            age = None
+        limit = float(globals().get("FLOOR_BANK_PLAN_CACHE_SECONDS", 60.0))
+        if age is not None and age < limit:
+            present = {str(name) for name in here}
+            for name in bankable or ():
+                who = str(name)
+                if who in present and counts.get(who, 0) <= 0:
+                    counts[who] = 1
+    return sellable, len(routed), free, counts
 
 
 def _auction_first_reads(names: list, here=None) -> tuple:
