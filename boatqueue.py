@@ -1,4 +1,4 @@
-"""The finished class quests that wait for one of the realm's crossings (#4400).
+"""The loop escapes and finished class quests that wait for one of the realm's crossings (#4400).
 
 Every planner that crosses the sea gave the free crossings to its own members.
 Between two guild job passes a crossing that ended was left empty or went to a
@@ -25,15 +25,17 @@ COMPLETE = 1
 
 @dataclass(frozen=True)
 class Waiting:
-    """One member, the crossing it waits to start, and the quest it hands in."""
+    """One crossing, for a quest hand-in or an escape from the recorded zone."""
 
     name: str
-    quest: int
+    quest: int | None
     map_id: int  # where it stood when the crossing was planned
     step: Any
     since: float = 0.0  # when it was first left here
     seen: float = 0.0  # when a guild pass last named it
     given: bool = False  # its crossing is being asked now
+    reason: str = "quest"
+    zone_id: int | None = None  # the loop's zone at planning time
 
 
 class BoatQueue:
@@ -56,24 +58,40 @@ class BoatQueue:
             for w in waiting
         ]
 
+    def refresh_loops(self, guild, loops, turned) -> None:
+        """Discard stale escapes before the guild offers its previous list a slot."""
+        rows = self._by_guild.get(guild)
+        if rows:
+            self._by_guild[guild] = [
+                w
+                for w in rows
+                if w.reason != "loop"
+                or (
+                    w.name not in turned
+                    and getattr(loops.get(w.name), "zone", None) == w.zone_id
+                )
+            ]
+
     def waiting(self, now) -> list:
-        """The members to ask, the first of each guild before the second of any,
-        the longest wait first between guilds."""
+        """Escapes before hand-ins. Within each reason, alternate guilds
+        and break ties by the longest wait."""
         ranked = [
-            (rank, w.since, w.name, w)
+            (w.reason != "loop", rank, w.since, w.name, w)
             for rows in self._by_guild.values()
             for rank, w in enumerate(rows)
             if not w.given and now - w.seen < KEEP_SECONDS
         ]
-        return [w for _rank, _since, _name, w in sorted(ranked, key=lambda r: r[:3])]
+        return [row[-1] for row in sorted(ranked, key=lambda r: r[:-1])]
 
     def give(self, name) -> Waiting | None:
         """Mark that `name` is asked now; its entry, None when it is not here."""
         return self._mark(name, True)
 
     def back(self, name) -> None:
-        """`name` was turned down: it keeps its place."""
-        self._mark(name, False)
+        """A quest keeps its place. A loop spent its turn even on refusal."""
+        entry = self._mark(name, False)
+        if entry is not None and entry.given and entry.reason == "loop":
+            self.drop(name)
 
     def drop(self, name) -> None:
         """`name` is under way."""
@@ -90,19 +108,25 @@ class BoatQueue:
 
 
 def ready(waiting, fact) -> bool:
-    """Whether a member may still be asked, from its row read just now: online,
-    alive, on the map its crossing was planned from, its quest still complete."""
-    return (
-        fact is not None
-        and bool(fact.get("online"))
-        and int(fact.get("health") or 0) > 0
-        and int(fact.get("map_id") or 0) == int(waiting.map_id)
-        and waiting.quest in (fact.get("complete") or ())
-    )
+    """Check the live position and the reason the member needed a crossing."""
+    if not fact or not fact.get("online") or int(fact.get("health") or 0) <= 0:
+        return False
+    if fact.get("map_id") is None or int(fact["map_id"]) != int(waiting.map_id):
+        return False
+    if waiting.reason == "loop":
+        return (
+            fact.get("zone_id") is not None and int(fact["zone_id"]) == waiting.zone_id
+        )
+    return waiting.quest in (fact.get("complete") or ())
 
 
 def given_line(waiting, left, now) -> str:
     """Who got a crossing from the list, and how long it waited."""
+    if waiting.reason == "loop":
+        return (
+            "%s gets a boat to escape a death loop after %d minute(s) on the waiting list; %d more wait"
+            % (waiting.name, _minutes(waiting, now), left)
+        )
     return (
         "%s gets a boat for finished quest %d after %d minute(s) on the waiting "
         "list; %d more wait"
@@ -114,6 +138,14 @@ def wait_line(waiting, now) -> str:
     """The list in one line, "" when nobody waits."""
     if not waiting:
         return ""
+    if any(w.reason == "loop" for w in waiting):
+        return "%d wait for a boat: %s" % (
+            len(waiting),
+            ", ".join(
+                "%s (%s, %d min)" % (w.name, w.reason, _minutes(w, now))
+                for w in waiting
+            ),
+        )
     return "%d finished quest(s) wait for a boat: %s" % (
         len(waiting),
         ", ".join("%s (%d min)" % (w.name, _minutes(w, now)) for w in waiting),

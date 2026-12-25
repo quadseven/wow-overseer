@@ -5744,7 +5744,11 @@ def _plan(
     state = _PlannerState(
         counters=_plan_counters(),
         far=classquest.FarSlots(far_slots) if far_slots is not None else None,
-        boats=_Boats(classquest.CrossSlots(cross_slots, cross_held)),
+        boats=_Boats(
+            classquest.CrossSlots(cross_slots, cross_held),
+            loops,
+            crossed_recently(recent),
+        ),
         busy=busy,
         preexisting_busy=set(busy),
         trades=_plan_trades(members, recent, focus),
@@ -6452,7 +6456,7 @@ def _finish_plan(inputs, state):
         boat_queue=tuple(
             w
             for _name, _first, w in cross_turns(
-                [(w.name, True, w) for w in state.boats.finished], inputs.recent
+                [(w.name, True, w) for w in state.boats.waiting], inputs.recent
             )
         ),
         pigs=inputs.pigs,
@@ -7042,8 +7046,8 @@ def _level_crossing(step) -> bool:
 # in _cross_turns' order. The slot is then its only allowance; the per-guild ones
 # are left to the steps that walk.
 #
-# WHO GOES FIRST: a member with a finished quest to hand in, and one the boat is
-# the only way out for (_cross_first), then #2184's order (_cross_order_key).
+# WHO GOES FIRST: a loop escape, a finished quest to hand in or a member
+# only a boat can take home (_cross_first), then #2184's order (_cross_order_key).
 # That head start is spent by a crossing the member was not refused at the cap
 # inside CROSS_TURN_MINUTES, however it ended: with no such end, a few finished
 # quests whose crossings keep failing would hold every slot, and the isle and
@@ -7059,20 +7063,35 @@ class _Boats:
     """The crossings asked for in one pass, and what became of them."""
 
     slots: Any  # classquest.CrossSlots
+    loops: dict | None = None
+    turned: set[str] = field(default_factory=set)
     asks: list = field(default_factory=list)  # (member, step, roster)
     standby: list = field(default_factory=list)
-    finished: list = field(default_factory=list)  # boatqueue.Waiting
+    waiting: list = field(default_factory=list)  # boatqueue.Waiting
 
     def ask(self, member, step, busy, roster=False) -> bool:
         """Queue the crossing, holding its member; False, with the member's
-        wait recorded, when the realm has no crossing free. A crossing for a
-        finished quest is kept either way (JobsPlan.boat_queue)."""
-        if _hands_in(member, step) and all(
-            w.name != member.name for w in self.finished
-        ):
-            self.finished.append(
-                boatqueue.Waiting(member.name, int(step.key), int(member.map_id), step)
-            )
+        wait recorded, when the realm has no crossing free. Keep the hand-in
+        or escape for the other passes even when this pass has no slot."""
+        loop = _offer_for(self.loops, member.name)
+        if all(w.name != member.name for w in self.waiting):
+            if _hands_in(member, step):
+                self.waiting.append(
+                    boatqueue.Waiting(
+                        member.name, int(step.key), int(member.map_id), step
+                    )
+                )
+            elif member.name not in self.turned and _loop_escape(member, step, loop):
+                self.waiting.append(
+                    boatqueue.Waiting(
+                        member.name,
+                        None,
+                        int(member.map_id),
+                        step,
+                        reason="loop",
+                        zone_id=int(loop.zone),
+                    )
+                )
         if not self.slots.free:
             self.slots.wait(member.name)
             return False
@@ -7102,10 +7121,19 @@ def _queue_class_boat(m, step, recent, boats, busy, unsafe="") -> str:
     return _class_hold_reason(m.name, why) if why else ""
 
 
-def _cross_first(m, step) -> bool:
-    """Whether a crossing hands in a finished quest, or its member stands off
+def _loop_escape(m, step, loop) -> bool:
+    """Only a crossing out of the listed zone gets the loop's turn."""
+    return (
+        step.action in _ESCAPE_ACTIONS
+        and _in_loop_zone(m, loop)
+        and _rides_across(step)
+    )
+
+
+def _cross_first(m, step, loop=None) -> bool:
+    """Whether a crossing escapes a loop, hands in a quest or starts off
     the classic continents' mainlands, where no walk leads anywhere else."""
-    if off_mainland(m.map_id, m.x, m.y):
+    if _loop_escape(m, step, loop) or off_mainland(m.map_id, m.x, m.y):
         return True
     if step.action == ATTUNE_ACTION:
         return m.attune.command.startswith(attunestep.TURN_IN)
@@ -7129,18 +7157,23 @@ def off_mainland(map_id, x, y) -> bool:
     return weaponskill.ground_of(map_id, x, y) != weaponskill.MAINLAND
 
 
-def cross_turns(asks, recent) -> list:
-    """`asks`, (name, first, anything) triples, in the order the realm's free
-    crossings go to them: `first` (_cross_first) ahead unless it had a turn
-    lately (CROSS_TURN_MINUTES), then _cross_order_key, then as they came."""
-    state = _cross_order_state(recent)
-    turned = {
+def crossed_recently(recent) -> set:
+    """An attempt spends a turn even on failure, unless the realm was full."""
+    return {
         r.name
         for r in recent or ()
         if r.action in CROSS_ACTIONS
         and int(r.age_minutes) < CROSS_TURN_MINUTES
         and not classquest.is_cross_cap_refusal(r.refusal)
     }
+
+
+def cross_turns(asks, recent) -> list:
+    """`asks`, (name, first, anything) triples, in the order the realm's free
+    crossings go to them: `first` (_cross_first) ahead unless it had a turn
+    lately (CROSS_TURN_MINUTES), then _cross_order_key, then as they came."""
+    state = _cross_order_state(recent)
+    turned = crossed_recently(recent)
     return sorted(
         asks,
         key=lambda ask: (
@@ -7173,13 +7206,7 @@ def _raid_flight_due(ordered, recent):
     refusal is not a turn. One seat only (#765): the rest keep cross_turns'
     order, and the cap stays classquest.CROSSINGS_AT_ONCE. No seat is reserved
     while another raid flight-point crossing is still under way."""
-    turned = {
-        r.name
-        for r in recent or ()
-        if r.action in CROSS_ACTIONS
-        and int(r.age_minutes) < CROSS_TURN_MINUTES
-        and not classquest.is_cross_cap_refusal(r.refusal)
-    }
+    turned = crossed_recently(recent)
     for item in ordered:
         name, _first, ask = item
         step = ask[1]
@@ -7206,7 +7233,13 @@ def _grant_crossings(inputs, state) -> None:
     for ask in state.boats.asks:
         member, step, _roster = ask
         with _own_error_only(member.name, inputs, state):
-            queue.append((member.name, _cross_first(member, step), ask))
+            queue.append(
+                (
+                    member.name,
+                    _cross_first(member, step, _offer_for(inputs.loops, member.name)),
+                    ask,
+                )
+            )
     boats = state.boats
     ordered = cross_turns(queue, inputs.recent)
     free = boats.slots.free

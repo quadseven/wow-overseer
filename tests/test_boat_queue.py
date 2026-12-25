@@ -16,10 +16,13 @@ from unittest import mock
 import boatqueue
 import classquest
 import classtrain
+import guildcorps
 import guildjobs
+import guildlevel
 import retrygate
 from test_crossing_slots import HAND_IN, crosser, plan, row
 from test_crossing_slots_bridge import AT_ONCE, boat
+from test_guildjobs_death_loop import loop_of
 from test_guildsocial_bridge import bridge
 from test_questers import giver, quest, world
 from test_questers_bridge import Pass, quester
@@ -240,6 +243,102 @@ class TheBridgeServesIt(unittest.TestCase):
         self.assertEqual(realm.runner._job_steps, {})
 
 
+def escape_plan(slots=0, recent=(), *, looping=True, outside=False, hand_in=False):
+    """Offer the guild pass a real crossing row as the death loop's escape."""
+    loop = loop_of("Looper")
+    member = crosser("Looper", zone_id=loop.zone + int(outside))
+    step = guildcorps.Step(
+        member.name,
+        guildlevel.ACTION,
+        KALIMDOR,
+        "leave the loop",
+        boat(member.name).rows,
+    )
+    members = [member]
+    if hand_in:
+        members.append(crosser("Done", **HAND_IN))
+
+    def escape(m, active, *_args, **_kw):
+        if m.name == member.name and active and m.zone_id == active.zone:
+            return step, step.said, "", ""
+        return None
+
+    with mock.patch.object(guildjobs, "death_loop_first", side_effect=escape):
+        return plan(
+            members, slots, recent, loops={member.name: loop} if looping else {}
+        )
+
+
+class LoopCrossings(unittest.TestCase):
+    def test_escape_beats_a_finished_quest_that_had_its_turn(self):
+        # The quest had a non-cap turn inside the three-hour window.
+        result = escape_plan(1, (row("Done", 90, refusal=""),), hand_in=True)
+        self.assertEqual([step.holder for step in result.steps], ["Looper"])
+        self.assertEqual([w.name for w in result.boat_queue], ["Looper", "Done"])
+
+    def test_a_recent_escape_goes_back_in_line(self):
+        # A refused crossing still spends the turn, even against a trainer.
+        tried = row("Looper", 120, refusal="in combat", action=guildlevel.CROSS_ACTION)
+        result = escape_plan(1, (tried,), hand_in=True)
+        self.assertEqual([step.holder for step in result.steps], ["Done"])
+        self.assertEqual([w.name for w in result.boat_queue], ["Done"])
+
+    def test_a_finished_quest_waits_even_if_it_was_listed_before_the_loop(self):
+        queue = boatqueue.BoatQueue()
+        queue.replace("Oaks", [waiting("Done")], NOW)
+        queue.replace("Cave", escape_plan().boat_queue, NOW + 60)
+        self.assertEqual([w.name for w in queue.waiting(NOW + 60)], ["Looper", "Done"])
+
+    def test_the_turn_expires_at_three_hours(self):
+        tried = row("Looper", 180, refusal="", action=guildlevel.CROSS_ACTION)
+        self.assertEqual(
+            [w.name for w in escape_plan(0, (tried,)).boat_queue], ["Looper"]
+        )
+
+    def test_unread_count_does_not_ration_crossings(self):
+        result = escape_plan(None, hand_in=True)
+        self.assertEqual({step.holder for step in result.steps}, {"Looper", "Done"})
+        self.assertFalse(result.boat_queue)
+
+    def test_the_next_pass_clears_a_finished_loop_or_departed_member(self):
+        for change in (dict(looping=False), dict(outside=True)):
+            with self.subTest(change=change):
+                queue = boatqueue.BoatQueue()
+                queue.replace("Cave", escape_plan().boat_queue, NOW)
+                self.assertEqual([w.name for w in queue.waiting(NOW)], ["Looper"])
+                queue.replace("Cave", escape_plan(**change).boat_queue, NOW + 1)
+                self.assertEqual(queue.waiting(NOW + 1), [])
+
+    def test_new_facts_cancel_the_old_loop_before_the_next_plan(self):
+        # A guild pass serves the previous plan's entries before replacing them.
+        for current, turned in (({}, set()), ({"Looper": loop_of()}, {"Looper"})):
+            with self.subTest(current=current, turned=turned):
+                queue = boatqueue.BoatQueue()
+                queue.replace("Cave", [*escape_plan().boat_queue, waiting("Done")], NOW)
+                queue.refresh_loops("Cave", current, turned)
+                self.assertEqual([w.name for w in queue.waiting(NOW)], ["Done"])
+
+    def test_without_renewal_the_loop_expires_at_one_hour(self):
+        queue = boatqueue.BoatQueue()
+        queue.replace("Cave", escape_plan().boat_queue, NOW)
+        self.assertEqual(len(queue.waiting(NOW + 3599)), 1)
+        self.assertEqual(queue.waiting(NOW + 3600), [])
+
+    def test_each_live_condition_is_required_but_a_quest_is_not(self):
+        (entry,) = escape_plan().boat_queue
+        self.assertEqual(entry.reason, "loop")
+        here = fact("Looper", complete=set(), zone_id=loop_of().zone)
+        self.assertTrue(boatqueue.ready(entry, here))
+        for change in (
+            dict(online=0),
+            dict(health=0),
+            dict(map_id=KALIMDOR),
+            dict(zone_id=0),
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(boatqueue.ready(entry, {**here, **change}))
+
+
 class OneClaimForEveryPass(unittest.TestCase):
     def train(self, realm, name):
         walk = classtrain.Cross(
@@ -251,6 +350,45 @@ class OneClaimForEveryPass(unittest.TestCase):
             guildjobs.source_for(guildjobs.TRAIN_CROSS_ACTION, name),
         )
         return realm.runner._start_train_walk(walk, 1.0)
+
+    def loop_waits(self, realm):
+        realm.runner._boats_waiting().replace(
+            "Cave", escape_plan().boat_queue, bridge.time.time()
+        )
+        realm.facts["Looper"] = fact("Looper", zone_id=loop_of().zone, complete=set())
+
+    def test_trainer_waits_for_a_loop_escape(self):
+        realm = Realm(self, open_rows=1)
+        self.loop_waits(realm)
+        asyncio.run(realm.serve())
+        self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 0)
+        self.assertEqual(realm.rows, ["Looper"])
+
+    def test_trainer_can_cross_before_the_first_guild_pass(self):
+        realm = Realm(self, open_rows=1)
+        asyncio.run(realm.serve())
+        self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 1)
+        self.assertEqual(realm.rows, ["Trainer"])
+
+    def test_the_trainer_goes_when_the_member_has_left_the_zone(self):
+        realm = Realm(self, open_rows=1)
+        self.loop_waits(realm)
+        realm.facts["Looper"]["zone_id"] = 0
+        asyncio.run(realm.serve())
+        self.assertEqual(realm.left(), [])
+        self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 1)
+        self.assertEqual(realm.rows, ["Trainer"])
+
+    def test_a_refused_loop_gives_the_next_turn_to_the_trainer(self):
+        realm = Realm(self, open_rows=1)
+        self.loop_waits(realm)
+        realm.answers["Looper"] = {"status": "error", "detail": "in combat"}
+        asyncio.run(realm.serve())
+        self.assertEqual(realm.rows, ["Looper"])
+        self.assertEqual(realm.left(), [])
+        asyncio.run(realm.serve())
+        self.assertEqual(asyncio.run(self.train(realm, "Trainer")), 1)
+        self.assertEqual(realm.rows, ["Looper", "Trainer"])
 
     def test_two_passes_that_counted_the_same_boat_use_it_once(self):
         realm = Realm(self, open_rows=1)

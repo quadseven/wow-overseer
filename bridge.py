@@ -25854,6 +25854,11 @@ class Bridge(discord.Client):
             log.exception("guild jobs: the loot policy could not be read for the "
                           "sale plan; the sales are planned without it this pass")
             sale_ok = {}
+        # This pass already knows who left a loop or had a turn. Retire
+        # those asks before the list from the previous pass gets a slot.
+        self._boats_waiting().refresh_loops(
+            _cohort_key(cohort), facts.get("death_loops") or {},
+            guildjobs.crossed_recently(facts["recent"]))
         await self._boats_first(cap)
         cross_slots = await _cross_slots_to_plan()
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
@@ -26372,7 +26377,7 @@ class Bridge(discord.Client):
             _CROSSINGS_STARTING.discard(name)
 
     async def _boats_first(self, cap: float) -> None:
-        """Offer the realm's free crossings to the finished class quests that wait
+        """Offer the realm's free crossings to the loop escapes and finished quests waiting
         for one, before the calling pass gives any to its own members. A failure
         here is logged and the pass goes on."""
         try:
@@ -26387,8 +26392,11 @@ class Bridge(discord.Client):
         facts = await asyncio.to_thread(_boat_facts, [w.name for w in waiting])
         ready = []
         for w in waiting:
-            if (boatqueue.ready(w, facts.get(w.name))
-                    and not await self._retry_held("boats", w.step)):
+            if not boatqueue.ready(w, facts.get(w.name)):
+                if w.reason == "loop":
+                    self._boats_waiting().drop(w.name)
+                continue
+            if not await self._retry_held("boats", w.step):
                 ready.append(w.step)
         while (step := self._next_standby(ready)) is not None:
             # The marker first: another pass must not start the member while the
@@ -46601,7 +46609,7 @@ def _boat_facts(names) -> dict:
         cur.execute(
             # Where it stands now, not where it was last saved.
             "SELECT c.name, (presence.name IS NOT NULL) AS online, "  # noqa: S608
-            "presence.health, presence.map_id, q.quest FROM characters c "
+            "presence.health, presence.map_id, presence.zone_id, q.quest FROM characters c "
             + v2_presence.snapshot_join("c", "presence")
             + " LEFT JOIN character_queststatus q "
             "ON q.guid = c.guid AND q.status = %s "
