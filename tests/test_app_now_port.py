@@ -193,6 +193,15 @@ class TheV3Model(unittest.TestCase):
         # Bonkers' readiness source says none: no row is invented for it.
         self.assertEqual(bonkers["state"], "none")
 
+    def test_guild_progress_skips_a_null_guild_row(self):
+        p = payload()
+        cave, bonkers = p["data"]["guilds"]
+        p["data"]["guilds"] = [cave, None, bonkers]
+        out = run({"payload": p})
+        self.assertEqual([row["name"] for row in out["progress"]], ["Cave", "Bonkers"])
+        self.assertEqual(out["progress"][0]["seats_at_60"], {"have": 28, "want": 40})
+        self.assertEqual(out["progress"][0]["fire"], {"have": 0, "want": 40})
+
     def test_guild_progress_failed_readiness_is_not_measured(self):
         p = payload(
             readiness={"Cave": {"state": "failed"}, "Bonkers": {"state": "none"}}

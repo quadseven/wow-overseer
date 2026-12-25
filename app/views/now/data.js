@@ -217,7 +217,7 @@ export function doingWaiting(member) {
 // and gets no numbers at all.
 export function guildProgress(model) {
   const states = (model && model.sources && model.sources.readiness) || {};
-  return (model ? model.guilds : []).map((g) => {
+  return (model ? model.guilds : []).filter(Boolean).map((g) => {
     const entry = states[g.name] || {};
     const state = entry.state || "none";
     const row = { name: g.name, state, seats_at_60: null, fire: null, blocker: null };
