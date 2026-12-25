@@ -26852,7 +26852,7 @@ class Bridge(discord.Client):
         else:
             # Refused at once. back() reads this: a loop's first two do not
             # spend the turn, and the third does (boatqueue.EMPTY_TURNS).
-            self._boats_waiting().note_empty(step.holder)
+            self._boats_waiting().note_empty(step.holder, answer.get("detail"))
         log.info("guild jobs: %s (crossing row %d for %s): %s", step.said, row_id,
                  step.holder, str(answer.get("detail") or answer.get("status")
                                   or "under way"))

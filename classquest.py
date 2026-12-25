@@ -477,9 +477,14 @@ def cross_wait_line(name) -> str:
 
 def cross_slot_empty(status, detail) -> bool:
     """Whether a crossing row's answer leaves the slot it was given free: the
-    module turned the member down (a fight, a flight) and not because the realm
-    is full. A row still under way keeps its slot."""
-    return str(status or "") == "error" and not is_cross_cap_refusal(detail)
+    module turned the member down at once (a fight, a flight) and not because
+    the realm is full. An ending that took the place (cross_turn_taken) spent
+    the turn. A row still under way keeps its slot."""
+    return (
+        str(status or "") == "error"
+        and not is_cross_cap_refusal(detail)
+        and not cross_turn_taken(detail)
+    )
 
 
 def is_cross_cap_refusal(refusal) -> bool:
@@ -505,6 +510,33 @@ def cross_cap_retry_minutes(name: str) -> int:
 # the last one: the module's own campaign crossing hands a dungeon back on the
 # same count and for the same two hours (CrossingAttemptLimits).
 CROSS_GROUND_GAVE_UP = "the walk to the berth gave up on the ground"
+# A crossing that held its place is a turn, not a refusal at once (#4062).
+# cross_slot_empty used to say yes to every error, so a death or a ground
+# give-up, minutes after setting out, left the place free and a loop could
+# take it three times. The other error texts of the last 72 hours have a
+# median under a minute and stay refusals at once. "N member(s) on neither
+# map" keeps the rest of the module's sentence. The last two sentences are
+# the module's words; those rows were absent from that window.
+CROSS_TURN_TAKEN = frozenset(
+    {
+        "the character died on the way",
+        CROSS_GROUND_GAVE_UP,
+        "the last yards to the berth gave no step",
+        "the character left the world on the way",
+    }
+)
+_NEITHER_MAP = " member(s) on neither map"
+
+
+def cross_turn_taken(detail) -> bool:
+    """Whether this ending took the crossing's place. A refusal at once did not."""
+    text = str(detail or "")
+    if text in CROSS_TURN_TAKEN:
+        return True
+    head, mark, _rest = text.partition(_NEITHER_MAP)
+    return bool(mark) and head.strip().isdigit()
+
+
 CROSS_GROUND_ATTEMPTS = 2
 CROSS_GROUND_HOLD_MINUTES = 2 * 60
 # The module's refusals that say no crossing will come of asking, in its own

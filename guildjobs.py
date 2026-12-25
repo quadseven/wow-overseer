@@ -7173,11 +7173,12 @@ def crossed_recently(recent, loops=None) -> set:
     """An attempt spends a turn even on failure, unless the realm was full.
 
     A looped member's refusal at once does not, until the third such refusal
-    inside CROSS_TURN_MINUTES (boatqueue.EMPTY_TURNS). `loops` is the pass's
-    death loops or those names. The command rows are this count after a
-    restart: the waiting list is empty, and the rows are still there. A
-    crossing that set out still spends the turn. Callers that pass no loops
-    keep the old rule, which a raid flight still uses.
+    inside CROSS_TURN_MINUTES (boatqueue.EMPTY_TURNS). An ending that took the
+    place (classquest.cross_turn_taken) spends the turn the first time.
+    `loops` is the pass's death loops or those names. The command rows are
+    this count after a restart: the waiting list is empty, and the rows are
+    still there. A crossing that set out still spends the turn. Callers that
+    pass no loops keep the old rule, which a raid flight still uses.
     """
     names = _loop_names(loops)
     empties: dict[str, int] = {}

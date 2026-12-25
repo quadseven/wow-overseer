@@ -9,7 +9,8 @@ free crossing to them first (bridge._boats_first).
 
 The places alternate: one loop, then one finished quest. A loop begins after a
 restart. A refusal at once is not a turn for a loop until the third one inside
-three hours. That count is kept here as the times of those refusals. It dies
+three hours. An ending that took the place (classquest.cross_turn_taken) is a
+turn the first time. That count is kept here as the times of those refusals. It dies
 with the process. The command rows are the same count after a restart
 (guildjobs.crossed_recently): they are still there, and a loop with three of
 them is not put back on the list.
@@ -23,6 +24,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, replace
 from typing import Any
+
+import classquest
 
 # A member no guild pass has named for this long is let go: guild job passes come
 # up to an hour apart on a slow realm.
@@ -133,8 +136,13 @@ class BoatQueue:
             self._last = "loop" if entry.reason == "loop" else "quest"
         return entry
 
-    def note_empty(self, name) -> None:
-        """`name` was refused at once, so the crossing it was given is free."""
+    def note_empty(self, name, detail="") -> None:
+        """`name` was refused at once, so the crossing it was given is free.
+
+        An ending that took the place is a turn. back spends it, as it does
+        when the member set out."""
+        if classquest.cross_turn_taken(detail):
+            return
         self._empty.add(name)
 
     def back(self, name) -> None:

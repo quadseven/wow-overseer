@@ -135,6 +135,19 @@ class InTurns(unittest.TestCase):
         q.back("L1")
         self.assertEqual(self.names(q), ["L1", "Q1", "L2", "Q2"])
 
+    def test_died_on_the_way_spends_the_turn_and_combat_does_not(self):
+        """The same two endings, through the list kept in memory."""
+        spent = self.queue()
+        spent.give("L1")
+        spent.note_empty("L1", "the character died on the way")
+        spent.back("L1")
+        self.assertEqual(self.names(spent), ["Q1", "L2", "Q2"])
+        kept = self.queue()
+        kept.give("L1")
+        kept.note_empty("L1", "the character is in combat")
+        kept.back("L1")
+        self.assertEqual(self.names(kept), ["L1", "Q1", "L2", "Q2"])
+
     def test_the_third_refusal_at_once_spends_the_turn(self):
         q = self.queue()
         for n in range(1, 4):
@@ -345,6 +358,23 @@ class LoopCrossings(unittest.TestCase):
         result = escape_plan(1, (row("Done", 90, refusal=""),), hand_in=True)
         self.assertEqual([step.holder for step in result.steps], ["Looper"])
         self.assertEqual([w.name for w in result.boat_queue], ["Looper", "Done"])
+
+    def test_died_on_the_way_once_spends_the_turn_and_combat_once_does_not(self):
+        loops = {"Looper": loop_of()}
+        died = row(
+            "Looper",
+            10,
+            refusal="the character died on the way",
+            action=guildlevel.CROSS_ACTION,
+        )
+        fight = row(
+            "Looper",
+            10,
+            refusal="the character is in combat",
+            action=guildlevel.CROSS_ACTION,
+        )
+        self.assertIn("Looper", guildjobs.crossed_recently((died,), loops))
+        self.assertNotIn("Looper", guildjobs.crossed_recently((fight,), loops))
 
     def test_one_refusal_at_once_keeps_the_loop_on_the_list(self):
         # The command row is still there after a restart. One immediate
