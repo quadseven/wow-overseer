@@ -65,7 +65,7 @@ globalThis.document = {
 
 @needs_node
 class NowAndMapViewReads(unittest.TestCase):
-    def test_now_reads_omits_series_stuck_shapes_and_operator(self):
+    def test_now_reads_omits_roster_series_stuck_and_operator(self):
         got = _run_node(
             NODE_DOM_PRELUDE
             + r"""
@@ -103,16 +103,76 @@ process.exit(0);
 """
         )
         reads = got["reads"]
-        self.assertIn("/api/v2/roster", reads)
-        self.assertIn("/api/v2/guild?guild=cave", reads)
+        self.assertIn("/api/v3/now", reads)
+        self.assertIn("/api/wall", reads)
+        self.assertIn("/api/map", reads)
+        self.assertIn("/api/agenda?family=Grug", reads)
+        self.assertNotIn("/api/v2/roster", reads)
         self.assertNotIn("/api/v2/stuck", reads)
         self.assertNotIn("/shapes.json", reads)
         self.assertNotIn("/api/v2/operator", reads)
         self.assertFalse(any(p.startswith("/api/v2/series") for p in reads))
-        self.assertEqual(sorted(got["once"]), ["/api/v2/operator", "/shapes.json"])
-        cave_card = got["markup"].split("<h3>Cave</h3>")[1].split("</article>")[0]
-        self.assertIn("1</span><span> of 1 dungeons cleared</span>", cave_card)
-        self.assertNotIn("Guild metrics are not measured yet.", cave_card)
+        self.assertFalse(any(p.startswith("/api/v2/guild?") for p in reads))
+        self.assertEqual(sorted(got["once"]), ["/shapes.json"])
+        # Every read in the fixture is still loading, so the page words
+        # its counts as not measured rather than as zeroes.
+        self.assertIn("not measured", got["markup"])
+        # With a populated v3 read the guild foot renders its measured
+        # counts instead: the populated-render seam this test guarded
+        # before the port, now on the v3 fixture.
+        populated = _run_node(
+            NODE_DOM_PRELUDE
+            + r"""
+const { learn } = await import("./app/families.js");
+learn({
+  families: [{ key: "Grug" }],
+  guilds: [{ name: "Cave", slug: "cave" }],
+});
+const now = (await import("./app/views/now.js")).default;
+const v3 = {
+  generated_at: 1766000000, version: "v3", partial: false,
+  sources: {
+    shell: { state: "ok" }, eye: { state: "ok" }, roster: { state: "ok" },
+    runs: { state: "ok" }, readiness: { Cave: { state: "ok" } },
+  },
+  unknowns: [],
+  data: {
+    shell: { families: [], guilds: [] },
+    realm: {
+      verdict: { tone: "ok", label: "The realm is answering" },
+      worst_tier: "REALM", tiers: [], strip: [], honest: {},
+    },
+    attention: [], attention_total: 0,
+    guilds: [{
+      name: "Cave", size: 81, online: 81, at_60: 59, stuck: 0, ghosts: 0,
+      levels: {}, families: [], active_runs: 0,
+      readiness: {
+        milestones: [
+          { key: "C", label: "40 seats at level 60", unit: "seats", have: 28, want: 40, percent: 70, measured: true, unread: false, seats_short: 12 },
+          { key: "F", label: "Fire resistance and supplies", unit: "members", have: 0, want: 40, percent: 0, measured: true, unread: false, seats_short: 40 },
+        ],
+        top_blocker: "no Attunement to the Core",
+      },
+    }],
+    runs: [], families: [], recent_runs: [],
+  },
+};
+const ctx = {
+  get: (p) => p === "/api/v3/now"
+    ? { data: v3, at: 1, error: null, loading: false }
+    : { data: undefined, at: 0, error: null, loading: true },
+  isPhone: false,
+  previousVisit: 0,
+  params: {},
+  query: {},
+};
+console.log(JSON.stringify({ markup: String(now.render(ctx).s) }));
+process.exit(0);
+"""
+        )
+        self.assertIn("28 of 40 seats at level 60", populated["markup"])
+        self.assertIn("no Attunement to the Core", populated["markup"])
+        self.assertNotIn("Guild progress not measured", populated["markup"])
 
     def test_map_reads_omits_guildgear_when_roster_healthy_and_falls_back_on_error(
         self,

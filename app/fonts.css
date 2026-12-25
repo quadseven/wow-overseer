@@ -8,6 +8,33 @@
 }
 
 @font-face {
+  font-family: "Alatsi";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("./fonts/alatsi-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url("./fonts/instrument-sans-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@font-face {
+  font-family: "Red Hat Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 700;
+  src: url("./fonts/red-hat-mono-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@font-face {
   font-family: "Phosphor";
   font-style: normal;
   font-weight: normal;
@@ -144,10 +171,6 @@
   content: "\e26e";
 }
 
-.ph.ph-gauge:before {
-  content: "\e628";
-}
-
 .ph.ph-hand-arrow-up:before {
   content: "\ee5a";
 }
@@ -166,10 +189,6 @@
 
 .ph.ph-magnifying-glass:before {
   content: "\e30c";
-}
-
-.ph.ph-map-trifold:before {
-  content: "\e31a";
 }
 
 .ph.ph-minus:before {

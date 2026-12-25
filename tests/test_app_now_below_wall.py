@@ -1,15 +1,18 @@
-"""Now below the wall (#3368): one runs list, one needs surface, a Watcher
-that can act, compact campaigns and guild progress.
+"""Now below the wall, after the Stitch port: one runs list, one needs
+surface, a watcher line, and the guild progress foot.
 
 Renders the Now view under node from fixed reads and pins:
 - each live run and each problem count appears exactly once on Now;
-- the fold contains no runs block and no problem statement;
-- on phone the head block (realm verdict and needs chips) sits above the families;
-- the Watcher has its own headed section, a working action in the idle card,
-  and accurate 3-state vocabulary (off, camera on not following anyone, off
-  because operator actions are off);
-- campaigns collapse idle families into one muted row (or one row total);
-- guild progress is one compact card per guild with a phone-safe ladder axis.
+- there is no fold: no campaigns block, no last-roll block and no second
+  problem statement below the families;
+- on phone the head block (realm verdict and needs chips) sits above the
+  families;
+- the watcher is one line naming the payload's worst attention row, or
+  its worded not-measured state; the spectate camera card is gone;
+- guild progress is one foot row per covered guild, its counts worded as
+  seats at level 60 and fire resistance, never "ready";
+- the ported live run card keeps boss pips, seat chips, duration and
+  emphasised deaths (the Jump in spectate action did not port).
 """
 
 import html.parser
@@ -24,7 +27,6 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent.parent
 APP = HERE / "app"
 NOW_CSS = (APP / "views" / "now.css").read_text(encoding="utf-8")
-SPECTATE_CSS = (APP / "views" / "spectate.css").read_text(encoding="utf-8")
 
 NODE = shutil.which("node")
 needs_node = unittest.skipIf(NODE is None, "node is not on PATH")
@@ -146,88 +148,185 @@ class Tree(html.parser.HTMLParser):
         return [n for n in self.root.walk() if cls in n.classes]
 
 
-def full_reads(
-    spectate=None,
-    operator_on=True,
-    live=None,
-    grug_queue=None,
-    zug_queue=None,
-):
+def milestone(key, label, have, want):
+    return {
+        "key": key,
+        "label": label,
+        "unit": "seats",
+        "have": have,
+        "want": want,
+        "percent": 0,
+        "measured": True,
+        "unread": False,
+        "seats_short": max(want - have, 0),
+    }
+
+
+def full_reads():
     run = {
         "id": 285,
         "guild": "Bonkers",
         "place": "The Deadmines",
         "keyword": "dm",
-        "run_state": "inside",
+        "band": "dungeon",
         "state": "inside",
+        "live": True,
+        "party": [
+            {"name": "Tanky", "seat": "tank", "class": "Warrior", "level": 60},
+            {"name": "Healy", "seat": "healer", "class": "Priest", "level": 60},
+        ],
         "bosses_done": 3,
         "bosses_total": 5,
+        "named_bosses": [],
+        "last_boss_at": None,
+        "unverified": False,
         "deaths": 2,
         "seconds_inside": 1260,
-        "members": [
-            {"name": "Tanky", "class": "warrior", "seat": "tank"},
-            {"name": "Healy", "class": "priest", "seat": "healer"},
-        ],
+        "started_at": None,
+        "ended_at": None,
+        "verdict": {"tone": "ok", "label": "Inside"},
     }
-    if live is None:
-        live = {
-            "dungeons": [
+    payload = {
+        "generated_at": 1000,
+        "version": "v3",
+        "partial": False,
+        "sources": {
+            "shell": {"state": "ok"},
+            "eye": {"state": "ok"},
+            "roster": {"state": "ok"},
+            "runs": {"state": "ok"},
+            "readiness": {"Cave": {"state": "ok"}, "Bonkers": {"state": "none"}},
+        },
+        "unknowns": [],
+        "data": {
+            "shell": {"families": [], "guilds": []},
+            "realm": {
+                "verdict": {"tone": "ok", "label": "The realm is answering"},
+                "worst_tier": "REALM",
+                "tiers": [{"key": "REALM", "state": "ON"}],
+                "strip": [{"label": "IN WORLD", "value": "12"}],
+                "honest": {},
+            },
+            "attention": [
                 {
-                    "kind": "dungeon",
-                    "run": 285,
+                    "id": "g1",
+                    "kind": "ghost",
+                    "severity": 90,
+                    "tone": "bad",
+                    "subject": "Grug",
+                    "problem": "Released spirit",
+                    "since": None,
+                    "guild": "Cave",
+                    "family": "Grug",
+                    "to": "#/m/Grug",
+                    "life": "ghost",
+                    "zone": "Stormwind",
+                },
+                {
+                    "id": "d1",
+                    "kind": "dead",
+                    "severity": 80,
+                    "tone": "bad",
+                    "subject": "Og",
+                    "problem": "Dead",
+                    "since": None,
+                    "guild": "Cave",
+                    "family": "Grug",
+                    "to": "#/m/Og",
+                    "life": "dead",
+                    "zone": "Westfall",
+                },
+                {
+                    "id": "s1",
+                    "kind": "stuck",
+                    "severity": 70,
+                    "tone": "warn",
+                    "subject": "Zug",
+                    "problem": "a hold",
+                    "since": 100,
                     "guild": "Bonkers",
-                    "title": "Bonkers in The Deadmines",
-                    "place": "The Deadmines",
-                    "seats": [
-                        {"name": "Tanky", "seat": "tank"},
-                        {"name": "Healy", "seat": "healer"},
-                    ],
-                    "progress": "3 of 5 bosses down, 2 deaths, 21 min inside",
-                    "order": {"run": 285},
-                }
+                    "family": "Zug",
+                    "to": "#/m/Zug",
+                    "zone": "Razorfen Kraul",
+                    "stuck_kind": "stall",
+                },
             ],
-            "raids": [],
-            "battlegrounds": [],
-        }
-    if spectate is None:
-        spectate = {
-            "active": False,
-            "run": None,
-            "character": "",
-            "spec": "",
-            "target": "",
-            "note": "",
-            "expires_in": 0,
-            "switch_in": 0,
-            "state": "",
-            "arrived": False,
-            "reason": "",
-            "stream": "https://stream.example.test/watcher",
-        }
+            "attention_total": 3,
+            "guilds": [
+                {
+                    "name": "Cave",
+                    "size": 81,
+                    "online": 81,
+                    "at_60": 59,
+                    "stuck": 2,
+                    "ghosts": 2,
+                    "levels": {"min": 12, "median": 60, "max": 60},
+                    "families": ["Grug"],
+                    "active_runs": 0,
+                    "readiness": {
+                        "seats": 40,
+                        "placed": 40,
+                        "total_percent": 44,
+                        "milestones": [
+                            milestone("C", "40 seats at level 60", 28, 40),
+                            milestone("F", "Fire resistance and supplies", 0, 40),
+                        ],
+                        "top_blocker": "no Attunement to the Core",
+                        "attempts": [],
+                    },
+                },
+                {
+                    "name": "Bonkers",
+                    "size": 92,
+                    "online": 92,
+                    "at_60": 69,
+                    "stuck": 0,
+                    "ghosts": 0,
+                    "levels": {"min": 9, "median": 60, "max": 60},
+                    "families": ["Zug"],
+                    "active_runs": 1,
+                    "readiness": None,
+                },
+            ],
+            "runs": [run],
+            "families": [
+                {
+                    "key": "Grug",
+                    "leader": "Grug",
+                    "guild": "Cave",
+                    "members": [],
+                    "online": 5,
+                    "levels": {},
+                    "stalled": False,
+                    "blocker": None,
+                    "since": None,
+                    "verdict": {"tone": "ok", "label": "Moving"},
+                },
+                {
+                    "key": "Zug",
+                    "leader": "Zug",
+                    "guild": "Bonkers",
+                    "members": [],
+                    "online": 5,
+                    "levels": {},
+                    "stalled": True,
+                    "blocker": "bags full",
+                    "since": 100,
+                    "verdict": {"tone": "bad", "label": "Stalled"},
+                },
+            ],
+            "recent_runs": [],
+        },
+    }
     return {
-        "/api/eye": {
-            "tiers": [{"tier": "REALM", "state": "ON"}],
-            "strip": [{"label": "IN WORLD", "value": "12"}],
-        },
-        "/api/v2/roll": {
-            "build": "build-42",
-            "uptime_seconds": 3600,
-            "when_seconds": 1800,
-            "channel": "stable",
-            "shipped": ["Fix one", "Fix two"],
-        },
+        "/api/v3/now": payload,
         "/api/agenda?family=Grug": {
             "family": "Grug",
             "headline": "Running The Deadmines",
-            "queue": grug_queue
-            if grug_queue is not None
-            else {
+            "queue": {
                 "line": "Queue: The Deadmines x3",
                 "done": 1,
-                "entries": [
-                    {"place": "The Deadmines", "runs": 3, "status": "active"},
-                    {"place": "Wailing Caverns", "runs": 2, "status": "queued"},
-                ],
+                "entries": [{"place": "The Deadmines", "runs": 3, "status": "active"}],
             },
             "detail": [],
             "stalled": False,
@@ -237,75 +336,11 @@ def full_reads(
         "/api/agenda?family=Zug": {
             "family": "Zug",
             "headline": "Walking to Razorfen Kraul",
-            "queue": zug_queue
-            if zug_queue is not None
-            else {"line": "", "done": 0, "entries": []},
+            "queue": {"line": "", "done": 0, "entries": []},
             "detail": [],
             "stalled": True,
             "stall_line": "No progress for 2 hours.",
             "moved_seconds": 7200,
-        },
-        "/api/guildruns": {"active": [run], "recent": []},
-        "/api/live": live,
-        "/api/spectate": spectate,
-        "/api/v2/operator": {"enabled": operator_on},
-        "/api/v2/roster": {
-            "checked_at": 1000,
-            "members": [
-                {"name": "Grug", "guild": "Cave", "life": "ghost", "online": True},
-                {
-                    "name": "Og",
-                    "guild": "Cave",
-                    "life": "dead",
-                    "online": True,
-                    "stuck": True,
-                    "stuck_kind": "hold",
-                    "since": 400,
-                },
-                {"name": "Pogg", "guild": "Cave", "life": "alive", "online": True},
-                {
-                    "name": "Zug",
-                    "guild": "Bonkers",
-                    "life": "alive",
-                    "online": True,
-                    "stuck": True,
-                    "stuck_kind": "stall",
-                    "since": 100,
-                },
-            ],
-        },
-        "/api/v2/guild?guild=cave": {
-            "count": 5,
-            "now": 1790000000,
-            "members": [{"name": "Grug"}, {"name": "Og"}],
-            "dungeons": [
-                {
-                    "place": "Ragefire Chasm",
-                    "floor": 15,
-                    "ceiling": 22,
-                    "runs": 4,
-                    "cleared": 3,
-                },
-                {
-                    "place": "The Deadmines",
-                    "floor": 17,
-                    "ceiling": 26,
-                    "runs": 2,
-                    "cleared": 0,
-                    "inside": True,
-                },
-                {
-                    "place": "Scholomance",
-                    "floor": 58,
-                    "ceiling": 60,
-                    "runs": 0,
-                    "cleared": 0,
-                },
-            ],
-        },
-        "/api/v2/series?guild=cave": {
-            "level": [[1, 20], [86401, 22]],
-            "level_60_projection": {"at": 1793620800, "why": ""},
         },
     }
 
@@ -314,26 +349,19 @@ def full_reads(
 class SingleStatementRule(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.markup = render(
-            full_reads(),
-            families=("Grug", "Zug"),
-            guilds=({"name": "Cave", "slug": "cave"},),
-        )
+        cls.markup = render(full_reads(), families=("Grug", "Zug"))
         cls.tree = Tree(cls.markup)
 
     def test_each_live_run_appears_once_in_live_now_with_rich_card(self):
-        # Run 285 links once in Live now and nowhere in the fold.
-        self.assertEqual(
-            self.markup.count("#/runs/285"), 2
-        )  # chip + single Live now card
+        # Run 285 links once in the inside chip and once in Live now.
+        self.assertEqual(self.markup.count("#/runs/285"), 2)
         (live,) = self.tree.find("sp-live")
         (heading,) = [n for n in live.walk() if n.tag == "h2"]
         self.assertIn("1", heading.all_text())
         cards = [n for n in live.walk() if "sp-live-group" in n.classes]
         self.assertEqual(len(cards), 1)
         card = cards[0]
-        # Guild named first, boss pips, seat chips, duration, emphasised deaths,
-        # and Jump in in its own action row.
+        # Guild named first, boss pips, seat chips, duration, emphasised deaths.
         self.assertIn("Bonkers | The Deadmines", card.all_text())
         self.assertTrue([n for n in card.walk() if "pips" in n.classes])
         self.assertTrue([n for n in card.walk() if "seat-chips" in n.classes])
@@ -341,22 +369,17 @@ class SingleStatementRule(unittest.TestCase):
         deaths = [n for n in card.walk() if "sp-deaths" in n.classes]
         self.assertEqual(len(deaths), 1)
         self.assertIn("2 deaths", deaths[0].all_text())
-        act_rows = [n for n in card.walk() if "sp-live-act" in n.classes]
-        self.assertEqual(len(act_rows), 1)
-        self.assertIn('data-spectate-run="285"', self.markup)
+        # The Jump in spectate action did not port with the section.
+        self.assertNotIn("data-spectate-run", self.markup)
 
-    def test_the_fold_has_no_runs_block_and_no_problem_statement(self):
-        (fold,) = self.tree.find("nfold")
-        text = fold.all_text()
-        self.assertNotIn("Guild runs inside", text)
-        self.assertNotIn("Attention", text)
-        self.assertNotIn("stuck", text.lower())
-        self.assertNotIn("ghost", text.lower())
-        self.assertFalse([n for n in fold.walk() if "runcard" in n.classes])
-        self.assertFalse([n for n in fold.walk() if "arow" in n.classes])
+    def test_there_is_no_fold_and_no_second_problem_statement(self):
+        self.assertEqual(self.tree.find("nfold"), [])
+        self.assertNotIn("Campaigns and last roll", self.markup)
+        self.assertFalse([n for n in self.tree.root.walk() if "runcard" in n.classes])
+        self.assertFalse([n for n in self.tree.root.walk() if "arow" in n.classes])
 
     def test_each_problem_has_one_chip_link_and_one_unified_summary(self):
-        # One link per problem, no duplicate Attention list or separate needs-note.
+        # One link per problem, no duplicate Attention list or needs-note.
         self.assertEqual(self.markup.count('href="#/members?stuck=1"'), 1)
         self.assertEqual(self.markup.count('href="#/members?ghost=1"'), 1)
         self.assertEqual(self.tree.find("needs-note"), [])
@@ -378,186 +401,149 @@ class PhoneHeadLeads(unittest.TestCase):
 
 
 @needs_node
-class WatcherSectionAndStates(unittest.TestCase):
-    def test_watcher_has_its_own_headed_section(self):
+class WatcherLine(unittest.TestCase):
+    def test_the_watcher_is_one_line_naming_the_worst_row(self):
         tree = Tree(render(full_reads()))
-        watchers = [
+        lines = [n for n in tree.root.walk() if n.attrs.get("aria-label") == "Watcher"]
+        self.assertEqual(len(lines), 1)
+        text = lines[0].all_text()
+        self.assertIn("Grug", text)
+        self.assertIn("Released spirit", text)
+        self.assertIn("3 need attention", text)
+        # The spectate camera card is gone from Now.
+        self.assertEqual(tree.find("sp-stage"), [])
+        self.assertNotIn("data-spectate", render(full_reads()))
+
+    def test_the_watcher_line_is_not_measured_without_the_payload(self):
+        tree = Tree(render({}))
+        (line,) = [
             n for n in tree.root.walk() if n.attrs.get("aria-label") == "Watcher"
         ]
-        self.assertEqual(len(watchers), 1)
-        headings = [n for n in watchers[0].walk() if n.tag == "h2"]
-        self.assertEqual(len(headings), 1)
-        self.assertEqual(headings[0].all_text().strip(), "Watcher")
-
-    def test_idle_camera_on_unassigned_says_so_and_has_jump_in_action(self):
-        tree = Tree(render(full_reads(operator_on=True)))
-        (card,) = tree.find("sp-stage")
-        text = card.all_text()
-        self.assertIn("camera on, not following anyone", text.lower())
-        btns = [
-            n
-            for n in card.walk()
-            if n.tag == "button" and "data-spectate-run" in n.attrs
-        ]
-        self.assertEqual(len(btns), 1)
-        self.assertEqual(btns[0].attrs["data-spectate-run"], "285")
-
-    def test_idle_camera_off_says_off_and_has_working_action(self):
-        sp = {
-            "active": False,
-            "run": None,
-            "character": "",
-            "spec": "",
-            "target": "",
-            "note": "",
-            "expires_in": 0,
-            "switch_in": 0,
-            "state": "",
-            "arrived": False,
-            "reason": "",
-            "stream": "",
-        }
-        tree = Tree(
-            render(
-                full_reads(
-                    spectate=sp,
-                    operator_on=True,
-                    live={"dungeons": [], "raids": [], "battlegrounds": []},
-                )
-            )
-        )
-        (card,) = tree.find("sp-stage")
-        text = card.all_text().lower()
-        self.assertIn("camera off", text)
-        self.assertNotIn("camera on", text)
-        actions = [n for n in card.walk() if n.tag in ("a", "button")]
-        self.assertTrue(actions, "idle camera off card must contain a working action")
-
-    def test_idle_operator_actions_off_says_so_and_links_to_operator(self):
-        tree = Tree(render(full_reads(operator_on=False)))
-        (card,) = tree.find("sp-stage")
-        self.assertIn("operator actions are off", card.all_text().lower())
-        links = [
-            n
-            for n in card.walk()
-            if n.tag == "a" and n.attrs.get("href") == "#/operator"
-        ]
-        self.assertEqual(len(links), 1)
-
-    def test_active_card_moves_permanent_explanation_into_closed_fold(self):
-        sp = {
-            "active": True,
-            "run": 285,
-            "character": "",
-            "spec": "run 285",
-            "target": "Tanky",
-            "note": "moving to Tanky",
-            "expires_in": 60,
-            "switch_in": 0,
-            "state": "moving",
-            "arrived": False,
-            "reason": "",
-            "stream": "https://stream.example.test/watcher",
-        }
-        tree = Tree(render(full_reads(spectate=sp, operator_on=True)))
-        (card,) = tree.find("sp-stage")
-        folds = [n for n in card.walk() if n.tag == "details"]
-        self.assertEqual(len(folds), 1)
-        self.assertNotIn("open", folds[0].attrs)
-        self.assertIn("belongs to the camera", folds[0].all_text())
-        # At most one note paragraph directly in the card (outside the fold).
-        direct_notes = [
-            c for c in card.children if c.tag == "p" and "sp-note" in c.classes
-        ]
-        self.assertLessEqual(len(direct_notes), 1)
+        self.assertIn("not measured", line.all_text())
 
 
 @needs_node
-class CompactCampaignsAndRoll(unittest.TestCase):
-    def test_campaigns_shows_active_plus_one_muted_summary_row(self):
-        reads = full_reads()
-        reads["/api/agenda?family=Mok"] = {
-            "family": "Mok",
-            "headline": "Questing",
-            "queue": {"line": "", "done": 0, "entries": []},
-            "detail": [],
-            "stalled": False,
-            "stall_line": "",
-            "moved_seconds": 60,
-        }
-        tree = Tree(render(reads, families=("Grug", "Zug", "Mok")))
-        (fold,) = tree.find("nfold")
-        crows = [n for n in fold.walk() if "crow" in n.classes]
-        self.assertEqual(len(crows), 2)
-        self.assertIn("Grug's family: The Deadmines", crows[0].all_text())
-        self.assertIn("Zug, Mok", crows[1].all_text())
-        self.assertIn("no campaign", crows[1].all_text().lower())
-
-    def test_no_campaigns_anywhere_collapses_to_one_row(self):
-        reads = full_reads(
-            grug_queue={"line": "", "done": 0, "entries": []},
-            zug_queue={"line": "", "done": 0, "entries": []},
-        )
-        tree = Tree(render(reads))
-        (fold,) = tree.find("nfold")
-        crows = [n for n in fold.walk() if "crow" in n.classes]
-        self.assertEqual(len(crows), 1)
-        self.assertIn("No campaigns queued", crows[0].all_text())
-
-    def test_last_roll_is_one_line_with_no_shipped_list(self):
-        tree = Tree(render(full_reads()))
-        (fold,) = tree.find("nfold")
-        self.assertFalse([n for n in fold.walk() if "shipped" in n.classes])
-        self.assertIn("build-42", fold.all_text())
-
-
-@needs_node
-class CompactGuildProgress(unittest.TestCase):
+class GuildProgressFoot(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.markup = render(
-            full_reads(),
-            families=("Grug", "Zug"),
-            guilds=({"name": "Cave", "slug": "cave"},),
-        )
+        cls.markup = render(full_reads(), families=("Grug", "Zug"))
         cls.tree = Tree(cls.markup)
 
-    def test_guild_card_is_compact_without_table_blocker_or_projection(self):
-        (card,) = self.tree.find("nr-guild")
-        text = card.all_text()
-        self.assertIn("1 of 3 dungeons cleared", text)
-        self.assertIn("Next up", text)
-        self.assertIn("The Deadmines", text)
-        self.assertTrue([n for n in card.walk() if "lad-bar" in n.classes])
-        # Links to the guild page, which inherits table, blocker and projection.
-        links = [
-            n
-            for n in card.walk()
-            if n.tag == "a" and n.attrs.get("href") == "#/guilds/cave"
-        ]
-        self.assertEqual(len(links), 1)
-        # No table, no unreached details, no Top blocker, no projection foot.
-        self.assertFalse([n for n in card.walk() if "lad-list" in n.classes])
-        self.assertFalse([n for n in card.walk() if "lad-head" in n.classes])
-        self.assertFalse([n for n in card.walk() if "lad-more" in n.classes])
-        self.assertFalse([n for n in card.walk() if "nr-facts" in n.classes])
-        self.assertFalse([n for n in card.walk() if "nr-foot" in n.classes])
-        self.assertNotIn("Top blocker", text)
-        self.assertNotIn("Level 60", text)
+    def test_the_foot_words_counts_as_level_60_never_ready(self):
+        (foot,) = self.tree.find("guildfoot")
+        rows = [n for n in foot.walk() if "gf-row" in n.classes]
+        # Bonkers' readiness source says none: no row is invented for it.
+        self.assertEqual(len(rows), 1)
+        text = rows[0].all_text()
+        self.assertIn("Cave", text)
+        self.assertIn("28 of 40 seats at level 60", text)
+        self.assertIn("fire resistance and supplies 0 of 40", text)
+        self.assertIn("Top blocker: no Attunement to the Core", text)
+        self.assertNotIn("ready", foot.all_text().lower().replace("readiness", ""))
 
-    def test_ladder_axis_has_no_wrapping_legend_inside_it(self):
-        (card,) = self.tree.find("nr-guild")
-        (axis,) = [n for n in card.walk() if "lad-axis" in n.classes]
-        self.assertFalse([n for n in axis.walk() if "lad-key" in n.classes])
-        self.assertIn("L15", axis.all_text())
-        self.assertIn("L60", axis.all_text())
+    def test_a_failed_readiness_read_is_not_measured(self):
+        reads = full_reads()
+        p = reads["/api/v3/now"]
+        p["sources"]["readiness"] = {"Cave": {"state": "failed"}}
+        p["data"]["guilds"][0]["readiness"] = None
+        tree = Tree(render(reads, families=("Grug", "Zug")))
+        (foot,) = tree.find("guildfoot")
+        self.assertIn("progress not measured", foot.all_text())
+        self.assertNotIn("seats at level 60", foot.all_text())
+
+
+@needs_node
+class RemovedSectionsAreExchangedNotDropped(unittest.TestCase):
+    """The port removed the fold's sections: the spectate camera card
+    (idle and active states, its operator link and its closed fold), the
+    campaigns block, the last-roll block and the guild ladder. The tests
+    that pinned those sections are exchanged, not dropped: each one here
+    pins the removed markup's absence and the section that replaced it
+    rendering, so a regression that brings a removed section back, or
+    loses its replacement, fails."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.markup = render(full_reads(), families=("Grug", "Zug"))
+        cls.tree = Tree(cls.markup)
+
+    def test_no_camera_card_no_spectate_no_operator_link_watcher_line_instead(self):
+        # Exchanges the three idle-camera tests: the card that said the
+        # camera was on, off, or that operator actions were off is gone,
+        # and the watcher is the one line that replaced it.
+        self.assertEqual(self.tree.find("sp-stage"), [])
+        self.assertNotIn("data-spectate", self.markup)
+        operators = [
+            n
+            for n in self.tree.root.walk()
+            if n.tag == "a" and n.attrs.get("href") == "#/operator"
+        ]
+        self.assertEqual(operators, [])
+        lines = [
+            n for n in self.tree.root.walk() if n.attrs.get("aria-label") == "Watcher"
+        ]
+        self.assertEqual(len(lines), 1)
+
+    def test_no_camera_fold_and_no_camera_explanation(self):
+        # Exchanges the active-card fold test: no closed <details> fold
+        # carries the camera's permanent explanation any more.
+        folds = [n for n in self.tree.root.walk() if n.tag == "details"]
+        self.assertEqual(folds, [])
+        self.assertNotIn("belongs to the camera", self.markup)
+
+    def test_campaigns_with_a_queued_campaign_show_no_campaign_rows(self):
+        # Exchanges the active-plus-summary campaigns test: Grug's agenda
+        # has an active queue entry, and still no campaign row is drawn;
+        # the families and the guild foot render instead.
+        self.assertEqual([n for n in self.tree.root.walk() if "crow" in n.classes], [])
+        self.assertIn('data-family="Grug"', self.markup)
+        self.assertEqual(len(self.tree.find("guildfoot")), 1)
+
+    def test_campaigns_with_empty_queues_show_no_campaign_rows(self):
+        # Exchanges the no-campaigns collapse test: with every queue
+        # empty there is still no campaigns block and no summary row.
+        reads = full_reads()
+        reads["/api/agenda?family=Grug"]["queue"] = {
+            "line": "",
+            "done": 0,
+            "entries": [],
+        }
+        markup = render(reads, families=("Grug", "Zug"))
+        tree = Tree(markup)
+        self.assertEqual([n for n in tree.root.walk() if "crow" in n.classes], [])
+        self.assertEqual(tree.find("nfold"), [])
+        self.assertIn('data-family="Grug"', markup)
+        self.assertEqual(len(tree.find("guildfoot")), 1)
+
+    def test_last_roll_block_is_gone_and_the_foot_renders(self):
+        # Exchanges the last-roll test: no shipped list and no build
+        # line; the guild progress foot is the block at the page's foot.
+        self.assertEqual(self.tree.find("shipped"), [])
+        self.assertNotIn("Last roll", self.markup)
+        self.assertNotIn("build-", self.markup)
+        (foot,) = self.tree.find("guildfoot")
+        rows = [n for n in foot.walk() if "gf-row" in n.classes]
+        self.assertEqual(len(rows), 1)
+
+    def test_the_ladder_is_gone_from_the_progress_surface(self):
+        # Exchanges the ladder-legend test: the progress surface is the
+        # guild foot, and it carries no ladder axis, key or bar.
+        (foot,) = self.tree.find("guildfoot")
+        for cls in ("lad-axis", "lad-key", "lad-bar"):
+            self.assertEqual([n for n in foot.walk() if cls in n.classes], [], cls)
+        self.assertIn("28 of 40 seats at level 60", foot.all_text())
+
+    def test_live_cards_have_no_jump_in_action_row(self):
+        # Exchanges the 44px Jump-in row test: the live run card renders
+        # with no spectate action row in it.
+        (live,) = self.tree.find("sp-live")
+        self.assertEqual([n for n in live.walk() if "sp-live-act" in n.classes], [])
+        cards = [n for n in live.walk() if "sp-live-group" in n.classes]
+        self.assertEqual(len(cards), 1)
+        self.assertNotIn("Jump in", self.markup)
 
 
 class LayoutRules(unittest.TestCase):
-    def test_jump_in_action_row_button_is_at_least_44px(self):
-        self.assertIn(".sp-live-act", SPECTATE_CSS)
-        self.assertIn("min-height: 44px", SPECTATE_CSS)
-
     def test_ladder_axis_stays_single_line_at_390px(self):
         m = re.search(r"(?m)^\.lad-axis\s*\{([^}]*)\}", NOW_CSS)
         self.assertIsNotNone(m, ".lad-axis rule missing from now.css")

@@ -144,21 +144,30 @@ globalThis.document = {
 const now = (await import("./app/views/now.js")).default;
 const dots = Array.from({ length: 500 }, (_, i) => ({ name: "Dot" + i, x: i, y: i }));
 const members = [{ name: "Alpha", family: "Alpha", class: "mage" }];
+const v3 = (famMembers, at) => ({ data: {
+  generated_at: 1700000000, version: "3", partial: false,
+  sources: { roster: { state: "ok" }, runs: { state: "ok" } },
+  unknowns: [],
+  data: { shell: null, realm: null, attention: [], attention_total: 0,
+    guilds: [], runs: [],
+    families: [{ key: "Alpha", online: 2, stalled: false, members: famMembers }] },
+}, at });
 const state = {
   "/api/map": { data: { dots }, at: 1 },
   "/api/wall": { data: { members }, at: 1 },
   "/shapes.json": { data: { "0": { name: "EK" } }, at: 1 },
-  "/api/v2/roster": { data: { members: [{ name: "Alpha", life: "alive" }, { name: "Beta", life: "ghost" }] }, at: 1 },
-  "/api/v2/achievements": { data: { items: [{ id: 1 }] }, at: 1 },
+  "/api/v3/now": v3([{ name: "Alpha", life: "alive" }, { name: "Beta", life: "ghost" }], 1),
 };
 const ctx = { get: (p) => state[p] || { data: null, at: 0 } };
 const first = now.stamp(ctx);
 const second = now.stamp(ctx);
-// Same ghost set under a fresh roster object keeps the stamp identical.
-state["/api/v2/roster"] = { data: { members: [{ name: "Alpha", life: "alive", xp: 99 }, { name: "Beta", life: "ghost" }] }, at: 2 };
+// Same ghost set and the same member facts under a fresh payload object
+// keep the stamp identical. (A changed member line restamps now; that is
+// pinned in tests/test_app_now_stage.py.)
+state["/api/v3/now"] = v3([{ name: "Alpha", life: "alive" }, { name: "Beta", life: "ghost" }], 2);
 const sameGhosts = now.stamp(ctx);
 // New ghost changes the stamp.
-state["/api/v2/roster"] = { data: { members: [{ name: "Alpha", life: "ghost" }, { name: "Beta", life: "ghost" }] }, at: 3 };
+state["/api/v3/now"] = v3([{ name: "Alpha", life: "ghost" }, { name: "Beta", life: "ghost" }], 3);
 const newGhost = now.stamp(ctx);
 // New map dots array changes the stamp.
 state["/api/map"] = { data: { dots: dots.slice() }, at: 4 };
@@ -177,6 +186,66 @@ console.log(JSON.stringify({
         self.assertTrue(got["newGhostChanged"])
         self.assertTrue(got["newDotsChanged"])
         self.assertTrue(got["compact"])
+
+    def test_stamp_detects_an_offline_member_and_an_attention_change(self):
+        got = _run_node(
+            r"""
+const noop = () => {};
+globalThis.window = {
+  matchMedia: () => ({ matches: false, addEventListener: noop }),
+  addEventListener: noop,
+  setInterval: () => 0,
+  clearInterval: noop,
+  speechSynthesis: undefined,
+};
+globalThis.location = { hash: "#/now" };
+globalThis.localStorage = { getItem: () => null, setItem: noop };
+globalThis.document = {
+  hidden: false,
+  addEventListener: noop,
+  removeEventListener: noop,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  getElementById: () => null,
+  createElement: () => ({ style: {}, setAttribute: noop, appendChild: noop }),
+  documentElement: { setAttribute: noop, getAttribute: () => null },
+  head: { appendChild: noop },
+  body: { appendChild: noop },
+};
+const now = (await import("./app/views/now.js")).default;
+const v3 = (famMembers, attention, at) => ({ data: {
+  generated_at: 1700000000, version: "3", partial: false,
+  sources: { roster: { state: "ok" }, runs: { state: "ok" } },
+  unknowns: [],
+  data: { shell: null, realm: null, attention, attention_total: attention.length,
+    guilds: [], runs: [],
+    families: [{ key: "Alpha", online: 2, stalled: false, members: famMembers }] },
+}, at });
+const base = [{ name: "Alpha", life: "alive", online: true }, { name: "Beta", life: "alive", online: true }];
+const row = { kind: "run_wipe", subject: "Alpha", problem: "The run wiped" };
+const state = {
+  "/api/map": { data: { dots: [] }, at: 1 },
+  "/api/wall": { data: { members: [] }, at: 1 },
+  "/shapes.json": { data: {}, at: 1 },
+  "/api/v3/now": v3(base, [row], 1),
+};
+const ctx = { get: (p) => state[p] || { data: null, at: 0 } };
+const first = now.stamp(ctx);
+// A member going offline is drawn on their nameplate, so it signs.
+state["/api/v3/now"] = v3([{ name: "Alpha", life: "alive", online: true }, { name: "Beta", life: "alive", online: false }], [row], 2);
+const offline = now.stamp(ctx);
+// The watcher line prints the top attention row of any kind, so a
+// change to a non-stuck row's problem signs too.
+state["/api/v3/now"] = v3(base, [{ kind: "run_wipe", subject: "Alpha", problem: "The run wiped twice" }], 3);
+const attention = now.stamp(ctx);
+console.log(JSON.stringify({
+  offlineChanged: first !== offline,
+  attentionChanged: first !== attention && offline !== attention,
+}));
+"""
+        )
+        self.assertTrue(got["offlineChanged"])
+        self.assertTrue(got["attentionChanged"])
 
 
 _STREAMS_HARNESS = r"""

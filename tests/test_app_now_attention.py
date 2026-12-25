@@ -1,22 +1,23 @@
-"""What needs the operator on Now: the chips and the Attention list agree.
+"""What needs the operator on Now: the chips and the summary agree.
 
-The operator saw "6 ghosts" on the ghost chip and "4 ghosts" in the
-Attention list on one Now page. These tests render the app's Now view under
-node from fixed reads and pin why the two cannot disagree:
+The operator once saw "6 ghosts" on the ghost chip and "4 ghosts" in the
+Attention list on one Now page. Since the Stitch port both are drawn by
+one render() from one value: the view reads /api/v3/now once per draw,
+data.js shapes its counts once (needsCounts), and the chips and the
+summary are both handed that one shaping, so the two cannot disagree:
 
-- both are drawn by one render() from one value: the view reads
-  /api/v2/roster once per draw (app/models/roster.js ghosts(), a corpse or a
-  released spirit, over every member of both family guilds, not only the
-  families) and hands that one list to the chip and to the Attention row;
-- the 5 s quick pace polls only /api/eye and /api/v2/roll, and any answer
-  redraws the whole page from the api.js cache, so no timer refreshes one of
-  the two without the other;
-- a roster that has not answered, or that read nobody's life, is "not
-  measured" in both places, never a number in one and not in the other.
+- the 5 s quick pace polls only /api/v3/now, and any answer redraws the
+  whole page from the api.js cache, so no timer refreshes one of the two
+  without the other;
+- a source the payload marks failed is "not measured" in both places,
+  never a number in one and not in the other;
+- ghost names ride the payload's attention rows, and are only said when
+  the payload's list is complete (attention_total == rows shown), so a
+  capped list never reads as everyone.
 
-And the stuck count takes a stalled family's leader (/api/v2/stuck kind
-"stall", #1257) as one stuck member like the rest, the Members badge's
-count, and the Attention list says how many of them lead a stalled family.
+And the stuck count takes a stalled family's leader as one stuck member
+like the rest (the bridge counts them in the guilds' stuck sums, #1257),
+and the summary says how many of the stuck lead a stalled family.
 """
 
 import json
@@ -105,55 +106,142 @@ def count(text, noun):
     return None if m is None else int(m.group(1))
 
 
-def member(name, life, guild="Cave"):
-    return {"name": name, "guild": guild, "life": life, "online": True, "stuck": False}
+def guild(name, stuck=0, ghosts=0):
+    return {
+        "name": name,
+        "size": 80,
+        "online": 80,
+        "at_60": 50,
+        "stuck": stuck,
+        "ghosts": ghosts,
+        "levels": {"min": 12, "median": 60, "max": 60},
+        "families": [],
+        "active_runs": 0,
+        "readiness": None,
+    }
 
 
-def eye_read(state="ON", online="42"):
+def family(key, stalled=False, leader=None):
+    return {
+        "key": key,
+        "leader": leader or key,
+        "guild": "Cave",
+        "members": [],
+        "online": 5,
+        "levels": {},
+        "stalled": stalled,
+        "blocker": "bags full" if stalled else None,
+        "since": None,
+        "verdict": {
+            "tone": "bad" if stalled else "ok",
+            "label": "Stalled" if stalled else "Moving",
+        },
+    }
+
+
+def row(kind, subject, problem, since=None, zone=None):
+    return {
+        "id": kind + "-" + subject,
+        "kind": kind,
+        "severity": 50,
+        "tone": "bad",
+        "subject": subject,
+        "problem": problem,
+        "since": since,
+        "guild": "Cave",
+        "family": "Grug",
+        "to": "#/m/" + subject,
+        "zone": zone,
+    }
+
+
+def v3(
+    realm_state="ON",
+    online="42",
+    roster="ok",
+    runs_state="ok",
+    guilds=(),
+    families=(),
+    live=0,
+    attention=(),
+    attention_total=None,
+    generated_at=1000,
+):
     strip = [] if online is None else [{"label": "IN WORLD", "value": online}]
-    return {"tiers": [{"tier": "REALM", "state": state}], "strip": strip}
+    runs = [{"id": 100 + i, "live": True} for i in range(live)]
+    return {
+        "generated_at": generated_at,
+        "version": "v3",
+        "partial": False,
+        "sources": {
+            "shell": {"state": "ok"},
+            "eye": {"state": "ok"},
+            "roster": {"state": roster},
+            "runs": {"state": runs_state},
+            "readiness": {},
+        },
+        "unknowns": [],
+        "data": {
+            "shell": {"families": [], "guilds": []},
+            "realm": {
+                "verdict": {"tone": "ok", "label": "The realm is answering"},
+                "worst_tier": "REALM",
+                "tiers": [{"key": "REALM", "state": realm_state}],
+                "strip": strip,
+                "honest": {},
+            },
+            "attention": list(attention),
+            "attention_total": len(attention)
+            if attention_total is None
+            else attention_total,
+            "guilds": list(guilds),
+            "runs": runs,
+            "families": list(families),
+            "recent_runs": [],
+        },
+    }
 
 
-def agenda_read(family="Grug", stalled=False):
-    return {"family": family, "stalled": stalled, "headline": "Moving along"}
-
-
-def guildruns_read(inside=0):
-    active = [{"id": 100 + i, "run_state": "inside"} for i in range(inside)]
-    return {"active": active, "recent": []}
-
-
-# Two family members and two guildmates down, one alive, one never read.
-ROSTER = {
-    "checked_at": 1000,
-    "members": [
-        member("Grug", "ghost"),
-        member("Og", "dead"),
-        member("Pogg", "alive"),
-        member("Mate", "ghost", guild="Bonkers"),
-        member("Corpse", "dead", guild="Bonkers"),
-        member("Unread", None, guild="Bonkers"),
-    ],
-}
+def render3(payload, families=("Grug",)):
+    return render({"/api/v3/now": payload}, families=families)
 
 
 @needs_node
 class GhostsAreOneCount(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.markup = render({"/api/v2/roster": ROSTER})["markup"]
+    def payload(self):
+        return v3(
+            guilds=[guild("Cave", ghosts=2), guild("Bonkers", ghosts=2)],
+            attention=[
+                row("ghost", "Grug", "Released spirit"),
+                row("dead", "Og", "Dead"),
+                row("ghost", "Mate", "Released spirit"),
+                row("dead", "Corpse", "Dead"),
+            ],
+        )
 
     def test_the_chip_is_the_only_ghost_count_and_no_fold_attention_row_exists(self):
-        self.assertEqual(count(chip_text(self.markup, "ghost"), "ghost"), 4)
-        self.assertNotIn('class="arow"', self.markup)
-        self.assertNotIn('class="needs-note', self.markup)
+        markup = render3(self.payload())["markup"]
+        self.assertEqual(count(chip_text(markup, "ghost"), "ghost"), 4)
+        self.assertNotIn('class="arow"', markup)
+        self.assertNotIn('class="needs-note', markup)
 
     def test_it_is_every_corpse_and_spirit_of_both_guilds(self):
         # Not the families only, and a corpse counts with a released spirit.
-        self.assertEqual(chip_text(self.markup, "ghost"), "4 ghosts")
-        self.assertIn("4 ghosts (Grug, Og, Mate, Corpse)", summary_text(self.markup))
+        markup = render3(self.payload())["markup"]
+        self.assertEqual(chip_text(markup, "ghost"), "4 ghosts")
+        self.assertIn("4 ghosts (Grug, Og, Mate, Corpse)", summary_text(markup))
+
+    def test_a_capped_attention_list_names_nobody(self):
+        p = self.payload()
+        p["data"]["attention_total"] = 9
+        markup = render3(p)["markup"]
+        text = summary_text(markup)
+        self.assertIn("4 ghosts", text)
+        self.assertNotIn("Grug, Og", text)
 
     def test_a_roster_not_answered_is_not_measured(self):
+        # No payload at all: the roster never answered, so the ghost
+        # count is not measured in the chip or the summary, never zero.
         markup = render({})["markup"]
         self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
         text = summary_text(markup)
@@ -161,86 +249,67 @@ class GhostsAreOneCount(unittest.TestCase):
         self.assertIn("not measured", text.lower())
 
     def test_a_roster_with_no_life_read_is_not_measured(self):
-        unread = {
-            "checked_at": 1000,
-            "members": [member("Grug", None), member("Og", None)],
-        }
-        markup = render({"/api/v2/roster": unread})["markup"]
+        # The roster source says ok, but a guild row carries no ghost
+        # number: the sum is unmeasured, so the chip says so too.
+        markup = render3(v3(guilds=[guild("Cave", ghosts=None)]))["markup"]
+        self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
+        text = summary_text(markup)
+        self.assertIn("ghosts", text.lower())
+        self.assertIn("not measured", text.lower())
+
+    def test_a_failed_roster_source_is_not_measured(self):
+        markup = render3(v3(roster="failed"))["markup"]
         self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
         text = summary_text(markup)
         self.assertIn("ghosts", text.lower())
         self.assertIn("not measured", text.lower())
 
     def test_no_quick_timer_refreshes_the_roster_alone(self):
-        # The 5 s pace reads the realm strip only; the roster and the stuck
-        # list keep the view's own pace, and every answer redraws the page.
-        got = render({})
-        self.assertEqual(sorted(got["quick"]["reads"]), ["/api/eye", "/api/v2/roll"])
+        # The 5 s pace reads the one payload only; the roster and the
+        # stuck list are not refreshed on their own, and every answer
+        # redraws the whole page, so the chip and the summary move
+        # together.
+        got = render3(v3())
+        self.assertEqual(sorted(got["quick"]["reads"]), ["/api/v3/now"])
         self.assertNotIn("/api/v2/roster", got["quick"]["reads"])
         self.assertNotIn("/api/v2/stuck", got["quick"]["reads"])
 
-    def test_the_view_reads_the_roster_once_per_draw(self):
-        # One read model per draw, shared by the chip and the summary: a second
-        # roster read in the view could be handed a different answer.
+    def test_the_view_reads_the_payload_once_per_draw(self):
         src = (APP / "views" / "now.js").read_text(encoding="utf-8")
-        self.assertEqual(src.count("D.stuckFromRoster(r)"), 1)
-        self.assertEqual(src.count("r.ghosts()"), 1)
+        self.assertEqual(src.count('"/api/v3/now"'), 1)
+        self.assertEqual(src.count("D.needsCounts(m)"), 1)
+        self.assertNotIn("/api/v2/roster", src)
         self.assertNotIn("/api/v2/stuck", src)
-
-
-def stuck_row(name, kind, since=400, life="alive", guild="Cave"):
-    return {
-        "name": name,
-        "guild": guild,
-        "life": life,
-        "online": True,
-        "stuck": True,
-        "step": "walking",
-        "blocker": "a hold",
-        "since": since,
-        "stuck_kind": kind,
-        "follows": "",
-    }
 
 
 @needs_node
 class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
     def test_the_stall_counts_and_the_summary_says_it_leads_a_stalled_family(self):
-        roster = {
-            "checked_at": 1000,
-            "members": [
-                stuck_row("Grug", "stall", since=100),
-                stuck_row("Og", "hold"),
-                stuck_row("Pogg", "class quest"),
-            ],
-        }
-        markup = render({"/api/v2/roster": roster})["markup"]
-        # The Members badge counts every stuck row; the chip does too.
+        p = v3(guilds=[guild("Cave", stuck=3)], families=[family("Grug", stalled=True)])
+        markup = render3(p)["markup"]
+        # The Members badge counts every stuck member; the chip does too.
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 3)
         text = summary_text(markup)
         self.assertIn("3 stuck", text)
         self.assertIn("1 leads a stalled family", text)
 
     def test_two_stalls_are_said_as_two(self):
-        roster = {
-            "checked_at": 1000,
-            "members": [stuck_row("Grug", "stall"), stuck_row("Zug", "stall")],
-        }
-        markup = render({"/api/v2/roster": roster})["markup"]
+        p = v3(
+            guilds=[guild("Cave", stuck=2)],
+            families=[
+                family("Grug", stalled=True),
+                family("Zug", stalled=True, leader="Zug"),
+            ],
+        )
+        markup = render3(p, families=("Grug", "Zug"))["markup"]
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 2)
         text = summary_text(markup)
         self.assertIn("2 stuck", text)
         self.assertIn("2 lead stalled families", text)
 
     def test_no_stall_adds_nothing(self):
-        reads = {
-            "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
-            "/api/v2/roster": {
-                "checked_at": 1000,
-                "members": [stuck_row("Og", "hold")],
-            },
-        }
-        markup = render(reads)["markup"]
+        p = v3(guilds=[guild("Cave", stuck=1)], families=[family("Grug")])
+        markup = render3(p)["markup"]
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 1)
         text = summary_text(markup)
         self.assertIn("1 stuck", text)
@@ -248,35 +317,24 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
 
     def test_summary_names_longest_stuck_bot_zone_wait_and_blocker(self):
         now_s = 1_790_000_000
-        reads = {
-            "/api/eye": eye_read("ON", "14"),
-            "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
-            "/api/v2/roster": {
-                "checked_at": now_s,
-                "members": [
-                    dict(
-                        member("Zug", "alive"),
-                        zone="Razorfen Kraul",
-                        stuck=True,
-                        step="walking",
-                        blocker="Waiting for the mage to catch up.",
-                        since=now_s - 8100,
-                        stuck_kind="stall",
-                    ),
-                    dict(
-                        member("Og", "alive"),
-                        zone="Westfall",
-                        stuck=True,
-                        step="bags",
-                        blocker="bag room",
-                        since=now_s - 600,
-                        stuck_kind="hold",
-                    ),
-                ],
-            },
-            "/api/guildruns": guildruns_read(inside=1),
-        }
-        markup = render(reads)["markup"]
+        p = v3(
+            online="14",
+            guilds=[guild("Cave", stuck=2)],
+            families=[family("Grug", stalled=True)],
+            live=1,
+            attention=[
+                row(
+                    "stuck",
+                    "Zug",
+                    "Waiting for the mage to catch up.",
+                    since=now_s - 8100,
+                    zone="Razorfen Kraul",
+                ),
+                row("stuck", "Og", "bag room", since=now_s - 600, zone="Westfall"),
+            ],
+            generated_at=now_s,
+        )
+        markup = render3(p)["markup"]
         text = summary_text(markup)
         self.assertIn("2 stuck (longest Zug in Razorfen Kraul, ", text)
         self.assertIn("Waiting for the mage to catch up", text)
@@ -284,26 +342,12 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
         self.assertEqual(text.count("."), 1, text)
 
     def test_summary_omits_zone_when_roster_has_no_zone_for_longest_stuck_bot(self):
-        reads = {
-            "/api/eye": eye_read("ON", "14"),
-            "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
-            "/api/v2/roster": {
-                "checked_at": 1000,
-                "members": [
-                    dict(
-                        member("Og", "alive"),
-                        zone=None,
-                        stuck=True,
-                        step="bags",
-                        blocker="bag room",
-                        since=400,
-                        stuck_kind="hold",
-                    )
-                ],
-            },
-            "/api/guildruns": guildruns_read(inside=0),
-        }
-        markup = render(reads)["markup"]
+        p = v3(
+            guilds=[guild("Cave", stuck=1)],
+            attention=[row("stuck", "Og", "bag room", since=400)],
+            generated_at=1000,
+        )
+        markup = render3(p)["markup"]
         text = summary_text(markup)
         self.assertIn("1 stuck (longest Og, ", text)
         self.assertIn("bag room)", text)
@@ -312,19 +356,15 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
 
 @needs_node
 class UnifiedStatusSummary(unittest.TestCase):
-    def _healthy_reads(self, runs=2):
-        return {
-            "/api/eye": eye_read("ON", "42"),
-            "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
-            "/api/v2/roster": {
-                "checked_at": 1000,
-                "members": [member("Grug", "alive"), member("Og", "alive")],
-            },
-            "/api/guildruns": guildruns_read(inside=runs),
-        }
+    def _healthy(self, runs=2):
+        return v3(
+            guilds=[guild("Cave")],
+            families=[family("Grug")],
+            live=runs,
+        )
 
     def test_page_head_renders_now_heading_summary_and_realm_strip_in_order(self):
-        markup = render(self._healthy_reads())["markup"]
+        markup = render3(self._healthy())["markup"]
         self.assertIn('<header class="page-head now-head">', markup)
         self.assertNotIn('class="needs-note', markup)
         h1 = markup.index("<h1>Now</h1>")
@@ -336,34 +376,35 @@ class UnifiedStatusSummary(unittest.TestCase):
         self.assertLess(realm, chips)
 
     def test_calm_realm_renders_explicit_calm_sentence(self):
-        markup = render(self._healthy_reads(runs=2))["markup"]
+        markup = render3(self._healthy(runs=2))["markup"]
         self.assertEqual(
             summary_text(markup),
             "Realm is up with 42 online, 2 runs inside, and no families stalled, ghosts, or members stuck.",
         )
 
     def test_calm_realm_with_zero_runs_reports_zero_runs_explicitly(self):
-        markup = render(self._healthy_reads(runs=0))["markup"]
+        markup = render3(self._healthy(runs=0))["markup"]
         self.assertEqual(
             summary_text(markup),
             "Realm is up with 42 online, 0 runs inside, and no families stalled, ghosts, or members stuck.",
         )
 
     def test_degraded_worldserver_down_leads_in_priority_order(self):
-        reads = {
-            "/api/eye": eye_read("OFF", "0"),
-            "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
-            "/api/v2/roster": {
-                "checked_at": 1000,
-                "members": [
-                    stuck_row("Grug", "stall", since=100, life="ghost"),
-                    member("Og", "dead"),
-                    stuck_row("Pogg", "hold", since=400, life="alive"),
-                ],
-            },
-            "/api/guildruns": guildruns_read(inside=1),
-        }
-        markup = render(reads)["markup"]
+        now_s = 1_790_000_000
+        p = v3(
+            realm_state="OFF",
+            online="0",
+            guilds=[guild("Cave", stuck=2, ghosts=2)],
+            families=[family("Grug", stalled=True)],
+            live=1,
+            attention=[
+                row("ghost", "Grug", "Released spirit"),
+                row("dead", "Og", "Dead"),
+                row("stuck", "Pogg", "a hold", since=now_s - 600, zone="Westfall"),
+            ],
+            generated_at=now_s,
+        )
+        markup = render3(p)["markup"]
         text = summary_text(markup)
         self.assertEqual(chip_text(markup, "stalled"), "1 family stalled")
         self.assertEqual(chip_text(markup, "ghost"), "2 ghosts")
@@ -381,20 +422,13 @@ class UnifiedStatusSummary(unittest.TestCase):
         self.assertIn("1 leads a stalled family", text)
 
     def test_degraded_worldserver_up_puts_issues_before_realm_context(self):
-        reads = {
-            "/api/eye": eye_read("ON", "42"),
-            "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
-            "/api/v2/roster": {
-                "checked_at": 1000,
-                "members": [
-                    member("Og", "ghost"),
-                    member("Pogg", "alive"),
-                    stuck_row("Grug", "stall", since=None, life="alive"),
-                ],
-            },
-            "/api/guildruns": guildruns_read(inside=1),
-        }
-        markup = render(reads)["markup"]
+        p = v3(
+            guilds=[guild("Cave", stuck=1, ghosts=1)],
+            families=[family("Grug", stalled=True)],
+            live=1,
+            attention=[row("ghost", "Og", "Released spirit")],
+        )
+        markup = render3(p)["markup"]
         text = summary_text(markup)
         self.assertEqual(
             text,
@@ -411,21 +445,19 @@ class UnifiedStatusSummary(unittest.TestCase):
         self.assertNotIn("0", text)
 
     def test_partial_reads_report_measured_facts_and_name_unmeasured_sources(self):
-        reads = {
-            "/api/eye": eye_read("ON", "19"),
-            "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
-            "/api/guildruns": guildruns_read(inside=1),
-        }
-        markup = render(reads)["markup"]
+        # The roster source failed, so stalled families, ghosts and stuck
+        # members are all unmeasured; the realm and the runs answered.
+        p = v3(online="19", roster="failed", live=1)
+        markup = render3(p)["markup"]
         self.assertEqual(
             summary_text(markup),
-            "Realm is up with 19 online, 1 run inside, and no families stalled; ghosts and stuck members are not measured.",
+            "Realm is up with 19 online and 1 run inside; stalled families, ghosts, and stuck members are not measured.",
         )
 
     def test_missing_online_count_is_reported_not_measured(self):
-        reads = self._healthy_reads(runs=0)
-        reads["/api/eye"] = eye_read("ON", None)
-        markup = render(reads)["markup"]
+        p = self._healthy(runs=0)
+        p["data"]["realm"]["strip"] = []
+        markup = render3(p)["markup"]
         self.assertEqual(
             summary_text(markup),
             "Realm is up, 0 runs inside, and no families stalled, ghosts, or members stuck; online count is not measured.",
@@ -433,32 +465,39 @@ class UnifiedStatusSummary(unittest.TestCase):
 
     def test_copy_rules_ascii_only_single_sentence_no_em_dash(self):
         cases = [
-            self._healthy_reads(runs=2),
-            {},
-            {
-                "/api/eye": eye_read("OFF", "0"),
-                "/api/v2/roster": ROSTER,
-            },
+            self._healthy(runs=2),
+            None,
+            v3(
+                realm_state="OFF",
+                online="0",
+                guilds=[guild("Cave", stuck=2, ghosts=2)],
+                families=[family("Grug", stalled=True)],
+                attention=[
+                    row("ghost", "Grug", "Released spirit"),
+                    row("dead", "Og", "Dead"),
+                ],
+            ),
         ]
-        for reads in cases:
-            text = summary_text(render(reads)["markup"])
+        for p in cases:
+            markup = render({} if p is None else {"/api/v3/now": p})["markup"]
+            text = summary_text(markup)
             self.assertTrue(text.isascii(), text)
             self.assertNotIn("--", text)
             self.assertTrue(text.endswith("."), text)
             self.assertEqual(text.count("."), 1, text)
 
     def test_page_head_summary_tones_reflect_realm_state(self):
-        ok_markup = render(self._healthy_reads(runs=1))["markup"]
+        ok_markup = render3(self._healthy(runs=1))["markup"]
         self.assertIn('<p class="summary summary-ok" data-tone="ok">', ok_markup)
 
-        warn_reads = self._healthy_reads(runs=1)
-        warn_reads["/api/agenda?family=Grug"] = agenda_read("Grug", stalled=True)
-        warn_markup = render(warn_reads)["markup"]
+        warn_p = self._healthy(runs=1)
+        warn_p["data"]["families"] = [family("Grug", stalled=True)]
+        warn_markup = render3(warn_p)["markup"]
         self.assertIn('<p class="summary summary-warn" data-tone="warn">', warn_markup)
 
-        bad_reads = self._healthy_reads(runs=1)
-        bad_reads["/api/eye"] = eye_read("OFF", "0")
-        bad_markup = render(bad_reads)["markup"]
+        bad_p = self._healthy(runs=1)
+        bad_p["data"]["realm"]["tiers"] = [{"key": "REALM", "state": "OFF"}]
+        bad_markup = render3(bad_p)["markup"]
         self.assertIn('<p class="summary summary-bad" data-tone="bad">', bad_markup)
 
         unmeasured_markup = render({})["markup"]

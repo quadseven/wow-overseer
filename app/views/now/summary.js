@@ -1,13 +1,13 @@
 // Unified plain-language status summary for Now (#/now).
-// Pure builder over already-cached reads: outputs one ASCII sentence in
-// priority order (worldserver not answering, stalled families, ghosts with
-// names, stuck members with longest wait and stalled-leader note, realm up
-// with online count, active dungeon runs inside), and explicitly names any
-// unread or missing source as "not measured".
+// Pure builder over the one /api/v3/now payload, shaped by data.js:
+// outputs one ASCII sentence in priority order (worldserver not answering,
+// stalled families, ghosts with names, stuck members with longest wait and
+// stalled-leader note, realm up with online count, active dungeon runs
+// inside), and explicitly names any source the payload marks failed as
+// "not measured". A count the payload did not measure is never a zero.
 
 import { duration, plural } from "../../ui.js";
-import { roster as rosterModel } from "../../models/roster.js";
-import * as D from "./data.js";
+import { ageOf } from "../../models/time.js";
 
 const SINGULAR_UNMEASURED = new Set(["worldserver", "online count"]);
 
@@ -38,36 +38,57 @@ function healthyChecksText(stalledZero, ghostsZero, stuckZero) {
   return "no " + parts.slice(0, -1).join(", ") + ", or " + parts[parts.length - 1];
 }
 
-function longestStuckText(st, roster) {
-  if (st.longest === null || st.longest === undefined) return "longest wait not measured";
-  const m = st.longestMember;
-  const wait = duration(st.longest);
-  if (!m || !m.name) return "longest " + wait;
-  const rm = roster ? rosterModel(roster) : null;
-  const info = rm && rm.ready ? rm.member(m.name) : null;
-  const zone = info && info.zone ? String(info.zone).trim() : "";
-  const who = zone ? m.name + " in " + zone : m.name;
-  const blocker = String(m.blocker || m.step || "").trim().replace(/\.+$/, "");
-  const parts = ["longest " + who, wait];
+// The longest-waiting stuck member, from the payload's attention rows:
+// the rows carry the member, their zone, how long they have waited and
+// what blocks them. Only rows the payload ranks as stuck count here.
+function longestStuckText(m) {
+  const rows = (m.attention || []).filter((r) => r && (r.kind === "stuck" || r.kind === "stalled_family") && r.since !== null && r.since !== undefined);
+  if (!rows.length) return "longest wait not measured";
+  let best = null;
+  let bestAge = null;
+  for (const r of rows) {
+    const age = ageOf(r.since, m.generatedAt);
+    if (age !== null && (bestAge === null || age > bestAge)) { best = r; bestAge = age; }
+  }
+  if (!best) return "longest wait not measured";
+  const who = best.zone ? best.subject + " in " + best.zone : best.subject;
+  const blocker = String(best.problem || "").trim().replace(/\.+$/, "");
+  const parts = ["longest " + who, duration(bestAge)];
   if (blocker) parts.push(blocker);
   return parts.join(", ");
 }
 
-export function buildSummary({ eye, agendas, need, runs, roster }) {
-  const eyeOk = D.ok(eye);
-  const tier = eyeOk ? (eye.data.tiers || []).find((t) => t.tier === "REALM") : null;
-  const inWorld = eyeOk ? (eye.data.strip || []).find((s) => s.label === "IN WORLD") : null;
-  const wsUp = tier ? tier.state === "ON" : null;
-  const online = inWorld && inWorld.value !== null && inWorld.value !== undefined && String(inWorld.value).trim() !== ""
-    ? String(inWorld.value).trim()
-    : null;
+// Ghost names ride the attention rows, but the rows are capped: the names
+// are only said when the payload's list is complete, so a partial list
+// never reads as everyone.
+function ghostNames(m) {
+  if (!m.attention || m.attentionTotal === null || m.attentionTotal === undefined) return [];
+  if (m.attentionTotal !== m.attention.length) return [];
+  return m.attention
+    .filter((r) => r && (r.kind === "ghost" || r.kind === "dead"))
+    .map((r) => r.subject)
+    .filter(Boolean);
+}
+
+export function buildSummary(m, c) {
+  const tiers = (m && m.realm && m.realm.tiers) || [];
+  const realmTier = tiers.find((t) => t && t.key === "REALM") || null;
+  const wsState = !m || !realmTier ? null : realmTier.state;
+  const wsUp = wsState === null ? null : wsState === "ON";
+  let online = null;
+  if (m && m.realm) {
+    const cell = (m.realm.strip || []).find((s) => s && s.label === "IN WORLD");
+    if (cell && cell.value !== null && cell.value !== undefined && String(cell.value).trim() !== "") online = String(cell.value).trim();
+  }
 
   const issues = [];
   const unmeasured = [];
 
   // 1. Worldserver state (down is highest priority).
-  if (wsUp === false) {
+  if (wsState === "OFF") {
     issues.push("worldserver is not answering");
+  } else if (wsState === "PARTIAL") {
+    issues.push("worldserver is degraded");
   } else if (wsUp === null) {
     unmeasured.push("worldserver");
   } else if (online === null) {
@@ -75,41 +96,41 @@ export function buildSummary({ eye, agendas, need, runs, roster }) {
   }
 
   // 2. Stalled families.
-  let stalledCount = null;
-  if (Array.isArray(agendas) && agendas.length && agendas.every(D.ok)) {
-    stalledCount = agendas.filter((a) => a.data.stalled).length;
-    if (stalledCount > 0) issues.push(plural(stalledCount, "family", "families") + " stalled");
-  } else {
+  const stalledCount = c ? c.stalled : null;
+  if (stalledCount === null || stalledCount === undefined) {
     unmeasured.push("stalled families");
+  } else if (stalledCount > 0) {
+    issues.push(plural(stalledCount, "family", "families") + " stalled");
   }
 
   // 3. Ghosts with names.
-  const gh = need ? need.ghosts : null;
-  if (gh === null || gh === undefined) {
+  const ghosts = c ? c.ghosts : null;
+  if (ghosts === null || ghosts === undefined) {
     unmeasured.push("ghosts");
-  } else if (gh.length > 0) {
-    const names = gh.map((g) => g && g.name).filter(Boolean);
-    issues.push(plural(gh.length, "ghost") + (names.length ? " (" + names.join(", ") + ")" : ""));
+  } else if (ghosts > 0) {
+    const names = ghostNames(m);
+    issues.push(plural(ghosts, "ghost") + (names.length ? " (" + names.join(", ") + ")" : ""));
   }
 
-  // 4. Stuck members with longest wait, bot details, and stalled-leader note.
-  const st = need ? need.stuck : null;
-  if (!st) {
+  // 4. Stuck members with longest wait and the stalled-leader note. A
+  // stalled family's leader is one of the stuck, so the note rides here.
+  const stuck = c ? c.stuck : null;
+  if (stuck === null || stuck === undefined) {
     unmeasured.push("stuck members");
-  } else if (st.list.length > 0) {
-    const longest = longestStuckText(st, roster);
-    const stalls = st.stalls
-      ? ", " + (st.stalls === 1 ? "1 leads a stalled family" : st.stalls + " lead stalled families")
+  } else if (stuck > 0) {
+    const stalls = stalledCount
+      ? ", " + (stalledCount === 1 ? "1 leads a stalled family" : stalledCount + " lead stalled families")
       : "";
-    issues.push(st.list.length + " stuck (" + longest + stalls + ")");
+    issues.push(stuck + " stuck (" + longestStuckText(m) + stalls + ")");
   }
 
   // 5. Active dungeon runs inside.
   let runsText = null;
-  if (runs === null || runs === undefined) {
+  const inside = c ? c.inside : null;
+  if (inside === null || inside === undefined) {
     unmeasured.push("runs inside");
   } else {
-    runsText = plural(runs.length, "run") + " inside";
+    runsText = plural(inside, "run") + " inside";
   }
 
   const realmText = wsUp === true
@@ -130,8 +151,8 @@ export function buildSummary({ eye, agendas, need, runs, roster }) {
     if (runsText) calm.push(runsText);
     const healthy = healthyChecksText(
       stalledCount === 0,
-      Array.isArray(gh) && gh.length === 0,
-      Boolean(st && st.list.length === 0),
+      ghosts === 0,
+      stuck === 0,
     );
     if (healthy) calm.push(healthy);
     if (calm.length) clauses.push(joinList(calm));
@@ -144,20 +165,12 @@ export function buildSummary({ eye, agendas, need, runs, roster }) {
   return cap(clauses.join("; ")) + ".";
 }
 
-export function summaryTone({ eye, agendas, need }) {
-  const eyeOk = D.ok(eye);
-  const tier = eyeOk ? (eye.data.tiers || []).find((t) => t.tier === "REALM") : null;
-  const wsUp = tier ? tier.state === "ON" : null;
-  const gh = need ? need.ghosts : null;
-  const st = need ? need.stuck : null;
-  const agendasOk = Array.isArray(agendas) && agendas.length > 0 && agendas.every(D.ok);
-  const stalledCount = agendasOk ? agendas.filter((a) => a.data.stalled).length : null;
-
-  if (wsUp === false || (Array.isArray(gh) && gh.length > 0)) return "bad";
-  if ((stalledCount !== null && stalledCount > 0) || (st && st.list.length > 0)) return "warn";
-  if (wsUp === true && stalledCount === 0 && Array.isArray(gh) && gh.length === 0 && st && st.list.length === 0) {
-    return "ok";
-  }
+export function summaryTone(m, c) {
+  const tiers = (m && m.realm && m.realm.tiers) || [];
+  const realmTier = tiers.find((t) => t && t.key === "REALM") || null;
+  const wsState = !m || !realmTier ? null : realmTier.state;
+  if (wsState === "OFF" || (c && c.ghosts > 0)) return "bad";
+  if (wsState === "PARTIAL" || (c && (c.stalled > 0 || c.stuck > 0))) return "warn";
+  if (wsState === "ON" && c && c.stalled === 0 && c.ghosts === 0 && c.stuck === 0) return "ok";
   return "";
 }
-

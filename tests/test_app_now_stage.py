@@ -9,6 +9,7 @@ the markup holds.
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -371,7 +372,7 @@ const wall = {
   },
   at: 1, error: null, loading: false,
 };
-const get = (path) => (path === "/api/wall" ? wall : path === "/shapes.json" && fx.shapes ? fx.shapes : waiting);
+const get = (path) => (path === "/api/wall" ? wall : path === "/api/v3/now" && fx.v3 ? fx.v3 : path === "/shapes.json" && fx.shapes ? fx.shapes : waiting);
 if (fx.stamp) { console.log(JSON.stringify(now.stamp({ get }))); process.exit(0); }
 const out = now.render({ get, isPhone: fx.narrow, previousVisit: 0, params: {}, query: {} });
 console.log(JSON.stringify(String(out && out.s !== undefined ? out.s : out)));
@@ -380,7 +381,12 @@ process.exit(0);
 
 
 def render(
-    narrow, saved=None, families=("Grug", "Zug", "Mok"), stamp=False, shapes=None
+    narrow,
+    saved=None,
+    families=("Grug", "Zug", "Mok"),
+    stamp=False,
+    shapes=None,
+    v3=None,
 ):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -398,6 +404,7 @@ def render(
                         "families": list(families),
                         "stamp": stamp,
                         "shapes": shapes,
+                        "v3": v3,
                     }
                 ),
             ],
@@ -421,9 +428,7 @@ class TheNowMarkup(unittest.TestCase):
 
     def test_narrow_puts_the_staged_family_first_then_the_others(self):
         body = render(True, saved="Zug")
-        order = [
-            part.split('"')[0] for part in body.split('class="fam" data-family="')[1:]
-        ]
+        order = re.findall(r'class="fam[^"]*" data-family="([^"]+)"', body)
         self.assertEqual(order, ["Zug", "Grug", "Mok"])
 
     def test_narrow_without_a_saved_choice_stages_the_first_streamed_family(self):
@@ -608,6 +613,82 @@ class NowRedrawsWhenItsOutsideInputsArrive(unittest.TestCase):
             {"data": {"eastern": {"x": 1}}, "at": 1, "error": None, "loading": False}
         )
         self.assertNotEqual(before, after)
+
+
+@needs_node
+class TheV3SignatureCoversTheDrawnMemberFacts(unittest.TestCase):
+    """The v3 content signature decides whether a 5 s poll redraws. Two
+    member facts the page draws were missing from it: the head's
+    Doing/Waiting line (the info bar) and each member's level (the
+    nameplates). A poll that changed only one of them signed the same
+    and the redraw was skipped, so both are signed now."""
+
+    def payload(
+        self, line="Doing: Tanking Dire Maul. Waiting for: Healer mana", level=60
+    ):
+        env = {
+            "generated_at": 1000,
+            "version": "v3",
+            "partial": False,
+            "sources": {
+                "shell": {"state": "ok"},
+                "eye": {"state": "ok"},
+                "roster": {"state": "ok"},
+                "runs": {"state": "ok"},
+                "readiness": {},
+            },
+            "unknowns": [],
+            "data": {
+                "shell": {"families": [], "guilds": []},
+                "realm": None,
+                "attention": [],
+                "attention_total": 0,
+                "guilds": [],
+                "families": [
+                    {
+                        "key": "Grug",
+                        "leader": "Grug",
+                        "guild": "Cave",
+                        "members": [
+                            {
+                                "name": "Grug",
+                                "life": "alive",
+                                "online": True,
+                                "level": level,
+                                "line": line,
+                            }
+                        ],
+                        "online": 5,
+                        "levels": {},
+                        "stalled": False,
+                        "blocker": None,
+                        "since": None,
+                        "verdict": {"tone": "ok", "label": "Moving"},
+                    }
+                ],
+                "runs": [],
+                "recent_runs": [],
+            },
+        }
+        return {"data": env, "at": 1, "error": None, "loading": False}
+
+    def stamp(self, v3):
+        return render(True, stamp=True, v3=v3)
+
+    def test_a_change_in_a_members_doing_line_changes_the_stamp(self):
+        before = self.stamp(self.payload())
+        after = self.stamp(
+            self.payload(line="Doing: Drinking to full. Waiting for: The pull")
+        )
+        self.assertNotEqual(before, after)
+
+    def test_a_change_in_a_members_level_changes_the_stamp(self):
+        before = self.stamp(self.payload())
+        after = self.stamp(self.payload(level=59))
+        self.assertNotEqual(before, after)
+
+    def test_the_same_content_in_a_fresh_payload_signs_the_same(self):
+        self.assertEqual(self.stamp(self.payload()), self.stamp(self.payload()))
 
 
 @needs_node
