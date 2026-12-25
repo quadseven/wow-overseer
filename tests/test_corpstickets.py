@@ -8,9 +8,12 @@ room 44 times while other rows succeeded.
 Pure unit tests against corpstickets, plus source checks on the bridge.
 """
 
+import importlib
 import json
+import os
 import pathlib
 import unittest
+from unittest import mock
 
 import corpstickets
 import questtickets
@@ -109,6 +112,11 @@ class FakeClient:
 
 
 class FilingOnce(unittest.TestCase):
+    def setUp(self):
+        cap = mock.patch.object(corpstickets, "MAX_PER_PASS", 5)
+        cap.start()
+        self.addCleanup(cap.stop)
+
     def test_a_pass_files_each_blocker_once(self):
         store = FakeStore(
             refused("Saelis", OUTLAND, 675) + refused("Grunty", COMBAT, 73)
@@ -141,6 +149,59 @@ class FilingOnce(unittest.TestCase):
         self.assertEqual(
             ["Grunty:dead-loop"], corpstickets.run(store, FakeClient(), 0.0)["stuck"]
         )
+
+
+class TheMaxPerPassSetting(unittest.TestCase):
+    ENV = "CORPS_TICKET_MAX_PER_PASS"
+
+    def setUp(self):
+        self._saved = os.environ.pop(self.ENV, None)
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop(self.ENV, None)
+        else:
+            os.environ[self.ENV] = self._saved
+        importlib.reload(corpstickets)
+
+    def test_unset_defaults_to_zero_without_a_line(self):
+        with self.assertNoLogs("corpstickets", level="WARNING"):
+            fresh = importlib.reload(corpstickets)
+        self.assertEqual(0, fresh.MAX_PER_PASS)
+
+    def test_whole_numbers_from_zero_are_read(self):
+        for raw, want in (("0", 0), ("5", 5), (" 12 ", 12)):
+            with self.subTest(raw=raw):
+                os.environ[self.ENV] = raw
+                with self.assertNoLogs("corpstickets", level="WARNING"):
+                    fresh = importlib.reload(corpstickets)
+                self.assertEqual(want, fresh.MAX_PER_PASS)
+
+    def test_an_invalid_value_counts_as_zero_and_logs_once(self):
+        for raw in ("-1", "2.5", "abc", "", " "):
+            with self.subTest(raw=raw):
+                os.environ[self.ENV] = raw
+                with self.assertLogs("corpstickets", level="WARNING") as seen:
+                    fresh = importlib.reload(corpstickets)
+                self.assertEqual(0, fresh.MAX_PER_PASS)
+                self.assertEqual(1, len(seen.records))
+
+
+class NothingFiledAtZero(unittest.TestCase):
+    def setUp(self):
+        cap = mock.patch.object(corpstickets, "MAX_PER_PASS", 0)
+        cap.start()
+        self.addCleanup(cap.stop)
+
+    def test_nothing_is_filed_at_zero(self):
+        store = FakeStore(
+            refused("Saelis", OUTLAND, 675) + refused("Grunty", COMBAT, 73)
+        )
+        client = FakeClient()
+        done = corpstickets.run(store, client, 0.0)
+        self.assertEqual([], done["filed"])
+        self.assertEqual([], client.filed)
+        self.assertEqual({}, store.memo)
 
 
 class TheClientAndTheBridge(unittest.TestCase):
