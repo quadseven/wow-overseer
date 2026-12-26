@@ -1174,6 +1174,14 @@ def dead_hearth_row(r) -> bool:
 # The module's refusal when the realm runs as many crossings as it allows.
 FULL_REALM = frozenset({classquest.CROSS_AT_ONCE_PREFIX + " (Overseer.Cross.AtOnce)"})
 
+# The module's refusal when the realm runs as many far walks as it allows
+# (classquest.REALM_FULL_REASON). A far walk the realm refuses waits out the
+# wall in its own step (Bridge._wait_far_turn) and on the planner's clock
+# (job_walk_backoff) between passes, so the gate must not read five of them
+# as a step to give up on for hours (#4431) — the crossings' own full-realm
+# refusal is left out of the gate the same way (FULL_REALM, #4400).
+WALK_WALL_PASSING = frozenset({classquest.REALM_FULL_REASON})
+
 
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
@@ -1227,6 +1235,7 @@ def retry_hold(source, command, rows):
         passing=retry_passing(source),
         command=command,
         targeted=retry_targeted(source),
+        walk_passing=WALK_WALL_PASSING,
     )
 
 

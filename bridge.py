@@ -26548,6 +26548,77 @@ class Bridge(discord.Client):
         async with self._boat_lock():
             _CROSSINGS_STARTING.discard(name)
 
+    def _far_walk_lock(self) -> asyncio.Lock:
+        """Held from a waiter's count of the open far walks to the mark that
+        takes the slot (_boat_lock's shape); never over a walk or an answer."""
+        lock = getattr(self, "_far_claim_lock", None)
+        if lock is None:
+            lock = self._far_claim_lock = asyncio.Lock()
+        return lock
+
+    async def _far_wait_turn(self, waiter) -> bool:
+        """Take the realm's far walk slot for `waiter` when it is this
+        waiter's turn and one is free now, or False. The walk the waiter is
+        about to write is not in the count yet, so it is marked
+        (_FAR_WALKS_STARTING) until its row is in the realm and the next
+        waiter counts again: two waiters a moment apart do not both take the
+        one slot that freed (_claim_boat's shape)."""
+        async with self._far_walk_lock():
+            if not _far_wait_turn_ok(waiter):
+                return False
+            slots = await _far_slots_now()
+            if slots is not None:
+                slots -= len(_FAR_WALKS_STARTING)
+            if slots is not None and slots <= 0:
+                return False
+            _FAR_WALKS_STARTING.add(waiter.name)
+            _far_wait_leave(waiter)
+        return True
+
+    async def _wait_far_turn(self, step, deadline: float) -> bool:
+        """Wait, inside the step, for this member's turn at a far walk slot.
+
+        The walk was just refused because the realm has as many far walks
+        under way as it allows (guildroute.refused_far_full): instead of
+        ending the step and leaving the member to the planner's backoff, it
+        keeps the step and asks again when a slot frees. The wait is bounded
+        by `deadline` (FAR_WAIT_SECONDS past the refusal, the backoff it
+        replaces), polls FAR_SLOT_POLL_SECONDS apart with a stagger by join
+        order, so waiters never ask in the same second, and ends at once for
+        a member that died, went offline, changed maps or was given other
+        work (_far_wait_alive)."""
+        if time.monotonic() >= deadline:
+            log.info("guild jobs: %s waits no longer for a far walk slot", step.holder)
+            return False
+        facts = await asyncio.to_thread(_boat_facts, [step.holder])
+        fact = facts.get(step.holder)
+        if not fact:
+            log.info("guild jobs: %s does not wait for a far walk slot: it is "
+                     "gone from the world", step.holder)
+            return False
+        waiter = _far_wait_join(step.holder, _far_walk_kind(step), fact.get("map_id"))
+        try:
+            while True:
+                why = await asyncio.to_thread(_far_wait_alive, waiter)
+                if why:
+                    log.info("guild jobs: %s stops waiting for a far walk slot: %s",
+                             step.holder, why)
+                    return False
+                if await self._far_wait_turn(waiter):
+                    log.info("guild jobs: %s takes its turn at a far walk slot "
+                             "after %.0f s", step.holder,
+                             time.monotonic() - waiter.since)
+                    return True
+                if time.monotonic() >= deadline:
+                    log.info("guild jobs: %s waits no longer for a far walk slot",
+                             step.holder)
+                    return False
+                await asyncio.sleep(
+                    FAR_SLOT_POLL_SECONDS
+                    + (waiter.seq % 4) * FAR_SLOT_STAGGER_SECONDS)
+        finally:
+            _far_wait_leave(waiter)
+
     async def _boats_first(self, cap: float, refresh=None) -> None:
         """Offer the realm's free crossings to the loop escapes and finished quests waiting
         for one, before the calling pass gives any to its own members.
@@ -26851,21 +26922,37 @@ class Bridge(discord.Client):
                              step.holder, refusal)
                     return
             if step.walk is not None:
-                walk_id = walk_id or await asyncio.to_thread(
-                    _insert_job_walk, step, step.walk, step.rows, cap)
-                if not walk_id:
-                    return
-                log.info("guild jobs: %s (walk row %d)", step.said, walk_id)
-                answer, walk_id = await self._follow_guild_walk(
-                    "guild jobs", step.holder, walk_id, cap,
-                    lambda: _insert_job_walk(step, step.walk, step.rows, cap),
-                    step.goal or guildroute.walk_goal(step.walk.command))
-                # Before the first row, never after it: a stop between the two
-                # loses the rows, and never writes them twice (#4458).
-                if step.rows:
-                    await asyncio.to_thread(_memo_delete, jobwalks.KIND, step.holder)
-                if not self._job_walk_arrived(step, walk_id, answer):
-                    return
+                # A walk the realm refused for its far walk ceiling is asked
+                # again in this step when a slot frees (#4431), bounded by
+                # FAR_WAIT_SECONDS (the backoff the planner would have put on
+                # it) and FAR_WALK_REASKS asks.
+                deadline = time.monotonic() + FAR_WAIT_SECONDS
+                reasks = 0
+                while True:
+                    walk_id = walk_id or await asyncio.to_thread(
+                        _insert_job_walk, step, step.walk, step.rows, cap)
+                    if not walk_id:
+                        return
+                    log.info("guild jobs: %s (walk row %d)", step.said, walk_id)
+                    answer, walk_id = await self._follow_guild_walk(
+                        "guild jobs", step.holder, walk_id, cap,
+                        lambda: _insert_job_walk(step, step.walk, step.rows, cap),
+                        step.goal or guildroute.walk_goal(step.walk.command))
+                    # Before the first row, never after it: a stop between the two
+                    # loses the rows, and never writes them twice (#4458).
+                    if step.rows:
+                        await asyncio.to_thread(_memo_delete, jobwalks.KIND,
+                                                step.holder)
+                    if self._job_walk_arrived(step, walk_id, answer):
+                        break
+                    if not guildroute.refused_far_full(answer.said) or (
+                        reasks >= FAR_WALK_REASKS
+                    ):
+                        return
+                    if not await self._wait_far_turn(step, deadline):
+                        return
+                    reasks += 1
+                    walk_id = 0
             else:
                 log.info("guild jobs: %s", step.said)
             for row in step.rows:
@@ -26906,6 +26993,9 @@ class Bridge(discord.Client):
                     # mark, and a count under way may have missed that row.
                     await self._boat_row_written(step.holder)
             finally:
+                # And a step cancelled between its turn and its walk row keeps
+                # no slot marked (Bridge._far_wait_turn).
+                _FAR_WALKS_STARTING.discard(step.holder)
                 self._job_steps.pop(step.holder, None)
 
     async def _resume_job_walks_once(self) -> None:
@@ -27763,6 +27853,13 @@ class Bridge(discord.Client):
                          guildjobs.LOOP_HEARTH_WALK_RETRY_SECONDS, attempt,
                          guildjobs.LOOP_HEARTH_WALK_RETRIES)
                 await asyncio.sleep(guildjobs.LOOP_HEARTH_WALK_RETRY_SECONDS)
+                continue
+            if (walk and attempt == 1 < attempts
+                    and guildroute.refused_far_full(detail)
+                    and await self._wait_far_turn(
+                        step, time.monotonic() + FAR_WAIT_SECONDS)):
+                # The realm had no far walk slot for this row (#4431) and the
+                # wait found one: ask it again now.
                 continue
             if attempt == 1 < attempts and await self._corps_row_again(
                     step, row, row_id, detail, walk):
@@ -46418,6 +46515,10 @@ def _insert_job_walk(step, row, rest, cap: float) -> int:
     A step whose use summons the giver of the row after it (questers.summons_npc)
     is not kept: the memo cannot hold what says so."""
     row_id = _insert_corps_row(step.holder, row)
+    # A waiting member's turn was taken just before this (Bridge._far_wait_turn):
+    # the row is in the realm now, or the ask is over; either way the next
+    # waiter counts again.
+    _FAR_WALKS_STARTING.discard(step.holder)
     if row_id and rest and not questers.summons_npc(step):
         now = time.time()
         _memo_upsert(jobwalks.KIND, step.holder,
@@ -46897,6 +46998,133 @@ _CROSSINGS_STARTING: set = set()
 TRAINERS_BOAT_SECONDS = 15 * 60
 # Whether the unread count was logged since it was last read.
 _CROSSINGS_UNREAD: dict = {"said": False}
+
+
+# THE FAR WALK SLOT A WAITING MEMBER TAKES ITS TURN AT (#4431). The pass bursts
+# its walks (several members can be refused in the same second), and a member
+# refused because the realm has as many far walks under way as it allows
+# (classquest.REALM_FULL_REASON) used to end its step and take the planner's
+# 15-minute backoff. It now waits in the line below, inside its step, and asks
+# again when a slot frees (guildroute.far_slots_free, never a higher ceiling).
+# The shape is the crossings' (boatqueue.py, Bridge._claim_boat): the line is
+# memory-only, so a restart loses the wait, and jobwalks.py already lets a
+# refused walk go, so the next pass plans the member again. One waiter asks at
+# a time, class quests and attunement before the rest (the pass's own order),
+# each at least FAR_SLOT_POLL_SECONDS apart, and the walk a waiter is starting
+# counts against the next one (_FAR_WALKS_STARTING).
+FAR_WAIT_SECONDS = classquest.REALM_FULL_BACKOFF_MINUTES * 60
+FAR_SLOT_POLL_SECONDS = 20.0
+FAR_SLOT_STAGGER_SECONDS = 5.0
+FAR_WALK_REASKS = 3
+# The walks the pass itself serves first.
+FAR_WALK_KINDS = {classquest.ACTION: 0, guildjobs.ATTUNE_ACTION: 0}
+# The members whose far walk row is being written after a wait
+# (Bridge._far_wait_turn): the count below adds them, so waiters a moment
+# apart do not all take the one slot that freed (_CROSSINGS_STARTING's shape).
+_FAR_WALKS_STARTING: set = set()
+# Whether the unread far walk count was logged since it was last read.
+_FAR_WALKS_UNREAD: dict = {"said": False}
+
+
+class _FarWalkWaiter:
+    """One member waiting for a far walk slot (Bridge._wait_far_turn)."""
+
+    __slots__ = ("name", "kind", "seq", "since", "map_id")
+
+    def __init__(self, name, kind, seq, since, map_id):
+        self.name = name
+        self.kind = kind
+        self.seq = seq
+        self.since = since
+        self.map_id = map_id
+
+
+_FAR_WALK_WAITERS: list = []
+_FAR_WALK_SEQ = [0]
+
+
+def _far_walk_kind(step) -> int:
+    """0 for the walks the pass itself serves first (a class quest's and an
+    attunement's), 1 for the rest (a seat's bank walk, a level step's walk)."""
+    return FAR_WALK_KINDS.get(step.action, 1)
+
+
+def _far_wait_join(name, kind, map_id=None) -> _FarWalkWaiter:
+    """Put a member at the back of the line and return its waiter."""
+    _FAR_WALK_SEQ[0] += 1
+    waiter = _FarWalkWaiter(name, kind, _FAR_WALK_SEQ[0], time.monotonic(), map_id)
+    _FAR_WALK_WAITERS.append(waiter)
+    return waiter
+
+
+def _far_wait_line() -> list:
+    """The line in serving order: kind first, then who joined first."""
+    return sorted(_FAR_WALK_WAITERS, key=lambda w: (w.kind, w.seq))
+
+
+def _far_wait_turn_ok(waiter) -> bool:
+    """Whether `waiter` is the one whose turn it would be now."""
+    line = _far_wait_line()
+    return bool(line) and line[0] is waiter
+
+
+def _far_wait_leave(waiter) -> None:
+    """Take a waiter out of the line, wherever it sits."""
+    for i, one in enumerate(_FAR_WALK_WAITERS):
+        if one is waiter:
+            del _FAR_WALK_WAITERS[i]
+            return
+
+
+def _far_wait_alive(waiter) -> str:
+    """Why the waiter no longer waits, or "" while it still does. The same
+    readings boatqueue.ready asks of a waiting member, and the town errands:
+    a member that died, went offline, changed maps (an instance, a hearth) or
+    was given other work does not hold a slot."""
+    if waiter.name in _errand_names():
+        return "it was given other work"
+    facts = _boat_facts([waiter.name])
+    fact = facts.get(waiter.name)
+    if not fact:
+        return "it is gone from the world"
+    if not int(fact.get("online") or 0):
+        return "it went offline"
+    if int(fact.get("health") or 0) <= 0:
+        return "it is dead"
+    map_id = fact.get("map_id")
+    if waiter.map_id is not None and map_id is not None and (
+        int(map_id) != int(waiter.map_id)
+    ):
+        return "it changed maps"
+    return ""
+
+
+def _far_walks_open_now():
+    """_far_walks_open on its own connection; None when the count could not
+    be read, which holds no waiter back (as with the crossings)."""
+    failed = None
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            rows = _far_walks_open(cur)
+    except pymysql.err.MySQLError as exc:
+        rows, failed = None, exc
+    if rows is not None:
+        _FAR_WALKS_UNREAD["said"] = False
+        return rows
+    if not _FAR_WALKS_UNREAD["said"]:
+        _FAR_WALKS_UNREAD["said"] = True
+        log.warning("guild jobs: the count of open far walks is unread; a waiting "
+                    "member asks anyway", exc_info=failed)
+    return None
+
+
+async def _far_slots_now() -> int | None:
+    """The far walks the realm has room for now (guildroute.far_slots_free)
+    from the walk rows still open, read just before a waiter's ask: a guild
+    job pass plans for minutes, and another planner's walk can take the slot
+    meanwhile (_cross_slots_now's shape)."""
+    rows = await asyncio.to_thread(_far_walks_open_now)
+    return guildroute.far_slots_free(rows, FAR_WALKS_AT_ONCE)
 
 
 def _is_crossing(step) -> bool:
