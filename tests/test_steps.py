@@ -278,14 +278,17 @@ class TheShadowMode(unittest.TestCase):
         self.assertIn("new=job/hunt-spawn creature:", line)
         self.assertIn("old=job/walk-to-spawn creature:", line)
 
-    def test_the_orb_matches_the_row_the_bridge_writes(self):
+    def test_the_orb_executor_stops_at_the_click_and_the_bridge_plans_the_landing(self):
         step, _doing, _note = guildjobs.class_step(
             blood_elf_warlock(), orb_book(), [], 5000
         )
         self.assertEqual(
             steps.shadow_line(step.move, step.rows),
-            "classquest executor: Test isle_orb match=true"
-            " new=quest/use-gameobject 184503 old=quest/use-gameobject 184503",
+            # The shadow executor only sends the click. The rune fixture
+            # puts the walk and take behind it in the bridge's step.
+            "classquest executor: Test isle_orb match=false"
+            " new=quest/use-gameobject 184503 old=quest/use-gameobject 184503"
+            " | job/walk-to-spawn gameobject:2002 max:5000 | quest/take quest:9619",
         )
 
     def test_a_blocked_move_names_no_order_on_either_side(self):

@@ -137,6 +137,29 @@ def judge(walk, row, later, stands) -> tuple:
     return CARRY, "the walk arrived and the member still stands there"
 
 
+def orb_pending(row) -> bool:
+    """A click still under way gets the usual command follow time."""
+    return row is not None and row["status"] in ("", "pending", "claimed", "verifying")
+
+
+def orb_landing(row, later, stands, now) -> tuple:
+    """The map proves an orb click, even when only the pet changed or nothing did."""
+    if row is None or later is not None:
+        return LET_GO, "the orb row is missing or another job followed it"
+    if orb_pending(row):
+        return WAIT, "the orb has not answered"
+    # The same two-minute freshness window as the guild member read.
+    if not stands or float(stands["at"]) < max(float(row["ended"]), now - 120):
+        return WAIT, "no fresh position since the orb answered"
+    if int(stands["health"] or 0) <= 0:
+        return LET_GO, "the member is dead"
+    if stands["map_id"] is None or int(stands["map_id"]) != classquest.ISLE_MAP:
+        return WAIT, "the member has not reached map %d" % classquest.ISLE_MAP
+    if int(stands["in_combat"] or 0):
+        return WAIT, "the member is fighting"
+    return CARRY, "the member reached the isles"
+
+
 def _judge_landing(row, stands) -> tuple:
     """judge for a crossing that has ended. Its result names the map it landed
     on and no spot, so a member that landed is carried on while it is alive on
