@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 
 import armory
 import bag_pressure
+import fireplan
 import gearscore
 import gearupgrades
 import guildrun
@@ -878,6 +879,94 @@ def choose(wearer: Wearer, worn, carried, book=None) -> tuple:
     out += _singles(wearer, worn, carried, book)
     out += _pairs(wearer, worn, carried, book)
     return tuple(out)
+
+
+def _fire(row) -> int:
+    return _int((row or {}).get("fire_res"))
+
+
+def _fire_rank(row) -> tuple:
+    return (
+        _fire(row),
+        _is_worn(row),
+        _int(row.get("item_level")),
+        -int(row["item_guid"]),
+    )
+
+
+def _unique_conflict(left, right) -> bool:
+    return (
+        left is not None
+        and right is not None
+        and left["entry"] == right["entry"]
+        and (_unique(left) or _unique(right))
+    )
+
+
+def _fire_slots(wearer, worn, unworn) -> list:
+    slots = _by_group(worn, "equipment_slot", WORN_GROUP)
+    for row in unworn:
+        group = (SINGLE | PAIRS).get(_inv(row))
+        if group and _fire(row) > 0 and not refusal(row, wearer):
+            slots.setdefault(group, []).append(row)
+    paired = set(PAIRS.values())
+    out = []
+    for group, rows in sorted(slots.items()):
+        best, *rest = sorted(rows, key=_fire_rank, reverse=True)
+        second = None
+        if group in paired:
+            second = next((r for r in rest if not _unique_conflict(best, r)), None)
+        out.extend(r for r in (best, second) if _fire(r) > 0 and not _is_worn(r))
+    return out
+
+
+def _fire_hand_rank(hands) -> tuple:
+    rows = [row for row in hands if row is not None]
+    worn = sum(_is_worn(row) for row in rows)
+    return (
+        sum(map(_fire, rows)),
+        worn,
+        worn - len(rows),  # Avoid an extra equip for no fire gain.
+        tuple(map(_fire_rank, rows)),
+    )
+
+
+def _fire_hands(wearer, worn, unworn) -> tuple:
+    main = _worn_in(worn, MAIN_HAND_SLOT)
+    off = _worn_in(worn, OFF_HAND_SLOT)
+    pool = _hand_pool(wearer, main, off, unworn)
+    need_shield = wearer.shield_tank and any(_inv(r) == SHIELD for r in pool.offs)
+    pairs = [
+        (m, o)
+        for m in [*pool.mains, None]
+        for o in [*pool.offs, None]
+        if _set_allowed(m, o, pool, need_shield) and not _unique_conflict(m, o)
+    ]
+    if not need_shield:
+        pairs.extend((row, None) for row in pool.twos)
+    best = max(pairs, key=_fire_hand_rank, default=(None, None))
+    if sum(map(_fire, best)) <= _fire(main) + _fire(off):
+        return ()
+    return tuple(row for row in best if row is not None and not _is_worn(row))
+
+
+def mc_fire_loadout(seat: str, wearer: Wearer, owned) -> tuple:
+    """Unworn pieces to put on for a fire-targeted Molten Core seat.
+
+    Pass one character's scored gear rows, one per instance, including worn,
+    bags and personal bank. `equipment_slot` is set only for worn rows.
+    Maximize template fire resistance, keeping worn pieces on ties. Hands
+    come first, main before off; a non-fire main hand can enable a fire offhand.
+    Uses the everyday scorer's equip restrictions but not its stat weights.
+    The caller owns bank visits, timed equip orders and run-end restoration.
+    """
+    if seat not in fireplan.FIRE_TARGET:
+        return ()
+    worn, unworn = [], []
+    for row in owned:
+        (worn if _is_worn(row) else unworn).append(row)
+    hands = _fire_hands(wearer, worn, [r for r in unworn if _inv(r) in HAND_TYPES])
+    return hands + tuple(_fire_slots(wearer, worn, unworn))
 
 
 def waiting_on_skill(wearer: Wearer, worn, carried, book=None) -> tuple:
