@@ -101,6 +101,7 @@ COLLATIONS = {
     "overseer_operator_hold": "utf8mb4_0900_ai_ci",
     # Bridge-owned (#1499), named in orderrecord.CREATE_SQL the same way.
     "overseer_order": "utf8mb4_0900_ai_ci",
+    "overseer_ordered_run": "utf8mb4_0900_ai_ci",
     # Bridge-owned (#1487), named in workorderstore.CREATE_SQL the same way.
     "overseer_work_order": "utf8mb4_0900_ai_ci",
     # Bridge-owned (the guild coordinator), named in
@@ -314,6 +315,20 @@ STRING_COLUMNS = {
     "overseer_operator_hold": frozenset({"family", "reason", "source"}),
     # From its own DDL (orderrecord.CREATE_SQL): every VARCHAR column.
     "overseer_order": frozenset({"channel_id", "author", "text", "kind"}),
+    "overseer_ordered_run": frozenset(
+        {
+            "family",
+            "keyword",
+            "dungeon",
+            "party_json",
+            "extra_json",
+            "order_text",
+            "state",
+            "outcome",
+            "failure_point",
+            "source",
+        }
+    ),
     # From its own DDL (workorderstore.CREATE_SQL): every VARCHAR and ENUM column.
     "overseer_work_order": frozenset(
         {"kind", "item", "zone", "requested_by", "status", "assigned_to"}
