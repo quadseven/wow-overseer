@@ -359,7 +359,7 @@ The realm's worldserver compiles a core and six upstream modules, each pinned to
 
 `scripts/check-locally.sh` is the local check. It reads `test-cmd` straight out of `.github/workflows/check.yml`, so it cannot drift from CI. It needs `uv` and a `python3` of at least 3.12.
 
-    scripts/check-locally.sh        # the unittest job: pin checks, compile check, suite; a few minutes
+    scripts/check-locally.sh        # the unittest job: pin checks, compile check, suite; a few minutes, 13 on a loaded pod (#2555)
     scripts/check-locally.sh lint   # the lint job: pinned ruff check and format check
     scripts/check-locally.sh all    # both
     scripts/check-locally.sh print  # show the commands and run nothing
@@ -370,7 +370,7 @@ A new worktree has no submodule. The script initializes `mod-overseer` and warns
 
 ### Traps
 
-The file above `<!-- repo-specific below -->` is synced from `quadseven/infra-public` and replaced on every sync. Edit below the marker only.
+The shared part of this file, above the boundary marker, is synced from `quadseven/infra-public` and replaced on every sync. Edit below it only, and never write the marker text itself in this part: `tools/sync_agents.sh` counts it as a second marker and refuses to run (#4411).
 `bridge.py` and `map_server.py` are read as text by about 110 source-shape tests. The formatter skips both (`ruff.toml`). Do not reflow them.
 The `Dockerfile` lists each module by hand. A new module imported by the bridge or site goes in that list or the image breaks.
 `AC_OVERSEER_SHA` in `UPSTREAM-PINS.env` must equal the `mod-overseer` submodule pin. `AC_MODULE_SHA` must equal the deploy repo's value; `check_fork_pin_parity.py` compares them only where `gh` can read the private deploy repo, so CI skips it with a warning. A fork pin bump needs a local `python3 .github/scripts/check_fork_pin_parity.py --require` run. After a bump, re-run `git apply --check` for every file under `patches/` against the fork at the new revision.
@@ -379,9 +379,9 @@ Inside a lane sandbox, the tests that serve a fake site on localhost skip; CI ru
 
 ## Checks on a pull request
 
-Required by ruleset on `main`: a PR, `Grug - Chief` and `Grug - Elder`. Force pushes and branch deletion are refused. Approvals are not required.
+Required by ruleset on `main`: a PR, `Grug - Chief`, `Grug - Elder` and `check verdict`. Force pushes and branch deletion are refused. Approvals are not required.
 
-Not required, but the merge gate below binds them: `check verdict`, `unittest / check`, `lint / check`, `overseer image (build + publish)`, `leak-scan`, and CodeQL. `check.yml` runs on every pull request so that `check verdict` can be required. Its `changes` job runs `unittest` and `lint` only when the pull request touches a listed path: Python and JSON anywhere, `app/`, `docs/`, `data/`, `scripts/`, `tests/`, `.loom/`, top-level HTML, CSS and JS, `README.md`, `AGENTS.md`, the `Dockerfile` and both workflows, so a change to a file a test reads as text still runs the tests. `unittest` is a three-shard matrix over deterministic, disjoint module sets; its aggregate job result is the single required job, so any failed shard fails `check verdict`, which passes only when every job succeeded, or with a logged skip when no listed path changed. The push filter on `main` and the `changes` job's `SUITE_PATHS` are one list, glob for glob. `build.yml` carries a path filter and runs for every source the `Dockerfile` copies. A change outside both lists, such as a Markdown file elsewhere, runs neither suite; run the tests that read it yourself. `tests/test_workflow_paths.py` fails if a filter drops a file a test reads or a `Dockerfile` copies, or if `SUITE_PATHS` drifts from the push filter. `tests/test_check_locally.py` requires this file to name `scripts/check-locally.sh`.
+Not required by name, but the merge gate binds them: `unittest / check`, `lint / check`, `overseer image (build + publish)`, `leak-scan`, and CodeQL. `check.yml` runs on every pull request so that `check verdict` can be required. Its `changes` job runs `unittest` and `lint` only when the pull request touches a listed path: Python and JSON anywhere, `app/`, `docs/`, `data/`, `scripts/`, `tests/`, `.loom/`, top-level HTML, CSS and JS, `README.md`, `AGENTS.md`, the `Dockerfile` and both workflows, so a change to a file a test reads as text still runs the tests. `unittest` is a three-shard matrix over deterministic, disjoint module sets; its aggregate job result is the single required job, so any failed shard fails `check verdict`, which passes only when every job succeeded, or with a logged skip when no listed path changed. The push filter on `main` and the `changes` job's `SUITE_PATHS` are one list, glob for glob. `build.yml` carries a path filter and runs for every source the `Dockerfile` copies. A change outside both lists, such as a Markdown file elsewhere, runs neither suite; run the tests that read it yourself. `tests/test_workflow_paths.py` fails if a filter drops a file a test reads or a `Dockerfile` copies, or if `SUITE_PATHS` drifts from the push filter. `tests/test_check_locally.py` requires this file to name `scripts/check-locally.sh`.
 
 ### Pitfalls
 
@@ -389,7 +389,7 @@ Each line comes from review findings and failed CI runs on pull requests opened 
 
 - Formatter skipped on a new test file: `lint / check` fails at `Would reformat: tests/<file>.py` (13 runs on 9 PRs: #4072, #4094, #4233, #4237). Run `scripts/check-locally.sh all` before every push, not only the suite.
 - Only the new test module run: repo-wide guard tests then fail the push (the vendor-pass complexity cap, the bare driver import check, the SQL constant parse, the no-private-server-names check, the decree order; 8 PRs: #4094, #4132, #4178, #4231). Run the whole suite with `scripts/check-locally.sh`.
-- Red main inherited: `check verdict` is not ruleset-required, so a red merge turns main red and every open PR then fails a test it never touched (main failed `check` 8 times; one renamed constant failed 12 PRs, #4065 to #4077). When a failure sits in a module the diff does not touch, read main first with `gh run list -R quadseven/wow-overseer --branch main --workflow check.yml --limit 3`, and never merge over a red `check verdict`.
+- Red main inherited: two merges that are green alone can turn main red together, and every open PR then fails a test it never touched (main failed `check` 8 times; one renamed constant failed 12 PRs, #4065 to #4077). When a failure sits in a module the diff does not touch, read main first with `gh run list -R quadseven/wow-overseer --branch main --workflow check.yml --limit 3`.
 - Elder lints with bugbear, security and async rules the lint job did not select, so a loop variable a closure does not bind (B023), an unused loop variable (B007), SQL built from strings (S608) or `try`-`except`-`pass` (S110) landed as a finding after CI was green (57 findings on 25 PRs: #3842, #3862, #4001, #4107). `ruff.toml` now selects the same S, B and ASYNC rules with Elder's ignores and test-file exceptions, so `scripts/check-locally.sh lint` and the lint job fail on them first; a file listed in its per-file baseline still passes the codes listed there, so fix those by hand, or `noqa` with a reason, and drop the code from the baseline once the file is clean.
 - Test oracle taken from the code under test: a string lifted from `bridge.py` and checked with `assertIn`, a byte cap measured from the same fixture, or a label made by running the function cannot fail on a wrong implementation, and Elder flags `unsourced-test-oracle` (82 findings on 46 PRs: #3429, #4109, #4134, #4143). Derive each expected value from the ticket, a documented constant or a hand-worked example, and drive the behavior instead of grepping source text.
 - Claims the diff does not back: a PR body, docstring or comment that says more than the code (a byte count no test produces, "no code changes" over code, "layout unchanged" over a CSS change) draws `unsupported-claim` or `doc-code-claim-drift` (105 findings on about 66 PRs: #3417, #4160, #4232). Quote only output run on this head, and reread each docstring the diff touches against the code under it.
@@ -408,28 +408,14 @@ Merging deploys nothing. A push to `main` publishes `ghcr.io/quadseven/wow-overs
 
 ## How work moves here
 
-This section is this repo's own; only the block above the marker is synced from `quadseven/infra-public`.
-
-Work moves through this repo as tickets and pull requests. A ticket is claimed with `claim:<name>`, worked on, then opened as a PR. The PR must pass `Grug - Chief` (PR body shape), `Grug - Elder` (code review), CI checks, and leak-scan before merging. Merges go through the repo's merge gate; `--admin` is never used. Approved PRs are merged by the author or the merge gate script.
-
-**Claims.** Put `claim:<name>` on a ticket before starting, and create the label if this repo lacks it. Check first and skip a ticket already held.
-
-**Labels.** `loom:ticket` marks every ticket. `wait:*` names why a ticket is held. `needs:human` is an ask for a person.
-
-**CI and required checks.** Run each command in `.loom/validation.conf` before pushing. Agent Apps cannot push `.github/workflows` changes.
-
-**When stuck.** Labels and stages: `docs/BRAIN.md` in `quadseven/loom`. Fleet log: issue 30 in `quadseven/loom`. Poll `gh` at most once per 5 minutes.
+- Claim a ticket and its PR with `claim:<name>` before you start, and leave the claims of others alone. `wait:*` names why a ticket is held; `needs:human` asks for a person.
+- The factory that set the `loom:` state labels has been stopped since 2026-12-04. Those labels reserve nothing and none of them moves by itself.
+- Merge through the merge gate, which wants an approval from someone other than the author. `--admin` is never used.
+- Run each command in `.loom/validation.conf` before you push.
 
 ### Filing issues
 
 Give every ticket and epic in this repo and in `quadseven/mod-overseer` exactly one `area:` label, plus topic labels such as `dungeon:blackfathom` or `trade:leatherworking`. An epic sits in one area, holds at most 15 tickets, and splits by topic when it outgrows that. Never file into a generic intake epic. The areas, topic labels and reasons are in `docs/agents/area-taxonomy.md`.
-
-### Notes on the shared section
-
-The section `How work moves here` above is synced. These lines are where this repo differs.
-
-- Leak scan: exceptions are in `allowed-repo-refs` in `check.leak-scan.yml`.
-- Trust gate: none here. Every job in this repo runs on a GitHub-hosted runner.
 
 <!-- repo-specific end -->
 
