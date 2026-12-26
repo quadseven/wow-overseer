@@ -1,0 +1,252 @@
+Subject: [PATCH] one guild broadcast per speaker per cooldown window
+
+WHY THIS PATCH EXISTS
+
+There was no per-speaker cooldown anywhere in the broadcast path (issue
+1642): BroadcastToChannelWithGlobalChance rolls chances per event, so with
+hundreds of bots the guild channel received a steady rotation regardless of
+who spoke last.
+
+WHAT IT DOES
+
+SayGuildBroadcast holds one window per speaker. It takes the window before
+it says the line, in one step behind a mutex, and gives it back when the
+line was not sent. Every broadcast that reaches guild chat goes through it:
+the global chance guild case, the promotion, demotion and group or raid
+invite lines, and the guild reply to a toxic link message. An answer to a
+chat message that is not a broadcast is not held. The window is the new
+option Playerbots.BroadcastGuildCooldownSeconds, default 300 (seconds; 0
+disables the hold). A held global chance line still goes to the other
+channels of its list.
+
+The speaker map stays bounded: past 1024 speakers, taking a window first
+drops those whose window has passed, under the same mutex. A running window
+is never dropped. With the option at 0 the map is emptied.
+
+WHEN THIS PATCH SHOULD BE DELETED
+
+When the fork's guild-channel broadcasts carry a per-speaker cooldown of
+their own.
+
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index 19d4c8e..441a335 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -2641,6 +2641,9 @@ Playerbots.BroadcastToLocalDefenseGlobalChance = 30000
+ Playerbots.BroadcastToWorldDefenseGlobalChance = 30000
+ Playerbots.BroadcastToGuildRecruitmentGlobalChance = 30000
+ 
++# One guild chat broadcast per bot in this many seconds (0 disables the hold)
++Playerbots.BroadcastGuildCooldownSeconds = 300
++
+ # Individual settings
+ # Setting one of these to 0 will disable the particular broadcast
+ Playerbots.BroadcastChanceLootingItemPoor = 30
+diff --git a/src/Ai/Base/Actions/SayAction.cpp b/src/Ai/Base/Actions/SayAction.cpp
+index 7ef9911..55751c1 100644
+--- a/src/Ai/Base/Actions/SayAction.cpp
++++ b/src/Ai/Base/Actions/SayAction.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "SayAction.h"
+ #include "AiFactory.h"
++#include "BroadcastHelper.h"
+ #include "Event.h"
+ #include "PlayerbotTextMgr.h"
+ #include "Playerbots.h"
+@@ -302,7 +303,8 @@ bool ChatReplyAction::HandleToxicLinksReply(Player* bot, ChatChannelSource chatC
+         }
+         case ChatChannelSource::SRC_GUILD:
+         {
+-            GET_PLAYERBOT_AI(bot)->SayToGuild(PlayerbotTextMgr::instance().GetBotText("suggest_toxic_links", placeholders));
++            BroadcastHelper::SayGuildBroadcast(
++                GET_PLAYERBOT_AI(bot), PlayerbotTextMgr::instance().GetBotText("suggest_toxic_links", placeholders));
+             break;
+         }
+         default:
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 4898cd8..b6d828b 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -320,6 +320,8 @@ bool PlayerbotAIConfig::Initialize()
+         sConfigMgr->GetOption<int32>("Playerbots.BroadcastToWorldDefenseGlobalChance", 30000);
+     BroadcastToGuildRecruitmentGlobalChance =
+         sConfigMgr->GetOption<int32>("Playerbots.BroadcastToGuildRecruitmentGlobalChance", 30000);
++    BroadcastGuildCooldownSeconds =
++        sConfigMgr->GetOption<uint32>("Playerbots.BroadcastGuildCooldownSeconds", 300);
+ 
+     BroadcastChanceLootingItemPoor = sConfigMgr->GetOption<int32>("Playerbots.BroadcastChanceLootingItemPoor", 30);
+     BroadcastChanceLootingItemNormal =
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 5e89efa..967e60e 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -202,6 +202,7 @@ public:
+     uint32 BroadcastToLocalDefenseGlobalChance;
+     uint32 BroadcastToWorldDefenseGlobalChance;
+     uint32 BroadcastToGuildRecruitmentGlobalChance;
++    uint32 BroadcastGuildCooldownSeconds;
+ 
+     uint32 BroadcastChanceLootingItemPoor;
+     uint32 BroadcastChanceLootingItemNormal;
+diff --git a/src/Util/BroadcastHelper.cpp b/src/Util/BroadcastHelper.cpp
+index 9f69855..2cc24b9 100644
+--- a/src/Util/BroadcastHelper.cpp
++++ b/src/Util/BroadcastHelper.cpp
+@@ -14,6 +14,8 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <mutex>
++#include <unordered_map>
+ 
+ BroadcastHelper::BroadcastHelper() {}
+ 
+@@ -47,6 +49,74 @@ namespace
+     }
+ }
+ 
++namespace
++{
++    // One guild line per speaker per window (#1642):
++    // BroadcastToChannelWithGlobalChance rolls chances per event, so a
++    // speaker could rotate guild lines steadily. The window is
++    // Playerbots.BroadcastGuildCooldownSeconds; 0 disables the hold.
++    std::mutex guildBroadcastMutex;
++    std::unordered_map<ObjectGuid, time_t> lastGuildBroadcast;
++    // Past this many speakers, passed windows are dropped before a new one is
++    // taken. Running windows stay, however many there are.
++    size_t const GUILD_BROADCAST_PRUNE_ABOVE = 1024;
++
++    // Takes the speaker's window: the check and the stamp are one step, so a
++    // second caller that arrives while the line is being sent is held.
++    bool ClaimGuildBroadcast(Player* bot)
++    {
++        time_t const window = sPlayerbotAIConfig.BroadcastGuildCooldownSeconds;
++        std::lock_guard<std::mutex> guard(guildBroadcastMutex);
++        if (!window)
++        {
++            lastGuildBroadcast.clear();
++            return true;
++        }
++
++        time_t const now = time(nullptr);
++        if (lastGuildBroadcast.size() > GUILD_BROADCAST_PRUNE_ABOVE)
++        {
++            for (auto itr = lastGuildBroadcast.begin(); itr != lastGuildBroadcast.end();)
++            {
++                if (now - itr->second >= window)
++                    itr = lastGuildBroadcast.erase(itr);
++                else
++                    ++itr;
++            }
++        }
++
++        auto const claimed = lastGuildBroadcast.emplace(bot->GetGUID(), now);
++        if (claimed.second)
++            return true;
++
++        if (now - claimed.first->second < window)
++            return false;
++
++        claimed.first->second = now;
++        return true;
++    }
++
++    // Gives the window back when the line was not sent.
++    void ReleaseGuildBroadcast(Player* bot)
++    {
++        std::lock_guard<std::mutex> guard(guildBroadcastMutex);
++        lastGuildBroadcast.erase(bot->GetGUID());
++    }
++}
++
++bool BroadcastHelper::SayGuildBroadcast(PlayerbotAI* botAI, std::string const& message)
++{
++    Player* bot = botAI->GetBot();
++    if (!ClaimGuildBroadcast(bot))
++        return false;
++
++    if (botAI->SayToGuild(message))
++        return true;
++
++    ReleaseGuildBroadcast(bot);
++    return false;
++}
++
+ uint8 BroadcastHelper::GetLocale()
+ {
+     uint8 locale = sWorld->GetDefaultDbcLocale();
+@@ -122,7 +192,7 @@ bool BroadcastHelper::BroadcastToChannelWithGlobalChance(PlayerbotAI* botAI, std
+             {
+                 if (roll <= chance
+                     && broadcastRoll <= sPlayerbotAIConfig.BroadcastToGuildGlobalChance
+-                    && botAI->SayToGuild(message))
++                    && SayGuildBroadcast(botAI, message))
+                 {
+                     return true;
+                 }
+@@ -660,7 +730,7 @@ bool BroadcastHelper::BroadcastGuildMemberPromotion(PlayerbotAI* botAI, Player*
+         placeholders["%other_race"] = botAI->GetChatHelper()->FormatRace(player->getRace());
+         placeholders["%other_level"] = std::to_string(player->GetLevel());
+ 
+-        return botAI->SayToGuild(PlayerbotTextMgr::instance().GetBotText("broadcast_guild_promotion", placeholders));
++        return SayGuildBroadcast(botAI, PlayerbotTextMgr::instance().GetBotText("broadcast_guild_promotion", placeholders));
+     }
+ 
+     return false;
+@@ -676,7 +746,7 @@ bool BroadcastHelper::BroadcastGuildMemberDemotion(PlayerbotAI* botAI, Player* /
+         placeholders["%other_race"] = botAI->GetChatHelper()->FormatRace(player->getRace());
+         placeholders["%other_level"] = std::to_string(player->GetLevel());
+ 
+-        return botAI->SayToGuild(PlayerbotTextMgr::instance().GetBotText("broadcast_guild_demotion", placeholders));
++        return SayGuildBroadcast(botAI, PlayerbotTextMgr::instance().GetBotText("broadcast_guild_demotion", placeholders));
+     }
+ 
+     return false;
+@@ -698,11 +768,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
+     {
+         if (urand(0, 3))
+         {
+-            return botAI->SayToGuild(PlayerbotTextMgr::instance().GetBotText("Hey anyone want to raid in %zone_name", placeholders));
++            return SayGuildBroadcast(botAI, PlayerbotTextMgr::instance().GetBotText("Hey anyone want to raid in %zone_name", placeholders));
+         }
+         else
+         {
+-            return botAI->SayToGuild(PlayerbotTextMgr::instance().GetBotText("Hey %name I'm raiding in %zone_name do you wan to join me?", placeholders));
++            return SayGuildBroadcast(botAI, PlayerbotTextMgr::instance().GetBotText("Hey %name I'm raiding in %zone_name do you wan to join me?", placeholders));
+         }
+     }
+     else
+@@ -710,11 +780,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
+         //(bot->GetTeam() == ALLIANCE ? LANG_COMMON : LANG_ORCISH)
+         if (urand(0, 3))
+         {
+-            return botAI->SayToGuild(PlayerbotTextMgr::instance().GetBotText("Hey anyone wanna group up in %zone_name?", placeholders));
++            return SayGuildBroadcast(botAI, PlayerbotTextMgr::instance().GetBotText("Hey anyone wanna group up in %zone_name?", placeholders));
+         }
+         else
+         {
+-            return botAI->SayToGuild(PlayerbotTextMgr::instance().GetBotText("Hey %name do you want join my group? I'm heading for %zone_name", placeholders));
++            return SayGuildBroadcast(botAI, PlayerbotTextMgr::instance().GetBotText("Hey %name do you want join my group? I'm heading for %zone_name", placeholders));
+         }
+     }
+ 
+diff --git a/src/Util/BroadcastHelper.h b/src/Util/BroadcastHelper.h
+index 9384b1c..80ca5c7 100644
+--- a/src/Util/BroadcastHelper.h
++++ b/src/Util/BroadcastHelper.h
+@@ -50,6 +50,12 @@ public:
+         std::string message,
+         std::list<std::pair<ToChannel, uint32_t>> toChannels
+     );
++    // Says a broadcast in guild chat unless this speaker already landed one
++    // inside Playerbots.BroadcastGuildCooldownSeconds.
++    static bool SayGuildBroadcast(
++        PlayerbotAI* botAI,
++        std::string const& message
++    );
+     static bool BroadcastLootingItem(
+         PlayerbotAI* botAI,
+         Player* bot,

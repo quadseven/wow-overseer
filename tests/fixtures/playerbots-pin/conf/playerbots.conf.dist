@@ -1,0 +1,43 @@
+// (pinned lines 1-2619 are not vendored)
+####################################################################################################
+
+####################################################################################################
+# Broadcast rates
+#
+
+# Enable/disable broadcasts globally
+# Default: 1 (enabled)
+Playerbots.EnableBroadcasts = 1
+
+# All broadcast chances should be in range 0-30000
+# Value of 0 will disable this particular broadcast
+# Setting value to 30000 does not guarantee the broadcast, as there are some internal randoms as well
+# Setting channel broadcast chance to 0 will re-route most broadcasts to other available channels
+# Setting all channel broadcasts to 0 will disable most broadcasts
+Playerbots.BroadcastToGuildGlobalChance = 30000
+Playerbots.BroadcastToWorldGlobalChance = 30000
+Playerbots.BroadcastToGeneralGlobalChance = 30000
+Playerbots.BroadcastToTradeGlobalChance = 30000
+Playerbots.BroadcastToLFGGlobalChance = 30000
+Playerbots.BroadcastToLocalDefenseGlobalChance = 30000
+Playerbots.BroadcastToWorldDefenseGlobalChance = 30000
+Playerbots.BroadcastToGuildRecruitmentGlobalChance = 30000
+
+# Individual settings
+# Setting one of these to 0 will disable the particular broadcast
+Playerbots.BroadcastChanceLootingItemPoor = 30
+Playerbots.BroadcastChanceLootingItemNormal = 150
+Playerbots.BroadcastChanceLootingItemUncommon = 10000
+Playerbots.BroadcastChanceLootingItemRare = 20000
+Playerbots.BroadcastChanceLootingItemEpic = 30000
+Playerbots.BroadcastChanceLootingItemLegendary = 30000
+Playerbots.BroadcastChanceLootingItemArtifact = 30000
+
+Playerbots.BroadcastChanceQuestAccepted = 6000
+Playerbots.BroadcastChanceQuestUpdateObjectiveCompleted = 300
+Playerbots.BroadcastChanceQuestUpdateObjectiveProgress = 300
+Playerbots.BroadcastChanceQuestUpdateFailedTimer = 300
+Playerbots.BroadcastChanceQuestUpdateComplete = 1000
+Playerbots.BroadcastChanceQuestTurnedIn = 10000
+
+// (pinned lines 2661-2755 are not vendored)
