@@ -333,7 +333,7 @@ FOCUS_ITEMS = {
 # its target is positional and is not named by a world database condition.
 ENDPOINT_USE_ITEMS = {15877}
 
-# GROUND A SCRIPT WATCHES (2026-10-10). Two class quest objectives appear only
+# GROUND A SCRIPT WATCHES. Two class quest objectives appear only
 # when a member stands at one place, so no spawn row holds them and the book
 # named both blocked for good:
 #   The Affray (1719): Twiggy Flathead's script (npc_twiggy_flathead) starts
@@ -345,14 +345,16 @@ ENDPOINT_USE_ITEMS = {15877}
 #     Circle (gameobject 92388, spell focus 103) at (-770.5, -3720.4) when the
 #     quest is taken from Strahad Farsan (smart_scripts 6251 and 625200), and it
 #     lasts until the felhunter dies or Strahad walks on, about 15 minutes. The
-#     static spawn was deleted upstream (2021_06_11_01.sql). Magaz's spawn 14370
-#     stands 4.7 yards from it, inside the circle's 10 yard focus.
+#     static spawn was deleted upstream (2021_06_11_01.sql). Use the ground at
+#     Fenrick's spawn (7.59 yards from the 10-yard focus): unlike Magaz, Fenrick
+#     starts and ends no quests, so the walk releases its hold before the use.
 # Each names (the creature entry whose spawn marks the ground, that spawn's
-# guid); the spawn is read with the objective's (scripted_entries), and the
-# walk there ends SCRIPTED_NEAR yards from it, not the place radius of 20.
+# guid); the spawn is read with the objective's (scripted_entries). Keep the
+# marker-to-focus distance plus the walk's arrival radius within the focus.
 SCRIPTED_KILLS = {6238: (8236, 13575)}
-SCRIPTED_FOCI = {103: (6252, 14370)}
+SCRIPTED_FOCI = {103: (6253, 14384)}
 SCRIPTED_NEAR = 2
+SCRIPTED_FOCUS_NEAR = 1
 
 
 # A CREATURE A GAMEOBJECT FREES (2026-12-04, #3666). The death knight's The
@@ -1065,7 +1067,10 @@ ISLE_ORB_SQL = (
 SPAWNS_SQL = (
     "SELECT c.guid AS guid, c.id AS entry, c.map AS map_id, c.position_x AS x, "
     "c.position_y AS y, ct.name AS name, ct.`rank` AS `rank`, "
-    "ct.maxlevel AS level, c.spawntimesecs AS respawn "
+    "ct.maxlevel AS level, c.spawntimesecs AS respawn, c.position_z AS z, "
+    "(EXISTS (SELECT 1 FROM acore_world.creature_queststarter qs WHERE qs.id = c.id) "
+    "OR EXISTS (SELECT 1 FROM acore_world.creature_questender qe WHERE qe.id = c.id)) "
+    "AS quest_holder "
     "FROM acore_world.creature c "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
     "WHERE c.id IN ({entries})"
@@ -1114,6 +1119,8 @@ class Spawn:
     # A giver's FactionTemplate EnemyGroup (situation.deals_with), None when the
     # row does not say.
     enemy_group: int | None = None
+    # Whether any quest uses this NPC as a starter or ender (None if unread).
+    quest_holder: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1365,6 +1372,9 @@ def _spawn(r) -> Spawn:
         None if r.get("z") is None else float(r.get("z")),
         0,
         bool(_int(r.get("creature"))),
+        quest_holder=None
+        if r.get("quest_holder") is None
+        else bool(_int(r["quest_holder"])),
     )
 
 
@@ -1563,13 +1573,13 @@ def _item_use(item, provided, aims):
 
 def _scripted_focus(item, creature_spawns) -> tuple:
     """The ground beside which a script summons the spell focus `item` works at
-    (SCRIPTED_FOCI), as a spawn the walk ends SCRIPTED_NEAR yards from; () when
-    the focus has none or the spawn read does not hold it."""
+    (SCRIPTED_FOCI), as a spawn the walk ends SCRIPTED_FOCUS_NEAR yards from.
+    A quest starter or ender would linger on arrival and refuse the use."""
     mark = SCRIPTED_FOCI.get(FOCUS_ITEMS.get(item))
     ground = _ground(creature_spawns, mark) if mark else None
-    if ground is None:
+    if ground is None or ground.quest_holder is not False:
         return ()
-    return (replace(ground, near=SCRIPTED_NEAR, creature=True),)
+    return (replace(ground, near=SCRIPTED_FOCUS_NEAR, creature=True),)
 
 
 def _uses(r, items, provided, droppers, aims) -> tuple:

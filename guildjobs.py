@@ -11747,7 +11747,7 @@ def _respawn_note(m, move, spot, rest, hunts, now) -> str:
 
 def _slot_note(m, move, spot, cap, hunts, now, far):
     """The note for a far walk with no slot left, None when the walk may start."""
-    walks = move.kind != classquest.USE or not _near(m, spot, classquest.USE_NEAR)
+    walks = move.kind != classquest.USE or not _use_in_reach(m, move, spot)
     if move.kind == classquest.HUNT and _near(m, spot, classhunt.HUNT_NEAR):
         walks = False
     if far is None or not walks or not _far_class_walk(m, spot, cap):
@@ -11888,6 +11888,20 @@ def _item_take_step(m, move, note):
     return step, move.said, note
 
 
+def _use_in_reach(m, move, spot) -> bool:
+    if move.use.verb == classquest.USE_HERE and spot.kind == "creature" and spot.near:
+        # Use the walk's 3D radius at a scripted stand; the focus is offset
+        # from the marker, so the ordinary four-yard skip could miss it.
+        z = move.spot.z
+        return (
+            m.z is not None
+            and z is not None
+            and _near(m, spot, spot.near)
+            and math.dist((m.x, m.y, m.z), (spot.x, spot.y, z)) <= spot.near
+        )
+    return _near(m, spot, classquest.USE_NEAR)
+
+
 def _use_step(m, move, spot, cap):
     """The walk to the target and the quest row that uses the item or object
     there (classquest.USE_ITEM, USE_OBJECT). A member already beside the target
@@ -11899,7 +11913,7 @@ def _use_step(m, move, spot, cap):
         source_for(classquest.ACTION, m.name),
     )
     walk = None
-    if not _near(m, spot, classquest.USE_NEAR):
+    if not _use_in_reach(m, move, spot):
         walk = guildcorps.Row(
             "job",
             spot.command + _cap_word(cap),
