@@ -806,6 +806,9 @@ class Member:
     reagent_entries: frozenset = frozenset()
     # The bridge read this family in individual mode between runs.
     individual_class_walk: bool = False
+    # Completed quest -> personal bank stacks missing from the bags (#4400).
+    quest_withdrawals: dict = field(default_factory=dict)
+    quest_banker: classquest.Spawn | None = None
 
     def skill(self, skill_id) -> tuple:
         value, cap = self.skills.get(int(skill_id), (0, 0))
@@ -10649,7 +10652,7 @@ def _landing_rows(m, move, book, recent, cap) -> tuple:
     ender on the other side, then the hand-in when the bags have room for what
     the quest gives. Without room the walk alone: it takes the member off the
     dock and to where the next pass makes room. () for any other crossing, and
-    for an ender the walk to which keeps killing the member (deadly_way_note)."""
+    for a delivery still in the bank or a lethal walk (deadly_way_note)."""
     quest = book.quest(move.quest) if book is not None else None
     if quest is None or (m.quest_log or {}).get(quest.id) != classquest.STATUS_COMPLETE:
         return ()
@@ -10658,7 +10661,7 @@ def _landing_rows(m, move, book, recent, cap) -> tuple:
     if ender is None:
         return ()
     ashore = replace(move, kind=classquest.TURN_IN, spot=ender)
-    if deadly_way_note(m, ashore, recent):
+    if m.quest_withdrawals.get(quest.id) or deadly_way_note(m, ashore, recent):
         return ()
     walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
     need = class_room_needed(m, ashore, book)
@@ -10713,6 +10716,10 @@ def _class_move(m, book, recent, hunts, now):
     m = with_walls(m, recent)
     avoid, off = class_avoid(m, book, recent, hunts, now)
     move, blocked = classquest.next_move(book, m, avoid, off)
+    # Choose the banker before the distance, danger and walk gates judge the route.
+    if move and move.kind == classquest.TURN_IN and m.quest_withdrawals.get(move.quest):
+        said = "%s visits the bank for %s" % (m.name, move.why)
+        return replace(move, spot=m.quest_banker, said=said), blocked
     if not hunts or move is None or move.kind not in (classquest.HUNT, classquest.USE):
         return move, blocked
     loot_row = (
@@ -10766,7 +10773,8 @@ def class_room_needed(m, move, book) -> int:
     items the quest hands over. A hand-in asks for the items the quest gives,
     and one more when it lets the member choose one: the core refuses a hand-in
     whose items do not fit, and asks no room for a quest that gives none
-    (#4400). Room on a stack already in the bags is not counted."""
+    (#4400). A bank trip first asks for a slot per missing stack. Room on a
+    stack already in the bags is not counted."""
     quest = book.quest(move.quest) if book is not None else None
     if quest is None or move.kind not in (
         classquest.HUNT,
@@ -10778,7 +10786,10 @@ def class_room_needed(m, move, book) -> int:
     if move.kind == classquest.TAKE:
         return min(ROOM_CAP, len(quest.provided))
     if move.kind == classquest.TURN_IN:
-        return len(quest.reward_items) + int(quest.reward_choice)
+        # Each bank withdrawal must fit before the core consumes the objectives.
+        return len(m.quest_withdrawals.get(quest.id, ())) or (
+            len(quest.reward_items) + int(quest.reward_choice)
+        )
     missing = sum(max(0, int(n) - m.count(i)) for i, n in quest.items)
     return min(ROOM_CAP, max(1, missing))
 
@@ -11245,6 +11256,31 @@ def class_move_spot(m, book, recent, now=0.0):
     return _class_spot(move)
 
 
+def _class_bank_step(m, move, spot, cap):
+    """Only withdraw here. A fresh inventory decides the next hand-in."""
+    rows = tuple(
+        guildcorps.Row(
+            "bank", "withdraw guid:%d" % guid, "", source_for(classquest.ACTION, m.name)
+        )
+        for guid in m.quest_withdrawals[move.quest]
+    )
+    walk = guildcorps.Row(
+        "job",
+        spot.command + _cap_word(cap),
+        "",
+        source_for(classquest.ACTION + "-walk", m.name),
+    )
+    return guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        move.quest,
+        move.said,
+        rows=rows,
+        walk=walk,
+        goal=spot.name,
+    )
+
+
 def _class_move_step(
     m, move, note, book, recent, cap, hunts, now, far, kept, crafters, master
 ):
@@ -11296,6 +11332,13 @@ def _class_move_step(
         if held is not None:
             return None, move.said, _join(note, held)
         return _item_take_step(m, move, note)
+    fetch = move.kind == classquest.TURN_IN and m.quest_withdrawals.get(move.quest)
+    if fetch and (move.spot is None or not _near(m, move.spot, cap)):
+        return (
+            None,
+            "",
+            _join(note, "%s has no banker in reach for %s" % (m.name, move.why)),
+        )
     spot = _class_spot(move)
     boat = class_boat_step(m, move, spot, recent, hunts, now)
     if boat is not None:
@@ -11321,6 +11364,8 @@ def _class_move_step(
         return step, move.said, note
     if move.kind == classquest.USE:
         return _use_step(m, move, spot, cap), move.said, note
+    if fetch:
+        return _class_bank_step(m, move, spot, cap), move.said, note
     walk, row = _quest_rows(m, move, spot, cap)
     step = guildcorps.Step(
         m.name,
