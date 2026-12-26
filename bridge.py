@@ -4282,6 +4282,23 @@ def _death_avoid_memos():
         return None
 
 
+def _loop_zone_of_bind(name: str) -> int:
+    """The zone `name`'s hearthstone lands in when its death loops keep it out
+    of that zone and it stands in another (guildroute.lands_in_avoided), else 0.
+    Reads only; a read that fails keeps the stone."""
+    memo = (_death_avoid_memos() or {}).get(name)
+    if not memo:
+        return 0
+    try:
+        bind = _movement_reads([name])["bind_zones"].get(name, 0)
+        here = _member_zones([name]).get(name, 0)
+    except pymysql.err.MySQLError:
+        log.exception("guild walk: %s's bind could not be read", name)
+        return 0
+    zones = {int(z) for z in memo[0].get("zones", ())}
+    return bind if guildroute.lands_in_avoided(bind, zones, here) else 0
+
+
 def _write_death_avoids(members, facts) -> None:
     """Give native idle movement the same avoided zones as guild planning."""
     memos = _death_avoid_memos()
@@ -18831,7 +18848,15 @@ class Bridge(discord.Client):
         on_roster = await asyncio.to_thread(_on_roster, holder)
         if not guildroute.hearth_due(holder, self._ground_hearths, now, on_roster):
             return
+        # NOT BACK INTO THE ZONE IT KEEPS DYING IN (#3844). The hour starts all
+        # the same, so the reads and the line come once an hour.
         self._ground_hearths[holder] = now
+        zone = await asyncio.to_thread(_loop_zone_of_bind, holder)
+        if zone:
+            log.info("guild walk: %s cannot take a first step toward anything, and "
+                     "its hearthstone lands in zone %d, where it keeps dying; the "
+                     "stone is not used", holder, zone)
+            return
         try:
             row_id = await asyncio.to_thread(
                 _insert_hearth, holder, guildroute.GROUND_HEARTH_SOURCE)
