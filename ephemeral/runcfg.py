@@ -66,6 +66,13 @@ class Config:
     queue_max_age_seconds: int = 24 * 3600
     # Move a waiting Job its node refuses to a node that admits it (dispatch.py).
     relocate_waiting: bool = True
+    # submit --due pacing: a new decree waits while any earlier batch is
+    # undecided (a batch record with no decision yet), and nothing is sent in
+    # this UTC hour window [start, end). start == end turns the window off.
+    due_one_at_a_time: bool = True
+    due_quiet_hours: tuple = (0, 7)
+    # An optional second label submit --due requires beside awaiting-live-check.
+    due_label: str = ""
     template_pull_secret: str = ""
 
 
@@ -119,6 +126,22 @@ def _check(cfg):
         raise ConfigError("results_dir is required")
     if not isinstance(cfg.relocate_waiting, bool):
         raise ConfigError("relocate_waiting must be true or false")
+    if not isinstance(cfg.due_one_at_a_time, bool):
+        raise ConfigError("due_one_at_a_time must be true or false")
+    quiet = cfg.due_quiet_hours
+    if (
+        not isinstance(quiet, (list, tuple))
+        or len(quiet) != 2
+        or any(isinstance(v, bool) or not isinstance(v, int) for v in quiet)
+        or not (0 <= quiet[0] < 24)
+        or not (0 <= quiet[1] <= 24)
+    ):
+        raise ConfigError(
+            "due_quiet_hours must be two UTC hours [start, end] within 0..24"
+        )
+    cfg.due_quiet_hours = (quiet[0], quiet[1])
+    if not isinstance(cfg.due_label, str):
+        raise ConfigError("due_label must be a string")
     if int(cfg.queue_max_age_seconds) < 1:
         raise ConfigError("queue_max_age_seconds must be at least 1")
     if not 1 <= int(cfg.min_free_percent) <= 90:

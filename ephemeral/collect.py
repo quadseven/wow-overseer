@@ -21,7 +21,7 @@ import pathlib
 import time
 
 from . import batchstore, decide
-from .ghx import require_identity
+from .ghx import GhError, require_identity
 from .kube import KubeError
 
 LABEL_WAITING = "awaiting-live-check"
@@ -176,6 +176,7 @@ class Collector:
         if post:
             require_identity(self.env)
         outcomes = {}
+        job_cache = {}
         for did, batch, rec in batchstore.iter_batches(self.cfg.results_dir):
             decision = batchstore.load_decision(self.cfg.results_dir, did, batch)
             if decision is not None:
@@ -196,6 +197,23 @@ class Collector:
                     why = "; ".join((res.get(run["run_id"]) or {}).get("reasons") or [])
                     self.out(f"  {run['run_id']} INVALID: {why[:INVALID_LINE_CHARS]}")
             if d["outcome"] == "pending" or not post:
+                if post and d["outcome"] == "pending":
+                    lost = self._lost_batch_decision(
+                        self.cfg.results_dir, did, batch, rec, res, job_cache
+                    )
+                    if lost is not None:
+                        if not self._remove_due_labels(rec):
+                            outcomes[rec["batch"]] = "pending"
+                            continue
+                        outcomes[rec["batch"]] = "unclear"
+                        self.out(
+                            f"{rec['decree_id']} batch {rec['batch']}: "
+                            f"unclear ({lost['notes']})"
+                        )
+                        batchstore.save_decision(self.cfg.results_dir, did, batch, lost)
+                continue
+            if post and not self._remove_due_labels(rec):
+                outcomes[rec["batch"]] = "pending"
                 continue
             notes = self._act(rec, d, res)
             batchstore.save_decision(
@@ -214,6 +232,85 @@ class Collector:
             except KubeError as exc:
                 self.out(f"prune skipped: {exc}")
         return outcomes
+
+    def _remove_due_labels(self, rec):
+        """Take due_label off every ticket this decree serves, or say why not.
+
+        Only when the optional runner setting is set, and only that one label.
+        False means the batch must stay undecided so the next tick tries again
+        before anything is sent (#4038).
+        """
+        label = str(getattr(self.cfg, "due_label", "") or "").strip()
+        if not label:
+            return True
+        ok = True
+        for entry in self._proves_entries(rec):
+            repo, n = entry.get("repo"), entry.get("issue")
+            if not repo or not isinstance(n, int):
+                continue
+            try:
+                self.gh.remove_label(repo, n, label)
+            except (GhError, KubeError, OSError) as exc:
+                ok = False
+                self.out(f"due label: could not remove {label} from {repo}#{n}: {exc}")
+        return ok
+
+    def _live_job_names(self, cache):
+        """The Jobs in the namespace, listed once per collect pass when needed."""
+        if "names" not in cache:
+            try:
+                jobs = self.kube.list("jobs")
+                names = set()
+                for job in jobs:
+                    name = ((job or {}).get("metadata") or {}).get("name")
+                    if not isinstance(name, str) or not name:
+                        raise ValueError("job list entry has no name")
+                    names.add(name)
+            except (KubeError, ValueError, TypeError, AttributeError):
+                names = None
+            cache["names"] = names
+        return cache["names"]
+
+    def _lost_batch_decision(self, results_dir, did, batch, rec, res, job_cache):
+        """The unclear decision for a batch nothing can ever decide, or None.
+
+        A record older than queue_max_age_seconds (the dispatcher's own
+        age-out) holds its decree's slot for ever while it is undecided
+        (has_active_submission). It is decided `unclear` here (#4038) when
+        every run without a copied result has no Job left in the namespace,
+        also when other runs of the batch did copy one. A live Job of a
+        missing run, a young record or an unreadable record time decides
+        nothing. The Jobs are listed, not read one by one, and a list that
+        cannot be had is "I do not know" and decides nothing. The decision
+        is a plain `unclear` one, so batchstore.MAX_UNCLEAR_BATCHES keeps
+        its usual limit of three.
+        """
+        try:
+            age = (
+                self.clock()
+                - pathlib.Path(batchstore.record_path(results_dir, did, batch))
+                .stat()
+                .st_mtime
+            )
+        except OSError:
+            return None
+        if age <= self.cfg.queue_max_age_seconds:
+            return None
+        missing = [run for run in rec["runs"] if run["run_id"] not in res]
+        if not missing:
+            return None
+        names = self._live_job_names(job_cache)
+        if names is None:
+            return None
+        if any(batchstore.job_name(run["run_id"]) in names for run in missing):
+            return None
+        return {
+            "outcome": "unclear",
+            "notes": f"no Job left for any run with no copied result "
+            f"({len(res)} of {len(rec['runs'])} results copied); "
+            "nothing could ever decide it",
+            "posted": False,
+        }
 
     def _act(self, rec, d, res):
         status, _pr, commit = decree_status(self.gh, self.cfg, rec)
