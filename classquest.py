@@ -1048,7 +1048,7 @@ SPAWNS_SQL = (
 # rewarded, and the spells it knows (guildjobs reads the last already). A
 # failed quest (STATUS_FAILED) is read too: it holds its log slot until dropped.
 LOG_SQL = (
-    "SELECT guid, quest, status, "
+    "SELECT guid, quest, status, mobcount1, mobcount2, mobcount3, mobcount4, "
     "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, "
     "(mobcount1 + mobcount2 + mobcount3 + mobcount4 + itemcount1 + itemcount2 + "
     "itemcount3 + itemcount4 + itemcount5 + itemcount6) AS progress "
@@ -1186,6 +1186,8 @@ class Quest:
     # itemcountN counts toward slot N, so a credited item is matched by slot,
     # not by position in `items` (which compresses empty slots away).
     item_slots: tuple = ()
+    # The four creature slots also include gaps and negative object credits.
+    npc_slots: tuple = ()
 
     @property
     def spells(self) -> frozenset:
@@ -1702,6 +1704,7 @@ def _quest(
         ),
         reward_choice=any(_int(r.get("choice%d" % n)) > 0 for n in range(1, 7)),
         item_slots=tuple(_int(r.get("item%d" % n)) for n in range(1, 7)),
+        npc_slots=tuple(_int(r.get("npc%d" % n)) for n in range(1, 5)),
     )
 
 
@@ -2226,12 +2229,34 @@ def _credited(quest: Quest, member, entry) -> int:
     status counts in its slot, whichever is greater. An item sitting in
     the bank is invisible to the carried read but fully credited by the
     world; trusting the bags alone hunts its dropper forever (#871)."""
-    credited = member.count(entry)
+    credited = member.count(entry) if hasattr(member, "count") else 0
     slots = getattr(member, "quest_items", {}).get(quest.id) or ()
     for slot, held_entry in enumerate(quest.item_slots or ()):
         if held_entry == entry and slot < len(slots):
             credited = max(credited, int(slots[slot] or 0))
     return credited
+
+
+def remaining(quest: Quest, member) -> Quest:
+    """The member's unfinished hunt objectives, without changing the shared book.
+
+    A kill and a drop can share a creature. Keep that creature while either
+    needs it, but only name the outstanding objective in the hunt command.
+    """
+    counts = getattr(member, "quest_kills", {}).get(quest.id, ())
+    done = dict(zip(quest.npc_slots, counts, strict=False))
+    kills = tuple((e, n) for e, n in quest.kills if done.get(e, 0) < n)
+    full = {i for i, n in quest.items if _credited(quest, member, i) >= n}
+    if not full and kills == quest.kills:
+        return quest
+    drops = tuple((i, e) for i, e in quest.drops if i not in full)
+    needed = {e for e, _ in kills} | {e for _, e in drops}
+    return replace(
+        quest,
+        kills=kills,
+        drops=drops,
+        fields=tuple(s for s in quest.fields if s.entry in needed),
+    )
 
 
 def _pending_use(quest: Quest, member):
@@ -2354,6 +2379,10 @@ def solo_fields(quest: Quest) -> tuple:
 
 def blocker_of(quest: Quest, member) -> tuple:
     """(kind, sentence) when this quest cannot be hunted solo, else ("", "")."""
+    return _blocker(remaining(quest, member), member)
+
+
+def _blocker(quest: Quest, member) -> tuple:
     if quest.group >= 2:
         return GROUP, "%s suggests a group of %d" % (quest.title, quest.group)
     if quest.uses:
@@ -2625,7 +2654,8 @@ def owed(book: Book, member, avoid=None, held_off=frozenset(), yielded=frozenset
         if live.blocker == MAP and quest is not None:
             there = cross_map(
                 member,
-                own_side(member, (*quest.starters, *quest.enders)) + list(quest.fields),
+                own_side(member, (*quest.starters, *quest.enders))
+                + list(remaining(quest, member).fields),
             )
         return Owed(live.quest, title, live.klass, live.blocker, live.said, there)
     return None
@@ -2848,7 +2878,7 @@ def marked_places(book: Book, marks) -> dict:
 
 def all_tried(member, quest: Quest, avoid) -> bool:
     """Whether every pack of the quest the member could hunt is in `avoid`."""
-    fields = within_level(member, solo_fields(quest))
+    fields = within_level(member, solo_fields(remaining(quest, member)))
     if not fields:
         return False
     # _densest(...) is None exactly when no spawn on the member's map is left
@@ -2913,6 +2943,7 @@ def _lost_item_move(member, quest: Quest, using, block: str, why: str):
 def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
     """The member's work on an incomplete quest (a hunt, or a use), or why it
     is blocked."""
+    quest = remaining(quest, member)
     using = _pending_use(quest, member)
     if quest.id in held_off:
         if using is not None:
@@ -2938,7 +2969,7 @@ def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
         return Move(
             BLOCKED, quest.id, quest.klass, None, said, STALLED, why, 1, quest.title
         )
-    block, said = blocker_of(quest, member)
+    block, said = _blocker(quest, member)
     lost = _lost_item_move(member, quest, using, block, why)
     if lost is not None:
         return lost
@@ -3044,7 +3075,7 @@ def helps(book: Book, member, avoid=None, held_off=frozenset()) -> list:
     ]
 
 
-def objective_spot(book, move: Move, member):
+def objective_spot(book, move: Move, member, *, objective=None):
     """The creature spawn a party walks to for a helpable move, None when it
     has none: the group quest's own densest pack (Move.spot), or, for a hunt
     given up after it stalled, the densest pack of the quest's objective with
@@ -3054,10 +3085,14 @@ def objective_spot(book, move: Move, member):
     gets the party there, and the use is the leader's own row."""
     if move.spot is not None:
         return move.spot
-    quest = book.quests.get(int(move.quest)) if book is not None else None
-    if quest is None or move.blocker != STALLED:
+    if move.blocker != STALLED:
         return None
-    return _densest(member, quest.fields)
+    if objective is None:
+        quest = book.quests.get(int(move.quest)) if book is not None else None
+        if quest is None:
+            return None
+        objective = remaining(quest, member)
+    return _densest(member, objective.fields)
 
 
 def no_party_spot(book, move: Move, member) -> bool:
@@ -3215,7 +3250,9 @@ def _held_here(book: Book, member, move: Move) -> bool:
     if quest is None or member.map_id is None:
         return False
     here = int(member.map_id)
-    spots = list(quest.fields) + [s for u in quest.uses for s in u.spots]
+    spots = list(remaining(quest, member).fields) + [
+        s for u in quest.uses for s in u.spots
+    ]
     return any(int(s.map_id) == here for s in spots)
 
 
@@ -3389,3 +3426,4 @@ class Help:
     map_id: int
     move: Move
     tries: int = 0
+    objective: Quest | None = None
