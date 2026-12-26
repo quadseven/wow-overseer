@@ -47,12 +47,73 @@ class WhenTheErrandBanks(unittest.TestCase):
         self.assertEqual(-6600.0, spot["x"])
 
     def test_a_banker_past_the_town_service_limit_is_not_aimed_at(self):
-        # 2119 yards off: the module never walks a character that far to a
-        # counter, so the same hub would be re-issued for ever.
-        far = {"map_id": 0, "x": -6705.0 + 2119.0, "y": -2195.0, "name": "Far"}
+        # One yard beyond the ground walk available before the errand times out.
+        far = {
+            "map_id": 0,
+            "x": -6705.0 + te.BANK_WALK_YARDS + 1,
+            "y": -2195.0,
+            "name": "Far",
+        }
         kind, spot, line = route(rows=(far,))
         self.assertEqual(("", {}), (kind, spot))
-        self.assertIn("town-service limit", line)
+        self.assertIn("walk budget", line)
+
+    def test_a_distant_banker_is_a_ground_aim(self):
+        # #2406: only the keyword is range limited. The hub is a ground aim.
+        far = dict(NEAR, x=HEAD["pos_x"] + 2119, y=HEAD["pos_y"])
+        kind, spot, _line = route(rows=(far,))
+        self.assertEqual(te.ROUTE_BANKER, kind)
+        self.assertEqual(far["x"], spot["x"])
+        self.assertEqual(te.BANK, te.steps_for(WHY, kind)[0])
+
+    def test_the_banker_walk_reserves_half_the_clock_for_the_family(self):
+        # #3731: 416 yards/minute for 20 minutes, with half for regrouping.
+        # One yard inside the limit and the exact inclusive boundary.
+        for yards in (4159, 4160):
+            inside = dict(NEAR, x=HEAD["pos_x"] + yards, y=HEAD["pos_y"])
+            kind, spot, _line = route(rows=(inside,))
+            self.assertEqual(te.ROUTE_BANKER, kind)
+            self.assertEqual(inside["x"], spot["x"])
+
+        outside = dict(NEAR, x=HEAD["pos_x"] + 4161, y=HEAD["pos_y"])
+        self.assertEqual(te.ROUTE_VAULT, route(rows=(outside,), vault=VAULT)[0])
+
+    def test_a_detour_must_fit_both_legs_in_the_same_walk(self):
+        # A 3900-yard direct walk fits. Two legs of sqrt(1950**2 + 800**2)
+        # total over 4200 yards. Only the vault is on a clear line.
+        stop = dict(NEAR, x=HEAD["pos_x"] + 3900, y=HEAD["pos_y"])
+
+        def blocked(spot):
+            return spot["x"] == stop["x"]
+
+        def survey(_spot):
+            return "at:0:-4755,-1395,5"
+
+        kind, spot, _line = route(
+            rows=(stop,), vault=VAULT, walled=blocked, detour=survey
+        )
+        self.assertEqual(te.ROUTE_VAULT, kind)
+        self.assertEqual(VAULT["x"], spot["x"])
+        self.assertEqual("", route(rows=(stop,), walled=blocked, detour=survey)[0])
+
+    def test_a_distant_banker_still_needs_a_safe_walk(self):
+        far = dict(NEAR, x=HEAD["pos_x"] + 2119, y=HEAD["pos_y"])
+        deaths = [dict(far)] * te.DEATHS_MAKE_A_STOP_LETHAL
+        self.assertEqual("", route(rows=(far,), deaths=deaths)[0])
+        released = te.remember_released([], far, 100.0)
+        self.assertEqual("", route(rows=(far,), released=released, now=200.0)[0])
+
+    def test_a_safe_detour_to_the_nearer_banker_beats_a_longer_direct_walk(self):
+        # Only the near walk is blocked. A failed survey keeps the far banker.
+        def blocked(spot):
+            return spot["x"] == NEAR["x"]
+
+        for waypoint, expected in (("", FAR), ("at:0:-6650,-2110,5", NEAR)):
+            kind, spot, _line = route(
+                rows=(FAR, NEAR), walled=blocked, detour=lambda _, aim=waypoint: aim
+            )
+            self.assertEqual(te.ROUTE_BANKER, kind)
+            self.assertEqual(expected["x"], spot["x"])
 
     def test_a_vault_past_the_limit_is_not_aimed_at_either(self):
         far = {"map_id": 0, "x": -4000.0, "y": -2195.0, "z": 5.0, "d2": 1.0}
@@ -142,7 +203,7 @@ class TheBridgeWiresIt(unittest.TestCase):
     def test_the_start_asks_for_the_bank_route_and_records_it(self):
         start = BRIDGE[BRIDGE.index("async def _town_errand_start(") :]
         start = start[: start.index("async def _town_errand_regroup(")]
-        self.assertIn("townerrand.bank_route(", start)
+        self.assertIn("townerrand.bank_route,", start)
         self.assertIn("_bank_first_reads", start)
         self.assertIn("replace(", start)
         self.assertIn("route=", start)
