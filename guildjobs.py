@@ -11337,8 +11337,9 @@ def class_step(
     avoidance, and this one was the way a member was walked back into the
     ground it keeps dying in.
 
-    With `yield_waits`, only work in progress (a hunt at its pack) can hold
-    without a step. A wait is a note, so the caller can offer levelling.
+    With `yield_waits`, a travel or quest retry wait goes into the note so the
+    caller can offer levelling. A hunt at its pack or bag-room work keeps its
+    hold.
     """
     early = _class_early(m, book, recent)
     if early is not None:
@@ -11480,7 +11481,9 @@ def _class_move_step(
     first = _no_walk_step(m, move, book, recent, cap, kept, crafters, master)
     if first is not None:
         step, doing, why = first
-        return waiting(step, doing, _join(note, why))
+        if move.kind == classquest.CROSS:
+            return waiting(step, doing, _join(note, why))
+        return step, doing, _join(note, why)
     if move.kind == classquest.ABANDON:
         return waiting(*_abandon_step(m, move, recent, note))
     if move.kind == classquest.TAKE and move.spot is None:
@@ -11518,7 +11521,8 @@ def _class_move_step(
         if step is None:
             if hunts:
                 hunts.pause(m.name, move.quest, now)
-            return waiting(None, move.said, _join(note, wait))
+            # It is already at the pack and can hunt using its own AI.
+            return None, move.said, _join(note, wait)
         return step, move.said, note
     if move.kind == classquest.USE:
         return _use_step(m, move, spot, cap), move.said, note
