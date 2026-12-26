@@ -440,3 +440,5 @@ One line per trap that cost an agent a retry or a wrong turn: the trap, the symp
 - A scripted item-use stand at a quest starter or ender lingers after the spawn walk and refuses the use. Choose a marker with no quest relations, and keep both the walk radius and the no-walk radius inside the spell focus.
 
 - One suite in a lane shell: `python3 -m unittest tests.test_x` from the root fails with ModuleNotFoundError for the flat modules or the sibling test helpers, because only the CI runner puts the repo root and `tests/` on the path; run `PYTHONPATH=.:tests python3 -m unittest tests.test_x`.
+
+- A class planner's `doing` line can mean a cooldown or a live hunt; when giving a waiting seat a level walk, distinguish the two and keep orders already in flight.
