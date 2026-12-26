@@ -19,6 +19,7 @@ import claims
 import gearup
 import guildbank
 import guildwork
+import jev_family_intent
 import hearthcast
 import hearthcast_data
 import learnaim
@@ -885,6 +886,69 @@ class TheAdapter(unittest.TestCase):
         self.assertEqual(te.GO, state.phase)
         self.assertEqual(0, state.go_restarts)
         self.assertEqual([], released)
+
+    def standing_aim_with_book(self, kind, table, age):
+        """The errand's aim stands in the column until it is handed back, over
+        a book row read by the bridge's own reader. The row is the module's:
+        `table` holds its open requests as `kind|owner|target` lines."""
+        released = []
+
+        async def _town_errand_release(*a):
+            pass
+
+        self.fam._town_errand_release = _town_errand_release
+        self.ns["jev_family_intent"] = jev_family_intent
+        self.ns["_fetch_family_intents"] = lambda: {
+            "Grug": {
+                "current_kind": kind,
+                "on_the_table": "\n".join(table),
+                "module_age": age,
+            }
+        }
+        reader = ast.Module(body=_functions("_walk_intent_signal"), type_ignores=[])
+        exec(compile(reader, "bridge.py", "exec"), self.ns)  # noqa: S102 - bridge.py's own source
+        self.ns["_current_travel_npc"] = lambda name: (
+            "" if released else "at:0:100,100,10"
+        )
+        self.ns["_release_trade_errand"] = lambda name, aim: (
+            released.append((name, aim)) or True
+        )
+        return released
+
+    def test_a_walk_waiting_behind_a_regroup_is_not_restarted(self):
+        # #4312: the leader stops for a straggler and the errand waits its
+        # turn on the book's table. Ten passes of 30 seconds are five minutes
+        # of it; the aim stays and no restart is counted.
+        released = self.standing_aim_with_book(
+            "regroup",
+            ["regroup|regroup|Bork", "errand|travel column|at:0:100,100,10"],
+            5,
+        )
+        for _ in range(10):
+            state = self.tick()
+        self.assertEqual([], released)
+        self.assertEqual(0, state.go_restarts)
+        self.assertEqual(te.GO, state.phase)
+
+    def test_a_walk_the_book_no_longer_asks_for_is_handed_back(self):
+        # The same regroup with the errand gone from the table: the module put
+        # the walk down (#3616), so the aim goes back and the restart counts.
+        released = self.standing_aim_with_book(
+            "regroup", ["regroup|regroup|Bork", "errand|town trip|vendor"], 5
+        )
+        self.tick()
+        state = self.tick()
+        self.assertEqual([("Grug", "at:0:100,100,10")], released)
+        self.assertEqual(1, state.go_restarts)
+
+    def test_a_row_written_before_the_aim_does_not_end_its_walk(self):
+        # #4312: the pass 30 seconds after the aim reads a row 25 seconds old.
+        # That leaves the module 5 seconds, one poll of its travel drive.
+        released = self.standing_aim_with_book("none", [], 25)
+        self.tick()
+        state = self.tick()
+        self.assertEqual([], released)
+        self.assertEqual(0, state.go_restarts)
 
     def test_a_gear_errand_is_not_sent_again_to_a_hub_its_walk_never_reached(self):
         # #1261: bought gear waited in the post, the walk to the capital
@@ -2321,7 +2385,7 @@ class AWalkThatKeepsRestartingIsReleased(unittest.TestCase):
     def _aimed(self):
         s = te.start(0.0, HUB, te.BAG_PRESSURE_WHY)
         s, _ = te.advance(s, 5.0, hub_yards=900.0)
-        return te.aimed(s)
+        return te.aimed(s, 5.0)
 
     def test_it_stops_at_the_bound_and_names_the_restarts(self):
         s = self._aimed()
@@ -2378,6 +2442,32 @@ class AnAimStillStandingOverAnEndedWalkIsTheErrandsToHandBack(unittest.TestCase)
         self.assertTrue(te.walk_ended(self.AIM, self.AIM, "regroup", True))
         self.assertTrue(te.walk_ended(self.AIM, self.AIM, "quest", True))
 
+    def test_a_walk_still_on_the_books_table_has_not_ended(self):
+        # The module writes "none" between two intents with the request still
+        # open, and another aim on the table is not this errand's walk.
+        ask = jev_family_intent.Ask("errand", "travel column", self.AIM)
+        other = jev_family_intent.Ask("errand", "travel column", "at:0:200,200,10")
+        for kind in ("none", "regroup", "fetch", "quest"):
+            with self.subTest(kind=kind):
+                self.assertFalse(te.walk_ended(self.AIM, self.AIM, kind, True, (ask,)))
+                self.assertTrue(te.walk_ended(self.AIM, self.AIM, kind, True, (other,)))
+
+    def test_a_row_counts_from_ten_seconds_after_the_aim(self):
+        # The module's travel drive polls every 5 seconds; two polls are 10.
+        def ended(aimed_for, age):
+            return te.walk_ended(
+                self.AIM, self.AIM, "none", True, (), age, aimed_for=aimed_for
+            )
+
+        self.assertFalse(ended(39.0, 30.0))
+        self.assertTrue(ended(40.0, 30.0))
+
+    def test_a_rewritten_aim_starts_the_clock_again(self):
+        first = te.aimed(te.start(0.0, HUB, "w"), 30.0)
+        self.assertEqual(30.0, first.go_aimed_at)
+        self.assertEqual(30.0, te.aimed(first, 60.0).go_aimed_at)
+        self.assertEqual(90.0, te.aimed(first, 90.0, again=True).go_aimed_at)
+
     def test_a_walk_the_module_drives_is_never_declared_ended(self):
         self.assertFalse(te.walk_ended(self.AIM, self.AIM, te.WALKING_KIND, True))
 
@@ -2393,7 +2483,7 @@ class AnAimStillStandingOverAnEndedWalkIsTheErrandsToHandBack(unittest.TestCase)
 class TheBridgeCountsALostAim(unittest.TestCase):
     def test_the_pass_hands_advance_whether_the_aim_was_cleared(self):
         self.assertIn("aim_lost=aim_lost", BRIDGE)
-        self.assertIn("townerrand.aimed(state)", BRIDGE)
+        self.assertIn("townerrand.aimed(state, now, again=aim_lost)", BRIDGE)
 
     def test_only_an_empty_column_after_our_own_aim_is_a_lost_aim(self):
         self.assertIn("state.go_aimed", BRIDGE)

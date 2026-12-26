@@ -268,6 +268,9 @@ class State:
     # how many times the aim was found cleared since the leader last gained
     # GO_PROGRESS_YARDS (#2151): a walk that restarts is not a walk.
     go_aimed: bool = False
+    # When the aim last went into the leader's empty column: the walk it began
+    # is judged only on what the module's book said after that (#4312).
+    go_aimed_at: float = 0.0
     go_restarts: int = 0
     # How a bag-room errand makes room: '' is the vendor, else ROUTE_BANKER or
     # ROUTE_VAULT (`bank_route`). The hub is then that counter, not a mailbox.
@@ -1249,10 +1252,14 @@ def choose_aim(
     return dict(stop)
 
 
-def aimed(state: State) -> State:
+def aimed(state: State, now: float, again: bool = False) -> State:
     """The errand once its aim for the leader was written: from now on a
-    cleared column is a walk that ended, not one that never began."""
-    return state if state.go_aimed else replace(state, go_aimed=True)
+    cleared column is a walk that ended, not one that never began. `again` is
+    a write into a column found empty after the first one: a new walk, timed
+    from `now` like the first."""
+    if state.go_aimed and not again:
+        return state
+    return replace(state, go_aimed=True, go_aimed_at=now)
 
 
 def hearthing(state: State, now: float) -> State:
@@ -1273,7 +1280,21 @@ def aim_now(state: State, now: float) -> bool:
 WALKING_KIND = "errand"
 
 
-def walk_ended(standing: str, aim: str, intent_kind: str, intent_fresh: bool) -> bool:
+# The module's travel drive reads the column every 5 seconds, so a book row
+# written this long after the aim has had two chances to name it.
+WALK_TAKE_SECONDS = 10.0
+
+
+def walk_ended(
+    standing: str,
+    aim: str,
+    intent_kind: str,
+    intent_fresh: bool,
+    table: tuple = (),
+    age: float = 0.0,
+    *,
+    aimed_for: float = float("inf"),
+) -> bool:
     """Whether this errand's walk is over while its own aim still stands
     (#3616). The module ends a failed walk but deliberately leaves the
     bridge's aim in the travel column - its book "did not claim the aim it
@@ -1282,10 +1303,19 @@ def walk_ended(standing: str, aim: str, intent_kind: str, intent_fresh: bool) ->
     must hold exactly this errand's aim, the module's intent row must be
     fresh (a stale book proves nothing), and the book must no longer say the
     errand walk is the one being driven: a walk in the module's hand
-    (`errand`) is never declared over by the writer of the aim it walks."""
-    return bool(
-        standing and standing == aim and intent_fresh and intent_kind != WALKING_KIND
-    )
+    (`errand`) is never declared over by the writer of the aim it walks.
+
+    A WALK THAT WAITS ITS TURN HAS NOT ENDED (#4312). The book drives one
+    intent at a time, so while the leader regroups or fetches a member the
+    errand is only deferred, and `table`, the book's open requests, still
+    lists the aim. Handing it back there restarted the walk mid-route, once a
+    pass. Nor does a row written before the module could read the aim say
+    anything: `age` is the row's, `aimed_for` how long the aim has stood."""
+    if not (standing and standing == aim and intent_fresh):
+        return False
+    if intent_kind == WALKING_KIND or aimed_for - age < WALK_TAKE_SECONDS:
+        return False
+    return not any(ask.target == aim for ask in table)
 
 
 def unlanded_cause(leader: str, intent_kind: str, intent_fresh: bool) -> str:
