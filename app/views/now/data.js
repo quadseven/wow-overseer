@@ -216,7 +216,8 @@ export function doingWaiting(member) {
 // measured. A guild whose readiness source says none has no approved raid
 // and gets no numbers at all.
 export function guildProgress(model) {
-  const states = (model && model.sources && model.sources.readiness) || {};
+  const read = (model && model.sources && model.sources.readiness) || {};
+  const states = read.guilds || read;
   return (model ? model.guilds : []).filter(Boolean).map((g) => {
     const entry = states[g.name] || {};
     const state = entry.state || "none";
@@ -232,7 +233,8 @@ export function guildProgress(model) {
     };
     row.seats_at_60 = pick((label) => label.includes("at level 60"));
     row.fire = pick((label) => label.toLowerCase().includes("fire resistance"));
-    row.blocker = g.readiness.top_blocker || null;
+    const top = g.readiness.top_blocker;
+    row.blocker = top && typeof top === "object" ? top.text || top.label || top.reason || null : top || null;
     return row;
   });
 }

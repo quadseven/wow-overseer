@@ -6,10 +6,10 @@
 // each family's agenda card still reads its own agenda. Read-only: the
 // live tiles watch broadcasts that are already running and start nothing.
 
-import { html, raw, ago, plural, notMeasured, pageHead, state, skeletons, STATUS, readState, classVar, memberHref, duration } from "../ui.js";
+import { html, raw, ago, plural, notMeasured, pageHead, state, skeletons, readState, classVar, memberHref, duration } from "../ui.js";
 import * as D from "./now/data.js";
 import { buildSummary, summaryTone } from "./now/summary.js";
-import { ageOf, clock } from "../models/time.js";
+import { ageOf } from "../models/time.js";
 import { wall as wallModel, headOf } from "../models/wall.js";
 import * as streams from "./now/streams.js";
 import { openPanel, pressed } from "./now/panel.js";
@@ -36,9 +36,8 @@ function model(ctx) {
 // `n` is the count the chip says (0 draws it quiet: nothing needs the
 // operator there), or null when it is not measured.
 function chip(kind, label, href, n) {
-  const s = STATUS[kind];
   const quiet = n === 0;
-  return html`<a class="nchip" href="${href}" data-tone="${kind}"${quiet ? html` data-quiet=""` : ""}><i class="${s[1]}" style="${quiet ? "" : "color:" + s[2]}" aria-hidden="true"></i>${label}</a>`;
+  return html`<a class="nchip" href="${href}" data-tone="${kind}"${quiet ? html` data-quiet=""` : ""}>${kind === "stalled" && n ? html`<span class="nchip-dot" aria-hidden="true"></span>` : ""}${label}</a>`;
 }
 
 function chips(m, c) {
@@ -56,39 +55,18 @@ function chips(m, c) {
   const list = [
     c.stalled === null
       ? chip("stalled", "Stalled families not measured", "#/now/family/" + firstFamily(), null)
-      : chip("stalled", plural(c.stalled, "family", "families") + " stalled", "#/now/family/" + (stalledFam ? stalledFam.key.toLowerCase() : firstFamily()), c.stalled),
+      : chip("stalled", "Families stalled " + c.stalled, "#/now/family/" + (stalledFam ? stalledFam.key.toLowerCase() : firstFamily()), c.stalled),
     c.stuck === null
       ? chip("stuck", "Stuck not measured", "#/members?stuck=1", null)
-      : chip("stuck", c.stuck + " stuck", "#/members?stuck=1", c.stuck),
+      : chip("stuck", "Stuck " + c.stuck, "#/members?stuck=1", c.stuck),
     c.ghosts === null
       ? chip("ghost", "Ghosts not measured", "#/members?ghost=1", null)
-      : chip("ghost", plural(c.ghosts, "ghost"), "#/members?ghost=1", c.ghosts),
+      : chip("ghost", "Ghosts " + c.ghosts, "#/members?ghost=1", c.ghosts),
     c.inside === null
       ? chip("inside", "Runs inside not measured", runsHref, null)
-      : chip("inside", plural(c.inside, "run") + " inside", live && live.id !== null && live.id !== undefined ? "#/runs/" + live.id : runsHref, c.inside),
+      : chip("inside", "Runs inside " + c.inside, live && live.id !== null && live.id !== undefined ? "#/runs/" + live.id : runsHref, c.inside),
   ];
   return html`<div class="nchips" role="group" aria-label="What needs you">${list}</div>`;
-}
-
-// ---- the realm line in the page head --------------------------------------
-function realmLine(m) {
-  const cell = (k, v, cls) => html`<span class="${"rcell" + (cls ? " " + cls : "")}"><span class="rk">${k}</span>${v}</span>`;
-  if (!m || !m.realm) {
-    return html`<a class="realm" href="#/now/server" title="The server's tiers">${cell("Worldserver", html`<span class="rv">${notMeasured()}</span>`)}${cell("Online", html`<span class="rv num">${notMeasured()}</span>`)}${cell("Tiers", html`<span class="rv num">${notMeasured()}</span>`)}${cell("Data", html`<span class="rv num">${notMeasured()}</span>`)}</a>`;
-  }
-  const head = D.realmHead(m);
-  const tiers = m.realm.tiers || [];
-  const realmTier = tiers.find((t) => t && t.key === "REALM");
-  const up = realmTier ? realmTier.state === "ON" : null;
-  const ws = realmTier
-    ? html`<span class="rv${up ? "" : " bad"}"><span class="rdot" style="background:${up ? "var(--ok)" : "var(--bad)"}" aria-hidden="true"></span>${up ? "Up" : realmTier.state === "PARTIAL" ? "Degraded" : "Not answering"}</span>`
-    : html`<span class="rv">${notMeasured()}</span>`;
-  return html`<a class="realm" href="#/now/server" title="The server's tiers">
-${cell("Worldserver", ws)}
-${cell("Online", html`<span class="rv num">${head.online !== null && head.online !== undefined ? head.online : notMeasured()}</span>`)}
-${cell("Tiers on", html`<span class="rv num">${head.tiers || notMeasured()}</span>`)}
-${cell("Data", html`<span class="rv num">${m.generatedAt ? clock(m.generatedAt) : notMeasured()}</span>`)}
-</a>`;
 }
 
 // ---- family agendas -------------------------------------------------------------
@@ -101,12 +79,11 @@ function agendaCard(fam, read) {
   const a = read.data;
   const detail = D.detailLines(a);
   const moved = a.moved_seconds === null || a.moved_seconds === undefined ? "not measured" : ago(a.moved_seconds);
-  return html`<a class="agenda${a.stalled ? " is-stalled" : ""}" href="${href}">
-<span class="agenda-label"><span class="agenda-fam">${fam}'s family</span>${a.stalled ? html`<span class="tag tag-warn agenda-tag">STALLED</span>` : ""}</span>
+  const row = (k, v, cls) => (v ? html`<span class="ag-row"><span class="ag-k">${k}</span><span class="${"ag-v" + (cls ? " " + cls : "")}">${v}</span></span>` : "");
+  return html`<a class="agenda${a.stalled ? " is-stalled" : ""}" href="${href}" aria-label="${fam + "'s family agenda"}">
+<span class="ncard-top"><span class="ncard-t">Agenda</span>${a.stalled ? html`<span class="nbadge nbadge-stall">STALLED</span>` : ""}<span class="ncard-aside">Last moved ${moved}</span></span>
 <span class="agenda-head">${a.headline || "No headline reported"}</span>
-${a.queue && a.queue.line ? html`<span class="agenda-line">${a.queue.line}</span>` : ""}
-${detail.length ? html`<span class="agenda-line">${detail.join(" ")}</span>` : ""}
-<span class="agenda-foot">${a.stalled ? html`<span class="warn">${D.stallText(a)}</span>` : ""}<span class="muted">last moved ${moved}</span></span>
+<span class="ag-rows">${row("Next", a.queue && a.queue.line)}${row("Also", detail.join(" "))}${row("Top blocker", a.stalled ? D.stallText(a) : "", "warn")}${row("Last moved", moved, "num")}</span>
 </a>`;
 }
 
@@ -124,7 +101,7 @@ function familyLive(fam, w, wall) {
 }
 
 function miniMap(fam) {
-  return html`<a class="minimap" data-minimap="${fam}" href="#/now/map"><span class="minimap-l">Where ${fam}'s family is</span><div class="wm wm-compact" data-map-box="${fam}"><div class="wm-wait">Unrolling the map...</div></div></a>`;
+  return html`<a class="minimap" data-minimap="${fam}" href="#/now/map" aria-label="${"Where " + fam + "'s family is"}"><span class="ncard-top"><span class="ncard-t">Minimap</span><span class="ncard-aside" data-map-where></span></span><div class="wm wm-compact" data-map-box="${fam}"><div class="wm-wait">Unrolling the map...</div></div></a>`;
 }
 
 // Party and raid chat read aloud over the heard stream, in each speaker's voice.
@@ -132,7 +109,7 @@ const ALOUD_ICON = { true: "ph-fill ph-chat-circle-text", false: "ph ph-chat-cir
 const ALOUD_WORD = { true: "Reading chat aloud", false: "Read chat aloud" };
 
 function readAloudButton(on) {
-  return html`<button type="button" class="st-hear" data-read-aloud data-focus="read-chat-aloud" aria-pressed="${String(on)}"><i class="${ALOUD_ICON[on]}" aria-hidden="true"></i><span>${ALOUD_WORD[on]}</span></button>`;
+  return html`<button type="button" class="st-hear ib-icon" title="${ALOUD_WORD[on]}" data-read-aloud data-focus="read-chat-aloud" aria-pressed="${String(on)}"><i class="${ALOUD_ICON[on]}" aria-hidden="true"></i><span>${ALOUD_WORD[on]}</span></button>`;
 }
 
 function showReadAloud(b, on) {
@@ -146,7 +123,7 @@ const PAUSE_ALL_ICON = { true: "ph-fill ph-play-circle", false: "ph-fill ph-paus
 const PAUSE_ALL_WORD = { true: "Resume all streams", false: "Pause all streams" };
 
 function pauseAllButton(on) {
-  return html`<button type="button" class="st-hear" data-pause-all data-focus="pause-all-streams" aria-pressed="${String(on)}"><i class="${PAUSE_ALL_ICON[on]}" aria-hidden="true"></i><span>${PAUSE_ALL_WORD[on]}</span></button>`;
+  return html`<button type="button" class="st-hear ib-icon" title="${PAUSE_ALL_WORD[on]}" data-pause-all data-focus="pause-all-streams" aria-pressed="${String(on)}"><i class="${PAUSE_ALL_ICON[on]}" aria-hidden="true"></i><span>${PAUSE_ALL_WORD[on]}</span></button>`;
 }
 
 function showPauseAll(b, on) {
@@ -162,7 +139,7 @@ function showPauseAll(b, on) {
 const THEATER_ICON = { true: "ph ph-corners-in", false: "ph ph-corners-out" };
 
 function theaterButton(on) {
-  return html`<button type="button" class="st-hear" data-theater-toggle data-focus="theater" aria-pressed="${String(on)}"><i class="${THEATER_ICON[on]}" aria-hidden="true"></i><span>${on ? "Exit theater" : "Theater"}</span></button>`;
+  return html`<button type="button" class="st-hear" data-theater-toggle data-focus="theater" aria-pressed="${String(on)}"><i class="${THEATER_ICON[on]}" aria-hidden="true"></i><span>${on ? "Default view" : "Theater"}</span></button>`;
 }
 
 // The families that have a head on the wall, with the stream each plays:
@@ -197,54 +174,53 @@ function stitchClassVar(cls) {
   return STITCH_CLASSES.has(k) ? "var(--class-" + k + ")" : classVar(cls);
 }
 
-// The featured family's nameplates: one per member, the name in its class
-// colour, its level, and its state when it is not simply alive and moving.
-function nameplates(family) {
+// The featured family's nameplates, over the foot of the picture: the name in
+// its class colour, its health, and its state when it is not alive and well.
+function nameplates(family, w, fam) {
   if (!family) return "";
+  const seen = new Map(((w && w.ready && w.families().get(fam)) || []).map((x) => [x.name, x]));
   const plates = (family.members || []).map((x) => {
     if (!x) return "";
     const marks = [];
-    if (x.life === "ghost") marks.push("ghost");
-    else if (x.life && x.life !== "alive") marks.push(x.life);
-    if (x.stuck) marks.push("stuck");
+    if (x.life && x.life !== "alive") marks.push(x.life);
     if (x.online === false) marks.push("offline");
-    return html`<a class="plate" href="${memberHref(x.name)}"><span class="plate-name" style="color:${stitchClassVar(x["class"])}">${x.name}</span><span class="plate-lv">${typeof x.level === "number" ? x.level : ""}</span>${marks.length ? html`<span class="plate-state">${marks.join(", ")}</span>` : ""}</a>`;
+    const hp = seen.get(x.name) && typeof seen.get(x.name).health_pct === "number" ? Math.max(0, Math.min(100, Math.round(seen.get(x.name).health_pct))) : null;
+    const color = stitchClassVar(x["class"]);
+    const said = x.name + ", " + (marks.length ? marks.join(", ") : hp === null ? "health not measured" : hp + "% health") + (x.stuck ? ", stuck" : "");
+    return html`<a class="${"plate" + (x.stuck ? " is-stuck" : "")}" href="${memberHref(x.name)}" aria-label="${said}"><span class="plate-row"><span class="plate-name" style="color:${color}">${x.name}</span><span class="plate-hp">${marks.length ? marks[0] : hp !== null ? hp + "%" : x.stuck ? "stuck" : typeof x.level === "number" ? x.level : ""}</span></span>${hp === null || marks.length ? "" : html`<span class="plate-bar" aria-hidden="true"><span style="${"width:" + hp + "%;background:" + color}"></span></span>`}</a>`;
   });
   return html`<div class="plates" role="group" aria-label="${family.key + "'s family"}">${plates}</div>`;
 }
 
 // The info bar under the featured player: who the head is, and what they
 // are doing and waiting for, from the v3 family's own roster entry.
-function infoBar(fam, m) {
+function infoBar(fam, m, foot) {
   const family = v3Family(m, fam);
   const head = v3Head(family);
   if (!head) {
-    return html`<div class="infobar"><span class="muted">${fam}'s family: ${notMeasured("the roster read did not answer")}</span></div>`;
+    return html`<div class="infobar"><span class="muted">${fam}'s family: ${notMeasured("the roster read did not answer")}</span>${foot || ""}</div>`;
   }
   const dw = D.doingWaiting(head);
   const initials = String(head.name || "?").slice(0, 2).toUpperCase();
   const sub = [fam + " family", family.guild || "", (head["class"] || "") + (typeof head.level === "number" ? " level " + head.level : "")].filter(Boolean).join(", ");
   return html`<div class="infobar">
-<span class="ib-avatar" style="border-color:${stitchClassVar(head["class"])}" aria-hidden="true">${initials}</span>
+<div class="ib-who"><span class="ib-avatar" style="background:${stitchClassVar(head["class"])}" aria-hidden="true">${initials}</span>
 <div class="ib-main">
-<div class="ib-name"><a href="${memberHref(head.name)}" style="color:${stitchClassVar(head["class"])}">${head.name}</a><span class="ib-sub">${sub}</span></div>
-${dw && dw.doing ? html`<div class="ib-line"><span class="dim">Doing:</span> ${dw.doing}</div>` : html`<div class="ib-line"><span class="dim">Doing:</span> ${notMeasured()}</div>`}
-${dw && dw.waiting ? html`<div class="ib-line"><span class="dim">Waiting for:</span> ${dw.waiting}</div>` : ""}
-</div>
+<div class="ib-name"><a href="${memberHref(head.name)}">${head.name}</a><span class="ib-sub">${sub}</span></div>
+<div class="ib-lines">${dw && dw.doing ? html`<div class="ib-line"><span class="dim">Doing:</span> ${dw.doing}</div>` : html`<div class="ib-line"><span class="dim">Doing:</span> ${notMeasured()}</div>`}
+${dw && dw.waiting ? html`<div class="ib-line"><span class="dim">Waiting for:</span> ${dw.waiting}</div>` : ""}</div>
+</div></div>
+${foot || ""}
 </div>`;
 }
 
 // A phone's staged family unit: no video slot (the picture is on the
-// stage), the name and Doing line, Hear for the staged family only, then
-// the nameplates, the agenda card, the frame buttons and the map.
-function narrowFam(f, i, agendas, w, staged, wallLoading, m) {
+// stage), then the nameplates and the info bar with its buttons.
+function narrowFam(f, w, staged, m, tools, waiting) {
   const head = w.ready ? w.head(f) : null;
-  const t = head ? w.tile(head.name) : null;
-  const on = f === staged;
-  const wait = !w.ready && wallLoading;
-  const top = head ? streams.captionTop(head, t, on) : (wait ? html`<div class="st-cap st-cap-top st-cap-wait skeleton" aria-hidden="true"></div>` : "");
-  const acts = head ? streams.captionActs(head) : (wait ? html`<div class="st-cap st-cap-acts st-acts-wait skeleton" aria-hidden="true"></div>` : "");
-  return html`<div class="fam" data-family="${f}"${on ? raw(" data-staged") : ""}>${top}${nameplates(v3Family(m, f))}${agendaCard(f, agendas[i])}${acts}${miniMap(f)}</div>`;
+  // The buttons' rows are held while the wall loads, so nothing below jumps.
+  const acts = head ? streams.playerActs(head.name) : waiting ? html`<div class="ib-wait skeleton" aria-hidden="true"></div>` : "";
+  return html`<div class="fam fam-featured" data-family="${f}"${f === staged ? raw(" data-staged") : ""}>${nameplates(v3Family(m, f), w, f)}${infoBar(f, m, html`<div class="ib-acts">${acts}${tools}</div>`)}</div>`;
 }
 
 // A phone's rail card for a family not on the stage: compact, no thumb
@@ -258,7 +234,19 @@ function phoneRailCard(f, i, agendas) {
     const a = read.data;
     body = html`<span class="rail-head">${a.headline || "No headline reported"}</span><span class="rail-foot">last moved ${a.moved_seconds === null || a.moved_seconds === undefined ? "not measured" : ago(a.moved_seconds)}</span>`;
   }
-  return html`<article class="fam fam-rail-card fam-rail-mini" data-family="${f}"><div class="rail-meta"><div class="rail-top"><span class="rail-fam">${f}'s family</span>${D.ok(read) && read.data.stalled ? html`<span class="tag tag-warn">STALLED</span>` : ""}<button type="button" class="rail-stage-btn" data-stage-fam="${f}" data-focus="${"stage-fam-" + f}" aria-label="Put ${f}'s family on the main player">Watch on main player</button></div>${body}</div></article>`;
+  const stalled = D.ok(read) && read.data.stalled;
+  return html`<article class="fam fam-rail-card fam-rail-mini${stalled ? " is-stalled" : ""}" data-family="${f}"><div class="rail-meta"><div class="rail-top"><span class="rail-fam">${f} family</span>${stalled ? html`<span class="nbadge nbadge-stall">STALLED</span>` : ""}<button type="button" class="rail-stage-btn" data-stage-fam="${f}" data-focus="${"stage-fam-" + f}" aria-label="Put ${f}'s family on the main player">Watch on main player</button></div>${body}</div></article>`;
+}
+
+// "4 feeds, 3 moving, 1 stalled", leaving out what was not measured.
+function movingLine(w, keys, m, hs) {
+  const parts = [];
+  if (hs) parts.push(plural(hs.filter((x) => (w.tile(x.name) || {}).url || x.broadcast_url).length, "feed"));
+  if (m) {
+    const stalled = m.families.filter((f) => f && f.stalled).length;
+    parts.push(keys.length - stalled + " moving", stalled + " stalled");
+  }
+  return parts.join(" \u00b7 ");
 }
 
 function narrowFamilies(ctx, agendas, aloud, pauseAll, m) {
@@ -267,11 +255,11 @@ function narrowFamilies(ctx, agendas, aloud, pauseAll, m) {
   const keys = D.familyKeys();
   const saved = savedStage();
   const staged = pickStaged(stageOptions(ctx), saved) || (keys.includes(saved) ? saved : keys[0]);
-  const wallLoading = readState(wall) === "loading";
-  const unit = keys.includes(staged) ? narrowFam(staged, keys.indexOf(staged), agendas, w, staged, wallLoading, m) : "";
+  const at = keys.indexOf(staged);
+  const unit = at >= 0 ? narrowFam(staged, w, staged, m, html`${aloud}${pauseAll}`, !w.ready && readState(wall) === "loading") : "";
   const rail = keys.map((f, i) => (f === staged ? null : phoneRailCard(f, i, agendas))).filter(Boolean);
-  const row = html`<div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2>${aloud}${pauseAll}</div>`;
-  return html`<section class="fams" aria-labelledby="fams-title"><div class="families" data-wall="stacked">${unit}${row}${rail.length ? html`<div class="fam-rail fam-rail-row">${rail}</div>` : ""}</div></section>`;
+  const under = at >= 0 ? html`<div class="fam-under">${agendaCard(staged, agendas[at])}${miniMap(staged)}</div>` : "";
+  return html`<section class="fams" aria-labelledby="fams-title"><div class="sec-row"><h2 class="sec-h" id="fams-title">Families, live</h2><span class="sec-aside">${movingLine(w, keys, m, heads(ctx))}</span></div><div class="families" data-wall="stacked">${unit}${rail.length ? html`<div class="fam-rail fam-rail-row">${rail}</div>` : ""}${under}</div></section>`;
 }
 
 // The featured family's player when it has no head on the wall: a designed
@@ -283,12 +271,13 @@ function offlineFeatured(fam) {
 function featuredLive(fam, w, wall) {
   if (!w.ready) return familyLive(fam, w, wall);
   const m = w.head(fam);
-  return m ? streams.tileHtml(m, w.tile(m.name)) : offlineFeatured(fam);
+  return m ? html`<div class="st"><div class="st-slot" data-stream="${m.name}"></div></div><span class="player-age" data-frame-age="${m.name}">no frame</span>` : offlineFeatured(fam);
 }
 
-function featuredFam(fam, i, agendas, w, wall, m) {
+function featuredFam(fam, i, agendas, w, wall, m, tools) {
   const family = v3Family(m, fam);
-  return html`<div class="fam fam-featured" data-family="${fam}">${featuredLive(fam, w, wall)}${nameplates(family)}${infoBar(fam, m)}<div class="fam-under">${agendaCard(fam, agendas[i])}${miniMap(fam)}</div></div>`;
+  const head = w.ready ? w.head(fam) : null;
+  return html`<div class="fam fam-featured" data-family="${fam}"><div class="player">${featuredLive(fam, w, wall)}${nameplates(family, w, fam)}</div>${infoBar(fam, m, html`<div class="ib-acts">${head ? streams.playerActs(head.name) : ""}${tools}</div>`)}<div class="fam-under">${agendaCard(fam, agendas[i])}${miniMap(fam)}</div></div>`;
 }
 
 // One semantic rail card per family not on the player. The thumbnail is a
@@ -309,15 +298,14 @@ function railCard(fam, i, agendas, w, wall) {
   let meta;
   if (!D.ok(read)) {
     const body = readState(read) === "loading" ? skeletons(1) : state("unmeasured", fam + "'s family: agenda not measured", "The agenda read did not answer.");
-    meta = html`<div class="rail-top"><span class="rail-fam">${fam}'s family</span>${stageBtn}</div>${body}`;
+    meta = html`<div class="rail-top"><span class="rail-fam">${fam} family</span>${stageBtn}</div>${body}`;
   } else {
     const a = read.data;
-    const detail = D.detailLines(a);
     const moved = a.moved_seconds === null || a.moved_seconds === undefined ? "not measured" : ago(a.moved_seconds);
-    meta = html`<div class="rail-top"><span class="rail-fam">${fam}'s family</span>${a.stalled ? html`<span class="tag tag-warn">STALLED</span>` : ""}${stageBtn}</div><span class="rail-head">${a.headline || "No headline reported"}</span>${a.queue && a.queue.line ? html`<span class="rail-line">${a.queue.line}</span>` : ""}${detail.length ? html`<span class="rail-line">${detail.join(" ")}</span>` : ""}${a.stalled ? html`<span class="rail-stall warn">${D.stallText(a)}</span>` : ""}<span class="rail-foot">last moved ${moved}</span>`;
+    meta = html`<div class="rail-top"><span class="rail-fam">${fam} family</span>${stageBtn}<span class="rail-foot">${moved}</span></div><span class="rail-head">${a.headline || "No headline reported"}</span>${a.stalled ? html`<span class="rail-stall warn">${D.stallText(a)}</span>` : ""}`;
   }
   const stalledCls = D.ok(read) && read.data.stalled ? " is-stalled" : "";
-  return html`<article class="fam fam-rail-card${stalledCls}" data-family="${fam}"><div class="rail-thumb">${thumb}</div><div class="rail-meta">${meta}</div></article>`;
+  return html`<article class="fam fam-rail-card${stalledCls}" data-family="${fam}"><div class="rail-thumb">${thumb}${stalledCls ? html`<span class="nbadge nbadge-stall rail-flag">STALLED</span>` : ""}</div><div class="rail-meta">${meta}</div></article>`;
 }
 
 function familiesSection(ctx, agendas, m) {
@@ -330,11 +318,12 @@ function familiesSection(ctx, agendas, m) {
   const keys = D.familyKeys();
   const saved = savedStage();
   const featured = pickStaged(stageOptions(ctx), saved) || (keys.includes(saved) ? saved : keys[0]);
-  const streamed = hs ? hs.filter((x) => (w.tile(x.name) || {}).url || x.broadcast_url).length : null;
   const theater = savedTheater();
   const rail = keys.map((f, i) => (f === featured ? null : railCard(f, i, agendas, w, wall))).filter(Boolean);
-  return html`<section class="fams" aria-labelledby="fams-title"><div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2><span class="dim small">${streamed === null ? "" : streamed + " of " + hs.length + " streamed"}</span>${theaterButton(theater)}${aloud}${pauseAll}</div>
-<div class="families" data-wall="player" data-theater="${theater ? "1" : "0"}">${featured ? featuredFam(featured, keys.indexOf(featured), agendas, w, wall, m) : ""}<div class="fam-rail">${rail}</div></div>
+  const aside = movingLine(w, keys, m, hs);
+  const tools = html`${aloud}${pauseAll}${theaterButton(theater)}`;
+  return html`<section class="fams" aria-labelledby="fams-title"><div class="sec-row"><h2 class="sec-h" id="fams-title">Families, live</h2><span class="sec-aside">${aside}</span></div>
+<div class="families" data-wall="player" data-theater="${theater ? "1" : "0"}">${featured ? featuredFam(featured, keys.indexOf(featured), agendas, w, wall, m, tools) : ""}<div class="fam-rail">${rail}</div></div>
 </section>`;
 }
 
@@ -367,6 +356,9 @@ function guildFoot(m) {
   return html`<section class="guildfoot" aria-label="Guild progress"><h2 class="kicker">Guild progress</h2>${body}</section>`;
 }
 
+const CLASS_HEX = { warrior: "#C79C6E", priest: "#FFFFFF", mage: "#3FC7EB", warlock: "#8788EE", hunter: "#AAD372", druid: "#FF7C0A", shaman: "#0070DD", paladin: "#F48CBA", rogue: "#FFF468", "death knight": "#C41F3B" };
+const classHex = (cls) => CLASS_HEX[String(cls || "").toLowerCase()] || "#B4BCD0";
+
 // ---- mini maps ---------------------------------------------------------------------
 function drawMiniMaps(main, ctx) {
   const shapes = ctx.get("/shapes.json"), map = ctx.get("/api/map"), wall = ctx.get("/api/wall");
@@ -379,7 +371,10 @@ function drawMiniMaps(main, ctx) {
   D.familyKeys().forEach((f) => {
     const box = main.querySelector('[data-map-box="' + f + '"]');
     const link = main.querySelector('[data-minimap="' + f + '"]');
-    if (box) drawFamilyMap(box, link, f, fams.get(f) || [], map.data, shapes.data, m);
+    // The wall names the streamed heads only; the roster has the whole family.
+    const seen = new Map((fams.get(f) || []).map((x) => [x.name, x]));
+    const roster = ((v3Family(m, f) || {}).members || []).map((x) => ({ name: x.name, leader: !!x.lead, class_colour: classHex(x["class"]), ...(seen.get(x.name) || {}) }));
+    if (box) drawFamilyMap(box, link, f, roster.length ? roster : fams.get(f) || [], map.data, shapes.data, m);
   });
 }
 
@@ -413,6 +408,8 @@ function drawFamilyMap(box, link, fam, members, map, shapes, m) {
   const zone = wm.zoneLabel(shape, at.zone);
   const stuckCount = members.filter((x) => { const v = byName.get(x.name); return v && v.stuck; }).length;
   const summary = dots.length + " of " + members.length + " here; " + (head ? head.name : fam) + " in " + zone + (stuckCount ? "; " + stuckCount + " stuck" : "");
+  const where = link && link.querySelector("[data-map-where]");
+  if (where) where.textContent = zone;
   wm.draw(box, { key: "mini-" + fam, shape, dots, compact: true, focus: wm.around(shape, dots, true), summary });
 }
 
@@ -501,10 +498,11 @@ export default {
     const agendas = D.familyKeys().map((f) => ctx.get(D.agendaPath(f)));
     const m = model(ctx);
     const c = D.needsCounts(m);
-    const head = html`${pageHead({ title: "Now", summary: buildSummary(m, c), tone: summaryTone(m, c), extra: realmLine(m), cls: "now-head" })}
-${chips(m, c)}`;
+    // The bar shows the title, so the page's own is for screen readers; the
+    // chips are drawn above the sentence (now.css).
+    const head = html`<div class="now-top">${pageHead({ title: "Now", summary: buildSummary(m, c), tone: summaryTone(m, c), cls: "now-head" })}${chips(m, c)}</div>`;
     const fams = familiesSection(ctx, agendas, m);
-    const rest = html`${watcherSection(m)}${liveSection(m, readState(ctx.get(NOW_READ)) === "error")}${guildFoot(m)}`;
+    const rest = html`<div class="nowfoot">${watcherSection(m)}${liveSection(m, readState(ctx.get(NOW_READ)) === "error")}${guildFoot(m)}</div>`;
     return html`${head}${fams}${rest}`;
   },
   // What the markup does not say but after() draws from: the map's dots,
