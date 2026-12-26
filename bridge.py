@@ -12000,6 +12000,9 @@ def _shadow_class_step(step) -> None:
     move = getattr(step, "move", None)
     if move is None or step.action != classquest.ACTION:
         return
+    # A banker visit prepares a hand-in. The shadow only predicts quest rows.
+    if any(r.kind == "bank" for r in step.rows):
+        return
     try:
         if classquest_steps.mode() != classquest_steps.SHADOW:
             return
@@ -47225,7 +47228,68 @@ def _fetch_job_facts(family_names: list) -> dict:
                 if m.name in swapped else m
                 for m in facts.get(key, ())
             ]
+    _class_bank_visits(facts, book)
     return facts
+
+
+def _class_withdrawals(inventory, quest) -> tuple:
+    """Personal bank stacks that cover the hand-in deficit, largest first."""
+    fetch = []
+    for entry, needed in quest.items:
+        missing = needed - sum(h.count for h in inventory.carried if h.template_id == entry)
+        stacks = (h for h in inventory.banked if h.template_id == entry)
+        for stack in sorted(stacks, key=lambda h: (-h.count, h.guid)):
+            if missing <= 0:
+                break
+            fetch.append(stack.guid)
+            missing -= stack.count
+    return tuple(fetch[:bank.VISIT_LIMIT])
+
+
+def _class_bank_visits(facts, book):
+    """Check personal banks only for completed class quests with deliveries.
+    The log credits banked items but CanRewardQuest checks the bags (#4400)."""
+    if not book:
+        return
+    groups = ("members", "class_candidates", "family_members")
+    deliveries = {}
+    online = {m.name: m for key in groups for m in facts.get(key, ()) if m.online}
+    for m in online.values():
+        for qid, status in (m.quest_log or {}).items():
+            if status != classquest.STATUS_COMPLETE or qid in m.quests_done:
+                continue
+            quest = book.quest(qid)
+            if quest and quest.items:
+                deliveries.setdefault(m.name, []).append(quest)
+    if not deliveries:
+        return
+    names = list(deliveries)
+    inventories = bank.members_from_rows(_fetch_bank_items(names), names)
+    visits = {}
+    for inventory in inventories:
+        needed = {q.id: ids for q in deliveries[inventory.name]
+                  if (ids := _class_withdrawals(inventory, q))}
+        if needed:
+            visits[inventory.name] = needed
+    if not visits:
+        return
+    maps = {online[n].map_id for n in visits if online[n].map_id is not None}
+    spots = _fetch_banker_spots(maps)
+    bankers = {}
+    for name in visits:
+        spot = seatbags.nearest_banker(online[name], spots, guildroute.FAR_WALK_YARDS)
+        if spot:
+            bankers[name] = classquest.Spawn(
+                spot.spawn, 0, spot.map_id, spot.x, spot.y, spot.name,
+                near=spot.near, creature=True, enemy_group=spot.enemy_group)
+    for key in groups:
+        if facts.get(key):
+            facts[key] = [
+                dataclasses.replace(
+                    m, quest_withdrawals=visits[m.name],
+                    quest_banker=bankers.get(m.name))
+                if m.name in visits else m for m in facts[key]
+            ]
 
 
 _LIVE_RUN_LEADERS_SQL = (
