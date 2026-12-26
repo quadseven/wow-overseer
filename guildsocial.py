@@ -1396,8 +1396,9 @@ def _unopened(party, door, holders) -> guildrun.Lock | None:
 
 def _with_opener(chosen: list, yes: list, free: dict, door, holders) -> list:
     """`chosen`, with the last damage seat a yes holds given to a yes that opens
-    the lock before the Core Fragment. Unchanged when the party needs none, no
-    such yes was said, or only holders and the asker sit in the damage seats."""
+    the lock before the Core Fragment. Replace a non-holder first; if all
+    replaceable seats are holders, one gives way so the others can reach it.
+    The asker always keeps its seat."""
     lock = _unopened([m for m, _a in chosen], door, holders)
     if lock is None:
         return chosen
@@ -1413,11 +1414,11 @@ def _with_opener(chosen: list, yes: list, free: dict, door, holders) -> list:
     )
     if opener is None:
         return chosen
-    for i in range(len(chosen) - 1, 1, -1):
-        member, answer = chosen[i]
-        if answer is not None and member.name not in holders:
-            return chosen[:i] + [opener] + chosen[i + 1 :]
-    return chosen
+    replaceable = [i for i in range(len(chosen) - 1, 1, -1) if chosen[i][1] is not None]
+    if not replaceable:
+        return chosen
+    i = min(replaceable, key=lambda i: chosen[i][0].name in holders)
+    return chosen[:i] + [opener] + chosen[i + 1 :]
 
 
 def _fits(chosen: list, door, faction: str) -> bool:
@@ -1680,7 +1681,7 @@ def _open_seats(ask: Ask, current: list) -> list:
 
 
 def _candidates(board: _Board, ask: Ask, open_seats: list, spoken: set) -> list:
-    """Who would say yes to this ask, scarce seats first, then by worth."""
+    """Who would say yes: scarce seats first, then fragment seekers, then worth."""
     door = board.doors[ask.target]
     faction = board.factions.get(ask.guild, "")
     before = {a.member for a in board.current(ask)}
@@ -1712,7 +1713,10 @@ def _candidates(board: _Board, ask: Ask, open_seats: list, spoken: set) -> list:
             continue
         if wants_key and door.key in mate.member.keys:
             scarce = -1
-        options.append((scarce, -net, name, mate, stance, need))
+        # A successful trip can bring back a fragment for each holder. An
+        # ordinary dungeon quest has the same worth and must not crowd them out.
+        priority = (not (need and need.attunement), -net)
+        options.append((scarce, priority, name, mate, stance, need))
     options.sort(key=lambda o: o[:3])
     return options
 
@@ -1727,7 +1731,7 @@ def _picks(board: _Board, ask: Ask, spoken: set) -> list:
     carriers = sum(1 for a in current if a.state == YES and a.stance == CARRIES)
     options = _candidates(board, ask, open_seats, spoken)
     picks = []
-    for _scarce, _neg, name, mate, stance, need in options:
+    for _scarce, _priority, name, mate, stance, need in options:
         if len(picks) >= ANSWERS_PER_PASS:
             break
         role = _seat_for(mate.member, open_seats, door)
@@ -1765,7 +1769,7 @@ def _with_opener_pick(board: _Board, ask: Ask, options: list, picks: list) -> li
     opener = next(
         (
             (DPS, name, stance, need)
-            for _scarce, _neg, name, mate, stance, need in options
+            for _scarce, _priority, name, mate, stance, need in options
             if stance == NEED
             and name not in board.lent
             and mate.member.deals_damage()

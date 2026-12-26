@@ -1053,6 +1053,10 @@ OBJECT_SPAWNS_SQL = (
 # The Undercity Orb of Translocation that carries Blood Elves to map 530.
 ISLE_ORB_ENTRY = 184503
 ISLE_ORB_RACE = 10
+# The walk ends this near the orb, inside the core's five yards for a use. The
+# place radius of a spawn walk is 20: members "arrived" 9 to 19 yards off, one
+# of them on the floor below, and every use was refused as too far.
+ISLE_ORB_NEAR = 3
 # S608 is a false positive here: the interpolated value is a fixed module constant.
 ISLE_ORB_SQL = (
     "SELECT g.guid AS guid, g.id AS entry, g.map AS map_id, "  # noqa: S608
@@ -2685,9 +2689,13 @@ def owed(book: Book, member, avoid=None, held_off=frozenset(), yielded=frozenset
             int(live.quest) in yielded or no_party_spot(book, live, member)
         ):
             continue
+        if live.kind == BLOCKED:
+            # The way next_move takes: without it a member on its way to the orb
+            # is named as one no boat takes there.
+            live = _isle_orb_route(book, member, live)
         quest = book.quests.get(int(live.quest))
         title = live.title or (quest.title if quest else "")
-        there = live.to_map if live.kind == CROSS else -1
+        there = live.to_map if live.kind in (CROSS, ISLE_ORB) else -1
         if live.blocker == MAP and quest is not None:
             there = cross_map(
                 member,
@@ -3239,7 +3247,7 @@ def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
             ISLE_ORB,
             quest.id,
             quest.klass,
-            orb,
+            replace(orb, near=ISLE_ORB_NEAR),
             said,
             "",
             blocked.why,
