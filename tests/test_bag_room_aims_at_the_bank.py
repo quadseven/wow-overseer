@@ -46,13 +46,32 @@ class WhenTheErrandBanks(unittest.TestCase):
         _kind, spot, _line = route(rows=(FAR, NEAR))
         self.assertEqual(-6600.0, spot["x"])
 
-    def test_a_banker_past_the_town_service_limit_is_not_aimed_at(self):
-        # 2119 yards off: the module never walks a character that far to a
-        # counter, so the same hub would be re-issued for ever.
-        far = {"map_id": 0, "x": -6705.0 + 2119.0, "y": -2195.0, "name": "Far"}
-        kind, spot, line = route(rows=(far,))
-        self.assertEqual(("", {}), (kind, spot))
-        self.assertIn("town-service limit", line)
+    def test_a_distant_banker_is_a_ground_aim(self):
+        # #2406: only the keyword is range limited. The hub is a ground aim.
+        far = dict(NEAR, x=HEAD["pos_x"] + 2119, y=HEAD["pos_y"])
+        kind, spot, _line = route(rows=(far,))
+        self.assertEqual(te.ROUTE_BANKER, kind)
+        self.assertEqual(far["x"], spot["x"])
+        self.assertEqual(te.BANK, te.steps_for(WHY, kind)[0])
+
+    def test_a_distant_banker_still_needs_a_safe_walk(self):
+        far = dict(NEAR, x=HEAD["pos_x"] + 2119, y=HEAD["pos_y"])
+        deaths = [dict(far)] * te.DEATHS_MAKE_A_STOP_LETHAL
+        self.assertEqual("", route(rows=(far,), deaths=deaths)[0])
+        released = te.remember_released([], far, 100.0)
+        self.assertEqual("", route(rows=(far,), released=released, now=200.0)[0])
+
+    def test_a_safe_detour_to_the_nearer_banker_beats_a_longer_direct_walk(self):
+        # Only the near walk is blocked. A failed survey keeps the far banker.
+        def blocked(spot):
+            return spot["x"] == NEAR["x"]
+
+        for waypoint, expected in (("", FAR), ("clear", NEAR)):
+            kind, spot, _line = route(
+                rows=(FAR, NEAR), walled=blocked, detour=lambda _, ok=waypoint: bool(ok)
+            )
+            self.assertEqual(te.ROUTE_BANKER, kind)
+            self.assertEqual(expected["x"], spot["x"])
 
     def test_a_vault_past_the_limit_is_not_aimed_at_either(self):
         far = {"map_id": 0, "x": -4000.0, "y": -2195.0, "z": 5.0, "d2": 1.0}
@@ -142,7 +161,7 @@ class TheBridgeWiresIt(unittest.TestCase):
     def test_the_start_asks_for_the_bank_route_and_records_it(self):
         start = BRIDGE[BRIDGE.index("async def _town_errand_start(") :]
         start = start[: start.index("async def _town_errand_regroup(")]
-        self.assertIn("townerrand.bank_route(", start)
+        self.assertIn("townerrand.bank_route,", start)
         self.assertIn("_bank_first_reads", start)
         self.assertIn("replace(", start)
         self.assertIn("route=", start)

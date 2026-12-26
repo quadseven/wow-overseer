@@ -845,7 +845,13 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
 
 
 def bank_first(
-    why: str, sellable, bank_routed: int, free_slots=None, deposits=None
+    why: str,
+    sellable,
+    bank_routed: int,
+    free_slots=None,
+    deposits=None,
+    *,
+    deposit_start=False,
 ) -> bool:
     """Whether a bag-room errand should make its room at the bank, not a vendor.
 
@@ -872,16 +878,24 @@ def bank_first(
     liftable, one not) banks first only for a deposit of a member at the
     floor a sale cannot lift, and the vendor is the second step. Counts
     that were not read (`deposits` left out) keep the vendor for that mixed
-    case. The old case, no member at the floor liftable, stays on the total
-    and does not read the per-member counts. The lift test is
+    case. A floor deposit can exist even when the item plan has no bank
+    moves. A campaign hold reopened by that deposit remembers its reason
+    (`deposit_start`) even if the cached plan expires on the way to this
+    choice. The lift test is
     bag_pressure's own (family_sale_slots): only a reading inside
     0..FLOOR_FREE_SLOTS can be lifted past it.
     """
-    if not room_errand(why) or int(bank_routed or 0) <= 0:
+    if deposit_start and why == BAG_PRESSURE_WHY:
+        return True
+    if not room_errand(why):
         return False
     counts = list((sellable or {}).values())
     if not counts or any(c is None for c in counts):
         return False
+    if int(bank_routed or 0) <= 0:
+        return _deposit_for_a_member_the_sale_cannot_lift(
+            sellable, free_slots, deposits
+        )
     if sum(int(c) for c in counts) == 0:
         return True
     if free_slots is None:
@@ -980,10 +994,9 @@ def stuck_hold_may_start(prior, reading, *, deposit: bool, sale: bool) -> bool:
 
 
 def _deposit_for_a_member_the_sale_cannot_lift(sellable, free_slots, deposits) -> bool:
-    """Whether a mixed family banks for a deposit of a stuck floor member.
+    """Whether a stuck floor member has a deposit of their own.
 
-    The old case, no member at the floor liftable, is already decided and
-    does not come here. Counts that were not read (`deposits` not a dict)
+    Counts that were not read (`deposits` not a dict)
     keep the vendor. A seller with no free-slot reading keeps the vendor.
     A deposit counts only for a member at the floor whose sale cannot lift
     them past it.
@@ -1079,10 +1092,8 @@ def auction_route(
 BANKER_AT_HUB_YARDS = 120.0
 
 
-# The module walks a character to a town counter only within this many yards
-# (mod-overseer TOWN_COUNTER_MAX_WALK_YARDS). A banker or vault further off can
-# never be reached by the bank step, so aiming at it only re-issues a hub the
-# errand cannot finish (the Kargath hub, nearest banker 2119 yards, #1261).
+# The module limits counter keywords to this range. An errand walks to a
+# banker's ground aim first and asks for the keyword only after arrival.
 TOWN_SERVICE_YARDS = 1500.0
 
 
@@ -1114,6 +1125,8 @@ def bank_route(
     hub_has_banker: bool = True,
     free_slots=None,
     deposits=None,
+    deposit_start=False,
+    detour=None,
 ) -> tuple:
     """(route, spot, line): where a bag-room errand aims to make room at the bank.
 
@@ -1123,14 +1136,18 @@ def bank_route(
     that keep the vendor aim off ground the family died on apply to both: a
     stop is passed over when it was released unlanded lately, lies along ground
     the family died on (`lethal_stop`), or the town slot would refuse the walk
-    (`walled`). With the head's stone reaching a bind hub the family casts
-    there in one go, and that town's banker serves (#2329), when one stands
-    there: `hub_has_banker` is False for a bind town that has none (a camp with
+    (`walled`). The nearest otherwise usable banker can also serve when
+    `detour` finds a surveyed way around the discs. With the head's stone
+    reaching a bind hub the family casts there in one go, and that town's
+    banker serves (#2329), when one stands there: `hub_has_banker` is False
+    for a bind town that has none (a camp with
     a mailbox and vendors), and the stone then keeps no hub, so the nearest
     banker, then the vault, is the aim. Measured 2026-11-17: a family hearthed to
     such a camp and spent 48 minutes at counters that took nothing.
     """
-    if not bank_first(why, sellable, bank_routed, free_slots, deposits):
+    if not bank_first(
+        why, sellable, bank_routed, free_slots, deposits, deposit_start=deposit_start
+    ):
         return "", {}, ""
     if not leader_at:
         return "", {}, "the leader's position is unread, so the vendor stands"
@@ -1152,20 +1169,22 @@ def bank_route(
     def usable(spot) -> bool:
         return (
             _same_map(spot, leader_at)
+            and _planar(spot, here) < float("inf")
             and not _was_released(spot, released, now)
             and not lethal_stop(spot, here, deaths)
-            and not walled(spot)
-            and _planar(spot, here) <= TOWN_SERVICE_YARDS
         )
 
-    near = [(_planar(s, here), i, s) for i, s in enumerate(bankers or ()) if usable(s)]
-    if near:
-        _d, _i, spot = min(near, key=lambda t: (t[0], t[1]))
-        return ROUTE_BANKER, dict(spot), "the nearest reachable banker"
-    refused = (
-        "no banker is reachable (passed over, released, on other ground "
-        "or past the town-service limit)"
+    near = sorted(
+        (s for s in bankers or () if usable(s)), key=lambda s: _planar(s, here)
     )
+    for index, spot in enumerate(near):
+        if not walled(spot):
+            return ROUTE_BANKER, dict(spot), "the nearest reachable banker"
+        # Each survey reads the world. Try it once for the nearest banker
+        # before sending the family on a longer direct walk.
+        if index == 0 and detour and detour(spot):
+            return ROUTE_BANKER, dict(spot), "a surveyed detour to the banker"
+    refused = "no direct banker walk is available"
     if vault:
         spot = {
             "map_id": vault.get("map_id"),
@@ -1174,7 +1193,11 @@ def bank_route(
             "z": float(vault.get("z") or 0.0),
             "place": "the guild vault",
         }
-        if usable(spot):
+        if (
+            usable(spot)
+            and _planar(spot, here) <= TOWN_SERVICE_YARDS
+            and not walled(spot)
+        ):
             return ROUTE_VAULT, spot, refused + "; the guild vault serves"
     return "", {}, refused + " and no guild vault serves; the vendor stands"
 

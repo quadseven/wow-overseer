@@ -10,12 +10,14 @@ member who is not standing at the mailbox.
 
 import ast
 import asyncio
+import dataclasses
 import pathlib
 import types
 import unittest
 
 import bag_pressure
 import claims
+import deathcells
 import gearup
 import guildbank
 import guildwork
@@ -1082,6 +1084,51 @@ class TheAdapter(unittest.TestCase):
             )
         )
         return state, said
+
+    def bank_trip(self, moves, reason="", discs=(), waypoint=""):
+        # far_bag_room_start puts the leader at (-6705, -2195). The banker
+        # is 2100 yards east, beyond the keyword walk. Both bags are full.
+        self.ns.update(
+            dataclasses=dataclasses,
+            _bag_errand_needed=lambda *args: True,
+            _BAG_ERRAND_WHY={("Bork", "Grug"): reason},
+            _bank_first_reads=lambda names, here: (
+                dict.fromkeys(here, 0),
+                moves,
+                {},
+                {},
+            ),
+            _fetch_errand_banker_stops=lambda *args: [
+                {"map_id": 0, "x": -4605, "y": -2195, "z": 5}
+            ],
+            _nearest_vault=lambda leader: None,
+            deathcells=deathcells,
+            _fetch_death_discs=lambda: discs,
+            _hub_aim=lambda hub: "at:0:%d,%d,5" % (hub["x"], hub["y"]),
+            _death_disc_detour=lambda leader, aim: (waypoint, discs),
+        )
+        return self.far_bag_room_start([])[0]
+
+    def test_a_deposit_start_outlives_the_floor_plan(self):
+        # #3731: the deposit alone opened the trip, both later plans are empty.
+        state = self.bank_trip(0, reason="deposit")
+        self.assertEqual(te.ROUTE_BANKER, state.route)
+        self.assertEqual(te.BANK, state.steps[0])
+        self.assertEqual(-4605, state.hub["x"])
+
+    def test_a_sale_start_with_no_deposits_keeps_the_vendor(self):
+        state = self.bank_trip(0, reason="sale")
+        self.assertEqual(te.VENDOR, state.steps[0])
+
+    def test_a_blocked_bank_walk_requires_a_surveyed_detour(self):
+        # A disc halfway along the walk. The slot must find a safe waypoint
+        # before the errand may retain this banker as its final ground aim.
+        discs = [deathcells.Disc(0, -5655, -2195, 100, "lava", 3)]
+        blocked = self.bank_trip(7, discs=discs)
+        self.assertEqual(te.VENDOR, blocked.steps[0])
+        around = self.bank_trip(7, discs=discs, waypoint="at:0:-5655,-1900,5")
+        self.assertEqual(te.ROUTE_BANKER, around.route)
+        self.assertEqual(-4605, around.hub["x"])
 
     def test_a_vendor_over_the_familys_deaths_is_passed_over_and_said(self):
         deaths = [{"map_id": 0, "x": -6000.0, "y": -1500.0}] * 2

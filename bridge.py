@@ -28758,6 +28758,10 @@ class Bridge(discord.Client):
         bag_pressure_needed = await asyncio.to_thread(
             _bag_errand_needed, names, free_slots, campaign_waiting,
             self._claims)
+        # Keep the reason from the released slots before later reads can
+        # outlive the floor plan. Only a deposit opened this particular hold.
+        reason = globals().get("_BAG_ERRAND_WHY", {}).get(tuple(sorted(names)))
+        deposit_start = bag_pressure_needed and reason == "deposit"
         # A STUCK HOLD'S SALE STARTS AS ON MAIN. The three-hour note is not
         # asked for it. Only a start that rests on the deposit alone asks
         # the note. The reason was made once, on the released slots, inside
@@ -28907,8 +28911,8 @@ class Bridge(discord.Client):
             # A FAMILY WHOSE ROOM IS IN THE BANK AIMS AT A BANKER, NOT A VENDOR
             # (#1261): a vendor would buy nothing the family carries, or
             # nothing that would lift a member at the floor past it (the
-            # policy-filtered counts and the free slots), the item plan
-            # routes stacks to the bank, and a vendor aim drained nothing.
+            # policy-filtered counts and the free slots). The deposit can
+            # come from the item plan or the floor plan.
             # Same death and town slot guards as the
             # vendor choice; a refused banker falls back to the guild vault,
             # then to the vendor below. Looked up: the adapter tests load this
@@ -28925,12 +28929,12 @@ class Bridge(discord.Client):
                 got = await asyncio.to_thread(
                     bank_reads, list(names), here)
                 sellable, bank_routed, free_slots = got[:3]
-                # A 3-tuple has not read the per-member counts. The mixed
-                # case then stays on the vendor; the old case still uses
-                # the total.
+                # A 3-tuple has only the item plan total. A deposit
+                # that opened the trip is already known independently.
                 deposits = got[3] if len(got) > 3 else None
                 if townerrand.bank_first(why, sellable, bank_routed,
-                                         free_slots, deposits):
+                                         free_slots, deposits,
+                                         deposit_start=deposit_start):
                     side_mask = (
                         situation.ALLIANCE_MASK if teams.get(leader) == "alliance"
                         else situation.HORDE_MASK
@@ -28953,16 +28957,24 @@ class Bridge(discord.Client):
                             side_mask, kind="banker")
                         hub_has_banker = townerrand.banker_at_hub(hub, at_hub)
                     vault = await asyncio.to_thread(_nearest_vault, leader)
-                    route, spot, route_line = townerrand.bank_route(
+
+                    # Preflight only blocked walks. The slot rechecks the
+                    # ground aim and owns both legs and its retry budget.
+                    def detour(spot):
+                        waypoint, _crossed = _death_disc_detour(leader, _hub_aim(spot))
+                        return bool(waypoint)
+
+                    route, spot, route_line = await asyncio.to_thread(
+                        townerrand.bank_route,
                         why, sellable, bank_routed, hub, banker_stops, vault,
                         standing, released, now, deaths=deaths,
                         hearth_reaches=hearth_reaches, walled=walled,
                         hub_has_banker=hub_has_banker, free_slots=free_slots,
-                        deposits=deposits)
-                    log.info("town errand: %s%s a vendor cannot free the bag "
-                             "floor and %d stack(s) are routed to the bank; "
-                             "%s (%s)", why, label,
-                             bank_routed,
+                        deposits=deposits, deposit_start=deposit_start,
+                        detour=detour)
+                    log.info("town errand: %s%s bank first (%d item plan "
+                             "move(s), deposit start: %s); %s (%s)", why, label,
+                             bank_routed, deposit_start,
                              "aims at %s" % spot.get("place", "the bank")
                              if route else "the vendor aim stands", route_line)
                     if route:
@@ -50878,8 +50890,8 @@ def _bank_first_reads(names: list, here=None) -> tuple:
     The sale counts are the vendor pass's own, after the loot policy's filter,
     and a member it has not read stays None. The route count is the bank
     pass's: the plan's GUILD_BANK and BANK_PERSONAL moves, and those same
-    moves counted per member beside the total. For the mixed case a member
-    the kept floor plan names is also counted, fresh by the same rule as
+    moves counted per member beside the total. A member the kept floor
+    plan names is also counted, fresh by the same rule as
     the reopen. No new plan is computed for that, and the total stays the
     item plan's move count. The free slots are read for the same members,
     so the choice can tell a vendor that would free the bag floor from one
@@ -50894,7 +50906,7 @@ def _bank_first_reads(names: list, here=None) -> tuple:
     for move in routed:
         who = str(move.character)
         counts[who] = counts.get(who, 0) + 1
-    # Mixed case only reads these names. The old case uses the total.
+    # The floor plan can name a deposit even with zero item plan moves.
     cache = globals().get("_FLOOR_BANK_PLAN_CACHE")
     cached = (
         cache.get(tuple(sorted(str(n) for n in names)))

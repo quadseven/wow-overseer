@@ -124,6 +124,11 @@ class ADepositOnlyFloorMemberBanks(unittest.TestCase):
         )
         self.assertFalse(te.bank_first(WHY, TUG_SELLABLE, BANK_ROUTED, TUG_FREE))
 
+    def test_only_the_stuck_members_floor_deposit_counts_with_zero_item_moves(self):
+        # #3731: Birch can sell past the floor. Only Cedar needs a deposit.
+        self.assertTrue(te.bank_first(WHY, MIXED, 0, MIXED_FREE, {"Cedar": 1}))
+        self.assertFalse(te.bank_first(WHY, MIXED, 0, MIXED_FREE, {"Birch": 1}))
+
     def test_birchs_deposit_keeps_the_vendor_and_cedars_banks(self):
         # The reader's probe. A sole counted deposit for Birch, whom the
         # vendor can lift, must not select the bank. Cedar's deposit does.
