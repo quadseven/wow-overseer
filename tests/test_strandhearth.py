@@ -257,6 +257,44 @@ class LongStrand(unittest.TestCase):
         self.assertNotIn("strandhearth.long_strand(", bridge)
 
 
+class AcrossTheOcean(unittest.TestCase):
+    """A member that nothing has brought back for hours takes a stone bound on
+    the other continent: the module's catch-up sails a member back to a leader
+    on another continent, and it cannot walk one that stands where no walk starts."""
+
+    KALIMDOR_BIND = situation.Point(1, -2918.0, -258.0, 53.0)
+
+    def why(self, apart, bind=KALIMDOR_BIND, leader=LEADER, **over):
+        return sh.why_not(able(bind=bind, **over), leader, 7000.0, apart)
+
+    def test_not_before_the_split_has_lasted_two_hours(self):
+        self.assertEqual(self.why(2 * 3600.0 - 1), hc.BOUND_ELSEWHERE)
+
+    def test_from_two_hours_it_is_the_way_back(self):
+        self.assertEqual(self.why(2 * 3600.0), "")
+
+    def test_the_other_continent_is_either_one(self):
+        kalimdor = {"map_id": 1, "pos_x": -1200.0, "pos_y": 100.0}
+        self.assertEqual(self.why(7200.0, bind=BIND, leader=kalimdor), "")
+
+    def test_the_familys_fetch_has_had_its_turn_first(self):
+        self.assertGreaterEqual(sh.ACROSS_SECONDS, sh.FETCH_FIRST_SECONDS)
+
+    def test_no_boat_joins_it_to_another_map(self):
+        """An outland inn, or a leader inside an instance, stays refused."""
+        outland = situation.Point(530, 0.0, 0.0, 0.0)
+        inside = {"map_id": 429, "pos_x": 0.0, "pos_y": 0.0}
+        self.assertEqual(self.why(72000.0, bind=outland), hc.BOUND_ELSEWHERE)
+        self.assertEqual(self.why(72000.0, leader=inside), hc.BOUND_ELSEWHERE)
+        self.assertEqual(self.why(72000.0, leader={}), hc.BOUND_ELSEWHERE)
+        self.assertEqual(self.why(72000.0, bind=None), hc.BOUND_ELSEWHERE)
+
+    def test_every_other_refusal_still_refuses(self):
+        self.assertEqual(self.why(72000.0, stone=False), hc.NO_STONE)
+        self.assertEqual(self.why(72000.0, alive=False), hc.DEAD)
+        self.assertEqual(self.why(72000.0, cooldown=60.0), hc.ON_COOLDOWN)
+
+
 class HeldTooFar(unittest.TestCase):
     """A member the module has given up walking back is the most stranded of all.
 

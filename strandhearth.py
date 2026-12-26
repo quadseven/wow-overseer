@@ -83,6 +83,15 @@ SPLIT = "split"
 # long into one split, so a member nothing can bring back cannot stop the
 # family's errands for good.
 FETCH_FIRST_SECONDS = 2 * LONG_STRAND_SECONDS
+# A STONE BOUND ON THE OTHER CONTINENT, FOR A SPLIT OF HOURS (#3581). It was
+# refused at every age, so a member that stands where no walk starts, with its
+# inn across the ocean, had no way out at all and kept its family split. The
+# module's catch-up does sail a member back to a leader on the other continent,
+# so the far landing is a detour and not a loss. It is read on the split clock,
+# and only after the leader's own fetch has had its turn (FETCH_FIRST_SECONDS).
+ACROSS_SECONDS = 2 * FETCH_FIRST_SECONDS
+# The two maps that boats and zeppelins join for every member.
+SAILED_MAPS = frozenset({0, 1})
 
 
 # A module row older than this is a leader that no longer leads.
@@ -188,12 +197,23 @@ def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
     return max(0.0, now - seen[1])
 
 
+def _across(bind, leader_map, apart: float) -> bool:
+    """Whether a stone bound on the other continent may be used for this split."""
+    return (
+        apart >= ACROSS_SECONDS
+        and bind.map != leader_map
+        and {bind.map, leader_map} <= SAILED_MAPS
+    )
+
+
 def why_not(
     member: hearthcast.Member, leader_at: dict, yards: float, stranded: float = 0.0
 ) -> str:
     """Why this member's stone is no way back to the leader, or "".
 
-    `stranded` is how long it has not closed (stranded_seconds). A bind that
+    `stranded` is how long the split has lasted (apart_seconds). A bind on the
+    other continent is refused until ACROSS_SECONDS of it (_across), and has no
+    distance to the leader to compare. A bind on the leader's map that
     lands farther from the leader than the member stands refuses at every age:
     the stone would make the split worse, and read live on 2026-12-12 the
     catch-up it was trusted to hand the member to refused the walk back ("past
@@ -201,7 +221,11 @@ def why_not(
     the same at any age.
     """
     bind = member.bind
-    if bind is None or bind.map != (leader_at or {}).get("map_id"):
+    leader_map = (leader_at or {}).get("map_id")
+    if bind is None:
+        return hearthcast.BOUND_ELSEWHERE
+    across = _across(bind, leader_map, stranded)
+    if bind.map != leader_map and not across:
         return hearthcast.BOUND_ELSEWHERE
     if member.alive is False:
         return hearthcast.DEAD
@@ -216,7 +240,7 @@ def why_not(
         or hearthcast._cooldown_reason(member)
         or hearthcast._alive_reason(member)
     )
-    if reason:
+    if reason or across:
         return reason
     away = math.hypot(
         float(bind.x) - float(leader_at["pos_x"]),
