@@ -174,6 +174,23 @@ class TheEscapeAsksAgainOnceTheMemberIsAlive(unittest.TestCase):
             STAND_DOWN,
         )
 
+    def test_the_stand_down_is_named_inside_the_short_retry_too(self):
+        """The newest dead answer also holds the short retry, and "hearth
+        cooling" would hide why the escape stands down for the hour."""
+        rows = recent(*[hearth_row(age) for age in (45, 25, 1)])
+        self.assertEqual(
+            guildjobs._death_loop_reason(looper(), loop_of(), None, rows),
+            STAND_DOWN,
+        )
+
+    def test_a_single_dead_ask_inside_the_short_retry_is_cooling(self):
+        self.assertEqual(
+            guildjobs._death_loop_reason(
+                looper(), loop_of(), None, recent(hearth_row(1))
+            ),
+            "hearth cooling",
+        )
+
 
 class TheAskCount(unittest.TestCase):
     """The bound counts asks, not rows: the asks of one pass stand seconds

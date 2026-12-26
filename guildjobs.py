@@ -8957,12 +8957,13 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
             return "roster member"
     if "hub fits" in level_note or "cannot be read off" in level_note:
         return "no reachable hub"
+    # The spent bound is named first: the newest dead answer also holds the
+    # short retry, and "hearth cooling" would hide why the escape stands down.
+    dead_asks = dead_hearth_asks(m.name, recent)
+    if dead_asks >= DEAD_HEARTH_RETRIES:
+        return "escape hearth met it dead %d time(s) this hour" % dead_asks
     if _cooling(m, "hearth", recent):
         return "hearth cooling"
-    if _loop_hearth_cooled(m, recent):
-        return "escape hearth met it dead %d time(s) this hour" % dead_hearth_asks(
-            m.name, recent
-        )
     if home_in_loop_zone(m, loop):
         return "hearthstone bound in the loop zone" + (
             ", in combat" if m.in_combat else ""
