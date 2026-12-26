@@ -188,6 +188,11 @@ LIVE_ASKS = (OPEN, FILLED)
 # Why a member is held that passes in a moment: an ask or a yes waits it out
 # rather than closing over it.
 PASSING = frozenset({"in combat"})
+# The hold the bridge sets for a member on a guild job (bridge._ON_A_GUILD_JOB).
+# Its own ask waits the walk out too (the walk is one of the guild jobs pass's
+# own steps, and the ask forms as soon as the walk ends), so a member that takes
+# an errand while its ask stands does not lose the ask with it.
+ON_A_GUILD_JOB = "on a guild job"
 
 KIND_DUNGEON = "dungeon"
 KIND_DEATHLOOP = "deathloop"
@@ -1552,7 +1557,15 @@ def _ending(board: _Board, ask: Ask) -> tuple | None:
     late = _minutes_since(ask.expires_at, board.now) > FILLED_GRACE_MINUTES
     if ask.state == FILLED and late:
         return "expire", ""
-    asker_gone = ask.asker not in board.free_mates and not board.passing(ask.asker)
+    # A WORKING ASKER KEEPS ITS ASK. A member on a guild job is not gone: the
+    # jobs pass only gives its members steps that end again, so the ask waits
+    # the walk out and forms once the walk ends. Any other hold means the
+    # asker cannot come (offline, or held out of the runs on purpose), and the
+    # ask closes so its yeses are not kept waiting on nobody.
+    asker_held = board.held.get(ask.asker, "offline")
+    asker_gone = ask.asker not in board.free_mates and (
+        asker_held not in PASSING and asker_held != ON_A_GUILD_JOB
+    )
     if door is None or asker_gone:
         return "cancel", ""
     return None
