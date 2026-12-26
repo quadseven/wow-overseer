@@ -7756,6 +7756,32 @@ def _cohort_note(note: str, pvp) -> str:
     return note
 
 
+def _seat_class_can_yield(m, recent) -> bool:
+    """An approved seat may use a wait, unless it has a class order in flight."""
+    return levelling_first(m) and not any(
+        r.name == m.name
+        and r.action in (classquest.ACTION, classquest.CROSS_ACTION)
+        and r.status in IN_FLIGHT_STATUSES
+        for r in recent or ()
+    )
+
+
+def _waiting_class_level(m, leveling, recent, cap, loop, campaign, avoid, room, far):
+    """A level walk that can use the class wait, with its own gates and slots."""
+    step, doing, note = level_step(
+        m, leveling, recent, cap, loop, campaign, avoid_zones=avoid
+    )
+    # A walk on this shore can use the wait; do not queue a second boat.
+    if step is None or _rides_across(step) or not _room_for(room, step):
+        return None
+    if job_walk_held(m, step, recent):
+        return None
+    if far is not None and any(map(_far_walk_command, _step_walks(step))):
+        if not far.take(m.name):
+            return None
+    return step, doing, note
+
+
 def _quest_first(
     m,
     classes,
@@ -7774,6 +7800,7 @@ def _quest_first(
     loop=None,
     avoid_zones=(),
     class_waits=False,
+    campaign="",
 ):
     """(the member's step as _member_step returns it, or None; the quest
     note): the rungs ahead of upkeep. A stalled class step's level walk, then
@@ -7781,12 +7808,14 @@ def _quest_first(
     has stood on too long (_member_step's docstring has the why). The pet's
     note joins the quest note only once the pet asks nothing. The death-loop
     inputs ride on so the class step holds out of the loop's ground the way
-    the level walk beside it already does. `class_waits` leaves the
-    class quest out (_member_step)."""
+    the level walk beside it already does. A seat whose class work cannot
+    start may level before the pet or hearth. `class_waits` leaves the class
+    quest out (_member_step)."""
     first = stalled_level_first(m, leveling, recent, cap, level_room)
     if first is not None:
         return (*first, ""), ""
     quest_note = ""
+    may_yield = _seat_class_can_yield(m, recent)
     if not class_waits:
         step, doing, quest_note = class_step(
             m,
@@ -7801,9 +7830,17 @@ def _quest_first(
             master,
             loop=loop,
             avoid_zones=avoid_zones,
+            yield_waits=may_yield,
         )
         if step is not None or doing:
             return (step, doing, quest_note, ""), quest_note
+    if may_yield and (class_waits or quest_note):
+        first = _waiting_class_level(
+            m, leveling, recent, cap, loop, campaign, avoid_zones, level_room, far
+        )
+        if first is not None:
+            step, doing, note = first
+            return (step, doing, _join(quest_note, note), ""), quest_note
     step, doing, pet_note = _pet_first(m, pet, recent, cap, far)
     if step is not None:
         return (step, doing, quest_note, ""), quest_note
@@ -8226,6 +8263,7 @@ def _member_step(
         loop=loop,
         avoid_zones=avoided_zones,
         class_waits=class_waits,
+        campaign=campaign,
     )
     if found is not None:
         return found
@@ -11280,6 +11318,8 @@ def class_step(
     master="",
     loop=None,
     avoid_zones=(),
+    *,
+    yield_waits=False,
 ):
     """(step or None, what it does, a note): the member's next move toward a
     class quest it may do now, from classquest.next_move.
@@ -11305,6 +11345,10 @@ def class_step(
     (_death_ground_hold): every other rung already honors the loop's zone
     avoidance, and this one was the way a member was walked back into the
     ground it keeps dying in.
+
+    With `yield_waits`, a travel or quest retry wait goes into the note so the
+    caller can offer levelling. A hunt at its pack or bag-room work keeps its
+    hold.
     """
     early = _class_early(m, book, recent)
     if early is not None:
@@ -11328,7 +11372,19 @@ def class_step(
         if held:
             return None, "", _join(note, held)
     step, doing, note = _class_move_step(
-        m, move, note, book, recent, cap, hunts, now, far, kept, crafters, master
+        m,
+        move,
+        note,
+        book,
+        recent,
+        cap,
+        hunts,
+        now,
+        far,
+        kept,
+        crafters,
+        master,
+        yield_waits=yield_waits,
     )
     if step is not None:
         # The move rides on the step so the bridge can set the step executor's
@@ -11375,18 +11431,37 @@ def _class_bank_step(m, move, spot, cap):
 
 
 def _class_move_step(
-    m, move, note, book, recent, cap, hunts, now, far, kept, crafters, master
+    m,
+    move,
+    note,
+    book,
+    recent,
+    cap,
+    hunts,
+    now,
+    far,
+    kept,
+    crafters,
+    master,
+    *,
+    yield_waits=False,
 ):
     """(step or None, what it does, note) for the move class_step chose."""
+
+    def waiting(step, doing, why):
+        if yield_waits and step is None and doing:
+            return None, "", why or "class quest waits this pass: " + doing
+        return step, doing, why
+
     if move.kind == classquest.ISLE_ORB:
         if not m.alive:
             return None, move.said, _held_note(m, 0)
         if class_crossing_cooling(m.name, recent):
-            return None, move.said, ""
+            return waiting(None, move.said, note)
         spot = _class_spot(move)
         held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
         if held is not None:
-            return None, move.said, _join(note, held)
+            return waiting(None, move.said, _join(note, held))
         walk = None
         if not _near(m, spot, classquest.USE_NEAR):
             walk = guildcorps.Row(
@@ -11415,15 +11490,17 @@ def _class_move_step(
     first = _no_walk_step(m, move, book, recent, cap, kept, crafters, master)
     if first is not None:
         step, doing, why = first
+        if move.kind == classquest.CROSS:
+            return waiting(step, doing, _join(note, why))
         return step, doing, _join(note, why)
     if move.kind == classquest.ABANDON:
-        return _abandon_step(m, move, recent, note)
+        return waiting(*_abandon_step(m, move, recent, note))
     if move.kind == classquest.TAKE and move.spot is None:
         # A take with no giver to walk to is held like every other take: a dead
         # member, the walk backoff and the class cooldown (#2325).
         held = _class_held(m, move, None, cap, recent, hunts, now, far, book)
         if held is not None:
-            return None, move.said, _join(note, held)
+            return waiting(None, move.said, _join(note, held))
         return _item_take_step(m, move, note)
     fetch = move.kind == classquest.TURN_IN and m.quest_withdrawals.get(move.quest)
     if fetch and (move.spot is None or not _near(m, move.spot, cap)):
@@ -11436,7 +11513,7 @@ def _class_move_step(
     boat = class_boat_step(m, move, spot, recent, hunts, now)
     if boat is not None:
         step, said, why = boat
-        return step, said, _join(note, why)
+        return waiting(step, said, _join(note, why))
     # A pack tried without progress is left, so a member is "at" the next one
     # only within a pack's width, not the whole field's.
     tried = class_avoid(m, book, recent, hunts, now)[0].get(move.quest)
@@ -11447,12 +11524,13 @@ def _class_move_step(
         return None, move.said, note
     held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
     if held is not None:
-        return None, move.said, _join(note, held)
+        return waiting(None, move.said, _join(note, held))
     if move.kind == classquest.HUNT:
         step, wait = _hunt_step(m, move, spot, book, cap, hunts, arrived)
         if step is None:
             if hunts:
                 hunts.pause(m.name, move.quest, now)
+            # It is already at the pack and can hunt using its own AI.
             return None, move.said, _join(note, wait)
         return step, move.said, note
     if move.kind == classquest.USE:
