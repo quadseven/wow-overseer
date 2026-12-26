@@ -3198,13 +3198,19 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
 
 
 def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
-    """Reach a gameobject-started map 530 class quest through the Horde orb."""
+    """Reach a map 530 class quest through the Horde orb.
+
+    The giver may be a creature or a gameobject. The Horde has no boat to the
+    isles, and the orb is the walk a Blood Elf already uses when the only
+    giver is a gameobject there. A creature giver that stands only there is
+    the same walk. A quest already in the log is left to its own step.
+    """
     if blocked.blocker != MAP or int(getattr(member, "race", 0) or 0) != ISLE_ORB_RACE:
         return blocked
     quest = book.quests.get(int(blocked.quest))
     if quest is None or not _isle_only(member, quest.starters) or not book.isle_orbs:
         return blocked
-    if _status(member, quest.id) or not any(not s.creature for s in quest.starters):
+    if _status(member, quest.id):
         return blocked
     here = int(member.map_id)
     if here == 0:
