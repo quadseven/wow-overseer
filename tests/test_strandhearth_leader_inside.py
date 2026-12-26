@@ -185,6 +185,16 @@ class ThePass(unittest.TestCase):
             self.run_passes(times, maps=maps, bind_map=OTHER_CONTINENT), ["Zork"]
         )
 
+    def test_a_follower_split_for_hours_goes_home_across_the_ocean_once(self):
+        """Nobody is in a dungeon: Oj stands 900 yards off and never closes."""
+        out = dict.fromkeys((LEADER, *FAMILY), CITY)
+        times = [0.0, 600.0, 3600.0, 7199.0]
+        self.assertEqual(self.run_passes(times, maps=out, bind_map=OTHER_CONTINENT), [])
+        times += [7200.0, 7260.0, 14399.0]
+        self.assertEqual(
+            self.run_passes(times, maps=out, bind_map=OTHER_CONTINENT), ["Oj"]
+        )
+
     def test_the_bound_is_the_modules_own(self):
         header = modsource.read(modsource.DECISIONS_H)
         self.assertIn(

@@ -21706,8 +21706,10 @@ class Bridge(discord.Client):
         every bearing, stops the family's errands for as long as it stays. A
         member with no 5-yard improvement in `strandhearth.STRAND_SECONDS` is
         hearthed, once an hour at most, only where its own bind lands on the
-        leader's map and not much farther from the leader than it stands. The
-        stone is the member's own item; nothing is granted.
+        leader's map and not much farther from the leader than it stands, or on
+        the other continent once the split has lasted for hours
+        (strandhearth.ACROSS_SECONDS). The stone is the member's own item;
+        nothing is granted.
         """
         intents = await asyncio.to_thread(_fetch_family_intents)
         watch = self.__dict__.setdefault("_strand_watch", {})
