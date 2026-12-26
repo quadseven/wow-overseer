@@ -437,4 +437,6 @@ The section `How work moves here` above is synced. These lines are where this re
 
 One line per trap that cost an agent a retry or a wrong turn: the trap, the symptom, the fix. Add a regression test or check where code can catch it.
 
+- A scripted item-use stand at a quest starter or ender lingers after the spawn walk and refuses the use. Choose a marker with no quest relations, and keep both the walk radius and the no-walk radius inside the spell focus.
+
 - One suite in a lane shell: `python3 -m unittest tests.test_x` from the root fails with ModuleNotFoundError for the flat modules or the sibling test helpers, because only the CI runner puts the repo root and `tests/` on the path; run `PYTHONPATH=.:tests python3 -m unittest tests.test_x`.
