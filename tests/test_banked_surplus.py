@@ -78,6 +78,11 @@ class ABankedStackPastTheTargetIsFreed(unittest.TestCase):
         freed = surplus(stacks(1, 10), stacks(100, 3), 100)
         self.assertEqual(5, len(freed))
 
+    def test_the_cap_never_reaches_into_the_bank_or_charges_for_it(self):
+        # Ten banked stacks are 200 units, past the cap of 120, with none
+        # carried. An allotment of 100 frees five stacks of 20 and no more.
+        self.assertEqual(5, len(surplus([], stacks(100, 10), 100)))
+
     def test_a_material_inside_its_target_stays_banked(self):
         self.assertEqual(frozenset(), surplus([], stacks(100, 20), 390, over={}))
 
