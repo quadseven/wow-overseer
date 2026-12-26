@@ -70,7 +70,7 @@ RECENT_SQL = (
 
 ACTIVE_EXTRAS_SQL = (
     "SELECT extra_json FROM overseer_ordered_run "
-    "WHERE family = %s AND keyword = %s AND state IN ('accepted', 'grouping', 'traveling', 'inside') "
+    "WHERE family = %s AND keyword = %s AND ended_at IS NULL "
     "ORDER BY id DESC LIMIT 1"
 )
 
@@ -109,26 +109,38 @@ _UNNAMED_OTHERS = re.compile(
 )
 _NAME_TOKEN = re.compile(r"^[A-Za-z][A-Za-z0-9'\-]{0,31}$")
 
+# The module's own phase words: a five-man run's (DungeonRunPhaseName) and a
+# raid's (RaidRunPhaseName).
 _TRAVEL_PHASES = frozenset(
-    {"RESET", "REPAIRING", "GATHERING", "BARRIER", "ASSEMBLE", "STAGE", "TRAVEL"}
-)
-_INSIDE_PHASES = frozenset(
-    {"ENTER", "STAGED_INSIDE", "CLEARING", "CLEAR", "HOLD", "EXIT", "RECOVERING"}
-)
-_GROUP_PHASES = frozenset({"FORM"})
-_FAILURE_OUTCOMES = frozenset(
     {
-        "wipe",
-        "split_failed",
-        "staging_failed",
-        "reset_failed",
-        "evacuated",
-        "abandoned",
-        "stalled",
-        "failed",
-        "timeout",
+        "RESET",
+        "REPAIRING",
+        "GATHERING",
+        "BARRIER",
+        "ASSEMBLE",
+        "RESTAGE",
+        "STAGE",
+        "TRAVEL",
     }
 )
+_INSIDE_PHASES = frozenset(
+    {
+        "ENTER",
+        "STAGED_INSIDE",
+        "CLEARING",
+        "CLEAR",
+        "HOLD",
+        "EXIT",
+        "RECOVERING",
+        "RECOVER",
+    }
+)
+_GROUP_PHASES = frozenset({"FORM"})
+_PHASE_ROW = re.compile(
+    r"(?:(?P<before>[A-Z_]+) -> )?(?P<phase>[A-Z_]+)(?:: (?P<why>.+))?", re.DOTALL
+)
+# The width of `failure_point`; the module's own details run to 500.
+FAILURE_POINT_CHARS = 255
 
 
 @dataclass(frozen=True)
@@ -473,13 +485,6 @@ def preflight(
     )
 
 
-def _extract_phase(detail: str) -> str:
-    head = str(detail or "").split(" (", 1)[0]
-    if " -> " in head:
-        return head.split(" -> ", 1)[1].strip().upper()
-    return head.strip().upper()
-
-
 def _parse_json_list(raw) -> list[str]:
     if isinstance(raw, (list, tuple)):
         return [str(x) for x in raw]
@@ -500,6 +505,214 @@ def _format_ts(val) -> str:
     return str(val)
 
 
+@dataclass(frozen=True)
+class _Verdict:
+    """Where an order stands. `ended_at` is set once it can no longer change."""
+
+    state: str
+    detail: str
+    outcome: str = ""
+    failure_point: str = ""
+    run_id: int | None = None
+    ended_at: object = None
+
+
+@dataclass
+class _Attempt:
+    """What the timeline says of the family's newest try at the dungeon."""
+
+    # When the family left IDLE for it, or None when that row was not read.
+    began: object = None
+    phase: str = ""
+    # Its last wipe or missed staging, and the words of its last step: what an
+    # order that closes with no clear is remembered by, in that order.
+    stopped: str = ""
+    last_step: str = ""
+    ended: dict | None = None
+    # The dungeon's clear. It stands whatever the family tries afterwards.
+    cleared: dict | None = None
+
+    @property
+    def point(self) -> str:
+        return self.stopped or self.last_step
+
+
+def _attempt(events: list[dict]) -> _Attempt:
+    """The newest attempt in `events`, which are oldest first.
+
+    A clear is a five-man's `complete` row, written at its last boss credit,
+    or a raid's `cleared` row. `stalled` and `released` rows are not ends: a
+    stalled run writes `ended` when it is over, and a raid releases its corpses
+    to run back and go on.
+    """
+    now = _Attempt()
+    for event in events or ():
+        kind = str(event.get("kind") or "").lower()
+        detail = str(event.get("detail") or "").strip()
+        if kind == "phase":
+            now = _step(now, _PHASE_ROW.match(detail), event.get("created_at"))
+        elif kind == "wipe":
+            now.stopped = detail
+        elif kind == "ended":
+            now.ended = event
+        elif kind in ("complete", "cleared"):
+            now.cleared = now.cleared or event
+    return now
+
+
+def _step(now: _Attempt, row: re.Match | None, at) -> _Attempt:
+    """`now` after one phase row; a row out of IDLE opens a new attempt."""
+    if row is None:
+        return now
+    if row["before"] == "IDLE":
+        now = _Attempt(began=at, cleared=now.cleared)
+    if row["phase"] != "IDLE":
+        now.phase = row["phase"]
+        now.last_step = row["why"] or now.last_step
+        if row["phase"] == "RESTAGE":
+            now.stopped = now.last_step
+    return now
+
+
+def _ended_words(event: dict | None) -> tuple[str, str]:
+    """An `ended` row's outcome and reason: "stalled: no movement"."""
+    outcome, _, reason = str((event or {}).get("detail") or "").partition(":")
+    return outcome.strip().lower(), reason.strip()
+
+
+def _finished(dungeon: str, run_id, ended_at, detail: str = "") -> _Verdict:
+    return _Verdict(
+        state="finished",
+        detail=detail or "Cleared %s." % dungeon,
+        outcome="complete",
+        run_id=run_id,
+        ended_at=ended_at,
+    )
+
+
+def _failed(outcome: str, point: str, run_id=None, ended_at=None) -> _Verdict:
+    point = (point or runtimeline.OUTCOMES.get(outcome, outcome))[:FAILURE_POINT_CHARS]
+    return _Verdict(
+        state="failed",
+        detail="Failed (%s): %s" % (outcome, point),
+        outcome=outcome,
+        failure_point=point,
+        run_id=run_id,
+        ended_at=ended_at,
+    )
+
+
+def _clear(dungeon: str, run_row: dict, attempt: _Attempt) -> _Verdict | None:
+    """The order's clear, or None: its run row's outcome, or what the timeline
+    says when no row does. A raid writes no 'complete' row, and a family that
+    never walks out together leaves a cleared run to close as 'emptied'."""
+    if str(run_row.get("outcome") or "").lower() == "complete":
+        return _finished(
+            dungeon,
+            run_row["id"],
+            run_row.get("ended_at"),
+            str(run_row.get("ended_reason") or ""),
+        )
+    event = attempt.cleared
+    if event is None and _ended_words(attempt.ended)[0] == "complete":
+        event = attempt.ended
+    if event is None:
+        return None
+    return _finished(
+        dungeon, event.get("run_id") or run_row.get("id"), event.get("created_at")
+    )
+
+
+def _failure(run_row: dict, attempt: _Attempt, closed_at) -> _Verdict | None:
+    """How the newest attempt failed, or None. The order itself ends only when
+    its queue entry closes: until then the family goes back in."""
+    if run_row.get("ended_at"):
+        outcome = str(run_row.get("outcome") or "").lower() or "failed"
+        reason = str(run_row.get("ended_reason") or "").strip()
+        return _failed(outcome, reason, run_row["id"], closed_at)
+    if attempt.ended is None:
+        return None
+    outcome, reason = _ended_words(attempt.ended)
+    run_id = attempt.ended.get("run_id") or None
+    return _failed(outcome or "failed", reason, run_id, closed_at)
+
+
+def _closed(status: str, attempt: _Attempt, closed_at) -> _Verdict | None:
+    """An order whose queue entry closed with no run to judge, or None.
+
+    'done' is no clear by itself: it says the queue let go of the entry, and
+    a clear is judged first, from what the module recorded (_clear)."""
+    if status == campaignqueue.DONE:
+        point = attempt.point or "the order closed with no clear recorded"
+        return _failed("not_cleared", point, ended_at=closed_at)
+    if status == campaignqueue.CANCELLED:
+        point = attempt.point or "order cancelled before entry"
+        return _failed("cancelled", point, ended_at=closed_at)
+    return None
+
+
+def _is_retry(status: str, run_row: dict, attempt: _Attempt) -> bool:
+    """Whether the newest attempt began after `run_row` ended, and has more to
+    say than it: the order still stands, or this attempt has ended too."""
+    if not (run_row.get("ended_at") and attempt.began):
+        return False
+    stands = status in (campaignqueue.QUEUED, campaignqueue.ACTIVE)
+    return attempt.began > run_row["ended_at"] and (stands or attempt.ended is not None)
+
+
+def _under_way(dungeon: str, status: str, run_row: dict, phase: str) -> _Verdict:
+    words = runtimeline.PHASES.get(phase, phase.lower())
+    if run_row or phase in _INSIDE_PHASES:
+        detail = "Inside %s%s." % (dungeon, " (%s)" % words if words else "")
+        return _Verdict("inside", detail, run_id=run_row.get("id"))
+    if phase in _TRAVEL_PHASES:
+        return _Verdict("traveling", "Traveling to %s (%s)." % (dungeon, words))
+    if phase in _GROUP_PHASES or status == campaignqueue.ACTIVE:
+        return _Verdict("grouping", "Grouping party for %s." % dungeon)
+    return _Verdict("accepted", "Order accepted and queued for %s." % dungeon)
+
+
+def _judge(
+    order_row: dict,
+    dungeon: str,
+    queue_row: dict | None,
+    run_row: dict | None,
+    events: list[dict],
+) -> _Verdict:
+    if order_row.get("ended_at"):
+        run_id, ended_at = order_row.get("run_id"), order_row["ended_at"]
+        if order_row.get("state") == "finished":
+            return _finished(dungeon, run_id, ended_at)
+        return _failed(
+            str(order_row.get("outcome") or ""),
+            str(order_row.get("failure_point") or ""),
+            run_id,
+            ended_at,
+        )
+    run_row, queue_row = run_row or {}, queue_row or {}
+    attempt = _attempt(events)
+    status = str(queue_row.get("status") or "").lower()
+    clear = _clear(dungeon, run_row, attempt)
+    if clear is not None:
+        return clear
+    if _is_retry(status, run_row, attempt):
+        run_row = {}
+    if not run_row or run_row.get("ended_at"):
+        closed_at = queue_row.get("finished_at")
+        over = _failure(run_row, attempt, closed_at) or _closed(
+            status, attempt, closed_at
+        )
+        if over is not None:
+            return over
+    return _under_way(dungeon, status, run_row, attempt.phase)
+
+
+def _dungeon_of(order_row: dict) -> str:
+    return str(
+        order_row.get("dungeon") or dungeon_label(str(order_row.get("keyword") or ""))
+    )
+
+
 def derive_state(
     order_row: dict,
     *,
@@ -508,119 +721,42 @@ def derive_state(
     events: list[dict],
 ) -> dict:
     """Derive the live state and run-record fields for one ordered run."""
-    party = _parse_json_list(order_row.get("party_json"))
-    extras = _parse_json_list(order_row.get("extra_json"))
-    dungeon = str(
-        order_row.get("dungeon") or dungeon_label(str(order_row.get("keyword") or ""))
-    )
-    run_id = (
-        int(run_row["id"])
-        if run_row and run_row.get("id") is not None
-        else order_row.get("run_id")
-    )
-
-    state = "accepted"
-    detail = "Order accepted and queued for %s." % dungeon
-    outcome = str(order_row.get("outcome") or "")
-    failure_point = str(order_row.get("failure_point") or "")
-
-    # 1. Terminal states from run_row (strongest truth)
-    run_outcome = str((run_row or {}).get("outcome") or "").strip().lower()
-    run_reason = str((run_row or {}).get("ended_reason") or "").strip()
-    run_state = str((run_row or {}).get("state") or "").strip().lower()
-
-    if run_outcome == "complete" or run_state == "complete":
-        state = "finished"
-        outcome = "complete"
-        failure_point = ""
-        detail = run_reason or "Cleared %s." % dungeon
-    elif run_outcome in _FAILURE_OUTCOMES or (
-        run_outcome and run_outcome not in ("complete", "active", "running")
-    ):
-        state = "failed"
-        outcome = run_outcome
-        failure_point = run_reason or runtimeline.OUTCOMES.get(run_outcome, run_outcome)
-        detail = "Failed (%s): %s" % (run_outcome, failure_point)
-    else:
-        # 2. Check events for ended / stall / phase transitions
-        last_phase = ""
-        ended_event = None
-        stall_event = None
-        for ev in events or ():
-            kind = str(ev.get("kind") or "").lower()
-            ev_detail = str(ev.get("detail") or "").strip()
-            if kind == "phase":
-                last_phase = _extract_phase(ev_detail)
-            elif kind == "ended":
-                ended_event = ev_detail
-            elif kind in ("stalled", "released"):
-                stall_event = (kind, ev_detail)
-
-        if ended_event:
-            ev_outcome, _, ev_reason = ended_event.partition(":")
-            ev_outcome = ev_outcome.strip().lower()
-            ev_reason = ev_reason.strip()
-            if ev_outcome == "complete":
-                state = "finished"
-                outcome = "complete"
-                detail = ev_reason or "Cleared %s." % dungeon
-            else:
-                state = "failed"
-                outcome = ev_outcome or "failed"
-                failure_point = ev_reason or runtimeline.OUTCOMES.get(
-                    ev_outcome, ev_outcome
-                )
-                detail = "Failed (%s): %s" % (outcome, failure_point)
-        elif stall_event:
-            kind, ev_detail = stall_event
-            state = "failed"
-            outcome = kind
-            failure_point = ev_detail or ("%s during %s" % (kind, last_phase or "run"))
-            detail = "Failed (%s): %s" % (kind, failure_point)
-        elif run_row and not run_row.get("ended_at"):
-            state = "inside"
-            phase_words = runtimeline.PHASES.get(last_phase, "inside %s" % dungeon)
-            detail = "Inside %s (%s)." % (dungeon, phase_words)
-        elif last_phase in _INSIDE_PHASES:
-            state = "inside"
-            detail = "Inside %s (%s)." % (
-                dungeon,
-                runtimeline.PHASES.get(last_phase, last_phase.lower()),
-            )
-        elif last_phase in _TRAVEL_PHASES:
-            state = "traveling"
-            detail = "Traveling to %s (%s)." % (
-                dungeon,
-                runtimeline.PHASES.get(last_phase, last_phase.lower()),
-            )
-        elif last_phase in _GROUP_PHASES or (
-            queue_row and str(queue_row.get("status") or "").lower() == "active"
-        ):
-            state = "grouping"
-            detail = "Grouping party for %s." % dungeon
-        elif queue_row and str(queue_row.get("status") or "").lower() == "done":
-            state = "finished"
-            outcome = outcome or "complete"
-            detail = "Finished %s." % dungeon
-        elif queue_row and str(queue_row.get("status") or "").lower() == "cancelled":
-            state = "failed"
-            outcome = "cancelled"
-            failure_point = "order cancelled before entry"
-            detail = "Failed (cancelled): %s." % failure_point
-
+    dungeon = _dungeon_of(order_row)
+    now = _judge(order_row, dungeon, queue_row, run_row, events)
     return {
         "id": int(order_row["id"]) if order_row.get("id") is not None else 0,
         "family": str(order_row.get("family") or ""),
         "keyword": str(order_row.get("keyword") or ""),
         "dungeon": dungeon,
-        "party": party,
-        "extra_members": extras,
+        "party": _parse_json_list(order_row.get("party_json")),
+        "extra_members": _parse_json_list(order_row.get("extra_json")),
         "text": str(order_row.get("order_text") or ""),
-        "state": state,
-        "detail": detail,
-        "outcome": outcome,
-        "failure_point": failure_point,
-        "run_id": run_id,
+        "state": now.state,
+        "detail": now.detail,
+        "outcome": now.outcome,
+        "failure_point": now.failure_point,
+        "run_id": now.run_id,
         "created_at": _format_ts(order_row.get("created_at")),
         "updated_at": _format_ts(order_row.get("updated_at")),
     }
+
+
+def write_back(
+    order_row: dict,
+    *,
+    queue_row: dict | None,
+    run_row: dict | None,
+    events: list[dict],
+) -> tuple | None:
+    """UPDATE_STATE_SQL's values for one order, or None when its record is
+    over or already says what the realm says."""
+    if order_row.get("ended_at"):
+        return None
+    now = _judge(order_row, _dungeon_of(order_row), queue_row, run_row, events)
+    found = (now.state, now.outcome, now.failure_point, now.run_id)
+    stored = tuple(
+        order_row.get(k) for k in ("state", "outcome", "failure_point", "run_id")
+    )
+    if found == stored and now.ended_at is None:
+        return None
+    return (*found, now.ended_at, order_row["id"])

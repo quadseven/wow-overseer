@@ -8,8 +8,6 @@ joins each order's live state against `overseer_dungeon_queue`,
 
 from __future__ import annotations
 
-import json
-
 import council
 import raidrun
 import talkorder
@@ -17,65 +15,43 @@ import talkorder
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
 
+# No newer order bounds the family's latest one.
+_NO_UPPER = "9999-12-31 00:00:00"
+
 _QUEUE_SQL = (
     "SELECT id, family, keyword, status, created_at, started_at, finished_at "
     "FROM overseer_dungeon_queue "
-    "WHERE family = %s AND keyword = %s AND created_at >= %s - INTERVAL 10 SECOND "
+    "WHERE family = %s AND keyword = %s "
+    "AND created_at >= %s - INTERVAL 10 SECOND AND created_at < %s "
     "ORDER BY id ASC LIMIT 1"
 )
 
-_QUEUE_BOUNDED_SQL = (
-    "SELECT id, family, keyword, status, created_at, started_at, finished_at "
-    "FROM overseer_dungeon_queue "
-    "WHERE family = %s AND keyword = %s AND created_at >= %s - INTERVAL 10 SECOND "
-    "AND created_at < %s "
-    "ORDER BY id ASC LIMIT 1"
-)
-
+# The family's newest run, by the family the module stamps on the row: the
+# leader's name there is whoever crossed the door first. Wings share a map, and
+# only a completed run's row names its door, so a run whose timeline names
+# another door is left out.
 _RUN_SQL = (
-    "SELECT id, leader_name, map_id, state, outcome, ended_reason, "
-    "started_at, ended_at "
-    "FROM overseer_dungeon_run "
-    "WHERE leader_name = %s AND map_id = %s "
-    "AND started_at >= %s - INTERVAL 10 SECOND "
-    "ORDER BY started_at ASC, id ASC LIMIT 1"
+    "SELECT r.id, r.leader_name, r.map_id, r.state, r.outcome, r.ended_reason, "
+    "r.started_at, r.ended_at "
+    "FROM overseer_dungeon_run r "
+    "WHERE r.family = %s AND r.map_id = %s "
+    "AND r.started_at >= %s - INTERVAL 10 SECOND AND r.started_at < %s "
+    "AND r.portal_keyword IN ('', %s) "
+    "AND NOT EXISTS (SELECT 1 FROM overseer_dungeon_run_event e "
+    "WHERE e.run_id = r.id "
+    "AND e.portal COLLATE utf8mb4_unicode_ci NOT IN ('', %s)) "
+    "ORDER BY r.started_at DESC, r.id DESC LIMIT 1"
 )
 
-_RUN_BOUNDED_SQL = (
-    "SELECT id, leader_name, map_id, state, outcome, ended_reason, "
-    "started_at, ended_at "
-    "FROM overseer_dungeon_run "
-    "WHERE leader_name = %s AND map_id = %s "
-    "AND started_at >= %s - INTERVAL 10 SECOND AND started_at < %s "
-    "ORDER BY started_at ASC, id ASC LIMIT 1"
-)
-
+# The newest events, so a long night's clear is never past the limit.
 _EVENTS_SQL = (
-    "SELECT kind, detail, created_at "
+    "SELECT run_id, kind, detail, created_at "
     "FROM overseer_dungeon_run_event "
-    "WHERE family = %s AND created_at >= %s - INTERVAL 10 SECOND "
-    "ORDER BY id ASC LIMIT 200"
+    "WHERE family = %s "
+    "AND created_at >= %s - INTERVAL 10 SECOND AND created_at < %s "
+    "AND portal IN ('', %s) "
+    "ORDER BY id DESC LIMIT 200"
 )
-
-_EVENTS_BOUNDED_SQL = (
-    "SELECT kind, detail, created_at "
-    "FROM overseer_dungeon_run_event "
-    "WHERE family = %s AND created_at >= %s - INTERVAL 10 SECOND "
-    "AND created_at < %s "
-    "ORDER BY id ASC LIMIT 200"
-)
-
-
-def _leader_for(row: dict, family: str) -> str:
-    raw = row.get("party_json")
-    if isinstance(raw, str) and raw:
-        try:
-            party = json.loads(raw)
-            if isinstance(party, list) and party and isinstance(party[0], str):
-                return party[0]
-        except (TypeError, ValueError):
-            pass
-    return family
 
 
 def _map_id_for(keyword: str) -> int | None:
@@ -96,83 +72,66 @@ def _parse_limit(query: dict) -> int:
     return max(1, min(n, MAX_LIMIT))
 
 
-def run_orders(query: dict, ctx) -> tuple[int, dict]:
-    """Return recent talk-ordered runs with their live derived state."""
-    limit = _parse_limit(query or {})
-    orders: list[dict] = []
-    rd = ctx.read
-    rows = rd.rows(talkorder.RECENT_SQL, (limit,), what=talkorder.TABLE)
-    # `rows` is newest-first; track the immediately newer order's `created_at`
-    # per (family, keyword) and per family so an older order never inherits a
-    # later order's queue row, run row, or events.
+def live_facts(rd, rows: list):
+    """Yield (order row, its queue row, its newest run row, its events
+    oldest first) for each of `rows`, which are newest first.
+
+    The queue and run reads stop at the family's next newer order for the same
+    dungeon, and the event read at its next newer order for any, so an older
+    order never inherits a later one's. An order that has ended is its own
+    record, and nothing is read for it.
+    """
     next_for_fk: dict[tuple[str, str], object] = {}
     next_for_family: dict[str, object] = {}
     for row in rows:
         family = str(row.get("family") or "")
         keyword = str(row.get("keyword") or "")
-        leader = _leader_for(row, family)
         created_at = row.get("created_at")
         fk = (family.lower(), keyword.lower())
-        fk_upper = next_for_fk.get(fk)
-        fam_upper = next_for_family.get(family.lower())
+        fk_upper = next_for_fk.get(fk, _NO_UPPER)
+        fam_upper = next_for_family.get(family.lower(), _NO_UPPER)
         if created_at:
             next_for_fk[fk] = created_at
             next_for_family[family.lower()] = created_at
-
-        if not created_at:
-            q_rows = []
-            r_rows = []
-            events = []
-        else:
-            if fk_upper is not None:
-                q_rows = rd.rows(
-                    _QUEUE_BOUNDED_SQL,
-                    (family, keyword, created_at, fk_upper),
-                    what="overseer_dungeon_queue",
-                )
-            else:
-                q_rows = rd.rows(
-                    _QUEUE_SQL,
-                    (family, keyword, created_at),
-                    what="overseer_dungeon_queue",
-                )
-            map_id = _map_id_for(keyword)
-            if map_id is None:
-                r_rows = []
-            elif fk_upper is not None:
-                r_rows = rd.rows(
-                    _RUN_BOUNDED_SQL,
-                    (leader, map_id, created_at, fk_upper),
-                    what="overseer_dungeon_run",
-                )
-            else:
-                r_rows = rd.rows(
-                    _RUN_SQL,
-                    (leader, map_id, created_at),
-                    what="overseer_dungeon_run",
-                )
-            if fam_upper is not None:
-                events = rd.rows(
-                    _EVENTS_BOUNDED_SQL,
-                    (family, created_at, fam_upper),
-                    what="overseer_dungeon_run_event",
-                )
-            else:
-                events = rd.rows(
-                    _EVENTS_SQL,
-                    (family, created_at),
-                    what="overseer_dungeon_run_event",
-                )
-        queue_row = q_rows[0] if q_rows else None
-        run_row = r_rows[0] if r_rows else None
-        orders.append(
-            talkorder.derive_state(
-                row,
-                queue_row=queue_row,
-                run_row=run_row,
-                events=events,
+        if not created_at or row.get("ended_at"):
+            yield row, None, None, []
+            continue
+        queue_rows = rd.rows(
+            _QUEUE_SQL,
+            (family, keyword, created_at, fk_upper),
+            what="overseer_dungeon_queue",
+        )
+        map_id = _map_id_for(keyword)
+        run_rows = (
+            []
+            if map_id is None
+            else rd.rows(
+                _RUN_SQL,
+                (family, map_id, created_at, fk_upper, keyword, keyword),
+                what="overseer_dungeon_run",
             )
         )
+        events = rd.rows(
+            _EVENTS_SQL,
+            (family, created_at, fam_upper, keyword),
+            what="overseer_dungeon_run_event",
+        )
+        yield (
+            row,
+            queue_rows[0] if queue_rows else None,
+            run_rows[0] if run_rows else None,
+            events[::-1],
+        )
+
+
+def run_orders(query: dict, ctx) -> tuple[int, dict]:
+    """Return recent talk-ordered runs with their live derived state."""
+    limit = _parse_limit(query or {})
+    rows = ctx.read.rows(talkorder.RECENT_SQL, (limit,), what=talkorder.TABLE)
+    orders = [
+        talkorder.derive_state(row, queue_row=queue, run_row=run, events=events)
+        for row, queue, run, events in live_facts(ctx.read, rows)
+    ]
     return 200, {"orders": orders}
 
 
