@@ -2895,6 +2895,171 @@ def _travel_columns(names) -> dict:
         return {row["name"]: str(row["travel_npc"] or "") for row in cur.fetchall()}
 
 
+# The roster can walk a member's own role aim on a different map from
+# its leader. The seat walk-to-spawn gate refuses a roster bot (#3731).
+_SOLO_BANK_SOURCE = "overseer:solo-bank"
+_SOLO_BANK_SINCE: dict[tuple, dict[str, float]] = {}
+
+
+def _solo_bank_rows(names):
+    """Fresh world and job guards, age of each attempt and any run claims."""
+    marks = ",".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT s.name, s.map_id, s.instance_id, s.pos_x, s.pos_y, s.pos_z, "  # noqa: S608 - count of bound placeholders
+            "s.race, s.in_combat, r.job, r.travel_npc FROM overseer_snapshot s "
+            "JOIN overseer_roster r ON BINARY r.name = s.name WHERE r.enabled = 1 "
+            "AND s.updated_at > NOW() - INTERVAL 60 SECOND AND r.name IN (%s)" % marks,
+            tuple(names))
+        rows = {r["name"]: r for r in cur.fetchall()}
+        # The order survives a restart. Even a refused cast spends this
+        # attempt, but only a verified landing can start the walk.
+        cur.execute(
+            "SELECT target_name, status, TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age "  # noqa: S608 - count of bound placeholders
+            "FROM overseer_command WHERE kind = 'hearth' AND source = %s "
+            "AND created_at > NOW() - INTERVAL %s SECOND AND target_name IN ("
+            + marks + ") ORDER BY id",
+            (_SOLO_BANK_SOURCE, int(townerrand.COOLDOWN_SECONDS), *names))
+        recent = {r["target_name"]: (r["status"], int(r["age"])) for r in cur.fetchall()}
+        seated, _released = guildrun.live_raid_seats(_raid_seated_names(cur))
+        cur.execute(_JOB_PENDING_SUMMONS_SQL)
+        busy = set(seated) | _job_pending_names(cur.fetchall())
+        cur.execute("SELECT target_name, command FROM overseer_command "
+                    "WHERE kind = 'job' AND status IN ('pending', 'claimed', 'verifying')")
+        busy.update(r["target_name"] for r in cur.fetchall() if individual.links(r["command"]))
+    return rows, recent, busy
+
+
+def _solo_bank_idle(names, leader, rows, busy, now):
+    """Even a run that has only taken a seat, job or summon owns the family."""
+    if set(rows) != set(names) or busy.intersection(names):
+        return False
+    if any(row["map_id"] not in townerrand.CONTINENT_MAPS or row["instance_id"] != 0
+           or row["in_combat"] != 0 or individual.links(row["job"]) for row in rows.values()):
+        return False
+    return not (_staging_phase(leader) or _run_ordered_at(leader, now)
+                or set(names).intersection(_active_guild_run_names()))
+
+
+def _solo_bank_walk(name, row, home, can_use_place):
+    """Walk only after a confirmed landing. Bank passing handles the stacks."""
+    here = situation.Point(row["map_id"], row["pos_x"], row["pos_y"], row["pos_z"])
+    gap = situation.yards(here, home)
+    if gap is None or gap > townerrand.WALK_YARDS:
+        return False
+    if _fetch_town(name).banker:
+        return False
+    place = _far_banker_places([name], {name: row}).get(name)
+    if place is None or (place and not can_use_place):
+        return False
+    aim = place or bank.BANKER_ROLE
+    if (name not in _economy_aimable("bank", [name])
+            or _member_death_disc_refusals([name], aim)):
+        return False
+    landed = (_write_bank_place(name, place) if place
+              else _aim_members_alone([name], aim))
+    if landed:
+        log.info("solo bank: %s landed and walks to %s", name, aim)
+    return bool(landed)
+
+
+def _solo_bank_member(member, recent, can_use_place):
+    name, at, home = member.name, member.at, member.bind
+    if not member.alive:
+        return False
+    if name in recent:
+        status, age = recent[name]
+        if age >= townerrand.GO_SECONDS or status in ("error", "unchanged"):
+            return False
+        if at["travel_npc"]:
+            return (at["travel_npc"] == _ALONE_AIMS.get(name)
+                    and not _fetch_town(name).banker)
+        if status != "applied":
+            return status in ("pending", "claimed", "verifying")
+        return _solo_bank_walk(name, at, home, can_use_place)
+    if (at["travel_npc"] or not member.stone or member.cooldown != 0
+            or _hearth_backed_off_names([name], _SOLO_BANK_SOURCE)
+            or _fetch_town(name).banker):
+        return False
+    if _loop_zone_of_bind(name) or not _insert_hearth(name, _SOLO_BANK_SOURCE):
+        return False
+    log.info("solo bank: %s uses its stone for a personal deposit after %d hours at the floor",
+             name, int(townerrand.COOLDOWN_SECONDS // 3600))
+    return True
+
+
+def _solo_bank_counters(rows, leader, binds):
+    """Reachable friendly counters at the binds, only beyond a party walk."""
+    if not binds.get(leader) or not all(rows[n]["race"] for n in rows):
+        return {}
+    head = rows[leader]
+    spots = _fetch_banker_spots({head["map_id"]} | {b.map for b in binds.values()})
+
+    def counter(name, point):
+        standing = bag_pressure.Standing(
+            name, point.map, point.x, point.y, race=rows[name]["race"])
+        return seatbags.nearest_banker(standing, spots, townerrand.BANK_WALK_YARDS)
+
+    here = situation.Point(head["map_id"], head["pos_x"], head["pos_y"])
+    if counter(leader, here):
+        return {}
+    # Keep the party together when all their stones reach the same inn.
+    gaps = [situation.yards(b, binds[leader]) for b in binds.values()]
+    if all(d is not None and d <= townerrand.WALK_YARDS for d in gaps):
+        return {}
+    return {n: counter(n, b) for n, b in binds.items()
+            if b.map in townerrand.CONTINENT_MAPS}
+
+
+def _solo_bank_trip(names: list, leader: str, free: dict, now: float, due: tuple) -> bool:
+    """One family under its town errand lock. Never take a sibling's column."""
+    rows, recent, busy = _solo_bank_rows(names)
+    if leader not in rows or not _solo_bank_idle(names, leader, rows, busy, now):
+        return False
+    floor = _at_floor(names, free)
+    due = set(due).intersection(floor)
+    if len(floor) > 1 or not set(names).issubset(free):
+        due.discard(leader)
+    if not due:
+        return False
+    reads = _movement_reads(names)
+    counters = _solo_bank_counters(rows, leader, reads["binds"])
+    if not counters:
+        return False
+    # Use the same final merge as bank passing: both the floor and item
+    # routes get their bank-space and policy checks before anyone travels.
+    holders = {m.character for m in _plan_bank(names).moves
+               if m.verb == bank.DEPOSIT and m.to == bank.PERSONAL}
+    walkers = due & holders
+    if not walkers:
+        return False
+    avoided = _death_avoid_memos()
+    if avoided is None:
+        return False
+    facts = hearthcast_data.read_from(_connect, walkers, log)
+    members = hearthcast.members(walkers, rows, reads["binds"], reads["hearthed"], facts)
+    sent = False
+    for member in members:
+        spot = counters.get(member.name)
+        if not spot or spot.enemy_group is None:
+            continue
+        zones = avoided.get(member.name, ({}, 0))[0].get("zones", ())
+        zone = reads["bind_zones"].get(member.name)
+        if not zone or int(zone) in {int(z) for z in zones}:
+            continue
+        # IndividualErrandSteers permits same-map errands between runs.
+        # A split follower can walk a role but never a ground point
+        # (ReadSplitErrand), so keep its whole walk inside role range.
+        home = member.bind
+        can_use_place = member.name == leader or home.map == rows[leader]["map_id"]
+        if (not can_use_place and math.hypot(home.x - spot.x, home.y - spot.y)
+                > townerrand.TOWN_SERVICE_YARDS):
+            continue
+        if _solo_bank_member(member, recent, can_use_place):
+            sent = True
+    return sent
+
+
 def _far_banker_places(names, positions) -> dict:
     """name -> the place of the nearest banker of its own side or neutral, when
     it is further than the module walks to a counter by name; "" when it is
@@ -29003,6 +29168,16 @@ class Bridge(discord.Client):
                 _say_errand_waits_for_run(names, state, why, wait_until - now,
                                           label)
             return state
+        # A missed family trip gives each full member a clock of its own.
+        # Looked up because the adapter tests load this method in isolation.
+        clocks = globals().get("_SOLO_BANK_SINCE")
+        if clocks is not None:
+            floor = _at_floor(names, free_slots) if campaign_waiting and not in_run else []
+            waiting = clocks.setdefault(tuple(sorted(names)), {})
+            due = townerrand.solo_bank_due(waiting, state, floor, now)
+            if (due and not loop_why and await asyncio.to_thread(
+                    _solo_bank_trip, list(names), leader, free_slots, now, due)):
+                return state
         if (not why and not in_run
                 and stalled < townerrand.HOLD_CEILING_SECONDS
                 and not (state.ended and now - state.ended
@@ -29234,12 +29409,12 @@ class Bridge(discord.Client):
                      "errand; not going", why, label,
                      hub.get("place", "the hub"),
                      int(townerrand.AIM_MEMORY_SECONDS))
-            return dataclasses.replace(state, ended=now, unlanded=True)
+            return dataclasses.replace(state, ended=now, unlanded=True, why=why)
         if not hub:
             log.info("town errand: %s%s, but neither %s's hearthstone point nor "
                      "a capital of the family's own auction house on his map "
                      "has a mailbox; not going", why, label, leader)
-            return townerrand.State(ended=now)
+            return townerrand.State(ended=now, why=why)
         # THE HEARTHSTONE IS THE WAY HOME AND THE REGROUP IN ONE CAST, the
         # existing kind='hearth' row the movement choice already writes.
         far = townerrand.to_hearth(hub, positions, names, reads["hearthed"],
@@ -29253,7 +29428,7 @@ class Bridge(discord.Client):
             log.info("town errand: %s%s, but %s's hearthstone point is on "
                      "another map from where he stands and his stone would "
                      "leave the family behind; not going", why, label, leader)
-            return townerrand.State(ended=now)
+            return townerrand.State(ended=now, why=why)
         await asyncio.to_thread(_town_errand_jobs, names)
         # A STONE THAT WAS REFUSED FOR ITS COOLDOWN IS NOT ASKED AGAIN AT ONCE:
         # it casts nothing, so it is no hearth in flight either. Looked up: the
