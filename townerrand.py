@@ -294,6 +294,27 @@ class State:
         return self.steps[self.step]
 
 
+def solo_bank_due(since: dict, state: State, floor, now: float) -> tuple:
+    """Wait a full errand cooldown at the floor after the family missed (#3731).
+
+    One clock per member: a newly full bag cannot inherit a sibling's wait.
+    A run or reaching a banker together gives the family first choice again.
+    """
+    if (
+        not state.ended
+        or state.ran_since
+        or state.why != BAG_PRESSURE_WHY
+        or (state.route == ROUTE_BANKER and not state.unlanded)
+    ):
+        since.clear()
+        return ()
+    for name in since.keys() - set(floor):
+        del since[name]
+    for name in floor:
+        since.setdefault(name, now)
+    return tuple(name for name in floor if now - since[name] >= COOLDOWN_SECONDS)
+
+
 def note_run(state: State) -> State:
     """`state` once a dungeon run has been seen after its errand ended."""
     if state.active or not state.ended or state.ran_since:
