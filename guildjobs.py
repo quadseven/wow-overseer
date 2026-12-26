@@ -961,6 +961,10 @@ class JobsPlan:
     # the order the slots go to them (boatqueue.Waiting): the bridge offers each
     # crossing that comes free to them first (#4400).
     boat_queue: tuple = ()
+    # Every other crossing of the pass, in the same order, for a crossing left
+    # over between two passes (boatqueue.OTHER, #4431). Kept apart, so that no
+    # reader of boat_queue takes one for a finished quest.
+    boat_others: tuple = ()
     # guild -> {skill: name} of each trade's guinea pig (guineapig.pick).
     pigs: dict = field(default_factory=dict)
     # name -> the (skill, skill) each approved raid seat should hold
@@ -6463,6 +6467,14 @@ def _finish_plan(inputs, state):
                 inputs.loops,
             )
         ),
+        boat_others=tuple(
+            w
+            for _name, _first, w in cross_turns(
+                [(w.name, True, w) for w in state.boats.others],
+                inputs.recent,
+                inputs.loops,
+            )
+        ),
         pigs=inputs.pigs,
         assigned=state.assigned,
     )
@@ -7074,6 +7086,7 @@ class _Boats:
     asks: list = field(default_factory=list)  # (member, step, roster)
     standby: list = field(default_factory=list)
     waiting: list = field(default_factory=list)  # boatqueue.Waiting
+    others: list = field(default_factory=list)  # boatqueue.Waiting, OTHER
 
     def ask(self, member, step, busy, roster=False) -> bool:
         """Queue the crossing, holding its member; False, with the member's
@@ -7098,12 +7111,28 @@ class _Boats:
                         zone_id=int(loop.zone),
                     )
                 )
+            else:
+                self._keep_other(member, step)
         if not self.slots.free:
             self.slots.wait(member.name)
             return False
         self.asks.append((member, step, roster))
         busy.add(member.name)
         return True
+
+    def _keep_other(self, member, step) -> None:
+        """Keep any other crossing for one left over (boatqueue.OTHER), unless
+        its member had a turn lately. A campaign family's member is not kept:
+        its family can start an errand or a run between two passes (#2336)."""
+        if member.role == FAMILY or member.name in self.turned:
+            return
+        if any(w.name == member.name for w in self.others):
+            return
+        self.others.append(
+            boatqueue.Waiting(
+                member.name, None, int(member.map_id), step, reason=boatqueue.OTHER
+            )
+        )
 
 
 def _boat_refusal(m, step, recent, busy, boats) -> str:
