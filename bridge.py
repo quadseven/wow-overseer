@@ -2959,6 +2959,12 @@ def _solo_bank_wait(owner, names, state, floor, now):
     return due
 
 
+def _solo_bank_missed(owner, names, state, floor, now) -> None:
+    """Note an errand that ended before it started. Only one for bag room counts."""
+    if state.why == townerrand.BAG_PRESSURE_WHY:
+        _solo_bank_wait(owner, names, state, floor, now)
+
+
 def _solo_bank_rows(names):
     """Fresh world and job guards, age of each attempt and any run claims."""
     marks = ",".join(["%s"] * len(names))
@@ -2966,7 +2972,8 @@ def _solo_bank_rows(names):
         cur.execute(
             "SELECT s.name, s.map_id, s.instance_id, s.pos_x, s.pos_y, s.pos_z, "  # noqa: S608 - count of bound placeholders
             "s.race, s.in_combat, r.job, r.travel_npc FROM overseer_snapshot s "
-            "JOIN overseer_roster r ON BINARY r.name = s.name WHERE r.enabled = 1 "
+            "JOIN overseer_roster r ON r.name = s.name COLLATE utf8mb4_unicode_ci "
+            "WHERE r.enabled = 1 "
             "AND s.updated_at > NOW() - INTERVAL 60 SECOND AND r.name IN (%s)" % marks,
             tuple(names))
         rows = {r["name"]: r for r in cur.fetchall()}
@@ -29473,8 +29480,9 @@ class Bridge(discord.Client):
                 hub = chosen
         async def missed(ended):
             # These refusals end an errand before advance can see it.
-            if watch is not None and why == townerrand.BAG_PRESSURE_WHY:
-                await asyncio.to_thread(watch, self, names, ended, floor, now)
+            if watch is not None:
+                await asyncio.to_thread(
+                    _solo_bank_missed, self, names, ended, floor, now)
             return ended
 
         # A HUB WHOSE WALK WAS JUST RELEASED UNLANDED IS NOT ASKED FOR AGAIN
