@@ -669,6 +669,19 @@ def hearth_due(name, last_hearths, now, on_roster) -> bool:
     return last is None or now - last >= GROUND_HEARTH_SECONDS
 
 
+def lands_in_avoided(bind_zone, avoided, here=None) -> bool:
+    """Whether this stone would carry a grounded walker into a zone it keeps
+    dying in (#3844).
+
+    `avoided` is the zones its death loops keep it out of (deathavoid.py). The
+    loop's own escape does not use such a stone, and this one brought a member
+    back to the loop it had just left. A walker that stands in that very zone
+    may use it: the inn is safer than the ground it is stuck on. A bind or a
+    zone that was not read refuses nothing."""
+    bind = int(bind_zone or 0)
+    return bind > 0 and bind in (avoided or ()) and bind != int(here or 0)
+
+
 # A REFUSED MAILBOX WALK IS NOT WRITTEN AGAIN AT ONCE (#2895). Eight hours on
 # the dev realm read 17 "character is held by another verb" and 9 "the road to
 # the mailbox crosses ground far above its level" refusals of `walk-to-mailbox`
