@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 import hearthcast_data
+import modsource
 import situation
 import strandhearth as sh
 from test_guildsocial_bridge import bridge
@@ -24,6 +25,9 @@ from test_guildsocial_bridge import bridge
 RUN_MAP = 429
 OTHER_DUNGEON = 230
 CITY = 0
+OTHER_CONTINENT = 1
+# mod-overseer's SEALED_WALK_HEARTH_AFTER_SECONDS, half an hour.
+SEALED_AFTER = 1800.0
 DUNGEONS = frozenset({RUN_MAP, OTHER_DUNGEON})
 LEADER = "Jug"
 FAMILY = ("Jork", "Jrog", "Oj", "Zork")
@@ -166,6 +170,28 @@ class ThePass(unittest.TestCase):
     def test_a_member_in_another_dungeon_is_not_this_runs(self):
         maps = {**SPLIT, "Oj": OTHER_DUNGEON}
         self.assertEqual(self.run_passes([0.0, sh.INSIDE_SECONDS], maps=maps), [LEADER])
+
+    # A STONE BOUND ON THE OTHER CONTINENT is kept back for the walk out, but
+    # not for ever: the module lets it through once that walk has failed for
+    # SEALED_WALK_HEARTH_AFTER_SECONDS, and so does this pass.
+
+    def test_a_follower_sealed_inside_goes_home_across_the_ocean_at_last(self):
+        maps = {**dict.fromkeys((LEADER, *FAMILY), CITY), "Zork": RUN_MAP}
+        times = [0.0, 600.0, SEALED_AFTER - 1, SEALED_AFTER]
+        self.assertEqual(
+            self.run_passes(times[:3], maps=maps, bind_map=OTHER_CONTINENT), []
+        )
+        self.assertEqual(
+            self.run_passes(times, maps=maps, bind_map=OTHER_CONTINENT), ["Zork"]
+        )
+
+    def test_the_bound_is_the_modules_own(self):
+        header = modsource.read(modsource.DECISIONS_H)
+        self.assertIn(
+            "constexpr std::int64_t SEALED_WALK_HEARTH_AFTER_SECONDS = 30 * 60;",
+            header,
+        )
+        self.assertEqual(SEALED_AFTER, sh.SEALED_INSIDE_SECONDS)
 
 
 class TheRunRead(unittest.TestCase):

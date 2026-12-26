@@ -234,6 +234,15 @@ def why_not(
 # by where it is: on a dungeon map while the leader is on a different, ordinary
 # map, for as long as a stranded follower is given.
 INSIDE_SECONDS = 600.0
+# HOW LONG A STONE BOUND ON ANOTHER CONTINENT IS KEPT BACK FROM A MEMBER INSIDE
+# (#4642).
+# The module withholds it so that a failed walk out does not split the family
+# across the ocean, and lets it through once that walk has failed for its
+# SEALED_WALK_HEARTH_AFTER_SECONDS. It counts that only over repeated EXITs. A run
+# whose one EXIT failed and whose job then changed never reaches the count, and
+# this pass refused the stone every minute, for as long as the member stood there
+# and the family waited for it.
+SEALED_INSIDE_SECONDS = 1800.0
 
 
 def left_after_run(leader, states, maps: dict, dungeon_maps, done_map):
@@ -309,18 +318,29 @@ def observe_inside(
     return stranded
 
 
-def why_not_inside(member: hearthcast.Member, leader_at: dict) -> str:
+def inside_seconds(watch: dict, leader: str, name: str, now: float) -> float:
+    """How long observe_inside() has seen this member left inside."""
+    return now - watch.get(("inside", leader, name), now)
+
+
+def why_not_inside(
+    member: hearthcast.Member, leader_at: dict, inside: float = 0.0
+) -> str:
     """Why this member's stone is no way out of the instance, or "".
 
     The stone must land on the leader's own map, so the member comes out where
     the family is; after a finished run `leader_at` is where most of the family
-    stands (left_after_run()), because the leader is inside too. There is no
+    stands (left_after_run()), because the leader is inside too. A member left
+    `inside` for SEALED_INSIDE_SECONDS takes a stone that lands anywhere: out of
+    the instance it can travel, and inside it holds the family. There is no
     distance rule: the member stands on another map, so there is no distance to
     compare, and a stone is the way out of an
     instance whatever it lands near.
     """
     bind = member.bind
-    if bind is None or bind.map != (leader_at or {}).get("map_id"):
+    if bind is None or (
+        bind.map != (leader_at or {}).get("map_id") and inside < SEALED_INSIDE_SECONDS
+    ):
         return hearthcast.BOUND_ELSEWHERE
     if member.alive is False:
         return hearthcast.DEAD
