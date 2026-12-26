@@ -5991,6 +5991,24 @@ def _plan_members(inputs, state):
     for member in ordered:
         with _own_error_only(member.name, inputs, state):
             _plan_ordered_member(member, inputs, state)
+        _return_unused_far(member.name, state)
+
+
+def _return_unused_far(name, state) -> None:
+    """Give back the far walk slot `name` took for a step it did not start.
+
+    A rung takes the slot while it reads its step, and the step can still fall
+    away after that: the member asks for help or makes bag room instead, a later
+    gate drops the walk, or planning it raised. Each lost slot was one fewer
+    for the members read after it, so class quests waited for a slot while the
+    realm had most of them free (#4431)."""
+    if state.far is None or name not in state.far.holders:
+        return
+    if not any(
+        step.holder == name and any(map(_far_walk_command, _step_walks(step)))
+        for step in state.steps
+    ):
+        state.far.release(name)
 
 
 def _class_eligible(m, inputs) -> bool:

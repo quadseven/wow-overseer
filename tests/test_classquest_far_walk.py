@@ -12,12 +12,20 @@ wait after a refusal, and to a clock that does not charge that wait to the hunt.
 import json
 import pathlib
 import unittest
+from unittest import mock
 
 import classquest
 import guildjobs
 import guildroute
 import guildrun
-from test_classquest import KALIMDOR, WARRIOR, class_plan, class_steps, who
+from test_classquest import (
+    KALIMDOR,
+    WARRIOR,
+    book,
+    class_plan,
+    class_steps,
+    who,
+)
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
@@ -63,6 +71,27 @@ class TheSlots(unittest.TestCase):
         members = [far_member("Aa", 20), far_member("Bb", 19)]
         result = class_plan(members, far_slots=1, busy={"Aa"})
         self.assertEqual([s.holder for s in class_steps(result)], ["Bb"])
+
+    def test_a_member_that_asks_for_help_instead_gives_its_slot_back(self):
+        """The class step is read, and takes the slot, before the plan knows
+        the member asks the guild for help instead of walking."""
+        real = guildjobs.class_asking
+
+        def asking(m, *args, **kwargs):
+            if m.name == "Aa":
+                move, _blocked = classquest.next_move(book(), m)
+                return [classquest.Help(m.name, m.guild, m.level, m.map_id, move)], ()
+            return real(m, *args, **kwargs)
+
+        members = [far_member("Aa", 20), far_member("Bb", 19)]
+        with mock.patch.object(guildjobs, "class_asking", asking):
+            result = class_plan(members, far_slots=1)
+        self.assertEqual([s.holder for s in class_steps(result)], ["Bb"])
+
+    def test_a_member_that_walks_keeps_its_slot(self):
+        members = [far_member("Aa", 20), far_member("Bb", 19)]
+        result = class_plan(members, far_slots=1)
+        self.assertEqual([s.holder for s in class_steps(result)], ["Aa"])
 
     def test_the_slots_are_the_ceiling_less_the_rows_open(self):
         self.assertEqual(guildroute.far_slots_free(3, 12), 9)
