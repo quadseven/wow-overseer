@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -130,7 +131,138 @@ class FakeGitHub:
         return [c for c in self.calls if c[1] == "/issues"]
 
 
+class MatchClient:
+    def __init__(self, match=77):
+        self.match = match
+        self.unlinked, self.comments, self.files = [], [], []
+
+    def similar(self, heading):
+        return types.SimpleNamespace(match=self.match, related=())
+
+    def note_match(self, number, quest, heading):
+        self.comments.append((number, quest))
+        return number
+
+    def file(self, heading, text):
+        self.files.append((heading, text))
+        return 900
+
+    def retire(self, number, quest, count, newest, played=False):
+        return True
+
+
+class TheMaxPerPassSetting(unittest.TestCase):
+    ENV = "QUEST_TICKET_MAX_PER_PASS"
+
+    def setUp(self):
+        self._saved = os.environ.pop(self.ENV, None)
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop(self.ENV, None)
+        else:
+            os.environ[self.ENV] = self._saved
+        with stub_modules(pymysql=PYMYSQL):
+            importlib.reload(qt)
+
+    def reload_with(self, raw=None):
+        if raw is None:
+            os.environ.pop(self.ENV, None)
+        else:
+            os.environ[self.ENV] = raw
+        with stub_modules(pymysql=PYMYSQL):
+            return importlib.reload(qt)
+
+    def test_unset_defaults_to_zero_without_a_line(self):
+        with self.assertNoLogs("questtickets", level="WARNING"):
+            fresh = self.reload_with()
+        self.assertEqual(0, fresh.MAX_PER_PASS)
+
+    def test_whole_numbers_from_zero_are_read(self):
+        for raw, want in (("0", 0), ("5", 5), (" 12 ", 12)):
+            with self.subTest(raw=raw):
+                with self.assertNoLogs("questtickets", level="WARNING"):
+                    fresh = self.reload_with(raw)
+                self.assertEqual(want, fresh.MAX_PER_PASS)
+
+    def test_an_invalid_value_counts_as_zero_and_logs_once(self):
+        for raw in ("-1", "2.5", "abc", "", " "):
+            with self.subTest(raw=raw):
+                with self.assertLogs("questtickets", level="WARNING") as seen:
+                    fresh = self.reload_with(raw)
+                self.assertEqual(0, fresh.MAX_PER_PASS)
+                self.assertEqual(1, len(seen.records))
+
+
+class NothingFiledAtZero(unittest.TestCase):
+    def setUp(self):
+        cap = mock.patch.object(qt, "MAX_PER_PASS", 0)
+        cap.start()
+        self.addCleanup(cap.stop)
+
+    def test_nothing_is_filed_and_no_similar_ticket_gets_a_comment_at_zero(self):
+        client = MatchClient()
+        done = qt.run(Store([row(1), row(2)]), client, (), "")
+        self.assertEqual((done["filed"], done["matched"]), (0, 0))
+        self.assertEqual(client.files, [])
+        self.assertEqual(client.comments, [])
+
+    def test_cold_quests_still_get_new_tries_at_zero(self):
+        day = datetime(2027, 2, 3, 12, 0, 0)
+        store = Store(
+            [row(1, updated_at=day - timedelta(days=30))],
+            now=day,
+            holds=[("Bromli", json.dumps({"1": "requires item 8424"}))],
+        )
+        done = qt.run(store, qt.Client(FakeGitHub()), (), "")
+        self.assertEqual((done["filed"], done["freed"]), (0, 1))
+        self.assertEqual(store.calls, [("lift", 1), ("record_freed", 1), ("free", 1)])
+
+    def test_new_rows_still_take_a_filed_quests_number_at_zero(self):
+        store = Store([row(1, ticket=55), row(1, 8, "Mirra")])
+        done = qt.run(store, MatchClient(), (), "")
+        self.assertEqual((done["filed"], done["matched"], done["copied"]), (0, 0, 1))
+        self.assertEqual(store.rows[1]["ticket"], 55)
+
+    def test_finished_quests_are_still_closed_at_zero(self):
+        store = Store(
+            [
+                dict(
+                    row(101, ticket=2001),
+                    reason="the quest giver would not give it",
+                )
+            ]
+        )
+        store.completed = lambda: [101]
+        store.completion = lambda quest: (2, datetime(2026, 11, 19, 15, 29))
+        github, log = mock.Mock(), mock.Mock()
+
+        def call(method, path, body=None, ok=(200,)):
+            if method == "GET":
+                return types.SimpleNamespace(status=200, json=lambda: {"state": "open"})
+            return None
+
+        github.call.side_effect = call
+        github.pages.return_value = []
+        done = qt.run(store, qt.Client(github, log), ())
+        self.assertEqual((done["filed"], done["retired"]), (0, 1))
+        self.assertEqual(github.comment.call_count, 1)
+        closes = [
+            c
+            for c in github.call.call_args_list
+            if c.args[0] == "PATCH" and c.args[1] == "/issues/2001"
+        ]
+        self.assertEqual(
+            closes[0].args[2], {"state": "closed", "state_reason": "not_planned"}
+        )
+
+
 class Filing(unittest.TestCase):
+    def setUp(self):
+        cap = mock.patch.object(qt, "MAX_PER_PASS", 5)
+        cap.start()
+        self.addCleanup(cap.stop)
+
     def run_pass(self, store, github=None, now=None):
         self.github = github or FakeGitHub()
         return qt.run(store, qt.Client(self.github), (), "", now=now)
@@ -461,6 +593,11 @@ class Plumbing(unittest.TestCase):
 
 class QuesterBoundRefusalTest(unittest.TestCase):
     """A quest another quester completed is not filed for one quester's refusal."""
+
+    def setUp(self):
+        cap = mock.patch.object(qt, "MAX_PER_PASS", 5)
+        cap.start()
+        self.addCleanup(cap.stop)
 
     def refused(self, quest, reason, guid=8):
         r = row(quest, guid=guid, name="Pindle")
@@ -860,6 +997,11 @@ class TheColdQuestsAreFreed(unittest.TestCase):
 
     DAY0 = datetime(2027, 2, 3, 12, 0, 0)
     UNSOURCED = "requires item 8424, which no creature drops"
+
+    def setUp(self):
+        cap = mock.patch.object(qt, "MAX_PER_PASS", 5)
+        cap.start()
+        self.addCleanup(cap.stop)
 
     def cold(self, quest, guid=7, name="Tharn", age_days=30):
         return row(quest, guid, name, updated_at=self.DAY0 - timedelta(days=age_days))

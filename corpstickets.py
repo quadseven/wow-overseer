@@ -22,8 +22,10 @@ ONE ISSUE PER MEMBER AND KIND, EVER. The memo row `corps_tickets` /
 flight, so a crash between the request and the write never files twice; a
 row left at FILING is reported for a person. Reopening is a person's call.
 
-BOUNDED. At most MAX_PER_PASS issues a pass. NO CREDENTIAL, NO PASS: the
-client is questtickets' App client, None until the App is configured.
+BOUNDED. At most MAX_PER_PASS issues a pass, the CORPS_TICKET_MAX_PER_PASS
+setting (a whole number from 0 on, default 0: at 0 nothing is filed). NO
+CREDENTIAL, NO PASS: the client is questtickets' App client, None until the
+App is configured.
 
 PURE but for `SqlStore` (a cursor).
 """
@@ -31,6 +33,7 @@ PURE but for `SqlStore` (a cursor).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -38,8 +41,41 @@ from dataclasses import dataclass
 import questtickets
 import raidteams
 
+log = logging.getLogger(__name__)
+
 EPIC = int(os.environ.get("CORPS_TICKET_EPIC", "2396"))
-MAX_PER_PASS = 5
+LIMIT_SETTING = "CORPS_TICKET_MAX_PER_PASS"
+DEFAULT_MAX_PER_PASS = 0
+
+
+def max_per_pass(environ=None) -> int:
+    """CORPS_TICKET_MAX_PER_PASS as a whole number from 0 on.
+
+    An unset setting is the default 0 with no line; a set value that is no
+    whole number from 0 on also counts as 0 and adds one warning line."""
+    env = os.environ if environ is None else environ
+    raw = env.get(LIMIT_SETTING)
+    if raw is None:
+        return DEFAULT_MAX_PER_PASS
+    text = str(raw).strip()
+    value = -1
+    if text.isascii() and text.isdigit():
+        try:
+            value = int(text)
+        except ValueError:
+            value = -1
+    if value >= 0:
+        return value
+    log.warning(
+        "corpstickets: %s=%r is not a whole number from 0 on; using %d",
+        LIMIT_SETTING,
+        raw,
+        DEFAULT_MAX_PER_PASS,
+    )
+    return DEFAULT_MAX_PER_PASS
+
+
+MAX_PER_PASS = max_per_pass()
 FILING = 0
 MEMO_KIND = "corps_tickets"
 MEMO_DAYS = 365

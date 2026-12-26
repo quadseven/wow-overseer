@@ -10,6 +10,7 @@ import pathlib
 import sys
 import types
 import unittest
+from unittest import mock
 
 from _stub_modules import PYMYSQL, stub_modules
 
@@ -105,7 +106,8 @@ def areas(labels):
 class QuestTickets(unittest.TestCase):
     def test_a_broken_quest_issue_is_filed_under_questing(self):
         github = FakeGitHub()
-        done = questtickets.run(Store(), questtickets.Client(github), (), "")
+        with mock.patch.object(questtickets, "MAX_PER_PASS", 5):
+            done = questtickets.run(Store(), questtickets.Client(github), (), "")
         self.assertEqual(1, done["filed"])
         (labels,) = github.labels()
         self.assertEqual(["loom:ticket", "loom:queued", "area:questing"], labels)
@@ -115,7 +117,8 @@ class CorpsTickets(unittest.TestCase):
     def filed_labels(self, rows):
         github = FakeGitHub()
         client = questtickets.Client(github, epic=corpstickets.EPIC)
-        corpstickets.run(CorpsStore(rows), client, 0.0)
+        with mock.patch.object(corpstickets, "MAX_PER_PASS", 5):
+            corpstickets.run(CorpsStore(rows), client, 0.0)
         return github.labels()
 
     def test_a_dead_loop_is_filed_under_stability(self):
