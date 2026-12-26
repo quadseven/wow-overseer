@@ -46570,6 +46570,9 @@ _JOB_RECENT_SQL = (
     # The head of `result` carries the module's refusal and its reason.
     "SELECT id, target_name, command, source, status, target_arg, "
     "LEFT(result, 400) AS result, "
+    "CASE WHEN command LIKE 'walk-to-spawn %%' AND status IN ('error', 'unchanged') "
+    "AND JSON_VALID(result) THEN JSON_EXTRACT(result, '$.map', '$.from', '$.spawn', '$.far') "
+    "END AS walk_route, TIMESTAMPDIFF(MINUTE, updated_at, NOW()) AS end_age, "
     "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age FROM overseer_command "
     "WHERE source LIKE %s AND created_at > NOW() - INTERVAL 1 DAY"
 )

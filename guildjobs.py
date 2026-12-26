@@ -910,6 +910,9 @@ class Recent:
     # queue from other PvP work.
     command: str = ""
     result: str = ""
+    # Map, start and destination of a completed far spawn walk, if reported.
+    walk_route: tuple[int, tuple, tuple] | None = None
+    end_age: int | None = None
 
 
 @dataclass(frozen=True)
@@ -9808,12 +9811,59 @@ def _gate_row(r) -> dict:
     }
 
 
+_FAILED_ROAD_MINUTES = classquest.DEATH_BACKOFF_MINUTES
+_FAILED_ROAD_REASONS = frozenset(
+    {classquest.DEATH_REASON, STALLED_WALK_REASON, "did not reach the spawn in time"}
+)
+
+
+def _failed_road_note(m, step, walks, recent) -> str:
+    """Back off a long spawn walk from the same approach after a real failure.
+
+    An arrival clears the evidence for that spawn. Nearby work, a different
+    starting area, and transient refusals do not inherit a failed road's wait.
+    """
+    targets = {_walk_spawn_key(c) for c in walks if _far_walk_command(c)} - {None}
+    if not targets or m.map_id is None or None in (m.x, m.y, m.z):
+        return ""
+    at = (m.x, m.y, m.z)
+    near = guildroute.TRAINER_WALK_YARDS
+    history = (
+        (r, _walk_spawn_key(r.command)) for r in recent or () if r.name == m.name
+    )
+    matching = [(r, key) for r, key in history if key in targets]
+    for r, key in sorted(matching, key=lambda pair: pair[0].row_id, reverse=True):
+        if key not in targets:
+            continue
+        if r.status == "applied":
+            targets.remove(key)
+            continue
+        if (
+            r.reason not in _FAILED_ROAD_REASONS
+            or r.walk_route is None
+            or r.end_age is None
+            or not 0 <= r.end_age < _FAILED_ROAD_MINUTES
+        ):
+            continue
+        map_id, origin, goal = r.walk_route
+        if map_id == m.map_id and math.dist(at, origin) <= near < math.dist(at, goal):
+            left = _FAILED_ROAD_MINUTES - r.end_age
+            return "%s leaves %s for %d more minute%s after a walk from nearby: %s" % (
+                m.name,
+                step.goal or "the spawn",
+                left,
+                "" if left == 1 else "s",
+                r.reason,
+            )
+    return ""
+
+
 def job_walk_held(m, step, recent) -> str:
     """The plan note for a member whose step must wait, "" when it may start:
     the shared retry gate holds it (retry_held), its newest walk was refused
     for a far walk wall (job_walk_backoff; the ceiling and the budget hold
-    only a far walk), or, for a step other than a class quest's, the walk goes
-    to a spawn a walk was lately refused for good (job_refused_spawns)."""
+    only a far walk), the same long road recently failed, or a non-class
+    walk goes to a spawn recently refused for good (job_refused_spawns)."""
     held = retry_held(m, step, recent)
     if held:
         return held
@@ -9828,8 +9878,9 @@ def job_walk_held(m, step, recent) -> str:
             "" if wait == 1 else "s",
             wall,
         )
-    if getattr(step, "action", "") == classquest.ACTION:
-        return ""
+    road = _failed_road_note(m, step, walks, recent)
+    if road or getattr(step, "action", "") == classquest.ACTION:
+        return road
     refused = job_refused_spawns(m.name, recent)
     for command in walks:
         key = _walk_spawn_key(command)
@@ -13112,11 +13163,27 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                 dest=_cross_dest_of(command),
                 row_id=_int(row.get("id"), 0),
                 map_id=map_id,
+                walk_route=_walk_route(row.get("walk_route")),
+                end_age=_int(row.get("end_age"), None),
                 **_hunt_of(row),
                 **_refusal_of(row),
             )
         )
     return tuple(out)
+
+
+def _walk_route(value) -> tuple[int, tuple, tuple] | None:
+    """Read the module's far-walk map and two 3D points from the SQL projection."""
+    if not value:
+        return None
+    try:
+        map_id, origin, goal, far = json.loads(value)
+        if type(map_id) is not int or far is not True:
+            return None
+        start, end = [tuple(float(point[a]) for a in "xyz") for point in (origin, goal)]
+    except (TypeError, ValueError, KeyError):
+        return None
+    return (map_id, start, end) if all(map(math.isfinite, start + end)) else None
 
 
 def with_recent_takes(m, recent):
