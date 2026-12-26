@@ -45,6 +45,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
+import flightlearn
+import places
 import situation
 
 IDLE = "idle"
@@ -110,6 +112,10 @@ STEP_SECONDS = {
 # The walk to the capital. A family on the same continent flies or rides; one
 # that has not arrived in twenty minutes is not arriving.
 GO_SECONDS = 1200.0
+# The measured pace is for one traveller. Reserve half the clock for the
+# family to regroup and clear obstacles. The 4,874-yard walk recorded by
+# DID_NOT_LAND timed out inside a solo traveller's nominal range.
+BANK_WALK_YARDS = flightlearn.WALK_YARDS_PER_MINUTE * (GO_SECONDS / 60.0) / 2
 # The wait for the rest of the family once the leader is at the mailbox.
 GATHER_SECONDS = 300.0
 # The whole errand, start to release. The sum of the windows above is longer on
@@ -1109,6 +1115,15 @@ def banker_at_hub(hub: dict, bankers) -> bool:
     )
 
 
+def _bank_detour_fits(here, spot, waypoint: str) -> bool:
+    """Both legs of the surveyed ground aim share the same GO clock."""
+    point = places.parse_ground_aim(waypoint)
+    if not point:
+        return False
+    via = {"map_id": point[0], "x": point[1], "y": point[2]}
+    return _planar(here, via) + _planar(via, spot) <= BANK_WALK_YARDS
+
+
 def bank_route(
     why: str,
     sellable,
@@ -1137,7 +1152,8 @@ def bank_route(
     stop is passed over when it was released unlanded lately, lies along ground
     the family died on (`lethal_stop`), or the town slot would refuse the walk
     (`walled`). The nearest otherwise usable banker can also serve when
-    `detour` finds a surveyed way around the discs. With the head's stone
+    `detour` returns a surveyed ground aim and both legs together fit the
+    same walk budget as a direct banker trip. With the head's stone
     reaching a bind hub the family casts there in one go, and that town's
     banker serves (#2329), when one stands there: `hub_has_banker` is False
     for a bind town that has none (a camp with
@@ -1166,25 +1182,26 @@ def bank_route(
     ):
         return ROUTE_BANKER, dict(hub), "the head's stone reaches its bind town"
 
-    def usable(spot) -> bool:
+    def usable(spot, limit) -> bool:
         return (
             _same_map(spot, leader_at)
-            and _planar(spot, here) < float("inf")
+            and _planar(spot, here) <= limit
             and not _was_released(spot, released, now)
             and not lethal_stop(spot, here, deaths)
         )
 
     near = sorted(
-        (s for s in bankers or () if usable(s)), key=lambda s: _planar(s, here)
+        (s for s in bankers or () if usable(s, BANK_WALK_YARDS)),
+        key=lambda s: _planar(s, here),
     )
     for index, spot in enumerate(near):
         if not walled(spot):
             return ROUTE_BANKER, dict(spot), "the nearest reachable banker"
         # Each survey reads the world. Try it once for the nearest banker
         # before sending the family on a longer direct walk.
-        if index == 0 and detour and detour(spot):
+        if index == 0 and detour and _bank_detour_fits(here, spot, detour(spot)):
             return ROUTE_BANKER, dict(spot), "a surveyed detour to the banker"
-    refused = "no direct banker walk is available"
+    refused = "no safe banker route within the walk budget"
     if vault:
         spot = {
             "map_id": vault.get("map_id"),
@@ -1193,11 +1210,7 @@ def bank_route(
             "z": float(vault.get("z") or 0.0),
             "place": "the guild vault",
         }
-        if (
-            usable(spot)
-            and _planar(spot, here) <= TOWN_SERVICE_YARDS
-            and not walled(spot)
-        ):
+        if usable(spot, TOWN_SERVICE_YARDS) and not walled(spot):
             return ROUTE_VAULT, spot, refused + "; the guild vault serves"
     return "", {}, refused + " and no guild vault serves; the vendor stands"
 

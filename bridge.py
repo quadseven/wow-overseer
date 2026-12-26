@@ -28962,7 +28962,7 @@ class Bridge(discord.Client):
                     # ground aim and owns both legs and its retry budget.
                     def detour(spot):
                         waypoint, _crossed = _death_disc_detour(leader, _hub_aim(spot))
-                        return bool(waypoint)
+                        return waypoint
 
                     route, spot, route_line = await asyncio.to_thread(
                         townerrand.bank_route,

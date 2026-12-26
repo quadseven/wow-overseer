@@ -1129,6 +1129,9 @@ class TheAdapter(unittest.TestCase):
         around = self.bank_trip(7, discs=discs, waypoint="at:0:-5655,-1900,5")
         self.assertEqual(te.ROUTE_BANKER, around.route)
         self.assertEqual(-4605, around.hub["x"])
+        # Same endpoints, but each leg is hypot(1050, 1800) > 2080.
+        too_long = self.bank_trip(7, discs=discs, waypoint="at:0:-5655,-395,5")
+        self.assertEqual(te.VENDOR, too_long.steps[0])
 
     def test_a_vendor_over_the_familys_deaths_is_passed_over_and_said(self):
         deaths = [{"map_id": 0, "x": -6000.0, "y": -1500.0}] * 2

@@ -54,6 +54,39 @@ class WhenTheErrandBanks(unittest.TestCase):
         self.assertEqual(far["x"], spot["x"])
         self.assertEqual(te.BANK, te.steps_for(WHY, kind)[0])
 
+    def test_the_banker_walk_reserves_half_the_clock_for_the_family(self):
+        # #3731: 416 yards/minute for 20 minutes, with half for regrouping.
+        # One yard either side of 4160, plus the exact inclusive boundary.
+        for yards in (4159, 4160):
+            inside = dict(NEAR, x=HEAD["pos_x"] + yards, y=HEAD["pos_y"])
+            kind, spot, _line = route(rows=(inside,))
+            self.assertEqual(te.ROUTE_BANKER, kind)
+            self.assertEqual(inside["x"], spot["x"])
+
+        outside = dict(NEAR, x=HEAD["pos_x"] + 4161, y=HEAD["pos_y"])
+        kind, spot, line = route(rows=(outside,))
+        self.assertEqual(("", {}), (kind, spot))
+        self.assertIn("walk budget", line)
+        self.assertEqual(te.ROUTE_VAULT, route(rows=(outside,), vault=VAULT)[0])
+
+    def test_a_detour_must_fit_both_legs_in_the_same_walk(self):
+        # A 3900-yard direct walk fits. Two legs of sqrt(1950**2 + 800**2)
+        # total over 4200 yards. Only the vault is on a clear line.
+        stop = dict(NEAR, x=HEAD["pos_x"] + 3900, y=HEAD["pos_y"])
+
+        def blocked(spot):
+            return spot["x"] == stop["x"]
+
+        def survey(_spot):
+            return "at:0:-4755,-1395,5"
+
+        kind, spot, _line = route(
+            rows=(stop,), vault=VAULT, walled=blocked, detour=survey
+        )
+        self.assertEqual(te.ROUTE_VAULT, kind)
+        self.assertEqual(VAULT["x"], spot["x"])
+        self.assertEqual("", route(rows=(stop,), walled=blocked, detour=survey)[0])
+
     def test_a_distant_banker_still_needs_a_safe_walk(self):
         far = dict(NEAR, x=HEAD["pos_x"] + 2119, y=HEAD["pos_y"])
         deaths = [dict(far)] * te.DEATHS_MAKE_A_STOP_LETHAL
@@ -66,9 +99,9 @@ class WhenTheErrandBanks(unittest.TestCase):
         def blocked(spot):
             return spot["x"] == NEAR["x"]
 
-        for waypoint, expected in (("", FAR), ("clear", NEAR)):
+        for waypoint, expected in (("", FAR), ("at:0:-6650,-2110,5", NEAR)):
             kind, spot, _line = route(
-                rows=(FAR, NEAR), walled=blocked, detour=lambda _, ok=waypoint: bool(ok)
+                rows=(FAR, NEAR), walled=blocked, detour=lambda _, aim=waypoint: aim
             )
             self.assertEqual(te.ROUTE_BANKER, kind)
             self.assertEqual(expected["x"], spot["x"])
