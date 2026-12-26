@@ -23818,6 +23818,8 @@ class Bridge(discord.Client):
                     await self._boats_first(
                         float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300")))
                     await self._quester_once()
+                    await self._boats_left_over(
+                        float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300")))
                 except Exception:
                     readtimeout.log_pass_failure(
                         log, "questers", "questers: pass failed; retrying next cycle")
@@ -25015,6 +25017,9 @@ class Bridge(discord.Client):
                      ("held", _cohort_key(cohort)), capped=False)
         _log_changed("guild training", slots.waits.values() if slots else (),
                      ("boat", _cohort_key(cohort)), capped=False)
+        self._training_boats(
+            bool(slots and slots.waits),
+            any(classquest.is_cross_row(walk.command) for walk in walks))
         started = 0
         for walk in walks:
             started += await self._start_train_walk(walk, now)
@@ -25838,7 +25843,8 @@ class Bridge(discord.Client):
         await asyncio.to_thread(_write_death_avoids, members, facts)
         plan = await self._plan_guild_jobs(
             members, facts, busy, cap, spawn_walks, cohort)
-        self._boats_waiting().replace(_cohort_key(cohort), plan.boat_queue, time.time())
+        self._boats_waiting().replace(
+            _cohort_key(cohort), (*plan.boat_queue, *plan.boat_others), time.time())
         self._log_guild_job_plan(members, plan)
         await _keep_still_reasons(self, members, plan)
         _log_capped("guild jobs", plan.notes)
@@ -26525,10 +26531,41 @@ class Bridge(discord.Client):
         except Exception:
             log.exception("boats: the waiting list was not served this pass")
 
-    async def _give_waiting_boats(self, cap: float) -> None:
-        waiting = self._boats_waiting().waiting(time.time())
-        if not waiting or not (await _cross_slots_now()).free:
+    async def _boats_left_over(self, cap: float) -> None:
+        """Offer a crossing still free after the questers' pass to the members
+        that wait for one for any other reason (boatqueue.OTHER, #4431), unless
+        the class trainers are owed it (_training_boats). A failure here is
+        logged and the loop goes on."""
+        if time.monotonic() < getattr(self, "_trainers_boat_until", 0.0):
             return
+        try:
+            if await self._give_waiting_boats(
+                    cap, self._boats_waiting().leftover(time.time())):
+                self._left_over_given = True
+        except Exception:
+            log.exception("boats: the crossings left over were not offered")
+
+    def _training_boats(self, waits: bool, crossed: bool) -> None:
+        """What a class training pass found: members that wait for a crossing,
+        and whether it takes one. One that found none after a crossing left over
+        was given away is owed the next, once, for TRAINERS_BOAT_SECONDS: the
+        list is offered every crossing that comes free, a training pass only one
+        that is free when it runs."""
+        if crossed:
+            self._left_over_given = False
+            self._trainers_boat_until = 0.0
+        elif waits and getattr(self, "_left_over_given", False):
+            self._left_over_given = False
+            self._trainers_boat_until = time.monotonic() + TRAINERS_BOAT_SECONDS
+
+    async def _give_waiting_boats(self, cap: float, waiting=None) -> bool:
+        """Offer the free crossings to `waiting`, by default the members first in
+        line; whether one of them took one."""
+        if waiting is None:
+            waiting = self._boats_waiting().waiting(time.time())
+        gave = False
+        if not waiting or not (await _cross_slots_now()).free:
+            return gave
         facts = await asyncio.to_thread(_boat_facts, [w.name for w in waiting])
         ready = []
         for w in waiting:
@@ -26557,10 +26594,12 @@ class Bridge(discord.Client):
             if not claimed:
                 # Still next, should a crossing given above be turned down.
                 ready.insert(0, step)
-                return
+                return gave
+            gave = True
             task = asyncio.create_task(self._run_boat_step(step, ready, cap))
             self._mail_walk_tasks.add(task)
             task.add_done_callback(self._mail_walk_task_done)
+        return gave
 
     def _boats_used(self) -> set:
         """The members whose last crossing row holds its slot, or found the
@@ -46802,6 +46841,9 @@ def _hunts_open(cur):
 # yet (Bridge._claim_boat, _class_cross_row): the count below adds them, so two
 # planners a moment apart do not both spend one slot.
 _CROSSINGS_STARTING: set = set()
+# How long a crossing left over is kept for the class trainers they are owed
+# (Bridge._training_boats): a training pass comes about every ten minutes.
+TRAINERS_BOAT_SECONDS = 15 * 60
 # Whether the unread count was logged since it was last read.
 _CROSSINGS_UNREAD: dict = {"said": False}
 

@@ -15,6 +15,11 @@ with the process. The command rows are the same count after a restart
 (guildjobs.crossed_recently): they are still there, and a loop with three of
 them is not put back on the list.
 
+THE OTHERS (#4431). A crossing for anything else (a class quest still to do, the
+attunement, a level step) waits here too, as OTHER, and never in front of those two
+kinds: `waiting` does not name it. `leftover` does, for a crossing still free once
+the questers' pass has taken its own (bridge._boats_left_over).
+
 Kept in memory only. After a restart it is empty until each guild's next job pass
 fills it; its facts would be old by the time they were read back.
 """
@@ -30,6 +35,11 @@ import classquest
 # A member no guild pass has named for this long is let go: guild job passes come
 # up to an hour apart on a slow realm.
 KEEP_SECONDS = 60 * 60
+# A crossing that is neither a hand-in nor a loop's way out. Nothing in the member's
+# row says that it is still due, so it is let go a little after the longest wait
+# between two passes of one guild (32 minutes in the day to 2026-12-26).
+OTHER = "other"
+OTHER_KEEP_SECONDS = 35 * 60
 # The third refusal at once inside this window spends a loop's turn. The same
 # window as guildjobs.CROSS_TURN_MINUTES. The rows use the minutes; this clock
 # uses the seconds, so the two agree.
@@ -105,7 +115,7 @@ class BoatQueue:
         quests = []
         for rows in self._by_guild.values():
             for rank, w in enumerate(rows):
-                if w.given or now - w.seen >= KEEP_SECONDS:
+                if w.given or w.reason == OTHER or now - w.seen >= KEEP_SECONDS:
                     continue
                 kind = loops if w.reason == "loop" else quests
                 kind.append((rank, w.since, w.name, w))
@@ -125,13 +135,26 @@ class BoatQueue:
                 j += 1
         return out
 
+    def leftover(self, now) -> list:
+        """The others, for a crossing nobody above them took: the first of each
+        guild before the second of any, the longest wait first between guilds."""
+        return [
+            row[-1]
+            for row in sorted(
+                (rank, w.since, w.name, w)
+                for rows in self._by_guild.values()
+                for rank, w in enumerate(w for w in rows if w.reason == OTHER)
+                if not w.given and now - w.seen < OTHER_KEEP_SECONDS
+            )
+        ]
+
     def give(self, name) -> Waiting | None:
         """Mark that `name` is asked now; its entry, None when it is not here.
 
         The kind asked becomes the last place given. back puts that back
         when a loop is refused at once and the turn is not yet spent."""
         entry = self._mark(name, True)
-        if entry is not None and not entry.given:
+        if entry is not None and not entry.given and entry.reason != OTHER:
             self._spent_before = self._last
             self._last = "loop" if entry.reason == "loop" else "quest"
         return entry
@@ -192,6 +215,8 @@ def ready(waiting, fact) -> bool:
         return (
             fact.get("zone_id") is not None and int(fact["zone_id"]) == waiting.zone_id
         )
+    if waiting.reason == OTHER:
+        return True
     return waiting.quest in (fact.get("complete") or ())
 
 
@@ -201,6 +226,11 @@ def given_line(waiting, left, now) -> str:
         return (
             "%s gets a boat to escape a death loop after %d minute(s) on the waiting list; %d more wait"
             % (waiting.name, _minutes(waiting, now), left)
+        )
+    if waiting.reason == OTHER:
+        return (
+            "%s gets a boat that was left over after %d minute(s) on the waiting list"
+            % (waiting.name, _minutes(waiting, now))
         )
     return (
         "%s gets a boat for finished quest %d after %d minute(s) on the waiting "
