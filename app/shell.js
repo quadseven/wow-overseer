@@ -1,9 +1,8 @@
-// The frame around every view: the sidebar (760px and wider), the phone
+// The frame around every view: the top bar (760px and wider), the phone
 // header and bottom tab bar, the data-age readout, badges and the theme
 // button. Drawn once; `update` moves the current item, badges and age.
 
 import { html, raw, ago } from "./ui.js";
-import { families, guilds } from "./families.js";
 import { marker } from "./deploy.js";
 import { realmLine } from "./realmstate.js";
 import { openModal } from "./modal.js";
@@ -11,6 +10,7 @@ import { openModal } from "./modal.js";
 const NAV = [
   { key: "now", label: "Now", icon: "pulse", href: "#/now" },
   { key: "guilds", label: "Guilds", icon: "users-three", href: "#/guilds" },
+  { key: "runs", label: "Runs", icon: "door-open", href: "#/runs" },
   { key: "members", label: "Members", icon: "user-list", href: "#/members" },
   { key: "quests", label: "Quests", icon: "scroll", href: "#/quests" },
   { key: "raid", label: "Raid", icon: "sword", href: "#/raid/mc" },
@@ -18,27 +18,13 @@ const NAV = [
   { key: "gaming", label: "Gaming", icon: "game-controller", href: "#/gaming" },
 ];
 
-const PRIMARY_KEYS = ["now", "guilds", "members", "raid"];
+const PRIMARY_KEYS = ["now", "guilds", "runs", "members"];
 const PRIMARY_SET = new Set(PRIMARY_KEYS);
 const PRIMARY_NAV = PRIMARY_KEYS.map((k) => NAV.find((n) => n.key === k)).filter(Boolean);
 const MORE_NAV = NAV.filter((n) => !PRIMARY_SET.has(n.key));
 const MORE_SET = new Set(MORE_NAV.map((n) => n.key));
 const MORE_ICON = '<svg class="tab-ic" viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
 const KEYBOARD_ICON = '<svg class="kbd-ic" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>';
-
-// The guilds' links (the Guilds and Raid sub-items) and the families' ones are
-// the realm's own families and guilds (families.js), so they are drawn when
-// the nav is.
-const familyLinks = () => families().map((f) => [f.key + " family", "#/now/family/" + f.slug]);
-const guildLinks = (prefix) => guilds().map((g) => [g.name, prefix + g.slug]);
-
-const SUBS = {
-  get now() { return [["Now", "#/now"], ...familyLinks(), ["World map", "#/now/map"], ["Server", "#/now/server"]]; },
-  get guilds() { return guildLinks("#/guilds/"); },
-  members: [["Roster", "#/members"], ["Gear", "#/members/gear"], ["Gear changes", "#/gear-changes"]],
-  get raid() { return guildLinks("#/raid/mc/"); },
-  economy: [["Bags and gold", "#/economy"], ["Auction house", "#/economy/auction"], ["Trades", "#/economy/trades"], ["Skill levels", "#/economy/professions"], ["Guild bank", "#/economy/bank"]],
-};
 
 // Badges set by sections: {members: {n, tone, href}, guilds: {n, tone}}.
 const badges = {};
@@ -63,16 +49,38 @@ function hrefFor(n) {
   return b && b.href ? b.href : n.href;
 }
 
-function sideNav(section, hash) {
-  return NAV.map((n) => {
-    const cur = n.key === section;
-    const b = badges[n.key];
-    const icon = "ph" + (cur ? "-fill" : "") + " ph-" + n.icon;
-    const subs = cur ? (SUBS[n.key] || []).map(([label, href]) => {
-      const on = hash === href || hash.startsWith(href + "/") || hash.startsWith(href + "?");
-      return html`<a class="subnav" href="${href}"${on ? raw(' aria-current="page"') : ""}>${label}</a>`;
-    }) : "";
-    return html`<a class="navlink" href="${hrefFor(n)}"${cur ? raw(' aria-current="page"') : ""}><i class="${icon}" aria-hidden="true"></i><span class="label">${n.label}</span>${b && b.n ? html`<span class="badge badge-${b.tone || "accent"}" aria-label="${b.label || ""}">${b.n}</span>` : ""}</a>${subs}`;
+function navLink(n, section) {
+  const cur = n.key === section;
+  const b = badges[n.key];
+  return html`<a class="navlink" href="${hrefFor(n)}"${cur ? raw(' aria-current="page"') : ""}><span class="label">${n.label}</span>${b && b.n ? html`<span class="badge badge-${b.tone || "accent"}" aria-label="${b.label || ""}">${b.n}</span>` : ""}</a>`;
+}
+
+// The four sections of the top bar. The rest are in its More menu.
+function sideNav(section) {
+  return PRIMARY_NAV.map((n) => navLink(n, section));
+}
+
+function barMenu(section) {
+  const extra = [["Gear changes", "#/gear-changes"], ["World map", "#/now/map"], ["Server", "#/now/server"]].map(([label, href]) => html`<a class="navlink" href="${href}"><span class="label">${label}</span></a>`);
+  return MORE_NAV.map((n) => navLink(n, section)).concat(extra);
+}
+
+export function sectionTitle(section) {
+  const n = NAV.find((x) => x.key === section);
+  return n ? n.label : "Overseer";
+}
+
+// "20/20 online", beside a dot that says whether the realm answers.
+let pill = null;
+export function setPill(p) { pill = p || null; }
+
+export function updatePill(root) {
+  const p = pill || {};
+  const words = [p.online, p.up].filter(Boolean);
+  if (!words.length) words.push("not measured");
+  root.querySelectorAll('[data-slot="pill"]').forEach((el) => {
+    // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag
+    el.innerHTML = html`<span class="pill-dot" data-state="${p.state || "unknown"}" aria-hidden="true"></span><span class="sr-only">${p.state === "up" ? "Worldserver up. " : p.state === "down" ? "Worldserver not answering. " : ""}</span>${words.map((w, i) => html`${i ? html`<span class="pill-sep" aria-hidden="true">\u00b7</span>` : ""}<span class="${i ? "pill-more" : "pill-main"}">${w}</span>`)}`.s;
   });
 }
 
@@ -186,45 +194,59 @@ export function toggleMore(root) {
 
 export function mount(root) {
   root.innerHTML = html`
-<aside class="sidebar" aria-label="Overseer">
-  <a class="brand" href="#/now"><span class="brand-name">Overseer</span><span class="tag tag-neutral" data-slot="realm"></span></a>
-  <button type="button" class="search-btn" data-action="search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><span style="flex:1">Search</span><span class="kbd" data-slot="slash-kbd" aria-hidden="true">/</span></button>
-  <nav aria-label="Sections" data-slot="sidenav"></nav>
-  <div class="sidebar-foot">
-    <div class="age-row">
-      <div class="age" data-slot="age"></div>
-      <button type="button" class="btn btn-secondary refresh-btn" data-action="refresh" aria-label="Refresh data"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span>Refresh</span></button>
+<header class="deskbar" aria-label="Overseer">
+  <div class="deskbar-in">
+    <div class="bar-lead">
+      <a class="bar-title" href="#/now" data-slot="bar-title"></a>
+      <a class="bar-pill" href="#/now/server" data-slot="pill"></a>
     </div>
-    <div class="age deploy" data-slot="deploy" hidden></div>
-    <a class="op-link" href="#/operator" data-slot="op"></a>
-    <button type="button" class="btn btn-secondary shortcut-btn" data-action="slash-shortcut" data-slot="slash-toggle" aria-pressed="true"></button>
-    <button type="button" class="btn btn-secondary theme-btn" data-action="theme"></button>
+    <div class="bar-end">
+      <nav class="bar-nav" aria-label="Sections" data-slot="sidenav"></nav>
+      <details class="bar-more" data-slot="bar-more">
+        <summary class="navlink"><span class="label">More</span><i class="ph ph-caret-down" aria-hidden="true"></i></summary>
+        <div class="bar-menu">
+          <nav aria-label="More sections" data-slot="barmenu"></nav>
+          <div class="bar-tools">
+            <span class="tag tag-neutral" data-slot="realm"></span>
+            <div class="age" data-slot="age"></div>
+            <div class="age deploy" data-slot="deploy" hidden></div>
+            <button type="button" class="btn btn-secondary refresh-btn" data-action="refresh" aria-label="Refresh data"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span>Refresh</span></button>
+            <a class="op-link" href="#/operator" data-slot="op"></a>
+            <button type="button" class="btn btn-secondary shortcut-btn" data-action="slash-shortcut" data-slot="slash-toggle" aria-pressed="true"></button>
+            <button type="button" class="btn btn-secondary theme-btn" data-action="theme"></button>
+          </div>
+        </div>
+      </details>
+      <button type="button" class="search-btn" data-action="search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><span class="search-words">Search families, zones...</span><span class="kbd" data-slot="slash-kbd" aria-hidden="true">/</span></button>
+    </div>
   </div>
-</aside>
+</header>
 <div class="column">
   <div class="realm-state" data-slot="realm-state" role="status" hidden></div>
-  <!-- Now's stage on a phone (views/now/stage.js). Drawn once, outside <main>, so a redraw never touches it; first in the column, so the picture is at the top edge at load. -->
+  <header class="topbar">
+    <div class="topbar-row">
+      <a class="bar-title" href="#/now" data-slot="bar-title"></a>
+      <a class="bar-pill" href="#/now/server" data-slot="pill"></a>
+      <span class="age" data-slot="age-short"></span>
+      <span class="age deploy" data-slot="deploy" hidden></span>
+    </div>
+    <div class="topbar-row">
+      <button type="button" class="search-btn" data-action="search" aria-label="Search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><span class="search-words">Search families, zones...</span></button>
+      <button type="button" class="btn btn-icon" aria-label="Refresh data" data-action="refresh"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i></button>
+      <a class="btn btn-icon op-icon" href="#/operator" data-slot="op-icon" aria-label="Operator actions: off" data-state="off"><i class="ph ph-lock-simple" aria-hidden="true"></i></a>
+      <button type="button" class="btn btn-icon" data-action="theme" data-slot="theme-icon"></button>
+    </div>
+  </header>
+  <!-- Now's stage on a phone (views/now/stage.js). Drawn once, outside <main>, so a redraw never touches it; under the header, and it stays at the top edge as the page scrolls. -->
   <section class="stage" id="stage" aria-label="Live picture" hidden>
     <div class="stage-strip" data-stage-strip>
       <span class="stage-strip-dot" aria-hidden="true"></span>
       <span class="stage-msg">Checking live picture</span>
       <button type="button" class="stage-retry" data-stage-retry hidden>Retry</button>
-      <button type="button" class="btn btn-icon" aria-label="Search" data-action="search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i></button>
-      <button type="button" class="btn btn-icon" aria-label="Refresh data" data-action="refresh"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i></button>
-      <a class="btn btn-icon op-icon" href="#/operator" data-slot="op-icon" aria-label="Operator actions: off" data-state="off"><i class="ph ph-lock-simple" aria-hidden="true"></i></a>
-      <button type="button" class="btn btn-icon" data-action="theme" data-slot="theme-icon"></button>
     </div>
     <div class="st-slot stage-slot" data-stream=""></div>
     <div class="stage-switch" role="group" aria-label="Family on stage" hidden></div>
   </section>
-  <header class="topbar">
-    <span class="age" data-slot="age-short"></span>
-    <span class="age deploy" data-slot="deploy" hidden></span>
-    <button type="button" class="btn btn-icon" aria-label="Search" data-action="search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i></button>
-    <button type="button" class="btn btn-icon" aria-label="Refresh data" data-action="refresh"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i></button>
-    <a class="btn btn-icon op-icon" href="#/operator" data-slot="op-icon" aria-label="Operator actions: off" data-state="off"><i class="ph ph-lock-simple" aria-hidden="true"></i></a>
-    <button type="button" class="btn btn-icon" data-action="theme" data-slot="theme-icon"></button>
-  </header>
   <main class="main" id="main" tabindex="-1"></main>
   <nav data-slot="thumb" aria-label="Switch guild" hidden></nav>
   <span class="sr-only" role="status" data-slot="age-state"></span>
@@ -238,7 +260,8 @@ export function update(root, opts) {
   const { section, hash, health, theme, slashShortcut, refreshing } = opts;
   currentSection = section || "";
   moreRoot = root;
-  root.querySelector('[data-slot="sidenav"]').innerHTML = sideNav(section, hash).map(String).join("");
+  root.querySelector('[data-slot="sidenav"]').innerHTML = sideNav(section).map(String).join("");
+  drawBar(root, section, hash);
   root.querySelector('[data-slot="tabbar"]').innerHTML = tabBar(section).map(String).join("");
   if (isMoreOpen()) renderMoreSheet(currentSection);
   root.querySelectorAll('[data-slot="realm"]').forEach((el) => { el.textContent = realmTag; el.hidden = !realmTag; });
@@ -274,6 +297,22 @@ export function update(root, opts) {
     // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag from fixed icon class
     el.innerHTML = html`<i class="${opIcon}" aria-hidden="true"></i>`.s;
   });
+}
+
+let drawnHash = "";
+
+function drawBar(root, section, hash) {
+  const menu = root.querySelector('[data-slot="barmenu"]');
+  // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag
+  if (menu) menu.innerHTML = barMenu(section).map(String).join("");
+  root.querySelectorAll('[data-slot="bar-title"]').forEach((el) => { el.textContent = sectionTitle(section); });
+  const more = root.querySelector('[data-slot="bar-more"]');
+  if (more) {
+    more.setAttribute("data-active", MORE_SET.has(section) ? "true" : "false");
+    if (hash !== drawnHash) more.open = false;
+  }
+  drawnHash = hash;
+  updatePill(root);
 }
 
 export function setRefreshing(root, busy) {
@@ -328,7 +367,7 @@ export function setThumb(root, opts) {
   slot.innerHTML = html`<div class="thumb"><div class="seg" role="group" aria-label="${opts.label}">${opts.items.map((o) => html`<a href="${o.href}"${o.current ? raw(' aria-current="page"') : ""}>${o.label}</a>`)}</div></div>`.s;
 }
 
-export { NAV, SUBS, PRIMARY_KEYS };
+export { NAV, PRIMARY_KEYS };
 
 // ---- the ticking age -----------------------------------------------------------
 // The age is redrawn every second (main.js), which is too often for a live

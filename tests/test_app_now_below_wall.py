@@ -361,8 +361,10 @@ class SingleStatementRule(unittest.TestCase):
         cards = [n for n in live.walk() if "sp-live-group" in n.classes]
         self.assertEqual(len(cards), 1)
         card = cards[0]
-        # Guild named first, boss pips, seat chips, duration, emphasised deaths.
-        self.assertIn("Bonkers | The Deadmines", card.all_text())
+        # The dungeon, then the guild, boss pips, seat chips, duration, emphasised deaths.
+        self.assertIn("The Deadmines", card.all_text())
+        (guild,) = [n for n in card.walk() if "lr-guild" in n.classes]
+        self.assertEqual(guild.all_text(), "Bonkers")
         self.assertTrue([n for n in card.walk() if "pips" in n.classes])
         self.assertTrue([n for n in card.walk() if "seat-chips" in n.classes])
         self.assertIn("21m inside", card.all_text())

@@ -2846,5 +2846,25 @@ console.log(JSON.stringify({ escapeRes, clickRes }));
         )
 
 
+class TheDarkRampsAreTheDesigns(unittest.TestCase):
+    """The dark theme is lavender on midnight navy: every step leans blue."""
+
+    def test_every_step_is_cool(self):
+        css = (APP / "tokens.css").read_text(encoding="utf-8")
+        dark = css[: css.index(':root[data-theme="light"]')]
+        names = [
+            f"--color-{ramp}-{step}"
+            for ramp in ("accent", "neutral")
+            for step in range(100, 1000, 100)
+        ]
+        names += ["--color-bg", "--color-surface", "--color-line", "--color-accent"]
+        for name in names:
+            with self.subTest(token=name):
+                found = re.search(re.escape(name) + r": #([0-9A-Fa-f]{6});", dark)
+                self.assertIsNotNone(found)
+                red, _green, blue = bytes.fromhex(found.group(1))
+                self.assertGreater(blue, red)
+
+
 if __name__ == "__main__":
     unittest.main()

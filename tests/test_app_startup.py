@@ -206,5 +206,19 @@ class MainStartupWiring(unittest.TestCase):
         self.assertIn("afterFirstDraw(refreshBadges, 60000", main)
 
 
+class TheFirstViewLeavesFocusAlone(unittest.TestCase):
+    def test_only_a_later_view_moves_focus_to_the_page(self):
+        """A script's focus before any click counts as a keyboard's, so moving it
+        on arrival drew the focus ring round the whole page. A later view still
+        moves it, for a reader that follows the page by focus."""
+        main = (HERE / "app" / "main.js").read_text(encoding="utf-8")
+        route = main[main.index("async function route()") :]
+        route = route[: route.index("\n}\n")]
+        moved = route.index("if (entered) main.focus({ preventScroll: true });")
+        self.assertLess(moved, route.index("entered = true;"))
+        self.assertEqual(route.count("main.focus("), 1)
+        self.assertIn("let entered = false;", main)
+
+
 if __name__ == "__main__":
     unittest.main()
