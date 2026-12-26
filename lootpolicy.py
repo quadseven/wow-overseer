@@ -14,7 +14,12 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      guildmate it upgrades.                                        UPGRADE
      One carried copy per member it upgrades (#4485): a holder's further
      copies of the same piece fall to the rules below, as if they upgraded
-     nobody (`_is_further_copy`).
+     nobody (`_is_further_copy`). An uncommon spare from a pile (a further
+     copy, or every copy when nobody would wear it) may be sold and may
+     still be banked, so a full shelf does not leave the bags full. A piece
+     the fire plan carries, a row that names fire resistance, a rare or
+     better spare, a spare with no vendor price, and a single unwanted
+     piece stay on the shelf.
      In the guild means the holder's own guild (#2215): gear routing carries
      nothing across a guild line, so a piece only another guild's member
      wants goes to the bank or the auction house, never to the vendor or a
@@ -27,8 +32,10 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      upgrades nobody, whose expected auction value is under `TRASH_CEILING`
      copper, and that a guild enchanter's Enchanting skill can break down
      (`decide`'s `auction_value` and `enchanters` judges). A worthwhile piece
-     keeps BANK_OR_AUCTION, and so does a piece no enchanter can break down:
-     it is never vendored.
+     keeps BANK_OR_AUCTION, and so does a piece no enchanter can break down.
+     The one vendor exit from that shelf is an uncommon spare from a pile
+     (#4485), which is sold and still banked. A worthwhile piece that is
+     not that spare is never vendored.
      One exit from the shelf: a common or uncommon recipe the item plan
      has listed `FAILED_LISTINGS_BEFORE_VENDOR` times, each returned
      unsold, goes to the vendor (the plan's R9 fallback). The policy asks
@@ -61,6 +68,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import bag_pressure
+import fireplan
 
 VENDOR = "VENDOR"
 UPGRADE = "UPGRADE"
@@ -117,9 +125,9 @@ class Verdict:
     # guild's vault. Every other HOLD (an unread fact, a quest that names it)
     # moves nowhere.
     stays: bool = False
-    # A VENDOR verdict for common trade stock (a herb, a reagent, a potion):
-    # it may be sold, and it may also be deposited, so the item plan can bank
-    # a stack the sale pass keeps for a trade (#4167). Gray and junk never are.
+    # A VENDOR verdict that may also be deposited: common trade stock (a herb,
+    # a reagent, a potion, #4167) and an uncommon spare from a pile (#4485).
+    # Gray and junk never are.
     bankable: bool = False
     # It would be an UPGRADE if a hand-over from its holder reached the members
     # in `wanted_by` (#2215). It goes to the bank or the auction house, never to
@@ -315,12 +323,81 @@ def _wanted_verdict(
         # only upgrade the member who holds it, who equips it themselves.
         holder = row.get("holder")
         wanted = tuple(name for name in wanted if holder and name == holder)
-    if wanted and _is_further_copy(row, wanted, copies):
-        rest = _unwanted_verdict(row, quality, auction_value, enchanters)
-        return replace(rest, why="a further copy of a piece already kept; " + rest.why)
-    if wanted:
+    spare = _past_the_wearers(row, wanted, copies)
+    if wanted and not spare:
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
-    return _unwanted_verdict(row, quality, auction_value, enchanters)
+    rest = _unwanted_verdict(row, quality, auction_value, enchanters)
+    if _sell_spare(row, quality, rest, spare):
+        # `bankable` keeps a bank deposit open. The vendor is the exit when
+        # the bank has no room.
+        return Verdict(
+            VENDOR,
+            "a spare copy, one per member who would wear it is already kept; "
+            + rest.why,
+            bankable=True,
+        )
+    if spare and wanted:
+        return replace(rest, why="a further copy of a piece already kept; " + rest.why)
+    return rest
+
+
+def _past_the_wearers(row: dict, wanted, copies) -> bool:
+    """Is this copy past the members who would really wear it?
+
+    `wanted` is who would put the piece on. A further copy of that set is
+    past them. When nobody would, every copy of a pile of two or more is
+    past them, and a single piece is not: one unwanted piece stays on the
+    shelf. An unread copy list is not a pile.
+    """
+    if wanted:
+        return _is_further_copy(row, wanted, copies)
+    if copies is None:
+        return False
+    found = copies(row)
+    guids = []
+    for copy in found or ():
+        copy_guid = _int(copy.get("item_guid"))
+        if copy_guid is None or None in (
+            _int(copy.get("instance_flags")),
+            _int(copy.get("bonding")),
+        ):
+            return False
+        guids.append(copy_guid)
+    guid = _int(row.get("item_guid"))
+    return guid is not None and guid in guids and len(guids) >= 2
+
+
+def _sell_spare(row: dict, quality: int, rest: Verdict, spare: bool) -> bool:
+    """May this spare uncommon leave by the vendor and still be banked?
+
+    A rare or better spare, a bound spare, a spare the fire plan carries,
+    a row that names fire resistance, and a spare with no vendor price stay
+    on whatever route the next rule already gave them.
+    """
+    if not spare or quality != UNCOMMON or rest.route != BANK_OR_AUCTION:
+        return False
+    if is_bound(row) or _carries_fire(row):
+        return False
+    if "sell_price" not in row:
+        return False
+    return (_int(row.get("sell_price")) or 0) > 0
+
+
+def _carries_fire(row: dict) -> bool:
+    """True when the row names fire resistance or the fire plan carries it.
+
+    A missing `fire_res` key is not unread: the sale facts do not select
+    that column, and the plan's catalog is the list. A present value that
+    cannot be read, or an entry that cannot be read, keeps the piece.
+    """
+    if "fire_res" in row:
+        fire = _int(row.get("fire_res"))
+        if fire is None or fire > 0:
+            return True
+    entry = _int(row.get("entry"))
+    if entry is None:
+        return True
+    return fireplan.carries(entry)
 
 
 def _is_further_copy(row: dict, wanted, copies) -> bool:
@@ -502,10 +579,10 @@ def allowed(verdict: Verdict, kind: str) -> bool:
     under BANK_OR_AUCTION (an upgrade goes to the guildmate it upgrades, a
     bound piece cannot be banked for the guild). The holder's own bank takes
     that too, and a bound piece that stays with its holder. Both banks also
-    take common trade stock (a VENDOR verdict marked `bankable`): the sale pass
-    keeps such a stack for a trade, and without the deposit it would stay in
-    the bags for good (#4167). An unread fact, a quest in the log that names
-    the item, an upgrade for a guildmate, gray and junk are never deposited.
+    take a VENDOR verdict marked `bankable`: common trade stock the sale pass
+    keeps for a trade (#4167), and an uncommon spare from a pile (#4485).
+    An unread fact, a quest in the log that names the item, an upgrade for a
+    guildmate, gray and junk are never deposited.
     """
     stock = verdict.route == VENDOR and verdict.bankable
     if kind == GUILD_DEPOSIT:

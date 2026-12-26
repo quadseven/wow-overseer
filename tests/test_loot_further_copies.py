@@ -20,6 +20,7 @@ from unittest import mock
 
 import bag_pressure
 import disposition
+import gearscore
 import lootpolicy
 from _stub_modules import PYMYSQL, fresh_import
 from lootpolicy import BANK_OR_AUCTION, DISENCHANT, HOLD, UPGRADE, VENDOR
@@ -69,12 +70,19 @@ class OneCopyPerMember(unittest.TestCase):
         judge = copies(*TWELVE)
         self.assertEqual(kept(TWELVE, ("Og", "Zrog"), judge, **SHIELD), [101, 102])
 
-    def test_an_uncommon_further_copy_is_shelved_never_sold(self):
+    def test_an_uncommon_further_copy_is_sold_and_still_banked(self):
+        # One member would wear it. The spare is sold and may still be banked.
+        # The copy kept for that member is not sold.
         judge = copies(1, 2)
-        v = verdict(2, ("Zrog",), judge, quality=2)
-        self.assertEqual(v.route, BANK_OR_AUCTION)
-        self.assertFalse(lootpolicy.allowed(v, "sell"))
-        self.assertIn("further copy", v.why)
+        fields = dict(quality=2, entry=9000, sell_price=2500)
+        spare = verdict(2, ("Zrog",), judge, **fields)
+        kept = verdict(1, ("Zrog",), judge, **fields)
+        self.assertEqual(spare.route, VENDOR)
+        self.assertTrue(spare.bankable)
+        self.assertTrue(lootpolicy.allowed(spare, "sell"))
+        self.assertTrue(lootpolicy.allowed(spare, lootpolicy.GUILD_DEPOSIT))
+        self.assertEqual(kept.route, UPGRADE)
+        self.assertFalse(lootpolicy.allowed(kept, "sell"))
 
     def test_a_single_copy_is_kept(self):
         self.assertEqual(verdict(7, ("Zrog",), copies(7)).route, UPGRADE)
@@ -85,6 +93,76 @@ class OneCopyPerMember(unittest.TestCase):
             [verdict(g, ("Zrog",), judge, inventory_type=11).route for g in (1, 2, 3)],
             [UPGRADE, UPGRADE, BANK_OR_AUCTION],
         )
+
+
+def _fire_catalog_entry() -> int:
+    """One committed fire-plan piece, read from the plan's own list."""
+    slots = gearscore.load_situational()["fire_resistance_by_slot"]["slots"]
+    return int(slots["legs"][0]["id"])
+
+
+class SpareUncommonCopiesLeave(unittest.TestCase):
+    """A pile past the members who would wear it is sold and may still be banked.
+
+    Twelve copies and one member: keep the first, sell the other eleven.
+    A pile nobody would wear is the same, except nothing is kept as an upgrade.
+    One copy alone stays on the shelf. A fire-plan piece and a row that
+    carries fire resistance stay on the shelf. A rare spare stays on the shelf.
+    """
+
+    GREEN = dict(quality=2, entry=9000, sell_price=2500)
+
+    def test_twelve_uncommon_copies_and_one_member_keep_one(self):
+        judge = copies(*TWELVE)
+        routes = [verdict(g, ("Zrog",), judge, **self.GREEN).route for g in TWELVE]
+        self.assertEqual(routes, [UPGRADE] + [VENDOR] * 11)
+        spare = verdict(TWELVE[1], ("Zrog",), judge, **self.GREEN)
+        self.assertTrue(lootpolicy.allowed(spare, "sell"))
+        self.assertTrue(lootpolicy.allowed(spare, lootpolicy.GUILD_DEPOSIT))
+        self.assertTrue(lootpolicy.allowed(spare, lootpolicy.BANK_DEPOSIT))
+        kept = verdict(TWELVE[0], ("Zrog",), judge, **self.GREEN)
+        self.assertFalse(lootpolicy.allowed(kept, "sell"))
+
+    def test_a_pile_nobody_would_wear_is_sold(self):
+        judge = copies(1, 2, 3)
+        routes = [verdict(g, (), judge, **self.GREEN).route for g in (1, 2, 3)]
+        self.assertEqual(routes, [VENDOR, VENDOR, VENDOR])
+        spare = verdict(2, (), judge, **self.GREEN)
+        self.assertTrue(lootpolicy.allowed(spare, "sell"))
+        self.assertTrue(lootpolicy.allowed(spare, lootpolicy.GUILD_DEPOSIT))
+
+    def test_one_unwanted_copy_stays_on_the_shelf(self):
+        alone = verdict(7, (), copies(7), **self.GREEN)
+        self.assertEqual(alone.route, BANK_OR_AUCTION)
+        self.assertFalse(lootpolicy.allowed(alone, "sell"))
+
+    def test_a_fire_piece_in_the_pile_is_not_sold(self):
+        judge = copies(1, 2)
+        named = verdict(
+            2, ("Zrog",), judge, quality=2, entry=_fire_catalog_entry(), sell_price=2500
+        )
+        self.assertNotEqual(named.route, VENDOR)
+        self.assertFalse(lootpolicy.allowed(named, "sell"))
+        carried = verdict(2, (), judge, **dict(self.GREEN, fire_res=12))
+        self.assertNotEqual(carried.route, VENDOR)
+        self.assertFalse(lootpolicy.allowed(carried, "sell"))
+        kept = verdict(
+            1, ("Zrog",), judge, quality=2, entry=_fire_catalog_entry(), sell_price=2500
+        )
+        self.assertEqual(kept.route, UPGRADE)
+        self.assertFalse(lootpolicy.allowed(kept, "sell"))
+
+    def test_a_rare_spare_stays_on_the_shelf(self):
+        rare = verdict(
+            2, ("Zrog",), copies(1, 2), quality=3, entry=9000, sell_price=2500
+        )
+        self.assertEqual(rare.route, BANK_OR_AUCTION)
+        self.assertFalse(lootpolicy.allowed(rare, "sell"))
+
+    def test_a_spare_with_no_price_stays_on_the_shelf(self):
+        free = verdict(2, ("Zrog",), copies(1, 2), quality=2, entry=9000, sell_price=0)
+        self.assertNotEqual(free.route, VENDOR)
+        self.assertFalse(lootpolicy.allowed(free, "sell"))
 
 
 class TheCopyThatCanReachTheMember(unittest.TestCase):

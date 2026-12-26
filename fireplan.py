@@ -288,6 +288,25 @@ def planned_entries(seat: str, class_id: int) -> frozenset:
     return frozenset(p.entry for p in pieces_for(seat, class_id))
 
 
+@functools.lru_cache(maxsize=1)
+def catalog_entries() -> frozenset:
+    """Every item entry the fire plan names, for any class."""
+    found = set()
+    for class_id in ARMOUR_OF_CLASS:
+        found.update(piece.entry for piece in tank_pieces(class_id))
+        found.update(piece.entry for piece in slot_pieces(class_id))
+    return frozenset(found)
+
+
+def carries(entry) -> bool:
+    """Whether `entry` is a piece the fire plan carries."""
+    try:
+        number = int(entry)
+    except (TypeError, ValueError):
+        return False
+    return number in catalog_entries()
+
+
 def _worn_in(slot_fire, slots: tuple) -> tuple:
     """(equipment slot, fire worn there) a piece for `slots` would replace:
     the weaker of a pair."""
