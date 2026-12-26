@@ -6071,13 +6071,16 @@ def _plan_ordered_member(member, inputs, state):
 
 
 def _plan_unassigned_escape(member, inputs, state) -> bool:
-    """True when a member outside the lineup was issued its death loop's escape.
+    """True when a member outside the lineup was issued its death-ground escape.
 
     A seat the lineup did not place was offered a class step only, so a looper
-    among them never saw the escape (#2152). The hearth and the walk out are
-    the only rungs it is offered here; anything else stays class-only."""
+    among them never saw the escape (#2152). The same escape runs with no
+    listed loop while the member stands in a zone its deaths already avoid.
+    The hearth and the walk out are the only rungs it is offered here;
+    anything else stays class-only."""
     loop = _offer_for(inputs.loops, member.name)
-    if loop is None:
+    avoided = _member_value(inputs.avoided, member.name, ())
+    if loop is None and not _stands_in_avoided(member, avoided):
         return False
     found = death_loop_first(
         member,
@@ -6091,7 +6094,7 @@ def _plan_unassigned_escape(member, inputs, state) -> bool:
         inputs.classes,
         mates=inputs.members,
         looping=_member_map_keys(inputs.loops),
-        avoided_zones=_member_value(inputs.avoided, member.name, ()),
+        avoided_zones=avoided,
     )
     if found is None or found[0] is None or found[0].action not in _ESCAPE_ACTIONS:
         return False
@@ -6554,9 +6557,12 @@ def _loop_line_reason(m, loop, inputs, state) -> str:
         return "roster member (the family route walks it)"
     if m.name in state.refused:
         return "the step was refused: %s" % state.refused[m.name]
-    if not _in_loop_zone(m, loop):
+    avoided = _member_value(inputs.avoided, m.name, ())
+    if not _on_death_ground(m, loop, avoided):
         return "already out of the zone"
-    return _death_loop_reason(m, loop, inputs.leveling, inputs.recent, inputs.campaign)
+    return _death_loop_reason(
+        m, loop, inputs.leveling, inputs.recent, inputs.campaign, avoided_zones=avoided
+    )
 
 
 # A MEMBER LEFT IN THE STARTING LANDS IS NAMED, WITH THE REASON (#2400). A
@@ -8391,12 +8397,13 @@ def _join_once(*parts) -> str:
     return "; ".join(said)
 
 
-def _level_blocked_why(m, world, campaign, loop) -> str:
+def _level_blocked_why(m, world, campaign, loop, avoided_zones=()) -> str:
     """Why the level walk starts nowhere, or "": no world read, a member
     offline or fighting, a member at the level cap, or a roster family member
-    whose family holds a campaign or who is not standing in its death loop's
-    zone (levelroute walks roster members; the loop's escape is the one
-    exception, #1620, and a campaign holds it off, #1873)."""
+    whose family holds a campaign or who is not standing on death ground
+    (levelroute walks roster members; the escape is the one exception,
+    #1620, and a campaign holds it off, #1873). Death ground is the listed
+    loop's zone or any zone already avoided."""
     # EVERY MEMBER, NATURAL OR NOT (2026-10-05). The natural reset gates what
     # a member contributes, not where it walks: on the dev realm 1 of Cave's
     # 60 and none of Bonkers' 56 held a reset, so a step gated on it walked
@@ -8407,9 +8414,10 @@ def _level_blocked_why(m, world, campaign, loop) -> str:
         return "it is offline"
     if m.in_combat:
         return "it is fighting"
-    if m.level >= guildlevel.LEVEL_CAP and not _in_loop_zone(m, loop):
+    on_ground = _on_death_ground(m, loop, avoided_zones)
+    if m.level >= guildlevel.LEVEL_CAP and not on_ground:
         return "it is at the level cap"
-    if m.name in world.roster and (campaign or not _in_loop_zone(m, loop)):
+    if m.name in world.roster and (campaign or not on_ground):
         return "it is a roster family member, walked by the family route"
     return ""
 
@@ -8455,7 +8463,7 @@ def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
     return _level_decision(m, world, recent, cap, loop, campaign, avoid_zones)[:3]
 
 
-def _level_outgrown(m, world, loop):
+def _level_outgrown(m, world, loop, avoided_zones=()):
     """(why the member has outgrown where it stands or "", its side's bands,
     its open quests or None) as the level step reads them."""
     bands = world.bands.get(guildlevel.side_of(m.race), {})
@@ -8470,7 +8478,7 @@ def _level_outgrown(m, world, loop):
     why = (
         guildlevel.outgrown(m.level, m.race, m.map_id, m.zone_id, bands, opens)
         or guildlevel.roamer_why(m.level, m.zone_id, _roamers(world, m))
-        or _loop_why(m, loop)
+        or _loop_why(m, loop, avoided_zones)
     )
     return why, bands, opens
 
@@ -8502,10 +8510,10 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     # The opening refusals (no world, offline or fighting, at the cap, and
     # the roster refusal with the death loop's escape ahead of it) are
     # _level_blocked_why's read.
-    blocked = _level_blocked_why(m, world, campaign, loop)
+    blocked = _level_blocked_why(m, world, campaign, loop, avoided_zones=avoid_zones)
     if blocked:
         return None, "", "", blocked
-    why, bands, opens = _level_outgrown(m, world, loop)
+    why, bands, opens = _level_outgrown(m, world, loop, avoided_zones=avoid_zones)
     if not why:
         return None, "", "", "it has not outgrown where it stands"
     # A GHOST IS WALKED NOWHERE (2026-10-09). On the dev realm 45 of 207 level
@@ -8573,14 +8581,23 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     return _spot_step(m, spot, guildlevel.ACTION, cap, said), said, "", ""
 
 
-def _loop_why(m, loop) -> str:
-    """Why a member in its death loop's zone leaves it, or ""."""
-    if not _in_loop_zone(m, loop):
-        return ""
-    return "it died %d times in %s within an hour with no level gained" % (
-        loop.deaths,
-        loop.place,
-    )
+def _loop_why(m, loop, avoided_zones=()) -> str:
+    """Why a member on death ground leaves it, or "".
+
+    In the listed loop's zone the deaths of that loop are the reason. In any
+    other zone the judgement already avoids, the member is on the same ground
+    after the listing has gone quiet or the deaths were spread over zones, so
+    the zone it stands in is the reason."""
+    if _in_loop_zone(m, loop):
+        return "it died %d times in %s within an hour with no level gained" % (
+            loop.deaths,
+            loop.place,
+        )
+    if _in_the_open(m) and _stands_in_avoided(m, avoided_zones):
+        return "it keeps dying in %s, a zone it already leaves avoided" % _stand_place(
+            m
+        )
+    return ""
 
 
 def _in_loop_zone(m, loop) -> bool:
@@ -8588,6 +8605,89 @@ def _in_loop_zone(m, loop) -> bool:
     return (
         loop is not None and m.zone_id is not None and int(m.zone_id) == int(loop.zone)
     )
+
+
+def _avoid_ids(zones) -> set:
+    """Zone ids a death judgement holds out. An unread or zero id is not one."""
+    found = set()
+    for zone in zones or ():
+        try:
+            number = int(zone)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            found.add(number)
+    return found
+
+
+def _zone_number(zone) -> int:
+    try:
+        number = int(zone)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def _stands_in_avoided(m, avoided_zones=()) -> bool:
+    """The member's live zone is one its deaths already leave avoided."""
+    return _zone_number(getattr(m, "zone_id", None)) in _avoid_ids(avoided_zones)
+
+
+def _on_death_ground(m, loop, avoided_zones=()) -> bool:
+    """Standing in the listed loop's zone, or in the open world in a zone
+    already avoided.
+
+    The listed loop is one zone and it leaves the quiet clock. The zones a
+    formed loop or a rover's day named stay avoided until a level gain or
+    deathloop.AVOID_SECONDS (#2591, #4341). Standing in one of them, on a
+    continent, is the same ground the escape leaves. An avoided zone inside
+    an instance is not: the listed loop still owns its own zone there, and a
+    day of avoidance must not hold every rung of a run."""
+    if _in_loop_zone(m, loop):
+        return True
+    return _in_the_open(m) and _stands_in_avoided(m, avoided_zones)
+
+
+def _stand_place(m) -> str:
+    zone = _zone_number(getattr(m, "zone_id", None))
+    if not zone:
+        return "the zone it stands in"
+    return levelroute.zone_name(zone, getattr(m, "map_id", None))
+
+
+def _ground_place(m, loop) -> str:
+    """The place the escape names: the listed loop's, else where it stands."""
+    if _in_loop_zone(m, loop):
+        return loop.place
+    if _zone_number(getattr(m, "zone_id", None)):
+        return _stand_place(m)
+    if loop is not None:
+        return loop.place
+    return _stand_place(m)
+
+
+def _escape_reason(m, loop) -> str:
+    """Why the member leaves the ground it stands on."""
+    if _in_loop_zone(m, loop):
+        return loop.reason()
+    return "it keeps dying in %s, a zone it already leaves avoided" % _stand_place(m)
+
+
+def _home_zone(m):
+    """The zone the hearthstone is bound in, or None when the home is unread."""
+    return guildlevel.home_zone_of(
+        getattr(m, "home_map", None),
+        getattr(m, "home_x", None),
+        getattr(m, "home_y", None),
+        getattr(m, "home_zone", None),
+    )
+
+
+def _home_place(m) -> str:
+    home = _home_zone(m)
+    if home is None:
+        return "the zone its hearthstone is bound in"
+    return levelroute.zone_name(int(home), getattr(m, "home_map", None))
 
 
 # A MEMBER THAT DIES FIVE TIMES AN HOUR IN ONE ZONE LEAVES IT (#1464). Measured
@@ -8602,20 +8702,21 @@ LOOP_HEARTH_ERRAND = " for a town errand"
 
 
 def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()):
-    """The hearth home of a member in its death loop's zone, or None.
+    """The hearth home of a member on death ground, or None.
 
-    Only a member online, alive and out of combat, in the open world, that is
-    in the loop's zone, with no hearth inside the hearth cooldown
+    Death ground is the listed loop's zone or any zone already avoided
+    (_on_death_ground). Only a member online and alive, in the open world,
+    on that ground, with no hearth inside the hearth cooldown
     (_loop_hearth_cooled: a hearth that met the member dead waits the short
     retry until DEAD_HEARTH_RETRIES asks of the hour stand), and whose
-    hearthstone is not bound inside that same zone (`home_in_loop_zone`) or
-    where it stands (stone_step).
+    hearthstone is not bound on that ground (`home_in_loop_zone`) or
+    where it stands (stone_step). A fight does not block the ask.
 
     With `world` (guildlevel.World) the step carries a second row, the walk on
     from the home to a hub of another zone (death_loop_onward, #2014)."""
-    if not _in_loop_zone(m, loop):
+    if not _on_death_ground(m, loop, avoided_zones):
         return None
-    if home_in_loop_zone(m, loop):
+    if home_in_loop_zone(m, loop, avoided_zones):
         return None
     # IN A FIGHT TOO (#2152). A looper is in combat at most passes: a member
     # left idle in a hostile camp dies again and again with the combat flag
@@ -8629,7 +8730,7 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
     said = "%s hearths home to town%s (repair, sell, train): %s" % (
         m.name,
         LOOP_HEARTH_ERRAND,
-        loop.reason(),
+        _escape_reason(m, loop),
     )
     walks = ()
     onward = death_loop_onward(m, loop, world, recent, cap, avoided_zones=avoided_zones)
@@ -8715,7 +8816,7 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     whose chooser refuses falls back to a capped hub choice (_capped_hub_choice).
     The row is written as a level walk (guildlevel.ACTION), so the level
     cooldown and the deadly-way read see it."""
-    if world is None or loop is None:
+    if world is None or (loop is None and not _avoid_ids(avoided_zones)):
         return None
     if cap is None:
         cap = guildcorps.NEAR
@@ -8956,17 +9057,18 @@ def death_loop_resume(m, loop, recent, world, cap, *, avoided_zones=()):
 # there again; a member bound in another zone came back about one time in
 # eight. Such a member skips the hearth and takes the level walk to a hub of
 # another zone, the loop's second rung.
-def home_in_loop_zone(m, loop) -> bool:
-    """The member's hearthstone is bound in the zone of its death loop."""
-    if loop is None:
+def home_in_loop_zone(m, loop, avoided_zones=()) -> bool:
+    """The hearthstone is bound on death ground: the listed loop's zone, or
+    any zone the member already leaves avoided. Either landing puts it back
+    where it keeps dying, so the escape walks instead."""
+    if loop is None and not _avoid_ids(avoided_zones):
         return False
-    home = guildlevel.home_zone_of(
-        getattr(m, "home_map", None),
-        getattr(m, "home_x", None),
-        getattr(m, "home_y", None),
-        getattr(m, "home_zone", None),
-    )
-    return home is not None and int(home) == int(loop.zone)
+    home = _home_zone(m)
+    if home is None:
+        return False
+    if loop is not None and int(home) == int(loop.zone):
+        return True
+    return _zone_number(home) in _avoid_ids(avoided_zones)
 
 
 def _on_start_map_knight(m) -> bool:
@@ -8981,7 +9083,9 @@ def _on_start_map_knight(m) -> bool:
     )
 
 
-def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
+def _death_loop_reason(
+    m, loop, leveling, recent, campaign="", level_note="", *, avoided_zones=()
+):
     """Why the death loop's escape issued no step for `m`, as one phrase.
 
     Every branch that can return nothing on the escape path is named, in
@@ -9006,7 +9110,7 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
     if leveling is not None and m.name in leveling.roster:
         if campaign:
             return "campaign member"
-        if not _in_loop_zone(m, loop):
+        if not _on_death_ground(m, loop, avoided_zones):
             return "roster member"
     if "hub fits" in level_note or "cannot be read off" in level_note:
         return "no reachable hub"
@@ -9021,6 +9125,10 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
         return "hearthstone bound in the loop zone" + (
             ", in combat" if m.in_combat else ""
         )
+    if home_in_loop_zone(m, None, avoided_zones):
+        return "hearthstone bound in a zone it keeps dying in" + (
+            ", in combat" if m.in_combat else ""
+        )
     if hearth_lands_where_it_stands(m):
         return "hearthstone bound where it stands"
     if _cooling(m, guildlevel.ACTION, recent):
@@ -9030,12 +9138,22 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
     return "no reachable hub"
 
 
-def _death_loop_no_escape_line(m, loop, leveling, recent, campaign="", level_note=""):
+def _death_loop_no_escape_line(
+    m, loop, leveling, recent, campaign="", level_note="", *, avoided_zones=()
+):
     """The one line a pass logs when the escape issues nothing (#2152)."""
     return "%s gets no death-loop escape from %s: %s" % (
         m.name,
-        loop.place,
-        _death_loop_reason(m, loop, leveling, recent, campaign, level_note),
+        _ground_place(m, loop),
+        _death_loop_reason(
+            m,
+            loop,
+            leveling,
+            recent,
+            campaign,
+            level_note,
+            avoided_zones=avoided_zones,
+        ),
     )
 
 
@@ -9091,17 +9209,18 @@ def loop_mates(m, mates, looping=()) -> list:
 def _death_loop_help_line(m, loop, mates, looping=()) -> str:
     """The help offer beside the escape's logged reason (#2277): the group-up
     with the best mate in reach, or the one reason no mate is in reach."""
+    place = _ground_place(m, loop)
     found = loop_mates(m, mates, looping)
     if not found:
         return "%s gets no death-loop help from %s: no guildmate in reach" % (
             m.name,
-            loop.place,
+            place,
         )
     mate = found[0]
     return "%s is offered a group-up with %s for the way out of %s" % (
         m.name,
         mate.name,
-        loop.place,
+        place,
     )
 
 
@@ -9171,39 +9290,41 @@ def death_loop_first(
     avoided_zones=(),
 ):
     """(the member's step as _member_step returns it), or None: the way out of
-    the zone a member keeps dying in (deathloop.Loop), ahead of every quest.
+    the ground a member keeps dying in, ahead of every quest.
 
-    In the loop's zone: the escape first on every pass (#2152): the hearth
-    to its town (death_loop_hearth), unless the hearthstone is bound in
-    that zone (home_in_loop_zone, #1882), then the level walk to a hub of
-    another zone (level_step), ahead of the food, quest, trade and gear
-    rungs. While neither can start, no step at all from those rungs, so no
-    quest or grind of that zone is planned for it, and the pass logs one
-    line naming why the escape issued nothing (_death_loop_no_escape_line).
-    Out of the zone, None: the pass plans as usual, and its level walk never
+    On death ground (the listed loop's zone, or any zone already avoided,
+    including after the listing has gone quiet): the escape first on every
+    pass (#2152): the hearth to its town (death_loop_hearth), unless the
+    hearthstone is bound on that ground (home_in_loop_zone, #1882), then the
+    level walk to a hub of another zone (level_step), ahead of the food,
+    quest, trade and gear rungs. While neither can start, no step at all
+    from those rungs, so no quest or grind of that zone is planned for it,
+    and the pass logs one line naming why the escape issued nothing
+    (_death_loop_no_escape_line).
+    Off that ground, None: the pass plans as usual, and its level walk never
     chooses the loop's zone (level_step, with the loop as its avoid), so no
     rung sends the member back into that zone while the loop is listed,
     which is until its quiet window has passed (deathloop.loops). The loop
     clears by itself (deathloop.loops), and the planning with it.
 
-    FOOD AFTER THE ESCAPE, IN THE ZONE; FOOD FIRST OUT OF IT (#2152, was
-    food first everywhere, test_death_loop_food_first). While the loop is
-    listed, a member short of food or drink with a vendor in reach
-    (`supply`, the bridge's read) still buys some: in the loop's zone only
-    once the escape itself has issued nothing in that pass (the reason is
-    logged on that step's note), and in town after the hearth before every
-    other rung: a member with none never rests.
+    FOOD AFTER THE ESCAPE, ON DEATH GROUND; FOOD FIRST OFF IT (#2152, was
+    food first everywhere, test_death_loop_food_first). A member short of
+    food or drink with a vendor in reach (`supply`, the bridge's read) still
+    buys some: on death ground only once the escape itself has issued nothing
+    in that pass (the reason is logged on that step's note), and in town
+    after the hearth before every other rung: a member with none never rests.
 
     A HELD FOOD WALK GIVES WAY (#1911). When the guild jobs walk wall
     (job_walk_held) would refuse the supply step, the rungs go on without it:
-    in the loop's zone the hearth comes next in the same pass, and out of it
-    the pass plans as usual."""
-    if loop is None:
+    on death ground the hearth comes next in the same pass, and off it the
+    pass plans as usual."""
+    on_ground = _on_death_ground(m, loop, avoided_zones)
+    if loop is None and not on_ground:
         return None
     step, doing, _why = _supply_first(m, supply, recent, cap, kept, book)
     held = job_walk_held(m, step, recent) if step is not None else ""
     food = (step, doing) if step is not None and not held else None
-    if not _in_loop_zone(m, loop):
+    if not on_ground:
         if food is not None:
             return food[0], food[1], "", ""
         # BAG ROOM BEFORE THE WALK ON. A seat with full bags loots nothing and
@@ -9244,18 +9365,25 @@ def death_loop_first(
     step, doing, note = level_step(
         m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
     )
-    if home_in_loop_zone(m, loop):
+    if home_in_loop_zone(m, loop, avoided_zones):
+        where = loop.place if home_in_loop_zone(m, loop) else _home_place(m)
         note = _join(
             note,
             "%s does not hearth: its hearthstone is bound in %s, the zone it "
-            "keeps dying in" % (m.name, loop.place),
+            "keeps dying in" % (m.name, where),
         )
     if step is not None:
         return step, doing, note, ""
-    line = _death_loop_no_escape_line(m, loop, leveling, recent, campaign, note)
+    line = _death_loop_no_escape_line(
+        m, loop, leveling, recent, campaign, note, avoided_zones=avoided_zones
+    )
     if food is not None:
         return food[0], food[1], line, ""
-    held = "%s plans no quest in %s: %s" % (m.name, loop.place, loop.reason())
+    held = "%s plans no quest in %s: %s" % (
+        m.name,
+        _ground_place(m, loop),
+        _escape_reason(m, loop),
+    )
     help_line = _death_loop_help_line(m, loop, mates, looping)
     return None, held, _join(note, held, line, help_line), ""
 
