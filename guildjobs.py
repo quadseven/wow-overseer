@@ -7662,6 +7662,7 @@ def _quest_first(
             master,
             loop=loop,
             avoid_zones=avoid_zones,
+            flights=tuple(getattr(leveling, "flights", ()) or ()),
         )
         if step is not None or doing:
             return (step, doing, quest_note, ""), quest_note
@@ -10499,6 +10500,135 @@ def class_crossing_cooling(name, recent) -> bool:
     return crossing_cooling(name, recent, CLASS_CROSS_SKIPS)
 
 
+# THE WALK TO THE PIER RUNS INSIDE THE CROSSING CLOCK (Fleshless, 8417).
+# mod_overseer.cpp CROSSING_BACKSTOP_SECONDS is 1800 and starts when the
+# cross-to-map row is accepted. The walk to the berth is a far walk in that
+# same job: 60 seconds plus the yards at 3.5 a second (FarWalkTimeoutSeconds),
+# and that allowance's ceiling is the same 1800, so a long walk uses the clock
+# and one of the two boat places until the crossing times out. Half the clock
+# is left for the boat. The module calls that half hour many boat periods;
+# there is no second C++ constant for the half. The place measured here is the
+# port's flight point (weaponskill.LANDINGS), not the berth.
+CROSSING_BACKSTOP_SECONDS = 1800
+PIER_WALK_FLOOR_SECONDS = 60
+PIER_WALK_PACE_YARDS_PER_SECOND = 3.5
+PIER_WALK_BUDGET_SECONDS = CROSSING_BACKSTOP_SECONDS // 2
+
+
+def pier_walk_seconds(yards) -> float:
+    """Seconds a far walk of `yards` is allowed before the crossing's ceiling."""
+    return PIER_WALK_FLOOR_SECONDS + float(yards) / PIER_WALK_PACE_YARDS_PER_SECOND
+
+
+def pier_walk_fits(yards) -> bool:
+    """Whether that walk is strictly inside the half of the crossing clock
+    kept for the boat."""
+    return pier_walk_seconds(yards) < PIER_WALK_BUDGET_SECONDS
+
+
+def _nearest_landing(m):
+    """(node, x, y, yards) of the nearest same-side landing flight point on
+    the member's map, or None when this map has none for that side."""
+    if m.map_id is None or m.x is None or m.y is None:
+        return None
+    side = guildlevel.side_of(getattr(m, "race", None))
+    points = weaponskill.LANDINGS.get((side, int(m.map_id)), ())
+    if not points:
+        return None
+    best = None
+    for node, x, y in points:
+        yards = math.hypot(float(m.x) - float(x), float(m.y) - float(y))
+        if best is None or yards < best[3]:
+            best = (int(node), float(x), float(y), yards)
+    return best
+
+
+def _landing_master(m, flights, landing):
+    """The flight master of `landing` whose faction does not attack the
+    member, within MASTER_YARDS of the flight point, the nearest such spawn.
+    None when the read has none."""
+    if landing is None:
+        return None
+    _node, x, y, _yards = landing
+    side = guildlevel.side_of(getattr(m, "race", None))
+    mask = situation.HORDE_MASK if side == levelroute.HORDE else situation.ALLIANCE_MASK
+    best = None
+    for item in flights or ():
+        master, enemy = item if isinstance(item, tuple) else (item, None)
+        if int(master.map_id) != int(m.map_id):
+            continue
+        if situation.hostile(enemy, mask) is True:
+            continue
+        yards = math.hypot(float(master.x) - x, float(master.y) - y)
+        if yards > guildlevel.MASTER_YARDS:
+            continue
+        rank = (yards, int(master.spawn))
+        if best is None or rank < best[0]:
+            best = (rank, master)
+    return None if best is None else best[1]
+
+
+def _pier_before_boat(m, move, recent, cap, hunts, now, far, book, flights):
+    """(step, doing, note) when the walk to the nearest same-side landing
+    cannot fit in the crossing clock, else None and the crossing is written
+    as before.
+
+    The step walks to that landing's flight master. It is not a cross-to-map
+    or a ride-to-stop, so it takes no boat place. With no friendly master in
+    the read the crossing is still not started, and the note names the flight
+    point. A map with no landing for this side is unchanged.
+    """
+    landing = _nearest_landing(m)
+    if landing is None or pier_walk_fits(landing[3]):
+        return None
+    node, _x, _y, yards = landing
+    seconds = pier_walk_seconds(yards)
+    master = _landing_master(m, flights, landing)
+    why = move.why or ("its " + classquest.MARK)
+    if master is None:
+        note = (
+            "%s does not cross for %s: flight point %d is %.0f yards off, "
+            "%.0f seconds at the far-walk pace, and the crossing allows %d "
+            "from the order; no flight master of that landing was read"
+            % (m.name, why, node, yards, seconds, CROSSING_BACKSTOP_SECONDS)
+        )
+        return None, note, note
+    spot = Spot(
+        kind="creature",
+        spawn=int(master.spawn),
+        map_id=int(master.map_id),
+        x=float(master.x),
+        y=float(master.y),
+        name=master.name or ("flight point %d" % node),
+        why=why,
+    )
+    said = (
+        "%s walks to %s at flight point %d before crossing for %s: "
+        "the landing is %.0f yards off and that walk cannot fit in the crossing"
+        % (m.name, spot.name, node, why, yards)
+    )
+    held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
+    if held is not None:
+        return None, said, held
+    step = guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        int(move.quest),
+        said,
+        rows=(
+            guildcorps.Row(
+                "job",
+                spot.command + _cap_word(cap),
+                "",
+                source_for(classquest.ACTION + "-walk", m.name),
+            ),
+        ),
+        goal=spot.name,
+        spot=spot,
+    )
+    return step, said, ""
+
+
 def _cross_step(m, move, recent, book=None, cap=0.0):
     """(step or None, what it does, note) for a CROSS move: a
     `cross-to-map map:<id>` row, no walk before it (the module walks to the
@@ -10582,12 +10712,31 @@ def landing_step(step, rows):
     return replace(step, walk=rows[0], rows=tuple(rows[1:]), goal="")
 
 
-def _no_walk_step(m, move, book, recent, cap, kept, crafters, master):
+def _no_walk_step(
+    m,
+    move,
+    book,
+    recent,
+    cap,
+    kept,
+    crafters,
+    master,
+    hunts=None,
+    now=0.0,
+    far=None,
+    flights=(),
+):
     """(step or None, what it does, note) for a class move that is no walk to
     its spot: a crossing (_cross_step), a way that kills the member, named and
     not walked (deadly_way_note), or room made in the bags first
-    (class_room_step); None when the move walks to its spot."""
+    (class_room_step); None when the move walks to its spot. A crossing whose
+    walk to the landing cannot fit in the crossing clock is the walk to that
+    landing's flight master instead (_pier_before_boat), and that walk takes
+    no boat place."""
     if move.kind == classquest.CROSS:
+        pier = _pier_before_boat(m, move, recent, cap, hunts, now, far, book, flights)
+        if pier is not None:
+            return pier
         return _cross_step(m, move, recent, book, cap)
     deadly = deadly_way_note(m, move, recent)
     if deadly:
@@ -11067,6 +11216,7 @@ def class_step(
     master="",
     loop=None,
     avoid_zones=(),
+    flights=(),
 ):
     """(step or None, what it does, a note): the member's next move toward a
     class quest it may do now, from classquest.next_move.
@@ -11115,7 +11265,19 @@ def class_step(
         if held:
             return None, "", _join(note, held)
     step, doing, note = _class_move_step(
-        m, move, note, book, recent, cap, hunts, now, far, kept, crafters, master
+        m,
+        move,
+        note,
+        book,
+        recent,
+        cap,
+        hunts,
+        now,
+        far,
+        kept,
+        crafters,
+        master,
+        flights,
     )
     if step is not None:
         # The move rides on the step so the bridge can set the step executor's
@@ -11137,7 +11299,19 @@ def class_move_spot(m, book, recent, now=0.0):
 
 
 def _class_move_step(
-    m, move, note, book, recent, cap, hunts, now, far, kept, crafters, master
+    m,
+    move,
+    note,
+    book,
+    recent,
+    cap,
+    hunts,
+    now,
+    far,
+    kept,
+    crafters,
+    master,
+    flights=(),
 ):
     """(step or None, what it does, note) for the move class_step chose."""
     if move.kind == classquest.ISLE_ORB:
@@ -11174,7 +11348,20 @@ def _class_move_step(
             goal=spot.name,
         )
         return step, move.said, note
-    first = _no_walk_step(m, move, book, recent, cap, kept, crafters, master)
+    first = _no_walk_step(
+        m,
+        move,
+        book,
+        recent,
+        cap,
+        kept,
+        crafters,
+        master,
+        hunts,
+        now,
+        far,
+        flights,
+    )
     if first is not None:
         step, doing, why = first
         return step, doing, _join(note, why)

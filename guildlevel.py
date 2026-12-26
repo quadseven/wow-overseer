@@ -653,6 +653,32 @@ def hub_masters(rows) -> dict:
     return _hub_spawns(rows, MASTER_YARDS)
 
 
+def flight_spawns(rows) -> tuple:
+    """(HubMaster, enemy_group) for every readable flight-master spawn.
+
+    The same rows `hub_masters` reads. enemy_group is None when the faction
+    template was not read. Which of them stands at a crossing's landing is
+    decided beside that landing (guildjobs); Ratchet is a landing and not a
+    level hub, so `hub_masters` does not keep its master.
+    """
+    out = []
+    for row in rows or ():
+        try:
+            master = HubMaster(
+                spawn=int(row["guid"]),
+                map_id=int(row["map_id"]),
+                x=float(row["x"]),
+                y=float(row["y"]),
+                name=str(row.get("name") or ""),
+            )
+            raw = row.get("enemy_group")
+            enemy = None if raw is None else int(raw)
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append((master, enemy))
+    return tuple(out)
+
+
 def hub_inns(rows) -> dict:
     """hub key -> HubMaster of the hub's innkeeper, off the world's innkeeper
     spawn rows (the same columns as hub_masters'): the nearest to its taxi
@@ -1273,6 +1299,7 @@ class World:
              judges every zone by its band alone
     roamers  side -> levelroute.roamers for that side: zone id -> the level of
              the roaming elites around its hub, empty while the spawns are unread
+    flights  (HubMaster, enemy_group) for every flight-master spawn (`flight_spawns`)
     """
 
     bands: dict
@@ -1282,6 +1309,7 @@ class World:
     inns: dict = field(default_factory=dict)
     quests: dict | None = None
     roamers: dict = field(default_factory=dict)
+    flights: tuple = ()
 
 
 def world(
@@ -1313,4 +1341,5 @@ def world(
             team: levelroute.roamers(spawns or (), team)
             for team in (levelroute.HORDE, levelroute.ALLIANCE)
         },
+        flights=flight_spawns(master_rows),
     )

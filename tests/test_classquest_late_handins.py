@@ -223,8 +223,10 @@ class LateHandIns(unittest.TestCase):
         self.assertEqual(self.commands(plan), ["turnin quest:7637"])
 
     def test_an_ender_across_the_sea_is_a_crossing(self):
+        # Near Grom'gol, a Horde landing on this map, so the walk to the port
+        # fits the crossing clock. Farther out the crossing is not started.
         plan, _book, _m = self.plan(
-            (PRIEST, 8, (EASTERN, -8168.0, -1268.0)), {CENARION_AID: COMPLETE}
+            (PRIEST, 8, (EASTERN, -11414.0, 146.0)), {CENARION_AID: COMPLETE}
         )
         # The crossing, and what it goes on to when it lands (#4400).
         self.assertEqual(
