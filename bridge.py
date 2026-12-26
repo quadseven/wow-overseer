@@ -21657,13 +21657,14 @@ class Bridge(discord.Client):
                 place = homes.get(member.name)
                 apart = ("after its run ended" if place
                          else "apart from %s" % leader)
+                stood = strandhearth.inside_seconds(
+                    watch, leader, member.name, now)
                 why = strandhearth.why_not_inside(
-                    member, place or positions.get(leader))
+                    member, place or positions.get(leader), stood)
                 if why:
                     log.info("strand hearth: %s has stood inside a dungeon %s "
                              "for %d seconds, but its stone is no way "
-                             "out (%s)", member.name, apart,
-                             strandhearth.INSIDE_SECONDS, why)
+                             "out (%s)", member.name, apart, stood, why)
                     skipped.append((member.name, why))
                     continue
                 await asyncio.to_thread(_insert_hearth, member.name,
@@ -21673,7 +21674,7 @@ class Bridge(discord.Client):
                 sent_names.append(member.name)
                 log.info("strand hearth: %s has stood inside a dungeon %s "
                          "for %d seconds; it uses its own hearthstone",
-                         member.name, apart, strandhearth.INSIDE_SECONDS)
+                         member.name, apart, stood)
                 continue
             # THE SPLIT, NOT THE BEST GAP (#3183): a fetch that shrinks the
             # gap restarts the not-closing clock, never this one.
