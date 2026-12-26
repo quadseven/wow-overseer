@@ -1,6 +1,7 @@
 """A stalled bag trip can leave a member to its own counter (#3731)."""
 
 import asyncio
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -197,16 +198,22 @@ class SoloBank(unittest.TestCase):
         # vendor. The same member was observed under the floor two hours ago.
         state = townerrand.State(ended=NOW - 10, why=townerrand.BAG_PRESSURE_WHY)
         family = SimpleNamespace(_claims=None)
-        with patch.multiple(
-            bridge,
-            _fetch_gearup_facts=lambda names: {},
-            _mail_gear_holders=lambda names: {},
-            _mail_gear_reachable=lambda names, letters, free: {},
-            _queue_stall_floor=lambda names: WAIT + 10,
-            _fetch_free_slots=lambda names: self.slots,
-            _campaign_waiting=lambda names: True,
-            _bag_errand_needed=lambda *args: False,
-            _SOLO_BANK_SINCE={tuple(sorted(NAMES)): {"Ash": NOW - WAIT}},
+        with (
+            patch.multiple(
+                bridge,
+                _fetch_gearup_facts=lambda names: {},
+                _mail_gear_holders=lambda names: {},
+                _mail_gear_reachable=lambda names, letters, free: {},
+                _queue_stall_floor=lambda names: WAIT + 10,
+                _fetch_free_slots=lambda names: self.slots,
+                _campaign_waiting=lambda names: True,
+                _bag_errand_needed=lambda *args: False,
+                _memo_read=lambda kind, **kw: {
+                    "|".join(sorted(NAMES)): ({"Ash": NOW - WAIT}, NOW - 10)
+                },
+                _memo_upsert=lambda *a: None,
+            ),
+            patch.object(bridge.time, "time", return_value=NOW),
         ):
             answer = asyncio.run(
                 bridge.Bridge._town_errand_start(
@@ -296,3 +303,116 @@ class SoloBank(unittest.TestCase):
         )
         self.assertFalse(due(since, reached, ["Ash"], NOW + 3 * WAIT))
         self.assertFalse(since)
+
+
+class Restart(unittest.TestCase):
+    """Recreate the bridge with just its persistent rows and a new monotonic epoch."""
+
+    def setUp(self):
+        self.store = {}
+        self.read = bridge._memo_read
+        self.slots = dict(Oak=8, Ash=1, Elm=7)
+        self.wall = 500000.0
+        self.missed = townerrand.State(ended=NOW, why=townerrand.BAG_PRESSURE_WHY)
+
+        def write(kind, subject, value, since, expires):
+            self.store[subject] = (json.loads(json.dumps(value)), since, expires)
+
+        # Leave even expired rows visible so that the reader must judge age.
+        reads = patch.multiple(
+            bridge,
+            _memo_read=lambda kind, **kw: {
+                k: (v, t) for k, (v, t, _) in self.store.items()
+            },
+            _memo_upsert=write,
+            _memo_delete=lambda kind, subject: self.store.pop(subject, None),
+            _fetch_gearup_facts=lambda names: {},
+            _mail_gear_holders=lambda names: {},
+            _mail_gear_reachable=lambda names, letters, free: {},
+            _queue_stall_floor=lambda names: WAIT + 10,
+            _fetch_free_slots=lambda names: self.slots,
+            _campaign_waiting=lambda names: True,
+            _bag_errand_needed=lambda *args: False,
+            _solo_bank_trip=lambda names, head, free, now, due: (
+                self.trips.append(due) or True
+            ),
+            _run_ordered_at=lambda *args: 0.0,
+        )
+        reads.start()
+        self.addCleanup(reads.stop)
+        self.trips = []
+
+    def tick(self, state, elapsed=0, *, owner=None, now=100, in_run=False):
+        # The restarted family's normal cooldown has forgotten why it went.
+        if owner is None:
+            owner = object.__new__(bridge.Bridge)
+            owner._claims = None
+        with patch.object(bridge.time, "time", return_value=self.wall + elapsed):
+            asyncio.run(owner._town_errand_start(state, NAMES, "Oak", in_run, now, ""))
+        return owner
+
+    def test_one_second_short_then_due_across_deploys(self):
+        self.tick(self.missed, now=NOW)
+        self.slots["Elm"] = 0
+        self.tick(townerrand.State(ended=100 - WAIT + 1), WAIT - 1)
+        self.assertFalse(self.trips)
+        self.tick(townerrand.State(ended=100 - WAIT), WAIT)
+        self.assertEqual(self.trips, [("Ash",)])  # Elm's floor clock is one second old.
+
+    def test_a_clear_is_not_undone_by_the_next_restart(self):
+        for reason in ("room", "run", "banker"):
+            with self.subTest(reason=reason):
+                self.slots["Ash"] = 1
+                self.tick(self.missed, now=NOW)
+                self.assertTrue(self.store)
+                if reason == "room":
+                    self.slots["Ash"] = 7
+                state = townerrand.State(
+                    ended=40,
+                    why=townerrand.BAG_PRESSURE_WHY,
+                    ran_since=reason == "run",
+                    route="banker" if reason == "banker" else "",
+                )
+                self.tick(state, 60)
+                self.assertFalse(self.store)
+                self.slots["Ash"] = 1
+                self.tick(townerrand.State(ended=20), WAIT + 1)
+                self.assertFalse(self.trips)
+
+    def test_one_members_recovery_survives_restarting_while_the_other_waits(self):
+        self.slots["Elm"] = 0
+        self.tick(self.missed, now=NOW)
+        self.slots["Ash"] = 7
+        self.tick(townerrand.State(ended=40), 60)
+        self.slots["Ash"] = 1
+        self.tick(townerrand.State(ended=5), WAIT)
+        self.assertEqual(self.trips, [("Elm",)])
+
+    def test_a_day_old_record_cannot_authorize_travel(self):
+        self.tick(self.missed, now=NOW)
+        self.assertTrue(self.store)
+        self.tick(townerrand.State(ended=50), 86401)
+        self.assertFalse(self.trips)
+        self.assertFalse(self.store)
+
+    def test_a_second_missed_walk_keeps_the_first_members_observed_wait(self):
+        self.tick(self.missed, now=NOW)
+        self.tick(self.missed, elapsed=WAIT // 2, now=NOW)
+        self.assertTrue(self.store)
+        self.assertEqual(next(iter(self.store.values()))[1], self.wall + WAIT // 2)
+        self.tick(townerrand.State(), WAIT)
+        self.assertEqual(self.trips, [("Ash",)])
+
+    def test_unreadable_store_starts_nothing_and_logs_once(self):
+        self.tick(self.missed, now=NOW)
+        with (
+            patch.object(bridge, "_memo_read", self.read),
+            patch.object(
+                bridge, "_connect", side_effect=bridge.pymysql.err.MySQLError("offline")
+            ),
+        ):
+            with self.assertLogs(bridge.log, level="WARNING") as said:
+                owner = self.tick(townerrand.State(), WAIT)
+                self.tick(townerrand.State(), WAIT + 30, owner=owner, now=130)
+        self.assertEqual(len(said.records), 1)
+        self.assertFalse(self.trips)
