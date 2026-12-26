@@ -966,6 +966,35 @@ class ASeatHoldingTheAttunementAsksForBlackrockDepths(unittest.TestCase):
         )
         self.assertEqual(out.posts, ())
 
+    def test_holders_share_a_run_ahead_of_equally_valuable_dungeon_quests(self):
+        names = ("Seeker", "Vesper", "Wisp")
+        (fragment,) = seeker_needs()
+        needs = {name: [replace(fragment, member=name)] for name in names}
+        for name in ("Aster", "Bramble"):
+            needs[name] = [gs.Need(name, "blackrock-depths", "Ordinary quest", quest=1)]
+        mates = [
+            mate("Seeker", 60, PRIEST, talent_spells=HOLY),
+            mate("Shield", 60, WARRIOR, talent_spells=PROTECTION, has_shield=1),
+            mate("Lockpick", 60, ROGUE, lockpicking=250),
+            *(mate(name, 60, MAGE) for name in ("Aster", "Bramble", "Vesper", "Wisp")),
+        ]
+        the_ask = ask(7, "Seeker", "tank,dps,dps,dps", target="blackrock-depths")
+        for surplus in (False, True):
+            with self.subTest(surplus_holder=surplus):
+                if surplus:
+                    mates.append(mate("Zinnia", 60, MAGE))
+                    needs["Zinnia"] = [replace(fragment, member="Zinnia")]
+                first = plan(mates, asks=[the_ask], needs=needs)
+                answers = [
+                    yes(i, r.ask_id, r.member, r.role, r.stance)
+                    for i, r in enumerate(first.replies, 1)
+                ]
+                form = plan(mates, asks=[the_ask], answers=answers, needs=needs).form
+                self.assertIsNotNone(form)
+                self.assertCountEqual(
+                    form.composition.names, (*names, "Shield", "Lockpick")
+                )
+
     def test_the_guilds_own_ask_and_the_repeat_bar_still_hold(self):
         needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
         seeker = mate("Seeker", 60, MAGE)
