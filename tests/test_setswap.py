@@ -25,6 +25,7 @@ class BankedRoleUpgrades(unittest.TestCase):
 class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
     def plan(self, bag_count=0, scored_available=True, routes=None):
         import ast
+        import dataclasses
         import pathlib
         import types
         import threading
@@ -46,7 +47,13 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             if (
                 isinstance(node, (ast.FunctionDef, ast.ClassDef))
                 and node.name
-                in {"_plan_bank", "_bank_role_routes", "_PlanReads", "_plan_cache"}
+                in {
+                    "_plan_bank",
+                    "_bank_role_routes",
+                    "_PlanReads",
+                    "_plan_cache",
+                    "_without_deposits_of",
+                }
             )
             or (
                 isinstance(node, ast.Assign)
@@ -101,6 +108,7 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
         namespace = dict(
             threading=threading,
             bank=bank,
+            dataclasses=dataclasses,
             bankbags=bankbags,
             setswap=setswap,
             OWNER_KEEPS=(),
@@ -115,6 +123,8 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             ),
             _tidy_routes=lambda names: routes.get("tidy", {}),
             _withdrawn_for_sale_routes=lambda names: routes.get("sale", {}),
+            # The forecast allots nobody here, so no stack is for the market.
+            _banked_surplus_routes=lambda names: {},
             _bank_policy=lambda names: policy,
             _bank_spare=lambda names: frozenset(),
             _bank_dropped_second_sets=lambda names: frozenset(),
