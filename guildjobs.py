@@ -1120,12 +1120,24 @@ def _walk_passed(name, recent, action, reasons) -> bool:
 # came back with one of these, and each started the same hour of cooldown as a
 # hearth that landed, so the next pass named the member "hearth cooling" and
 # sent it nowhere while it kept dying in the loop's zone.
+#
+# THE ANSWER THAT SAYS THE MEMBER WAS DEAD JOINS THEM (#3844). A member dies
+# in the seconds between the read that planned the escape and the module's
+# serve, and the row comes back "character is dead" — the module's own table
+# words that answer Later: what has to change for the same row to succeed is a
+# corpse run, which ends on its own. The stone spent nothing, so the refused
+# row holds the short retry instead of the hour, and the ask that lands is the
+# first one after the member is alive. The death loop's escape bounds those
+# asks (death_loop_hearth, DEAD_HEARTH_RETRIES), so a member the reads keep
+# catching dead is not asked at every pass for the rest of the hour.
+DEAD_HEARTH_REFUSAL = "character is dead"
 PASSING_HEARTH_REASONS = frozenset(
     {
         "character is in combat",
         "character is moving",
         "character is already casting",
         "the cast never started and the character never left",
+        DEAD_HEARTH_REFUSAL,
     }
 )
 
@@ -1136,6 +1148,17 @@ def passing_hearth_row(r) -> bool:
         r.action == "hearth"
         and r.status in TRAIN_FAILED
         and (r.refusal or r.reason) in PASSING_HEARTH_REASONS
+    )
+
+
+def dead_hearth_row(r) -> bool:
+    """Whether a hearth row ended because the member was dead when the module
+    served it (DEAD_HEARTH_REFUSAL): the stone spent nothing, so the row holds
+    no hour of cooldown (death_loop_hearth bounds the asks it earns)."""
+    return (
+        r.action == "hearth"
+        and r.status in TRAIN_FAILED
+        and (r.refusal or r.reason) == DEAD_HEARTH_REFUSAL
     )
 
 
@@ -8425,7 +8448,9 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
     """The hearth home of a member in its death loop's zone, or None.
 
     Only a member online, alive and out of combat, in the open world, that is
-    in the loop's zone, with no hearth inside the hearth cooldown, and whose
+    in the loop's zone, with no hearth inside the hearth cooldown
+    (_loop_hearth_cooled: a hearth that met the member dead waits the short
+    retry until DEAD_HEARTH_RETRIES asks of the hour stand), and whose
     hearthstone is not bound inside that same zone (`home_in_loop_zone`) or
     where it stands (stone_step).
 
@@ -8442,7 +8467,7 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
     # ask that lands is the one in a gap, as the stranded knight's recall is.
     if not (m.online and m.alive) or not _in_the_open(m):
         return None
-    if _cooling(m, "hearth", recent):
+    if _loop_hearth_cooled(m, recent):
         return None
     said = "%s hearths home to town%s (repair, sell, train): %s" % (
         m.name,
@@ -8456,6 +8481,59 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
         walks = (walk,)
         said = "%s, then walks on to the flight master at %s" % (said, place)
     return stone_step(m, said, walks)
+
+
+# THE ASK THAT MET THE MEMBER DEAD IS BOUNDED (#3844). A corpse run ends on
+# its own and the module answers the same row Later for it, so the escape asks
+# again on the short retry. But a member the reads keep catching dead — one
+# that dies again inside every read-to-serve window — is not asked at every
+# pass for the rest of the hour: once this many asks of the hour have come
+# back "character is dead", the next dead-refused row holds the hour again.
+# The count reads only this hour, so the escape tries again when it has
+# passed.
+DEAD_HEARTH_RETRIES = 3
+
+
+def dead_hearth_asks(name, recent) -> int:
+    """How many asks for a hearth the module answered with the dead refusal
+    stand in `recent` within the hearth's hour: the rows of one ask count
+    once (RESUME_ASK_BURST_MINUTES), as `_held_since_hearth` counts — the
+    asks of one pass stand seconds apart, two passes about twenty minutes."""
+    ages = sorted(
+        (
+            int(r.age_minutes)
+            for r in recent or ()
+            if r.name == name
+            and dead_hearth_row(r)
+            and int(r.age_minutes) < COOLDOWN_MINUTES["hearth"]
+        ),
+        reverse=True,
+    )
+    asks = 0
+    ask_age = None
+    for age in ages:
+        if ask_age is None or ask_age - age > RESUME_ASK_BURST_MINUTES:
+            asks += 1
+            ask_age = age
+    return asks
+
+
+def _loop_hearth_cooled(m, recent) -> bool:
+    """Whether the death loop's escape hearth waits, as `_cooling` reads it,
+    except that a row which met the member dead holds only the short retry
+    (the stone spent nothing) until DEAD_HEARTH_RETRIES asks of the hour
+    stand, when it holds the hour again."""
+    spent = dead_hearth_asks(m.name, recent) >= DEAD_HEARTH_RETRIES
+    minutes = COOLDOWN_MINUTES["hearth"]
+    for r in recent or ():
+        if r.name != m.name or r.action != "hearth":
+            continue
+        wait = _step_row_wait(r, minutes)
+        if spent and dead_hearth_row(r):
+            wait = minutes
+        if int(r.age_minutes) < wait:
+            return True
+    return False
 
 
 # THE HEARTH LETS GO ON ARRIVAL, SO THE WALK ON IS PART OF IT (#2014). The
@@ -8753,9 +8831,10 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
     the order a reader checks them: the member's own state first (in
     combat, offline, dead, out of the open world), then the holds that
     keep a roster or campaign member on the family route, then the
-    hearth's own blocks (its cooldown, a hearthstone bound in the loop's
-    zone or where the member stands), then the level walk's cooldown, and
-    last the hub choice itself: no reachable hub (#2152)."""
+    hearth's own blocks (its cooldown, the hour's dead asks spent, a
+    hearthstone bound in the loop's zone or where the member stands), then
+    the level walk's cooldown, and last the hub choice itself: no
+    reachable hub (#2152)."""
     if not m.online:
         return "not online"
     if not m.alive:
@@ -8776,6 +8855,10 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
         return "no reachable hub"
     if _cooling(m, "hearth", recent):
         return "hearth cooling"
+    if _loop_hearth_cooled(m, recent):
+        return "escape hearth met it dead %d time(s) this hour" % dead_hearth_asks(
+            m.name, recent
+        )
     if home_in_loop_zone(m, loop):
         return "hearthstone bound in the loop zone" + (
             ", in combat" if m.in_combat else ""
@@ -12509,7 +12592,18 @@ def _member_job(m, trades, fields, doors, pending, crafters, master, kept, recen
 # one that the next moment may change.
 RECALL_ATTEMPTS = 10
 RECALL_ASK_SECONDS = 12.0
-RECALL_AGAIN_WORDS = ("in combat", "never started", "is moving", "already casting")
+# "character is dead" asks again with the rest (#3844): the module answers the
+# row Later for it — the corpse run ends on its own — and the ask that lands
+# is the first one after the member is alive. The attempt cap bounds the
+# asking; the death loop's escape bounds the asks across passes
+# (DEAD_HEARTH_RETRIES).
+RECALL_AGAIN_WORDS = (
+    "in combat",
+    "never started",
+    "is moving",
+    "already casting",
+    "character is dead",
+)
 
 
 def hearth_asks_again(command) -> bool:
@@ -12526,8 +12620,9 @@ def is_recall_row(command) -> bool:
 
 def recall_again(status, detail) -> bool:
     """Whether the module's answer to a recall says to ask again at once: the
-    knight was fighting or moving, or the cast never started. A cast that went
-    through ("applied"/"delivered") and every other refusal end the asking."""
+    knight was fighting or moving, the cast never started, or the member was
+    dead and its corpse run ends on its own (#3844). A cast that went through
+    ("applied"/"delivered") and every other refusal end the asking."""
     if str(status or "") in ("applied", "delivered"):
         return False
     text = str(detail or "")
