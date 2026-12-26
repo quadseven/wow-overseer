@@ -27034,6 +27034,10 @@ class Bridge(discord.Client):
         (jobwalks.judge)."""
         step = walk.step
         try:
+            if (step.action == classquest.ACTION
+                    and step.walk.command == guildjobs.ISLE_CLICK):
+                await self._orb_ashore(step, walk.walk_id, step.rows, walk.cap)
+                return
             for _ in range(jobwalks.STAND_READS):
                 verdict, why = jobwalks.judge(walk, *await asyncio.to_thread(
                     _job_walk_facts, step.holder, walk.walk_id))
@@ -27089,6 +27093,13 @@ class Bridge(discord.Client):
             if went and guildjobs.is_recall_row(row.command):
                 self._note_follow_up()
             return went
+        # Only the destination map proves the orb worked. Follow the click once.
+        if step.action == classquest.ACTION and row.command == guildjobs.ISLE_CLICK:
+            rest = jobwalks.rows_after(step, row)
+            row_id = await asyncio.to_thread(_insert_job_walk, step, row, rest, cap)
+            if row_id:
+                await self._orb_ashore(step, row_id, rest, cap)
+            return False
         # A quest use row (classuse.py) is followed by what it answers.
         if classuse.is_use_row(row.command):
             return await self._class_use_row(step, row, cap)
@@ -27182,13 +27193,36 @@ class Bridge(discord.Client):
             log.info("guild jobs: %s did not land (crossing row %d): %s", step.holder,
                      row_id, str((answer or {}).get("detail") or "no answer"))
             return
+        await self._run_ashore(step, rest, cap)
+
+    async def _orb_ashore(self, step, row_id: int, rest, cap: float) -> None:
+        """Follow one click, including a click found at restart. Never click twice."""
+        for attempt in range(jobwalks.STAND_READS):
+            facts = await asyncio.to_thread(_job_walk_facts, step.holder, row_id)
+            verdict, why = jobwalks.orb_landing(*facts, time.time())
+            if verdict != jobwalks.WAIT or attempt + 1 == jobwalks.STAND_READS:
+                break
+            if attempt == 0 and jobwalks.orb_pending(facts[0]):
+                await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS)
+            else:
+                await asyncio.sleep(MAIL_WALK_POLL_SECONDS)
+        await asyncio.to_thread(_memo_delete, jobwalks.KIND, step.holder)
+        if verdict != jobwalks.CARRY:
+            log.info("guild jobs: %s's orb crossing failed (row %d): %s",
+                     step.holder, row_id, why)
+            return
+        if rest:
+            await self._run_ashore(step, rest, cap)
+
+    async def _run_ashore(self, step, rest, cap: float) -> None:
+        """Keep the member through the giver walk and quest row."""
         ashore = guildjobs.landing_step(step, rest)
         log.info("guild jobs: %s is ashore and goes on at once: %s", step.holder,
                  ", ".join(r.command for r in rest))
         # A new walk, so a new hold: the crossing may have used most of the old.
         self._job_steps[step.holder] = time.monotonic()
         # Follow the landing walk by its own cap, which may be past the crossing's.
-        named = guildroute.walk_max(rest[0].command) if rest else None
+        named = guildroute.walk_max(rest[0].command)
         if named is not None:
             cap = max(cap, named)
         await self._run_job_step(ashore, cap, ashore=True)
@@ -46538,7 +46572,7 @@ def _job_walk_facts(name: str, walk_id: int) -> tuple:
                     "AND target_name = %s AND source LIKE 'guildjobs:%%' "
                     "ORDER BY id LIMIT 1", (walk_id, name))
         later = cur.fetchone()
-        cur.execute("SELECT map_id, pos_x, pos_y, health, UNIX_TIMESTAMP(updated_at) AS at "
+        cur.execute("SELECT map_id, pos_x, pos_y, health, in_combat, UNIX_TIMESTAMP(updated_at) AS at "
                     "FROM overseer_snapshot WHERE name = %s", (name,))
         return row, later, cur.fetchone()
 

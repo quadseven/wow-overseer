@@ -370,7 +370,7 @@ A new worktree has no submodule. The script initializes `mod-overseer` and warns
 
 ### Traps
 
-The file above `<!-- repo-specific below -->` is synced from `quadseven/infra-public` and replaced on every sync. Edit below the marker only.
+The file above the repo-specific marker is synced from `quadseven/infra-public` and replaced on every sync. Edit below the marker only.
 `bridge.py` and `map_server.py` are read as text by about 110 source-shape tests. The formatter skips both (`ruff.toml`). Do not reflow them.
 The `Dockerfile` lists each module by hand. A new module imported by the bridge or site goes in that list or the image breaks.
 `AC_OVERSEER_SHA` in `UPSTREAM-PINS.env` must equal the `mod-overseer` submodule pin. `AC_MODULE_SHA` must equal the deploy repo's value; `check_fork_pin_parity.py` compares them only where `gh` can read the private deploy repo, so CI skips it with a warning. A fork pin bump needs a local `python3 .github/scripts/check_fork_pin_parity.py --require` run. After a bump, re-run `git apply --check` for every file under `patches/` against the fork at the new revision.
@@ -442,3 +442,5 @@ One line per trap that cost an agent a retry or a wrong turn: the trap, the symp
 - One suite in a lane shell: `python3 -m unittest tests.test_x` from the root fails with ModuleNotFoundError for the flat modules or the sibling test helpers, because only the CI runner puts the repo root and `tests/` on the path; run `PYTHONPATH=.:tests python3 -m unittest tests.test_x`.
 
 - A class planner's `doing` line can mean a cooldown or a live hunt; when giving a waiting seat a level walk, distinguish the two and keep orders already in flight.
+
+- The class orb click can answer `unchanged` after a crossing. Check a fresh snapshot on the destination map before walking to the quest giver.

@@ -1229,10 +1229,21 @@ def retry_targeted(source) -> frozenset:
     return frozenset()
 
 
+ISLE_CLICK = "%s %d" % (classquest.USE_OBJECT, classquest.ISLE_ORB_ENTRY)
+
+
 def retry_hold(source, command, rows):
     """The shared retry gate's hold on a step whose first row is `source` and
     `command`, or None. The one rule for the bridge, which asks it before it
     writes the step (_retry_held), and for the plan (bridge_hold)."""
+    # An unchanged orb can still have moved the member. The crossing
+    # cooldown spaces clicks even if the member stayed behind.
+    if action_of(source) == classquest.CROSS_ACTION:
+        rows = [
+            r
+            for r in rows
+            if not (r.get("command") == ISLE_CLICK and r.get("status") == "unchanged")
+        ]
     return retrygate.hold(
         rows,
         passing=retry_passing(source),
@@ -10976,20 +10987,26 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
 # more. So the crossing for a finished quest carries the walk to its ender and the
 # hand-in, and the bridge writes them when it lands (bridge._class_cross_row).
 def _landing_rows(m, move, book, recent, cap) -> tuple:
-    """The rows after a crossing that hands in a finished quest: the walk to its
-    ender on the other side, then the hand-in when the bags have room for what
-    the quest gives. Without room the walk alone: it takes the member off the
-    dock and to where the next pass makes room. () for any other crossing, and
-    for a delivery still in the bank or a lethal walk (deadly_way_note)."""
+    """Walk to the orb quest's starter or a finished boat quest's ender.
+    Walk alone if the bags cannot hold the quest items. Skip a lethal way
+    or a hand-in that still needs a bank withdrawal."""
     quest = book.quest(move.quest) if book is not None else None
-    if quest is None or (m.quest_log or {}).get(quest.id) != classquest.STATUS_COMPLETE:
+    if quest is None:
         return ()
-    enders = classquest.own_side(m, quest.enders)
-    ender = next((s for s in enders if int(s.map_id) == int(move.to_map)), None)
-    if ender is None:
+    if move.kind == classquest.ISLE_ORB:
+        kind, givers = classquest.TAKE, quest.starters
+    elif (m.quest_log or {}).get(quest.id) == classquest.STATUS_COMPLETE:
+        if m.quest_withdrawals.get(quest.id):
+            return ()
+        kind, givers = classquest.TURN_IN, quest.enders
+    else:
         return ()
-    ashore = replace(move, kind=classquest.TURN_IN, spot=ender)
-    if m.quest_withdrawals.get(quest.id) or deadly_way_note(m, ashore, recent):
+    spots = classquest.own_side(m, givers)
+    giver = next((s for s in spots if int(s.map_id) == int(move.to_map)), None)
+    if giver is None:
+        return ()
+    ashore = replace(move, kind=kind, spot=giver)
+    if deadly_way_note(m, ashore, recent):
         return ()
     walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
     need = class_room_needed(m, ashore, book)
@@ -11674,11 +11691,9 @@ def _class_move_step(
             move.said,
             rows=(
                 guildcorps.Row(
-                    "quest",
-                    "%s %d" % (classquest.USE_OBJECT, int(move.spot.entry)),
-                    "",
-                    source_for(classquest.CROSS_ACTION, m.name),
+                    "quest", ISLE_CLICK, "", source_for(classquest.CROSS_ACTION, m.name)
                 ),
+                *_landing_rows(m, move, book, recent, cap),
             ),
             walk=walk,
             goal=spot.name,
