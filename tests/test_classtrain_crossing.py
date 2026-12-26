@@ -22,6 +22,8 @@ with stub_modules(pymysql=PYMYSQL):
     import guildjobs
     import guildlevel
     import guildroute
+    import hearthcast_data
+    import situation
 
 SHAMAN = 7
 WARRIOR = 1
@@ -431,18 +433,19 @@ class IslandMemberHearthsToTrainer(unittest.TestCase):
             }
         ]
 
-    def _plan(self, walker, binds, hearthed=frozenset(), cross_recent=()):
+    def _plan(self, walker, binds, hearthed=frozenset(), cross_recent=(), **options):
         rows = self._rows()
         return classtrain.plan(
-            [_trainee("Shamy")],
+            [options.pop("trainee", _trainee("Shamy"))],
             {"Shamy": walker},
             classtrain.recent_walkers(rows),
             busy=frozenset(),
             stranded=classtrain.stranded(rows),
-            trainer_spawns=_spawns(),
+            trainer_spawns=options.pop("trainer_spawns", _spawns()),
             cross_recent=cross_recent,
             binds=binds,
             hearthed=hearthed,
+            **options,
         )
 
     def test_island_shaman_bound_on_a_trainer_map_hearths_instead_of_sailing(self):
@@ -492,6 +495,48 @@ class IslandMemberHearthsToTrainer(unittest.TestCase):
         )
         self.assertEqual(len(planned), 1)
         self.assertIsInstance(planned[0], classtrain.Cross)
+
+    def test_mainland_shaman_prefers_castable_bind_by_a_payable_trainer(self):
+        trainee = replace(_trainee(), due=classtrain.Due(500, 1, 500, ((800, 500),)))
+        home = situation.Point(OUTLAND, -4000, -13900, 100)
+        trainer = {
+            "map": OUTLAND,
+            "class_id": SHAMAN,
+            "enemy_group": ALLIANCE_ENEMY_GROUP,
+            "ground": classtrain.STARTING_LANDS,
+            "x": -4000,
+            "y": -12600,
+            "z": 100,
+            "spells": frozenset({800}),
+        }
+        # A 1,300-yard walk from the bind beats a boat for the same payable spell.
+        # An unrelated book, hostile NPC, distant trainer or unavailable stone
+        # leaves the existing boat available.
+        for label, changes, ready, recent, expected in (
+            ("near", {}, True, (), classtrain.Hearth),
+            ("other spell", {"spells": {801}}, True, (), classtrain.Cross),
+            ("hostile", {"enemy_group": HORDE_ENEMY_GROUP}, True, (), classtrain.Cross),
+            ("far", {"y": -12000}, True, (), classtrain.Cross),
+            ("other land", {"ground": OUTLAND}, True, (), classtrain.Cross),
+            ("unavailable", {}, False, (), classtrain.Cross),
+            ("recent cast", {}, True, ("Shamy",), classtrain.Cross),
+        ):
+            with self.subTest(label=label):
+                plans, notes = self._plan(
+                    _walker(),
+                    {"Shamy": OUTLAND},
+                    hearthed=recent,
+                    trainee=trainee,
+                    trainer_spawns=[*_spawns()[:2], dict(trainer, **changes)],
+                    ready_binds={"Shamy": home} if ready else {},
+                )
+                self.assertEqual(notes, [])
+                self.assertEqual(len(plans), 1)
+                self.assertIsInstance(plans[0], expected)
+                if expected is classtrain.Hearth:
+                    self.assertEqual(
+                        (plans[0].kind, plans[0].command), ("hearth", "use")
+                    )
 
     def test_walled_mainland_shaman_hearths_when_bound_on_a_trainer_map(self):
         wall = "no transport the module knows sails from this map to that map for this faction"
@@ -649,7 +694,7 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
             mock.patch.object(bridge, "_crossings_open", return_value=0),
             mock.patch.object(bridge, "_crossings_held", dict),
             mock.patch.object(
-                bridge, "_train_hearth_reads", return_value=({}, frozenset())
+                bridge, "_train_hearth_reads", return_value=({}, frozenset(), {})
             ),
             mock.patch.object(bridge, "_route_walkers", return_value=walkers),
             mock.patch.object(bridge, "_insert_crafter_row", side_effect=fake_insert),
@@ -671,7 +716,19 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
         )
 
     def test_guild_train_once_writes_hearth_row_for_island_shaman(self):
+        self._assert_hearth_written(_walker("Shamy", KALIMDOR, TELDRASSIL))
+
+    def test_guild_train_once_uses_a_ready_mainland_members_bind_before_the_boat(self):
+        self._assert_hearth_written(_walker(), ready=True)
+
+    def _assert_hearth_written(self, walker, ready=False):
         trainee = _trainee("Shamy", cost=500, money=2000)
+        spawns = _spawns()
+        if ready:
+            trainee = replace(trainee, due=classtrain.Due(500, 1, 500, ((800, 500),)))
+            spawns[2].update(
+                x=-4000, y=-12600, z=100, ground=classtrain.STARTING_LANDS, spells={800}
+            )
         train_rows = [
             {
                 "target_name": "Shamy",
@@ -681,16 +738,25 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
                 "result": NO_TRAINER_RESULT,
             }
         ]
-        walkers = {"Shamy": _walker("Shamy", KALIMDOR, TELDRASSIL)}
+        walkers = {"Shamy": walker}
         inserted, asked = [], []
 
         def fake_insert(name, command, kind, source):
             inserted.append((name, command, kind, source))
             return 902
 
-        def fake_binds(names):
+        def fake_movement(names):
             asked.append(list(names))
-            return {"Shamy": OUTLAND}, frozenset()
+            return {
+                "binds": {"Shamy": situation.Point(530, -4000, -13900, 100)},
+                "hearthed": frozenset(),
+            }
+
+        facts = (
+            hearthcast_data.Facts(frozenset({"Shamy"}), {}, {"Shamy": True})
+            if ready
+            else hearthcast_data.Facts()
+        )
 
         bot = bridge.Bridge.__new__(bridge.Bridge)
         bot._train_walks, bot._mail_walk_tasks = {}, set()
@@ -701,11 +767,12 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
             mock.patch.object(bridge, "_names_of", return_value=["Shamy"]),
             mock.patch.object(bridge, "_fetch_trainees", return_value=[trainee]),
             mock.patch.object(bridge, "_guild_train_rows", return_value=train_rows),
-            mock.patch.object(bridge, "_class_trainer_spawns", return_value=_spawns()),
+            mock.patch.object(bridge, "_class_trainer_spawns", return_value=spawns),
             mock.patch.object(bridge, "_guild_cross_rows", return_value=[]),
             mock.patch.object(bridge, "_crossings_open", return_value=0),
             mock.patch.object(bridge, "_crossings_held", dict),
-            mock.patch.object(bridge, "_train_hearth_reads", side_effect=fake_binds),
+            mock.patch.object(bridge, "_movement_reads", side_effect=fake_movement),
+            mock.patch.object(bridge.hearthcast_data, "read_from", return_value=facts),
             mock.patch.object(bridge, "_route_walkers", return_value=walkers),
             mock.patch.object(bridge, "_insert_crafter_row", side_effect=fake_insert),
             mock.patch.object(bot, "_guild_walkers_busy", return_value=frozenset()),
@@ -719,16 +786,41 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
         )
 
     def test_train_hearth_reads_maps_binds_and_survives_a_failed_read(self):
-        point = types.SimpleNamespace(map=OUTLAND)
-        reads = {"binds": {"Shamy": point}, "hearthed": frozenset({"Other"})}
-        with mock.patch.object(bridge, "_movement_reads", return_value=reads):
+        point = situation.Point(OUTLAND, -4000, -13900, 100)
+        names = ["Shamy", "Tired", "Empty", "Ghost", "Recent"]
+        reads = {
+            "binds": dict.fromkeys(names, point),
+            "hearthed": frozenset({"Recent"}),
+        }
+        facts = hearthcast_data.Facts(
+            frozenset({"Shamy", "Tired", "Ghost", "Recent"}),
+            {"Tired": 600},
+            {
+                "Shamy": True,
+                "Tired": True,
+                "Empty": True,
+                "Ghost": False,
+                "Recent": True,
+            },
+        )
+        with (
+            mock.patch.object(bridge, "_movement_reads", return_value=reads),
+            mock.patch.object(bridge.hearthcast_data, "read_from", return_value=facts),
+        ):
+            # Only Shamy carries a ready stone and was read alive, with no recent cast.
             self.assertEqual(
-                bridge._train_hearth_reads(["Shamy"]),
-                ({"Shamy": OUTLAND}, frozenset({"Other"})),
+                bridge._train_hearth_reads(names),
+                (
+                    dict.fromkeys(names, OUTLAND),
+                    frozenset({"Recent"}),
+                    {"Shamy": point},
+                ),
             )
         with mock.patch.object(bridge, "_movement_reads", side_effect=OSError("down")):
-            self.assertEqual(bridge._train_hearth_reads(["Shamy"]), ({}, frozenset()))
-        self.assertEqual(bridge._train_hearth_reads([]), ({}, frozenset()))
+            self.assertEqual(
+                bridge._train_hearth_reads(["Shamy"]), ({}, frozenset(), {})
+            )
+        self.assertEqual(bridge._train_hearth_reads([]), ({}, frozenset(), {}))
 
     def test_nonretryable_refusal_holds_walk_until_map_or_level_changes(self):
         fixture = json.loads(

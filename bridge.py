@@ -9416,20 +9416,27 @@ _MOVEMENT_HEARTHED = (
 
 
 def _train_hearth_reads(names: list) -> tuple:
-    """(name -> hearthstone map, names that hearthed inside the hour) for the
-    class trainer pass's stranded members (classtrain.plan's `binds` and
-    `hearthed`). An unreadable read is no bind, so no hearth is planned.
-    Reads only."""
+    """Bind maps, recently used stones, and bind points with a ready stone.
+    A missing cast fact cannot prefer a hearth over a crossing. Reads only."""
     if not names:
-        return {}, frozenset()
+        return {}, frozenset(), {}
     try:
         reads = _movement_reads(list(names))
     except (pymysql.err.MySQLError, OSError):
         log.exception("%s hearthstone binds are unreadable; no hearth is planned",
                       classtrain.LOG_PREFIX)
-        return {}, frozenset()
-    binds = {name: int(point.map) for name, point in reads["binds"].items()}
-    return binds, frozenset(reads["hearthed"])
+        return {}, frozenset(), {}
+    home = reads["binds"]
+    hearthed = frozenset(reads["hearthed"])
+    binds = {name: int(point.map) for name, point in home.items()}
+    candidates = home.keys() - hearthed
+    ready = {}
+    if candidates:
+        facts = hearthcast_data.read_from(_connect, candidates, log)
+        if facts.stones and facts.cooldowns is not None and facts.alive:
+            ready = {name: home[name] for name in candidates & facts.stones
+                     if name not in facts.cooldowns and facts.alive.get(name)}
+    return binds, hearthed, ready
 
 
 def _movement_reads(names: list) -> dict:
@@ -25018,9 +25025,9 @@ class Bridge(discord.Client):
             t.name in stranded for t in trainees
             if t.online and t.due.affords(t.money) and t.name not in busy
         )
-        trainer_spawns, cross_recent, binds, hearthed = (
+        trainer_spawns, cross_recent, binds, hearthed, ready_binds = (
             await self._train_crossing_reads(stranded, walkers)
-            if needs_crossing else (None, (), {}, frozenset())
+            if needs_crossing else (None, (), {}, frozenset(), {})
         )
         if needs_crossing:
             await self._boats_first(
@@ -25036,7 +25043,7 @@ class Bridge(discord.Client):
             busy,
             cap=self._guild_walk_cap(), stranded=stranded,
             trainer_spawns=trainer_spawns, cross_recent=cross_recent,
-            binds=binds, hearthed=hearthed, cross_slots=slots,
+            binds=binds, hearthed=hearthed, ready_binds=ready_binds, cross_slots=slots,
             refused_here=refused_here, bad_ground=bad_ground)
         _log_capped("guild training", notes)
         _log_changed("guild training", classtrain.out_of_reach_notes(trainees),
@@ -25057,18 +25064,15 @@ class Bridge(discord.Client):
 
     @staticmethod
     async def _train_crossing_reads(stranded, walkers) -> tuple:
-        """(trainer spawns, crossing rows, hearth binds, recent hearths) for a
-        training pass with a stranded member. A stranded member's hearthstone
-        may be its way to a trainer map where no boat sails
-        (classtrain.ISLAND_ZONES, #2640); with the spawns unread no hearth can
-        be judged, so the binds are not read."""
+        """Trainer spawns, crossing rows and hearth data for stranded trainees.
+        With the spawns unread no hearth can be judged, so skip the bind read."""
         trainer_spawns = await asyncio.to_thread(_class_trainer_spawns)
         cross_recent = await asyncio.to_thread(_guild_cross_rows)
         if trainer_spawns is None:
-            return trainer_spawns, cross_recent, {}, frozenset()
-        binds, hearthed = await asyncio.to_thread(
+            return trainer_spawns, cross_recent, {}, frozenset(), {}
+        binds, hearthed, ready_binds = await asyncio.to_thread(
             _train_hearth_reads, [n for n in stranded if n in walkers])
-        return trainer_spawns, cross_recent, binds, hearthed
+        return trainer_spawns, cross_recent, binds, hearthed, ready_binds
 
     async def _guild_respec_once(self, cohort=None) -> None:
         """Walk the paladins the owner sent to Holy to a class trainer for the
@@ -45714,7 +45718,7 @@ def _class_trainer_rows(cur) -> dict:
 NPC_FLAG_TRAINER_CLASS = 0x20
 _CLASS_TRAINER_SPAWNS_SQL = (
     "SELECT cr.map, t.Requirement AS class_id, ft.EnemyGroup AS enemy_group "
-    ", t.Id AS trainer, cr.position_x AS x, cr.position_y AS y "
+    ", t.Id AS trainer, cr.position_x AS x, cr.position_y AS y, cr.position_z AS z "
     "FROM acore_world.creature cr "
     "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
     "JOIN acore_world.creature_default_trainer cdt ON cdt.CreatureId = ct.entry "
