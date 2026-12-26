@@ -890,6 +890,37 @@ def attune_holds(
     return frozenset(held), clock
 
 
+# A MEMBER THAT STANDS STILL SITS OUT THE ASKS (#4431). The guild jobs pass gives
+# no step to a member that is spoken for, and an ask nobody fills lives ten
+# minutes, with the next one answered about a minute later. In the 12 hours to
+# 2026-12-26 09:00 UTC, 33 of 575 dungeon asks became a run; Booga was spoken for
+# at 25 of the 26 Cave passes from 00:17 on, and stood on one spot for eight hours
+# with its hearth planned. A member that has stood still for
+# standstill.STILL_MINUTES is held out of a run that has not formed, its ask or yes
+# taken back, for STILL_HOLD_SECONDS: longer than the 32 minutes that were the
+# longest wait between two passes that day, so one pass always finds it free.
+# It is held again no sooner than STILL_HOLD_EVERY_SECONDS after the hold began,
+# which is also when the hearth of a seat that levels first falls due
+# (standstill.SEAT_STILL_MINUTES). A run already queued or inside is never
+# touched, and a seat still levelling is never held (#2106).
+STOOD_STILL = "stood still for an hour, waits for a guild job"
+STILL_HOLD_AFTER_MINUTES = 60  # standstill.STILL_MINUTES, which imports this module
+STILL_HOLD_SECONDS = 40 * 60
+STILL_HOLD_EVERY_SECONDS = 2 * 3600
+
+
+def still_holds(still, since: dict, now: float, exempt=frozenset()) -> tuple:
+    """(names held out of the asks for a guild job now, the clock to keep).
+
+    `still` is name -> minutes stood on one spot (standstill.all_minutes);
+    `since` is the clock this returned last time. Bounded as attune_holds is; a
+    member that moved is forgotten."""
+    due = [n for n, stood in (still or {}).items() if stood >= STILL_HOLD_AFTER_MINUTES]
+    return attune_holds(
+        due, since, now, STILL_HOLD_SECONDS, STILL_HOLD_EVERY_SECONDS, exempt
+    )
+
+
 def settling(uptime_seconds, settle_seconds: int = SETTLE_SECONDS) -> bool:
     """Whether the worldserver is too newly started to pick anyone. An
     unknown uptime (no uptime table) does not hold the coordinator back."""

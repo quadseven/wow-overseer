@@ -12196,6 +12196,11 @@ class Bridge(discord.Client):
         self._attune_hold_since: dict = _ClockMemo(
             "attune_hold", "attunement hold", _bag_wait_memo, _bag_wait_from_memo,
             _bag_wait_clock, ATTUNE_HOLD_MEMO_SECONDS)
+        # When each still member's hold out of the group asks began
+        # (guildrun.still_holds, #4431), kept over a restart the same way.
+        self._still_hold_since: dict = _ClockMemo(
+            "still_hold", "standing still hold", _bag_wait_memo, _bag_wait_from_memo,
+            _bag_wait_clock, STILL_HOLD_MEMO_SECONDS)
         # The seats the last guild jobs pass named due at Lothos
         # (guildjobs.attune_due), which the guild run passes hold (#4152).
         self._attune_due: frozenset = frozenset()
@@ -12502,7 +12507,8 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
-                     "_attune_hold_since", "_class_roads", "_leader_stands"):
+                     "_attune_hold_since", "_class_roads", "_leader_stands",
+                     "_still_hold_since"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
@@ -30863,6 +30869,9 @@ class Bridge(discord.Client):
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
         members = _skip_bag_room(members, skipped, _attune_held(self, facts),
                                  guildrun.GOES_TO_LOTHOS)
+        # A MEMBER THAT STANDS STILL WAITS FOR A GUILD JOB (#4431).
+        members = _skip_bag_room(members, skipped, _still_held(self, facts),
+                                 guildrun.STOOD_STILL)
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -30972,6 +30981,10 @@ class Bridge(discord.Client):
         # to Lothos Riftwaker. A run already queued or inside is not touched.
         held, lent, needs = _hold_bag_room(held, lent, needs, _attune_held(self, facts),
                                            guildrun.GOES_TO_LOTHOS)
+        # A MEMBER THAT STANDS STILL SITS OUT THE ASKS (#4431), within a bound:
+        # spoken for by one ask after another, it was given no guild job.
+        held, lent, needs = _hold_bag_room(held, lent, needs, _still_held(self, facts),
+                                           guildrun.STOOD_STILL)
         needs = await _member_loop_needs(mates, held, needs, doors)
         log.info("guild social: %s", guildsocial.census(mates, held))
         # PICK-UP GROUPS (guildpug, #591): a pug who said yes counts as free.
@@ -40153,6 +40166,30 @@ def _attune_held(owner, facts: dict) -> frozenset:
     held, clock = guildrun.attune_holds(
         getattr(owner, "_attune_due", ()) or (), dict(book), time.monotonic(),
         exempt=guildrun.levelling_seats(facts.get("rows")))
+    for name in [n for n in book if n not in clock]:
+        del book[name]
+    for name, start in clock.items():
+        if name not in book or book[name] != start:
+            book[name] = start
+    return held
+
+
+# The still hold's clock outlives a hold and the wait before the next one.
+STILL_HOLD_MEMO_SECONDS = guildrun.STILL_HOLD_EVERY_SECONDS + 3600
+
+
+def _still_held(owner, facts: dict) -> frozenset:
+    """The members held this pass out of the group asks because they have stood
+    still for an hour (guildrun.still_holds, #4431), read from the guild jobs
+    pass's standstill anchors, the hold's clock kept on the bridge. A seat
+    under 60 is never held (guildrun.levelling_seats)."""
+    book = getattr(owner, "_still_hold_since", None)
+    if book is None:
+        book = owner._still_hold_since = {}
+    now = time.monotonic()
+    held, clock = guildrun.still_holds(
+        standstill.all_minutes(getattr(owner, "_guild_still", None) or {}, now),
+        dict(book), now, exempt=guildrun.levelling_seats(facts.get("rows")))
     for name in [n for n in book if n not in clock]:
         del book[name]
     for name, start in clock.items():
