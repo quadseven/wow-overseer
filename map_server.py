@@ -6050,7 +6050,7 @@ def _apply_queue(cur, plan) -> int:
         for position, entry in enumerate(plan.entries):
             cur.execute(campaignqueue.INSERT_SQL,
                         (plan.family, position, entry.keyword, entry.runs,
-                         WEB_SOURCE))
+                         plan.source or WEB_SOURCE))
             changed += 1
     except pymysql.err.MySQLError as exc:
         if not (exc.args and exc.args[0] in _DEGRADED):
