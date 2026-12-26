@@ -11379,7 +11379,7 @@ def _class_move_step(
         if held is not None:
             return None, move.said, _join(note, held)
         walk = None
-        if not _near(m, spot, classquest.USE_NEAR):
+        if not _stands_at(m, move, spot):
             walk = guildcorps.Row(
                 "job",
                 spot.command + _cap_word(cap),
@@ -11937,14 +11937,20 @@ def _use_in_reach(m, move, spot) -> bool:
     if move.use.verb == classquest.USE_HERE and spot.kind == "creature" and spot.near:
         # Use the walk's 3D radius at a scripted stand; the focus is offset
         # from the marker, so the ordinary four-yard skip could miss it.
-        z = move.spot.z
-        return (
-            m.z is not None
-            and z is not None
-            and _near(m, spot, spot.near)
-            and math.dist((m.x, m.y, m.z), (spot.x, spot.y, z)) <= spot.near
-        )
+        return _stands_at(m, move, spot)
     return _near(m, spot, classquest.USE_NEAR)
+
+
+def _stands_at(m, move, spot) -> bool:
+    """Whether the member already stands inside the walk's own radius of the
+    spot, height counted: a member one floor below it does not."""
+    z = move.spot.z
+    return (
+        m.z is not None
+        and z is not None
+        and _near(m, spot, spot.near)
+        and math.dist((m.x, m.y, m.z), (spot.x, spot.y, z)) <= spot.near
+    )
 
 
 def _use_step(m, move, spot, cap):
