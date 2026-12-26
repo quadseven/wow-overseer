@@ -12239,8 +12239,10 @@ class Bridge(discord.Client):
         self._guild_run_names: set = set()
         self._guild_run_formed_at: float | None = None
         self._guild_run_recovered = asyncio.Event()
-        # Askers and yeses of the guild's live asks (guildsocial); folded into
-        # _guild_run_names so no guild job or walk takes them meanwhile.
+        # The askers of the guild's live asks a yes stands on, and every yes
+        # (guildsocial); folded into _guild_run_names so no guild job or walk
+        # takes them meanwhile. An ask with no yes holds nobody (#470): its
+        # asker may take a guild job until a yes lands.
         self._guild_social_names: set = set()
         # Each member's class quest hunt clock (classquest.Hunts) and the
         # class quests it asks guild chat for help with (classask.py).
@@ -40169,7 +40171,7 @@ def _hold_owed(held: dict, needs: dict, owed) -> tuple:
     return held, {n: v for n, v in needs.items() if n not in owed}
 
 
-_ON_A_GUILD_JOB = "on a guild job"
+_ON_A_GUILD_JOB = guildsocial.ON_A_GUILD_JOB
 
 
 # The bag-room wait's clock is kept in the memo store, so a restart does not
@@ -40389,10 +40391,12 @@ _GUILD_SOCIAL_NAMES_SQL = (
 
 def _guild_social_names() -> set:
     """Members spoken for, whom no guild job or walk should take meanwhile: the
-    askers of live dungeon asks and their yeses, and the asker of a live class
-    quest ask a yes stands on and its helpers (classask.gathering, #1001). A
-    class quest ask nobody has answered holds nobody from a job; the members
-    of its party are held while the party is up (_class_party_names)."""
+    askers of live asks a yes stands on, dungeon or class quest, and their
+    yeses, with the class quest ask's helpers (classask.gathering, #1001). An
+    ask nobody has answered holds nobody from a job (#470): its asker may take
+    one of the pass's own walks meanwhile, and once a yes lands the asker and
+    the yes are held again. The members of a class quest party are held while
+    the party is up (_class_party_names)."""
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(_GUILD_SOCIAL_NAMES_SQL)
@@ -40404,15 +40408,18 @@ def _guild_social_names() -> set:
 
 
 def _spoken_for(rows) -> set:
-    """The names _GUILD_SOCIAL_NAMES_SQL's rows hold: a dungeon asker always,
-    a class quest asker only beside a yes, and every yes."""
+    """The names _GUILD_SOCIAL_NAMES_SQL's rows hold: every yes and the asker
+    of the ask it stands on, a dungeon ask included. An ask nobody has answered
+    holds nobody, so the guild jobs pass may reach its asker meanwhile (#470):
+    the steps it is given are the pass's own walks, which end again, and a
+    group still forms only when the asker is free (guildsocial.seat), so an ask
+    that draws its first yes while the asker walks waits that walk out
+    (guildsocial._ending) instead of losing it."""
     names = set()
     for r in rows:
         member = r.get("member")
         if member:
             names.update((str(r["asker"]), str(member)))
-        elif r.get("kind") == guildsocial.KIND_DUNGEON:
-            names.add(str(r["asker"]))
     return names
 
 
