@@ -46,6 +46,18 @@ class WhenTheErrandBanks(unittest.TestCase):
         _kind, spot, _line = route(rows=(FAR, NEAR))
         self.assertEqual(-6600.0, spot["x"])
 
+    def test_a_banker_past_the_town_service_limit_is_not_aimed_at(self):
+        # One yard beyond the ground walk available before the errand times out.
+        far = {
+            "map_id": 0,
+            "x": -6705.0 + te.BANK_WALK_YARDS + 1,
+            "y": -2195.0,
+            "name": "Far",
+        }
+        kind, spot, line = route(rows=(far,))
+        self.assertEqual(("", {}), (kind, spot))
+        self.assertIn("walk budget", line)
+
     def test_a_distant_banker_is_a_ground_aim(self):
         # #2406: only the keyword is range limited. The hub is a ground aim.
         far = dict(NEAR, x=HEAD["pos_x"] + 2119, y=HEAD["pos_y"])
@@ -56,7 +68,7 @@ class WhenTheErrandBanks(unittest.TestCase):
 
     def test_the_banker_walk_reserves_half_the_clock_for_the_family(self):
         # #3731: 416 yards/minute for 20 minutes, with half for regrouping.
-        # One yard either side of 4160, plus the exact inclusive boundary.
+        # One yard inside the limit and the exact inclusive boundary.
         for yards in (4159, 4160):
             inside = dict(NEAR, x=HEAD["pos_x"] + yards, y=HEAD["pos_y"])
             kind, spot, _line = route(rows=(inside,))
@@ -64,9 +76,6 @@ class WhenTheErrandBanks(unittest.TestCase):
             self.assertEqual(inside["x"], spot["x"])
 
         outside = dict(NEAR, x=HEAD["pos_x"] + 4161, y=HEAD["pos_y"])
-        kind, spot, line = route(rows=(outside,))
-        self.assertEqual(("", {}), (kind, spot))
-        self.assertIn("walk budget", line)
         self.assertEqual(te.ROUTE_VAULT, route(rows=(outside,), vault=VAULT)[0])
 
     def test_a_detour_must_fit_both_legs_in_the_same_walk(self):
