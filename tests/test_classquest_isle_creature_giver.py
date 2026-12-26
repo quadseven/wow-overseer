@@ -27,6 +27,7 @@ ORB = {
     "map_id": EASTERN,
     "x": 1805.0,
     "y": 349.0,
+    "z": 70.9,
     "name": "Orb of Translocation",
 }
 GIVER = {
@@ -103,7 +104,34 @@ class CreatureGiverOnTheIsles(unittest.TestCase):
         step, _doing, _note = guildjobs.class_step(paladin(BLOOD_ELF), book(), [], 5000)
         self.assertIsNotNone(step)
         self.assertEqual(step.rows[0].command, "use-gameobject 184503")
-        self.assertEqual(step.walk.command, "walk-to-spawn gameobject:4401 max:5000")
+        self.assertEqual(
+            step.walk.command, "walk-to-spawn gameobject:4401 near:3 max:5000"
+        )
+
+    def walk_from(self, dx, dz):
+        member = paladin(BLOOD_ELF, x=ORB["x"] + dx, y=ORB["y"], z=ORB["z"] + dz)
+        step, _doing, _note = guildjobs.class_step(member, book(), [], 5000)
+        return step.walk
+
+    def test_a_member_beside_the_orb_uses_it_where_it_stands(self):
+        self.assertIsNone(self.walk_from(2, 0))
+
+    def test_a_member_on_the_floor_below_walks_up_to_it(self):
+        self.assertIsNotNone(self.walk_from(2, -15))
+
+    def test_a_member_across_the_room_walks_closer(self):
+        self.assertIsNotNone(self.walk_from(9, 0))
+
+    def test_the_quest_it_owes_is_not_named_as_out_of_reach(self):
+        owed = classquest.owed(book(), paladin(BLOOD_ELF))
+        self.assertEqual((owed.quest, owed.blocker), (QUEST, ""))
+        self.assertIn("Orb of Translocation", owed.said)
+        self.assertEqual(owed.to_map, OUTLAND)
+
+    def test_the_quest_an_orc_owes_still_names_the_missing_boat(self):
+        owed = classquest.owed(book(), paladin(ORC))
+        self.assertEqual(owed.blocker, classquest.MAP)
+        self.assertIn("no boat or zeppelin", owed.said)
 
     def test_a_blood_elf_on_kalimdor_crosses_to_the_orb_first(self):
         move, _blocked = classquest.next_move(
