@@ -15,9 +15,12 @@ What these pin:
 import ast
 import contextlib
 import pathlib
+import re
+import sqlite3
 import types
 import unittest
 
+import modsource
 from test_raidrun import BRIDGE, _function
 
 import campaignplan
@@ -326,6 +329,77 @@ class TheEnd(unittest.TestCase):
     def test_a_done_entry_is_not_ended(self):
         done = row(9, raidrun.UPPER_SPIRE, "done", 0, spirerun.SOURCE)
         self.assertIsNone(spirerun.ending([done], True, 99999))
+
+
+class ARaidAtItsDoorIsNotEnded(unittest.TestCase):
+    """The shipped standing read on the module's own timeline rows.
+
+    Expected results are #2571's: a raid whose head is at the door goes on to
+    ENTER, and only a door the head cannot reach ends the order early.
+    """
+
+    MISSED = "ASSEMBLE -> RESTAGE: the head did not reach staging before the wait"
+    RETRY = "RESTAGE -> ASSEMBLE: the head's door walk rested; trying staging again"
+    ARRIVED = (
+        "RESTAGE -> ASSEMBLE: the head reached staging while the raid rested; "
+        "assembling again"
+    )
+
+    def ends(self, *steps):
+        """Whether the pass ends an active order after `steps`, a minute apart."""
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
+        db.create_function("SECONDS_SINCE", 1, lambda at: 3600)
+        db.executescript("""
+CREATE TABLE overseer_dungeon_queue (id INTEGER, family TEXT, started_at TEXT,
+ created_at TEXT);
+CREATE TABLE overseer_dungeon_run_event (id INTEGER PRIMARY KEY, family TEXT,
+ kind TEXT, phase TEXT, detail TEXT, created_at TEXT);
+INSERT INTO overseer_dungeon_queue VALUES
+ (9, 'Ada', '2026-01-05 10:00:00', '2026-01-05 09:00:00');
+""")
+        for minute, detail in enumerate(steps, start=1):
+            phase = detail.split(" -> ")[1].split(":")[0]
+            db.execute(
+                "INSERT INTO overseer_dungeon_run_event "
+                "(family, kind, phase, detail, created_at) VALUES "
+                "('Ada', 'phase', ?, ?, ?)",
+                (phase, detail, "2026-01-05 10:%02d:00" % minute),
+            )
+        sql = re.sub(
+            r"TIMESTAMPDIFF\(SECOND, (q\.\w+), NOW\(\)\)",
+            r"SECONDS_SINCE(\1)",
+            spirerun.STANDING_SQL,
+        )
+        standing = db.execute(sql.replace("%s", "?"), (9,)).fetchone()
+        active = row(9, raidrun.UPPER_SPIRE, "active", 0, spirerun.SOURCE)
+        move = spirerun.ending(
+            [active], bool(standing["cleared"]), standing["age"], standing["restages"]
+        )
+        return move is not None
+
+    def test_two_missed_walks_still_end_the_order(self):
+        self.assertTrue(self.ends(self.MISSED, self.RETRY, self.MISSED))
+
+    def test_a_head_that_arrives_after_its_second_miss_keeps_the_order(self):
+        self.assertFalse(self.ends(self.MISSED, self.RETRY, self.MISSED, self.ARRIVED))
+
+    def test_a_raid_going_in_keeps_the_order(self):
+        going_in = "ASSEMBLE -> ENTER: every raid member in the world is at the door"
+        self.assertFalse(self.ends(self.MISSED, self.RETRY, self.MISSED, going_in))
+
+    def test_misses_after_an_arrival_are_counted_afresh(self):
+        arrived = (self.MISSED, self.RETRY, self.MISSED, self.ARRIVED)
+        self.assertFalse(self.ends(*arrived, self.MISSED))
+        self.assertTrue(self.ends(*arrived, self.MISSED, self.RETRY, self.MISSED))
+
+    def test_the_arrival_words_are_the_modules(self):
+        # The count reads the module's sentence, so a reworded one must fail here.
+        module = modsource.read(modsource.DECISIONS)
+        said = spirerun.HEAD_ARRIVED.removeprefix("RESTAGE -> ASSEMBLE: ")
+        self.assertIn('step.why = "%s' % said, module)
 
 
 class TheVocabulary(unittest.TestCase):

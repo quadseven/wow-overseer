@@ -102,14 +102,24 @@ LAST_SQL = (
 # head cannot reach held both families for a whole ceiling on 2026-12-06, with
 # the run walking back and forth at Blackrock Mountain (#3805).
 RESTAGES_TO_END = 2
+# ONLY THE MISSES SINCE THE HEAD WAS LAST AT THE DOOR (#2571). A late head still
+# arrives while the raid rests, and counting the walks it missed before ended
+# the order with the raid's head at staging. The module says the arrival in this
+# phase row, or goes straight in with an ENTER row.
+HEAD_ARRIVED = "RESTAGE -> ASSEMBLE: the head reached staging"
 _RESTAGES = (
-    "(SELECT COUNT(*) FROM overseer_dungeon_run_event e WHERE "
+    "(SELECT COUNT(*) FROM overseer_dungeon_run_event e WHERE "  # noqa: S608 - constant fragments only
     "e.family = q.family COLLATE utf8mb4_unicode_ci "
     "AND e.kind = 'phase' AND e.phase = 'RESTAGE' "
-    "AND e.created_at >= q.started_at)"
+    "AND e.created_at >= q.started_at "
+    "AND NOT EXISTS (SELECT 1 FROM overseer_dungeon_run_event a WHERE "
+    "a.family = e.family AND a.id > e.id AND a.kind = 'phase' "
+    "AND (a.phase = 'ENTER' OR SUBSTR(a.detail, 1, %d) = '%s')))"
+    % (len(HEAD_ARRIVED), HEAD_ARRIVED)
 )
 # The standing entry: how long it has run, how long since it was written,
-# whether it has a clear, and how often its head failed the door walk.
+# whether it has a clear, and how often its head failed the door walk since it
+# last stood at the door.
 STANDING_SQL = (
     "SELECT TIMESTAMPDIFF(SECOND, q.started_at, NOW()) AS age, "  # noqa: S608 - constant fragments only
     "TIMESTAMPDIFF(SECOND, q.created_at, NOW()) AS queued_age, "
@@ -389,10 +399,10 @@ def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
     """The campaignqueue.Move that ends this module's standing entry, or None.
 
     It ends on a clear, at the night's ceiling, or once the head has failed
-    the door walk RESTAGES_TO_END times. An operator's own order is left to
-    the operator. The next pass starts the family's next entry, because the
-    head row has moved on. Ended without a clear, the next order waits out
-    AFTER_FAILURE_SECONDS.
+    the door walk RESTAGES_TO_END times without arriving. An operator's own
+    order is left to the operator. The next pass starts the family's next
+    entry, because the head row has moved on. Ended without a clear, the next
+    order waits out AFTER_FAILURE_SECONDS.
     """
     if not rows or str(rows[0].get("keyword")) != KEYWORD:
         return None
