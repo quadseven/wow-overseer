@@ -403,6 +403,24 @@ class Restart(unittest.TestCase):
         self.tick(townerrand.State(), WAIT)
         self.assertEqual(self.trips, [("Ash",)])
 
+    def test_a_saved_record_of_the_wrong_shape_starts_nothing(self):
+        wall = self.wall
+        for row in (
+            ({"Ash": wall - WAIT}, None),
+            ({"Ash": wall - WAIT}, "soon"),
+            (None, wall),
+            ({"Ash": None}, wall),
+            ({"Ash": wall - WAIT},),
+            7,
+        ):
+            with (
+                self.subTest(row=row),
+                patch.object(bridge, "_memo_read", return_value={"family": row}),
+                self.assertLogs(bridge.log, level="ERROR"),
+            ):
+                owner = SimpleNamespace()
+                self.assertIsNone(bridge._solo_bank_record(owner, "family", wall))
+
     def test_unreadable_store_starts_nothing_and_logs_once(self):
         self.tick(self.missed, now=NOW)
         with (
