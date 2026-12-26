@@ -28,9 +28,11 @@ from test_campaign_queue import FakeWorld, _queue_pass
 from test_guildsocial_bridge import bridge
 
 with stub_modules(pymysql=PYMYSQL):
+    import campaignqueue
     import decree
     import map_server
     import realmread
+    import spirerun
     import talkorder
     from apiv2 import evidence, run_orders
 
@@ -50,6 +52,7 @@ CREATE TABLE overseer_ordered_run (
 CREATE TABLE overseer_dungeon_queue (
  id INTEGER PRIMARY KEY AUTOINCREMENT, family TEXT, position INTEGER,
  keyword TEXT, runs_wanted INTEGER, status TEXT DEFAULT 'queued', source TEXT,
+ goal_item INTEGER DEFAULT 0, first_kill INTEGER DEFAULT 0,
  created_at TEXT, started_at TEXT, finished_at TEXT);
 CREATE TABLE overseer_dungeon_queue_turn (
  family TEXT PRIMARY KEY, finished INTEGER, finished_at REAL);
@@ -167,6 +170,16 @@ class Realm:
             "WHERE id = (SELECT MAX(id) FROM overseer_dungeon_queue)",
             (status, status),
         )
+
+    def spire_pass(self, **standing):
+        """The bridge judges the family's standing Upper Spire entry
+        (_spire_family). Whether it ended the entry."""
+        rows = self.run(campaignqueue.SELECT_PENDING_SQL).fetchall()
+        move = spirerun.ending([dict(row) for row in rows], **standing)
+        if move is None:
+            return False
+        self.run(campaignqueue.FINISH_SQL, (move.finish,))
+        return True
 
     def page_reads(self):
         """The orders the Now page polls for, newest first."""
@@ -297,6 +310,29 @@ class TheRecordOfAnOrderedRun(unittest.TestCase):
         self.assertEqual("failed", record["state"])
         self.assertEqual("not_cleared", record["outcome"])
         self.assertEqual("the head did not reach staging", record["failure_point"])
+        self.assertIsNotNone(record["ended_at"])
+
+    def test_an_ordered_raid_that_cannot_reach_its_door_ends_by_itself(self):
+        # A talk order asks for one run now, so nobody comes back to end it. It
+        # ends as the overseer's own Upper Spire order does (spirerun.ending).
+        self.realm.order("run UBRS with Ada's family")
+        self.realm.queue_entry("active")
+        self.realm.event("phase", "FORM -> ASSEMBLE: the raid is formed")
+        self.assertFalse(self.realm.spire_pass(cleared=False, age_seconds=600))
+
+        self.realm.event("phase", "ASSEMBLE -> RESTAGE: the head did not reach staging")
+        self.assertTrue(
+            self.realm.spire_pass(
+                cleared=False, age_seconds=900, restages=spirerun.RESTAGES_TO_END
+            )
+        )
+        self.realm.bridge_pass()
+
+        [record] = self.realm.watch_reads()
+        self.assertEqual(
+            ("failed", "the head did not reach staging"),
+            (record["state"], record["failure_point"]),
+        )
         self.assertIsNotNone(record["ended_at"])
 
     def test_a_failed_attempt_is_recorded_and_the_next_one_can_still_finish(self):
