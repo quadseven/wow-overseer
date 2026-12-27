@@ -6339,7 +6339,9 @@ def _apply_order(order) -> int:
 _CLIENT_INVENTORY = (
     "SELECT ci.bag, ci.slot, ci.item AS item_guid, ii.itemEntry AS entry, "
     "ii.count, it.name AS item_name, it.Quality AS quality, it.displayid, "
-    "it.ContainerSlots AS container_slots "
+    "it.ContainerSlots AS container_slots, "
+    # What the page groups the stacks by (vclient.item_category).
+    "it.class AS item_class, it.subclass AS item_subclass "
     "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
