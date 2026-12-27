@@ -134,12 +134,14 @@ def bridge_methods(*names, **space):
 
 
 class TheBridge(unittest.TestCase):
-    def run_step(self, job="quest", claimed=True, mid=False, row=None):
-        self.ended, self.jobs = [], []
+    def run_step(
+        self, job="quest", claimed=True, mid=False, row=None, queued=True, freed=None
+    ):
+        self.ended, self.jobs, self.walks, self.steps = [], [], set(), []
         asked = {}
 
         def read(family, leader, names, job, mid_run, due, yields=0):
-            asked["yields"] = yields
+            asked.setdefault("yields", yields)
             return facts(job=job, mid_run=mid_run, due=due, yields=yields)
 
         attune, end = bridge_methods(
@@ -155,14 +157,18 @@ class TheBridge(unittest.TestCase):
             ],
             _attunement_facts=read,
             _finish_planned=lambda e: self.ended.append(e) or 1,
-            _pace_jobs=lambda names, mode: self.jobs.append(mode) or len(names),
+            _pace_jobs=lambda names, mode: (
+                self.jobs.append(mode) or (len(names) if freed is None else freed)
+            ),
+            _ATTUNE_WALKS=self.walks,
         )
 
         async def mid_run(names):
             return mid
 
         async def carry(key, who, leader, own, step):
-            return claimed
+            self.steps.append((step.verdict, step.aim))
+            return claimed or not step.aim
 
         owner = types.SimpleNamespace(
             _mid_run=mid_run,
@@ -171,7 +177,10 @@ class TheBridge(unittest.TestCase):
             _attune_said={},
         )
         owner._attune_end_entry = types.MethodType(end, owner)
-        self.pending = {"Ann": [row or entry()], "Zed": [entry(id=9)]}
+        owner._attunement_for = types.MethodType(attune, owner)
+        self.pending = {"Zed": [entry(id=9)]}
+        if queued:
+            self.pending["Ann"] = [row or entry()]
         fam = {
             "names": list(FAMILY),
             "leader": {"name": "Ann", "job": job, "dungeon_runs_done": 0},
@@ -190,6 +199,39 @@ class TheBridge(unittest.TestCase):
             self.assertTrue(self.run_step(job=job), job)
             self.assertEqual((self.ended, self.jobs), ([7], [jobs.DEFAULT]), job)
 
+    def test_the_walk_is_asked_for_in_the_pass_that_frees_the_family(self):
+        for job in ("dungeon:dire-maul-north", jobs.TOWN_RUN):
+            self.assertTrue(self.run_step(job=job), job)
+            self.assertEqual(
+                self.steps, [(attunestep.WAIT, False), (attunestep.GO, True)], job
+            )
+            self.assertEqual(self.walks, {"Ann"}, job)
+
+    def test_a_family_whose_errand_still_runs_is_not_asked_twice(self):
+        self.assertTrue(self.run_step(job=jobs.TOWN_RUN, freed=0))
+        self.assertEqual(self.steps, [(attunestep.WAIT, False)])
+        self.assertEqual(self.walks, set())
+
+    def test_a_walk_that_waits_its_turn_holds_a_family_with_no_entry(self):
+        self.assertTrue(self.run_step(claimed=False, queued=False))
+        self.assertEqual(self.walks, {"Ann"})
+        self.assertTrue(self.run_step(job="dungeon:dire-maul-north", claimed=False))
+        self.assertEqual((self.ended, self.walks), ([7], {"Ann"}))
+
+    def test_a_family_on_its_walk_reads_as_owned_to_every_job_writer(self):
+        walks = {"Ann"}
+        (owns,) = bridge_methods(
+            "_queue_owns_job",
+            _ATTUNE_WALKS=walks,
+            _BAG_HOLD_STUCK={},
+            _fetch_queue_rows=list,
+            campaignqueue=campaignqueue,
+        )
+        self.assertEqual((owns("Ann"), owns("Ann", True)), (True, True))
+        self.assertFalse(owns("Zed"))
+        walks.clear()
+        self.assertFalse(owns("Ann"))
+
     def test_another_pass_job_keeps_the_entry(self):
         self.assertFalse(self.run_step(job="farm:herbalism"))
         self.assertEqual((self.yields, self.ended), (0, []))
@@ -197,7 +239,7 @@ class TheBridge(unittest.TestCase):
 
     def test_a_walk_that_was_not_granted_keeps_the_entry(self):
         self.assertFalse(self.run_step(claimed=False))
-        self.assertEqual(self.ended, [])
+        self.assertEqual((self.ended, self.walks), ([], set()))
         self.assertIn("Ann", self.pending)
 
     def test_a_run_under_way_and_an_operators_order_keep_it(self):
