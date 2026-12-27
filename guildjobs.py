@@ -1010,6 +1010,7 @@ def _cooling(member: Member, action: str, recent) -> bool:
         r.name == member.name
         and r.action == action
         and int(r.age_minutes) < _step_row_wait(r, minutes)
+        and not _buy_room_refusal(r)
         for r in recent or ()
     )
 
@@ -1257,6 +1258,13 @@ def _refused_for_room(r) -> bool:
     """Whether the module refused this row for bag room."""
     said = "%s %s %s" % (r.result, r.reason, r.refusal)
     return any(w in said for w in corpstickets.BAG_REASONS)
+
+
+def _buy_room_refusal(r) -> bool:
+    """Whether this is a supply or gear buy refused for bag room (#4615, #4638)."""
+    return (
+        r.action in ("gear", restsupply.ACTION) and not r.walk and _refused_for_room(r)
+    )
 
 
 def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
@@ -4510,13 +4518,34 @@ def pet_step(m, beasts, recent, cap, far=None):
     return step, said, ""
 
 
-def _supply_first(m, offer, recent, cap, kept=None, book=None):
+def _supply_first(
+    m, offer, recent, cap, kept=None, book=None, crafters=None, master=""
+):
     """A member with no food or drink buys some before any other job but the
     class quest and the stood-still hearth: a member that cannot rest between
-    fights dies in them (restsupply.py)."""
+    fights dies in them (restsupply.py). With no bag room for the buy it makes
+    room through the existing bag-room step or holds the walk with the reason
+    (buy_room_short, #4615)."""
     if not offer or not m.online or not m.alive or m.in_combat:
         return None, "", ""
-    if not restsupply.wanted(m) or _cooling(m, restsupply.ACTION, recent):
+    if not restsupply.wanted(m):
+        return None, "", ""
+    if buy_room_short(m, restsupply.ACTION, recent):
+        step, note = _buy_room(
+            m,
+            restsupply.ACTION,
+            "food and drink",
+            recent,
+            cap,
+            kept,
+            book,
+            crafters,
+            master,
+        )
+        if step is not None:
+            return step, step.said, ""
+        return None, "", note
+    if _cooling(m, restsupply.ACTION, recent):
         return None, "", ""
     step, why = supply_step(m, offer, cap, kept, book)
     if step is None:
@@ -7952,7 +7981,18 @@ def _bags_below_room_floor(m) -> bool:
     return m.free_slots is not None and int(m.free_slots) < guildrun.BAG_ROOM_FREE_SLOTS
 
 
-def _levelling_upkeep(m, offer, recent, cap, kept, quest_note, supply_note):
+def _levelling_upkeep(
+    m,
+    offer,
+    recent,
+    cap,
+    kept,
+    quest_note,
+    supply_note,
+    book=None,
+    crafters=None,
+    master="",
+):
     """_upkeep_first's answer for a seat levelling first: the bags sold when
     below the room floor, then gear; the riding, mount, weapon-master and
     food-in-the-purchase-order walks wait (levelling_first)."""
@@ -7962,7 +8002,9 @@ def _levelling_upkeep(m, offer, recent, cap, kept, quest_note, supply_note):
             step = _sell_step(m, kept, cap)
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
-    step, doing, gear_note = _gear_first(m, offer, recent, cap, kept)
+    step, doing, gear_note = _gear_first(
+        m, offer, recent, cap, kept, book, crafters, master
+    )
     if step is not None:
         return (step, doing, "", ""), supply_note, gear_note
     return None, supply_note, gear_note
@@ -8028,7 +8070,9 @@ def _upkeep_first(
     hungry = restsupply.empty(m)
     supply_note = ""
     if hungry:
-        step, doing, supply_note = _supply_first(m, supply, recent, cap, kept, book)
+        step, doing, supply_note = _supply_first(
+            m, supply, recent, cap, kept, book, crafters, master
+        )
         if step is not None:
             return (step, doing, quest_note, ""), supply_note, ""
     step = (
@@ -8038,7 +8082,9 @@ def _upkeep_first(
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
     if levelling:
-        return _levelling_upkeep(m, offer, recent, cap, kept, quest_note, supply_note)
+        return _levelling_upkeep(
+            m, offer, recent, cap, kept, quest_note, supply_note, book, crafters, master
+        )
     step, riding_note = riding_step(m, recent)
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
@@ -8051,7 +8097,9 @@ def _upkeep_first(
         return (step, step.said, quest_note, ""), supply_note, ""
     riding_note = _join(riding_note, weapon_note)
     if not hungry:
-        step, doing, supply_note = _supply_first(m, supply, recent, cap, kept, book)
+        step, doing, supply_note = _supply_first(
+            m, supply, recent, cap, kept, book, crafters, master
+        )
         if step is not None:
             return (step, doing, quest_note, ""), supply_note, ""
     step, doing, reagent_note = _class_reagent_first(
@@ -8064,7 +8112,9 @@ def _upkeep_first(
             "",
         )
     riding_note = _join(riding_note, reagent_note)
-    step, doing, gear_note = _gear_first(m, offer, recent, cap, kept)
+    step, doing, gear_note = _gear_first(
+        m, offer, recent, cap, kept, book, crafters, master
+    )
     if step is not None:
         return (step, doing, "", ""), supply_note, gear_note
     return None, _join(supply_note, riding_note), gear_note
@@ -13042,13 +13092,15 @@ def gear_candidates(members, recent) -> list:
     ]
 
 
-def _gear_first(m, offer, recent, cap, kept=None):
+def _gear_first(m, offer, recent, cap, kept=None, book=None, crafters=None, master=""):
     """(step, doing, why not): a guild member short of gear walks to a vendor
     before any other job.
 
     Every early return says why, in one line, so a member that does not shop
     is never silent: offline, in combat, cooling down, not read this pass, or
-    not short of anything it can buy.
+    not short of anything it can buy. With no bag room for the buy it makes
+    room through the existing bag-room step or holds the walk with the reason
+    (buy_room_short, #4638).
     """
     if not m.online:
         return None, "", "%s waits for gear: it is offline" % m.name
@@ -13073,6 +13125,13 @@ def _gear_first(m, offer, recent, cap, kept=None):
                 "(not short, unplaced, or past the pass's reads)" % m.name
             ),
         )
+    if m.alive and buy_room_short(m, "gear", recent):
+        step, note = _buy_room(
+            m, "gear", "gear", recent, cap, kept, book, crafters, master
+        )
+        if step is not None:
+            return step, step.said, ""
+        return None, "", note
     character, vendor_rows = offer
     step, why = gear_step(m, character, vendor_rows, cap, kept)
     if step is None:
