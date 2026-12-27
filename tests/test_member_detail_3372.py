@@ -618,6 +618,93 @@ class TheActivityTab(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheMoltenCoreCard(unittest.TestCase):
+    """The way to Molten Core on the overview, from the reads as they answer."""
+
+    LINEUP = "/api/v2/raidteams?guild=cave"
+    CHAINS = "/api/v2/classchain?name=Grug"
+    ACTIVITY = "/api/v2/activity?name=Grug"
+
+    def page(self, seat=None, chains=None, level=60, raid_guilds=("Cave",), start=59):
+        roster = {
+            "members": [dict(member(), level=level)],
+            "raid_guilds": list(raid_guilds),
+            "checked_at": 1_800_000_000,
+            "basis": "",
+        }
+        reads = {
+            "/api/v2/roster": roster,
+            self.LINEUP: {"members": {"Grug": seat} if seat else {}},
+            self.ACTIVITY: {
+                "days": 7,
+                "start_level": start,
+                "level": level,
+                "levels": [],
+                "commands": [],
+                "checked_at": 1_800_000_000,
+            },
+        }
+        if chains is not None:
+            reads[self.CHAINS] = {"chains": [{"done": d} for d in chains]}
+        return render_member("overview", reads)
+
+    def card(self, **kw):
+        return (
+            self.page(**kw).split('class="card pf-core"', 1)[1].split("</section>")[0]
+        )
+
+    def test_ready_needs_the_level_the_quests_the_attunement_and_a_measured_resistance(
+        self,
+    ):
+        seat = {"attuned": True, "fire_resistance": 0}
+        ready = self.card(seat=seat, chains=[True, True])
+        self.assertIn(">ready<", ready)
+        for want in ("60 of 60", "2 of 2 done", ">done<", ">0<"):
+            self.assertIn(want, ready)
+        for short in (
+            {"seat": seat, "chains": [True, True], "level": 59},
+            {"seat": seat, "chains": [True, False]},
+            {"seat": seat},
+            {"seat": dict(seat, attuned=False), "chains": [True]},
+            {"seat": dict(seat, fire_resistance=None), "chains": [True]},
+        ):
+            with self.subTest(short=short):
+                got = self.card(**short)
+                self.assertIn(">not ready yet<", got)
+                self.assertNotIn(">ready<", got)
+
+    def test_a_member_without_a_seat_says_so_and_guesses_nothing(self):
+        got = self.card()
+        self.assertIn(">no raid seat<", got)
+        # Class quests, attunement and fire resistance: none was read.
+        self.assertEqual(got.count("not measured"), 3)
+
+    def test_only_a_raiding_guild_is_asked_for_its_lineup(self):
+        script = """
+const roster = { members: [%s], raid_guilds: %s };
+const c = ctx('member', { name: 'Grug', tab: %s }, { '/api/v2/roster': roster });
+console.log(JSON.stringify(M.default.reads(c)));
+"""
+        for guilds, tab, asked in (
+            (["Cave"], "overview", True),
+            (["Bonkers"], "overview", False),
+            (["Cave"], "gear", False),
+        ):
+            with self.subTest(guilds=guilds, tab=tab):
+                got = render(
+                    "views/member.js",
+                    script
+                    % (json.dumps(member()), json.dumps(guilds), json.dumps(tab)),
+                )
+                self.assertEqual(self.LINEUP in got, asked)
+
+    def test_a_member_at_the_cap_all_week_has_no_level_chart(self):
+        self.assertNotIn("Level, last 7 days", self.page(start=60))
+        self.assertIn("Level, last 7 days", self.page(start=59))
+        self.assertIn("Level, last 7 days", self.page(level=58, start=58))
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class TheTabRow(unittest.TestCase):
     def test_the_tab_row_carries_the_fade_class(self):
         out = render_member("overview", {})

@@ -435,7 +435,7 @@ body is read.
 ## `GET /api/v2/roster`
 
 - Query: none
-- Answers: every family-guild member, what each is doing, and who is stuck.
+- Answers: every family-guild member, what each is doing, who is stuck, and which guilds raid.
 - Example: `overseer get /api/v2/roster`
 
 ## `GET /api/v2/run`

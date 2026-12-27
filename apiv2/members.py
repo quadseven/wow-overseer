@@ -1074,6 +1074,9 @@ def build(
         "members": members,
         "families": {k: list(v) for k, v in families.items()},
         "stalled_families": stalls,
+        # The guilds with an approved Molten Core lineup: the ones a page may
+        # ask /api/v2/raidteams about.
+        "raid_guilds": list(raidteams.GROUPS),
         "checked_at": rows["now_at"] or None,
         "basis": BASIS,
     }
@@ -1398,7 +1401,7 @@ def _build_roster(ctx) -> dict:
 
 
 def roster(_query: dict, ctx) -> tuple[int, dict]:
-    """GET /api/v2/roster: every family-guild member, what each is doing, and who is stuck."""
+    """GET /api/v2/roster: every family-guild member, what each is doing, who is stuck, and which guilds raid."""
     return 200, _roster_payload(ctx)
 
 
