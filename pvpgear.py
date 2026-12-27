@@ -108,6 +108,12 @@ WHAT IT DOES NEXT (`next_move`):
   queue     otherwise: `bg-queue <key>` (quadseven/mod-overseer, kind
             'guild'). A member that leads a group queues the group.
 
+ATTUNEMENT COMES BEFORE PVP (`attuned_first`). A queued member is asked to no
+dungeon, and the attunement to the Core needs a Blackrock Depths run, so a
+raid seat that owes it neither queues nor fills a cohort, and an earlier queue
+does not hold it. It plays out a battleground it is already in, and still
+spends honor it has.
+
 GUILD CHAT (`chat_lines`). A member starting a PvP session (no PvP row for
 CHAT_QUIET_MINUTES) says so in guild chat through the social layer's path
 ("Queueing AV for honor, anyone?"); a guildmate starting one for the same
@@ -1063,7 +1069,20 @@ def _ready_sides(cohorts: dict) -> dict:
     return ready
 
 
-def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None):
+def attuned_first(aims: dict, moves: dict, seekers, owing, maps) -> tuple:
+    """(aims, moves, seekers) without the battleground queue of each member in
+    `owing`, the raid seats that still owe the attunement (see the module
+    notes). One standing in a battleground keeps its place."""
+    barred = {n for n in owing or () if _battleground_at(maps.get(n)) is None}
+    queued = {n for n in barred if n in moves and moves[n].kind in (QUEUE, WAITING)}
+    return (
+        {n: a for n, a in aims.items() if n not in queued},
+        {n: m for n, m in moves.items() if n not in queued},
+        [s for s in seekers or () if s.name not in barred],
+    )
+
+
+def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None, owing=()):
     """(aims, moves, cohorts) once a battleground needs its cohort.
 
     `aims` and `moves` are plan_aims and next_move's; `seekers` every member
@@ -1072,8 +1091,10 @@ def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None):
     every side the members fill reaches its minimum, fillers included; else
     it is GATHERING. A member whose leave the module accepted lately is
     COOLING. A queue that has not popped stays WAITING (see the module notes).
+    `owing` are the raid seats without the attunement (attuned_first).
     """
     maps = maps or {}
+    aims, moves, seekers = attuned_first(aims, moves, seekers, owing, maps)
     by_name = {s.name: s for s in seekers or ()}
     aims, moves = dict(aims), dict(moves)
     cooling = {n for n in by_name if left_lately(n, recent)}
