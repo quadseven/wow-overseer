@@ -68,11 +68,36 @@ class ASupplyBuyWithFullBags(unittest.TestCase):
         self.assertIsNone(step)
         self.assertIn("holds its supply walk", note)
 
-    def test_a_free_slot_after_a_refusal_lets_the_walk_go(self):
+    def test_a_free_slot_with_a_one_minute_old_refusal_waits(self):
         m = supply_member(free_slots=2, bag_slots=16)
         step, _doing, _note = guildjobs._supply_first(
-            m, BATES, (supply_refused(30),), 20000.0
+            m, BATES, (supply_refused(1),), 20000.0
         )
+        self.assertIsNone(step)
+
+    def test_a_free_slot_just_past_the_floor_lets_the_walk_go(self):
+        m = supply_member(free_slots=2, bag_slots=16)
+        step, _doing, _note = guildjobs._supply_first(
+            m,
+            BATES,
+            (supply_refused(guildjobs.LEVEL_TRANSIENT_RETRY_MINUTES + 1),),
+            20000.0,
+        )
+        self.assertIsNotNone(step)
+        self.assertEqual(restsupply.ACTION, step.action)
+
+    def test_three_room_refusals_with_a_free_slot_wait_the_ordinary_time(self):
+        m = supply_member(free_slots=2, bag_slots=16)
+        recent = tuple(supply_refused(age) for age in (6, 7, 8))
+        step, _doing, _note = guildjobs._supply_first(m, BATES, recent, 20000.0)
+        self.assertIsNone(step)
+
+    def test_three_room_refusals_with_a_free_slot_walk_after_the_ordinary_time(
+        self,
+    ):
+        m = supply_member(free_slots=2, bag_slots=16)
+        recent = tuple(supply_refused(age) for age in (61, 62, 63))
+        step, _doing, _note = guildjobs._supply_first(m, BATES, recent, 20000.0)
         self.assertIsNotNone(step)
         self.assertEqual(restsupply.ACTION, step.action)
 
@@ -110,11 +135,43 @@ class AGearBuyWithFullBags(unittest.TestCase):
         self.assertIsNone(step)
         self.assertIn("holds its gear walk", note)
 
-    def test_a_free_slot_after_a_refusal_lets_the_walk_go(self):
+    def test_a_free_slot_with_a_one_minute_old_refusal_waits(self):
         m = gear_member(free_slots=2, bag_slots=16)
+        recent = (gear_refused(1),)
         step, _doing, _note = guildjobs._gear_first(
-            m, (_character(), ROWS), (gear_refused(30),), 600.0
+            m, (_character(), ROWS), recent, 600.0
         )
+        self.assertTrue(guildjobs._cooling(m, "gear", recent))
+        self.assertNotEqual("gear", step.action if step else "")
+
+    def test_a_free_slot_just_past_the_floor_lets_the_walk_go(self):
+        m = gear_member(free_slots=2, bag_slots=16)
+        recent = (gear_refused(guildjobs.LEVEL_TRANSIENT_RETRY_MINUTES + 1),)
+        step, _doing, _note = guildjobs._gear_first(
+            m, (_character(), ROWS), recent, 600.0
+        )
+        self.assertFalse(guildjobs._cooling(m, "gear", recent))
+        self.assertIsNotNone(step)
+        self.assertEqual("gear", step.action)
+
+    def test_three_room_refusals_with_a_free_slot_wait_the_ordinary_time(self):
+        m = gear_member(free_slots=2, bag_slots=16)
+        recent = tuple(gear_refused(age) for age in (6, 7, 8))
+        step, _doing, _note = guildjobs._gear_first(
+            m, (_character(), ROWS), recent, 600.0
+        )
+        self.assertTrue(guildjobs._cooling(m, "gear", recent))
+        self.assertNotEqual("gear", step.action if step else "")
+
+    def test_three_room_refusals_with_a_free_slot_walk_after_the_ordinary_time(
+        self,
+    ):
+        m = gear_member(free_slots=2, bag_slots=16)
+        recent = tuple(gear_refused(age) for age in (61, 62, 63))
+        step, _doing, _note = guildjobs._gear_first(
+            m, (_character(), ROWS), recent, 600.0
+        )
+        self.assertFalse(guildjobs._cooling(m, "gear", recent))
         self.assertIsNotNone(step)
         self.assertEqual("gear", step.action)
 

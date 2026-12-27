@@ -1006,11 +1006,12 @@ def _cooling(member: Member, action: str, recent) -> bool:
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     elif action == classreagents.ACTION and reagent_walk_passed(member.name, recent):
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
+    room_back = _room_refusals_end_wait(member, action, recent)
     return any(
         r.name == member.name
         and r.action == action
         and int(r.age_minutes) < _step_row_wait(r, minutes)
-        and not _buy_room_refusal(r)
+        and not (room_back and _buy_room_refusal(r))
         for r in recent or ()
     )
 
@@ -1265,6 +1266,31 @@ def _buy_room_refusal(r) -> bool:
     return (
         r.action in ("gear", restsupply.ACTION) and not r.walk and _refused_for_room(r)
     )
+
+
+ROOM_REFUSALS_BEFORE_ORDINARY = 3
+
+
+def _room_refusals_end_wait(member, action, recent) -> bool:
+    """Whether gear or supply room refusals stop holding the walk (#4615, #4638).
+
+    They stop holding only when a free slot is read and
+    LEVEL_TRANSIENT_RETRY_MINUTES have passed since the newest room refusal.
+    After three room refusals with a slot read as free, the ordinary cooldown
+    of the action applies again.
+    """
+    if action not in ("gear", restsupply.ACTION):
+        return False
+    if member.free_slots is None or int(member.free_slots) < 1:
+        return False
+    rows = [
+        r
+        for r in recent or ()
+        if r.name == member.name and r.action == action and _buy_room_refusal(r)
+    ]
+    if not rows or len(rows) >= ROOM_REFUSALS_BEFORE_ORDINARY:
+        return False
+    return min(int(r.age_minutes) for r in rows) >= LEVEL_TRANSIENT_RETRY_MINUTES
 
 
 def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
