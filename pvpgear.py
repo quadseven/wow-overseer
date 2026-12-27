@@ -110,8 +110,9 @@ WHAT IT DOES NEXT (`next_move`):
 ATTUNEMENT COMES BEFORE PVP (`attuned_first`). A queued member is asked to no
 dungeon, and the attunement to the Core needs a Blackrock Depths run, so a
 raid seat that owes it neither queues nor fills a cohort, and an earlier queue
-does not hold it. It leaves that queue (`leaves`): the module refuses a whole
-dungeon run over one named member still waiting in one. It plays out a battleground it is already in, and still
+does not hold it. It leaves that queue (`leaves`) whatever errand it is on:
+the module refuses a whole dungeon run over one named member still waiting in
+one. It plays out a battleground it is already in, and still
 spends honor it has.
 
 GUILD CHAT (`chat_lines`). A member starting a PvP session (no PvP row for
