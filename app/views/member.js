@@ -33,6 +33,7 @@ import { guildSlug } from "../families.js";
 import { badgesCard, CSS as ACH_CSS } from "./_achievements.js";
 import { characterGrid, runOf } from "./_character.js";
 import { inventoryPage } from "./_inventory.js";
+import { questPage } from "./_questpage.js";
 import { changesPath, pageKey } from "../models/gearchanges.js";
 import { bindMarkSeen, renderFeed } from "./gearchanges.js";
 import { spellName, wowheadSpellUrl } from "../models/spelllookup.js";
@@ -352,11 +353,14 @@ function questSummary(chain, cq) {
   return parts.length ? html`<p class="muted qs-summary">${parts.join(" | ")}</p>` : "";
 }
 
-export function questsTab(ctx, m) {
+// With the roster it is the Quests page (_questpage.js); without it, the two
+// columns of Now's panel.
+export function questsTab(ctx, m, roster) {
   const n = q(m.name);
   const chain = read(ctx, "/api/v2/classchain" + n);
   const cq = read(ctx, "/api/client/quests" + n);
   const chains = chain.data ? ((chain.data.chains || []).length ? html`<span class="muted mb-s">${chain.data.line}</span>${chain.data.chains.map((c) => chainCard(c, m))}` : state("empty", "No class quest chain", "The class quest book has no reward chain for this class and race.")) : pendingRead(chain, 2);
+  if (roster && cq.data) return html`${questSummary(chain.data, cq.data)}${questPage({ m, mem: cq.data.member, chains: chain.data ? chain.data.chains || [] : null, chainCards: chains, progress: coreOf(ctx, m, roster), roster, run: runOf(read(ctx, NOW_READ).data, m.name) })}`;
   return html`${questSummary(chain.data, cq.data)}<div class="pf-grid"><div class="pf-col qs-chains">${chains}</div><div class="pf-col qs-logcol">${cq.data ? questLog(cq.data) : pendingRead(cq, 2)}</div></div>`;
 }
 
@@ -537,14 +541,14 @@ function body(ctx, m, roster) {
   const tab = ctx.params.tab;
   if (tab === "gear") return gearTab(ctx, m, roster);
   if (tab === "upgrades") return upgradesTab(ctx, m);
-  if (tab === "quests") return questsTab(ctx, m);
+  if (tab === "quests") return questsTab(ctx, m, roster);
   if (tab === "bags" || tab === "bank") return inventoryTab(ctx, m, tab, roster);
   if (tab === "activity") return activityTab(ctx, m);
   return overview(ctx, m, roster);
 }
 
 export default {
-  css: ["views/members.css", "views/character.css", "views/inventory.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
+  css: ["views/members.css", "views/character.css", "views/inventory.css", "views/questpage.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
   // The roster first: a name it does not hold is not a guild member, and that
   // member's own reads would only be refused. Once the roster is in and holds
   // the name, main.js widens the reads to the tab's.
@@ -552,8 +556,8 @@ export default {
     const roster = ctx.get("/api/v2/roster").data;
     if (!roster || !byName(roster.members).has(ctx.params.name)) return ["/api/v2/roster"];
     const tab = ctx.params.tab || "overview";
-    const teams = tab === "overview" || tab === "gear" ? teamsPath(roster, byName(roster.members).get(ctx.params.name).guild) : "";
-    const page = tab === "gear" ? [NOW_READ, "/api/v2/classchain" + q(ctx.params.name)] : tab === "bags" || tab === "bank" ? [NOW_READ] : [];
+    const teams = tab === "overview" || tab === "gear" || tab === "quests" ? teamsPath(roster, byName(roster.members).get(ctx.params.name).guild) : "";
+    const page = tab === "gear" ? [NOW_READ, "/api/v2/classchain" + q(ctx.params.name)] : tab === "bags" || tab === "bank" || tab === "quests" ? [NOW_READ] : [];
     return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab), page, teams || []);
   },
   every: 30000,
