@@ -13,9 +13,11 @@ import re
 import types
 import unittest
 from unittest import mock
-import modsource
 
+import modsource
 from _stub_modules import PYMYSQL, fresh_import, stub_modules
+
+import townerrand
 
 with stub_modules(pymysql=PYMYSQL):
     import bank
@@ -605,7 +607,7 @@ class ABankBagStepTakesTheFamilyToABanker(unittest.TestCase):
 
     NAMES = ["Grug", "Og", "Ugga"]
 
-    def drive(self, at_banker, outstanding=0, seen=(), bag_facts=None):
+    def drive(self, at_banker, outstanding=0, seen=(), bag_facts=None, yards=80.0):
         this = bridge.Bridge.__new__(bridge.Bridge)
         steps, aims, released, inserted = [], [], [], []
 
@@ -660,7 +662,7 @@ class ABankBagStepTakesTheFamilyToABanker(unittest.TestCase):
             _fetch_town=lambda name: types.SimpleNamespace(banker=at_banker),
             _outstanding_bank_moves=lambda names: outstanding,
             _current_travel_npc=lambda name: "banker" if at_banker else "",
-            _nearest_banker_yards=lambda name: 80.0,
+            _nearest_banker_yards=lambda name: yards,
             _release_trade_errand=lambda name, aim: (
                 released.append((name, aim)) or True
             ),
@@ -670,6 +672,21 @@ class ABankBagStepTakesTheFamilyToABanker(unittest.TestCase):
         ):
             asyncio.run(this._bank_once())
         return steps, aims, released, inserted
+
+    def test_a_banker_past_the_town_walk_is_not_aimed_at(self):
+        """The module lets such a keyword go and leaves the column, so a
+        vendor near the family waits behind it."""
+        for yards in (3034.0, townerrand.TOWN_SERVICE_YARDS + 1):
+            steps, aims, released, inserted = self.drive(at_banker=False, yards=yards)
+            self.assertEqual(steps, [bank.BANK_ERRAND_AIM])
+            self.assertEqual((aims, released, inserted), ([], [], []))
+
+    def test_a_banker_inside_it_or_unread_is_aimed_at_as_before(self):
+        for yards in (80.0, townerrand.TOWN_SERVICE_YARDS, None):
+            _steps, aims, _released, _inserted = self.drive(
+                at_banker=False, yards=yards
+            )
+            self.assertEqual(aims, [("Grug", "banker")])
 
     def test_a_bank_bag_step_alone_aims_the_banker_errand(self):
         steps, aims, released, inserted = self.drive(at_banker=False)
