@@ -79,14 +79,15 @@ class LeavesTheQueue(unittest.TestCase):
             with self.subTest(age=age):
                 row = answered("Seat", "bg-queue av", age, "already")
                 aims, moves, _cohorts = gated([filler("Seat")], ["Seat"], (row,))
-                step, doing, held = guildjobs._pvp_first(
-                    member("Seat"), (aims["Seat"], moves["Seat"]), (row,), 0
-                )
+                self.assertIn("leaves the Alterac Valley queue", moves["Seat"].said)
+                with mock.patch.object(bridge, "_insert_corps_row") as insert:
+                    insert.return_value = 1
+                    self.assertEqual(bridge._leave_queues(aims, moves), ({}, {}))
+                ((name, leave),) = [c.args for c in insert.call_args_list]
                 self.assertEqual(
-                    [(r.kind, r.command) for r in step.rows], [("guild", "bg-leave av")]
+                    (name, leave.kind, leave.command), ("Seat", "guild", "bg-leave av")
                 )
-                self.assertIn("leaves the Alterac Valley queue", doing)
-                self.assertFalse(held)
+                self.assertEqual(guildjobs.action_of(leave.source), pvpgear.ACTION)
 
     def test_no_leave_is_asked(self):
         queue = answered("Seat", "bg-queue av", 60, "queued")
@@ -131,9 +132,12 @@ def member(name):
 
 class ThePass(unittest.TestCase):
     def test_the_pass_frees_an_unattuned_seat_and_asks_about_seats_alone(self):
-        """The planner's own pass: the seat's earlier hold is dropped, and a
-        member with no seat keeps its queue."""
-        recent = tuple(recent_row(n, "bg-queue wsg", 5) for n in ("Seat", "Corps"))
+        """The planner's own pass: the seat's earlier hold is dropped and its
+        leave is written there, whatever its next job step would be. A member
+        with no seat keeps its queue."""
+        recent = tuple(
+            answered(n, "bg-queue wsg", 5, "queued") for n in ("Seat", "Corps")
+        )
         facts = {
             "seekers": [wanter("Seat"), wanter("Corps")],
             "minimums": {"wsg": 5}, "maps": {}, "carried": {}, "crossings": {},
@@ -149,16 +153,20 @@ class ThePass(unittest.TestCase):
             mock.patch.object(pvpgear, "enabled", return_value=True),
             mock.patch.object(bridge, "_fetch_pvp_facts", return_value=facts),
             mock.patch.object(bridge, "_unattuned", side_effect=unattuned),
+            mock.patch.object(bridge, "_insert_corps_row", return_value=1) as insert,
             mock.patch.object(
                 bridge.seatbags, "is_seat", side_effect=lambda m: m.name == "Seat"
             ),
         ):
-            asyncio.run(
+            planned = asyncio.run(
                 bridge.Bridge._job_pvp_moves(
                     loop, [member("Seat"), member("Corps")], recent
                 )
             )
         self.assertEqual(asked, ["Seat"])
+        ((name, leave),) = [c.args for c in insert.call_args_list]
+        self.assertEqual((name, leave.command), ("Seat", "bg-leave wsg"))
+        self.assertEqual(list(planned), ["Corps"])
         self.assertEqual([n for n, h in loop._pvp_held.items() if h], ["Corps"])
 
 

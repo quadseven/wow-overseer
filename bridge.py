@@ -26419,6 +26419,7 @@ class Bridge(discord.Client):
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
             owing)
+        aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
         self._pvp_pass = (aims, moves)
@@ -41912,6 +41913,21 @@ def _seat_flightpoint(members):
     return (guildjobs.with_flightpoint(
         members, found.names, guildjobs.FlightpointWalk(*spots)),
         "flight point Thorium Point: " + found.line)
+
+
+def _leave_queues(aims, moves) -> tuple:
+    """Write each `bg-leave` row the PvP gate asked for, and hand back the
+    (aims, moves) of everybody else.
+
+    Written here and not as the member's job step: a seat that owes the
+    attunement nearly always has a walk due first, so as a step the leave
+    never got its turn."""
+    leaving = sorted(n for n, move in moves.items() if move.kind == pvpgear.LEAVE)
+    for name in leaving:
+        row_id = _insert_corps_row(name, guildjobs.queue_leave_row(name, aims[name]))
+        log.info("pvp: %s (row %d)", moves[name].said, row_id)
+    return ({n: a for n, a in aims.items() if n not in leaving},
+            {n: m for n, m in moves.items() if n not in leaving})
 
 
 def _unattuned(names) -> frozenset:
