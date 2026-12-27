@@ -1320,6 +1320,37 @@ def _food(s: Stack) -> bool:
     return s.item_class == C_CONSUMABLE and s.subclass == 5
 
 
+# What a class makes with its own spells, by the last word of the item's name:
+# one of each is worth its slot. A mage's mana gems are each their own kind.
+SPELL_MADE = {
+    WARLOCK: ("Healthstone", "Soulstone", "Spellstone", "Firestone"),
+    MAGE: ("Mana Agate", "Mana Jade", "Mana Citrine", "Mana Ruby"),
+}
+
+
+def _rule_spell_made(w: _World, s: Stack, me: Member):
+    """A warlock's stones and a mage's mana gems stay with their maker, one of
+    each kind, the best; a spare goes the way it went before. Destroyed for
+    room they are made again within minutes, so the slot is never gained, and
+    each round spends one of the guild's bag steps. Forced for that reason."""
+    kinds = SPELL_MADE.get(me.class_id, ())
+    kind = next((k for k in kinds if s.name.endswith(k)), "")
+    if not kind or not s.carried:
+        return None
+    best = max(
+        (
+            o
+            for o in w.stacks
+            if o.holder == s.holder and o.carried and o.name.endswith(kind)
+        ),
+        key=lambda o: (o.req_level, o.entry, -o.index),
+    )
+    if s.key != best.key:
+        return None
+    why = "its own class spell makes it again"
+    return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
+
+
 def _rule_consumable(w: _World, s: Stack, me: Member):
     if s.item_class != C_CONSUMABLE:
         return None
@@ -1953,6 +1984,7 @@ def _rule_misc(w: _World, s: Stack, me: Member):
 _RULES = (
     _rule_basics,
     _rule_quest,
+    _rule_spell_made,
     _rule_bag,
     _rule_gear_now,
     _rule_tool,
