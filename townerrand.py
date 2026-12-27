@@ -278,6 +278,14 @@ class State:
     # How a bag-room errand makes room: '' is the vendor, else ROUTE_BANKER or
     # ROUTE_VAULT (`bank_route`). The hub is then that counter, not a mailbox.
     route: str = ""
+    # What the errand went to town for, once it ended: `end` writes the
+    # release over `why`.
+    went_for: str = ""
+
+    @property
+    def sought(self) -> str:
+        """What the errand is or was for, whether it still runs or ended."""
+        return self.went_for or self.why
 
     @property
     def active(self) -> bool:
@@ -299,20 +307,24 @@ def solo_bank_due(since: dict, state: State, floor, now: float) -> tuple:
 
     One clock per member: a newly full bag cannot inherit a sibling's wait.
     A run or reaching a banker together gives the family first choice again.
+    An errand for something else made no room and tried to make none, so it
+    starts no wait and ends none.
     """
     if (
         not state.ended
         or state.ran_since
-        or state.why != BAG_PRESSURE_WHY
         or (state.route == ROUTE_BANKER and not state.unlanded)
     ):
         since.clear()
         return ()
     for name in since.keys() - set(floor):
         del since[name]
-    for name in floor:
-        since.setdefault(name, now)
-    return tuple(name for name in floor if now - since[name] >= COOLDOWN_SECONDS)
+    if state.sought == BAG_PRESSURE_WHY:
+        for name in floor:
+            since.setdefault(name, now)
+    return tuple(
+        name for name in floor if now - since.get(name, now) >= COOLDOWN_SECONDS
+    )
 
 
 def note_run(state: State) -> State:
@@ -1365,6 +1377,7 @@ def end(state: State, now: float, why: str) -> tuple:
             phase=DONE,
             ended=now,
             why=why,
+            went_for=state.why,
             ran_since=False,
             unlanded=state.phase == GO and DID_NOT_LAND in why,
         ),
