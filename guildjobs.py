@@ -12355,6 +12355,18 @@ def pvp_step(m, aim, move, cap, kept=None, recent=()):
     buy, after selling junk for room."""
     if move.kind == pvpgear.CROSS:
         return _pvp_cross_step(m, aim, move, recent)
+    if move.kind == pvpgear.LEAVE:
+        return guildcorps.Step(
+            m.name,
+            pvpgear.ACTION,
+            0,
+            move.said,
+            rows=(
+                guildcorps.Row(
+                    "guild", pvpgear.leave_command(aim), "", source_for("pvp", m.name)
+                ),
+            ),
+        )
     if move.kind == pvpgear.QUEUE:
         return guildcorps.Step(
             m.name,
@@ -12428,8 +12440,9 @@ def _pvp_first(
     a leave queues nobody and the member goes about its ordinary job. A queue or a buy whose last row failed inside the
     PvP cooldown waits it out doing its ordinary job, and so does a buy whose
     walks to the vendor failed, for pvp_walk_cooldown. A bought item still in
-    the bags is the equip drive's, and the member goes about its job. A buy
-    with no bag slot for the item (buy_room_short) makes room first; with no
+    the bags is the equip drive's, and the member goes about its job. A seat
+    that owes the attunement leaves its queue (LEAVE), with no cooldown here:
+    pvpgear.leaves spaces the asks. A buy with no bag slot for the item (buy_room_short) makes room first; with no
     room step it returns no step, not held, and `doing` the reason, which
     _member_step keeps as a note while the member goes about its job.
     """
@@ -12438,6 +12451,8 @@ def _pvp_first(
     aim, move = pvp
     if move.kind in (pvpgear.INSIDE, pvpgear.WAITING):
         return None, aim.line + ": " + move.said, True
+    if move.kind == pvpgear.LEAVE:
+        return pvp_step(m, aim, move, cap), move.said, False
     if move.kind not in (pvpgear.QUEUE, pvpgear.BUY, pvpgear.CROSS) or m.in_combat:
         return None, "", False
     if pet_wanted:

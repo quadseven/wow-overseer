@@ -83,9 +83,8 @@ Only when every side that members must fill reaches its minimum does the whole
 cohort queue, in the same pass; below it nobody queues and each member does
 its ordinary job (GATHERING). Idle members of the bracket who need no upgrade
 may fill the gap, and only when they close it. A queue that has not popped is
-not left: mod-overseer has no `bg-leave` verb (#967), so the cohort stays
-WAITING, and the WAITING_MINUTES bound asks again for a member whose queue
-silently dropped. A member whose `bg-leave` the module accepted does not
+not left by its cohort, which stays WAITING, and the WAITING_MINUTES bound
+asks again for a member whose queue silently dropped. A member whose `bg-leave` the module accepted does not
 queue again for LEAVE_COOLDOWN_MINUTES; a refused or undelivered one is not a
 leave. The counts are said in the cohort's line and in guild chat. Natural
 play only: nothing is granted or teleported.
@@ -111,7 +110,8 @@ WHAT IT DOES NEXT (`next_move`):
 ATTUNEMENT COMES BEFORE PVP (`attuned_first`). A queued member is asked to no
 dungeon, and the attunement to the Core needs a Blackrock Depths run, so a
 raid seat that owes it neither queues nor fills a cohort, and an earlier queue
-does not hold it. It plays out a battleground it is already in, and still
+does not hold it. It leaves that queue (`leaves`): the module refuses a whole
+dungeon run over one named member still waiting in one. It plays out a battleground it is already in, and still
 spends honor it has.
 
 GUILD CHAT (`chat_lines`). A member starting a PvP session (no PvP row for
@@ -709,6 +709,8 @@ CROSS, ACROSS = "cross", "across"
 # GATHERING: the cohort is short, nobody queues (#959). COOLING: the module
 # accepted a leave from it lately.
 GATHERING, COOLING = "gathering", "cooling"
+# LEAVE: out of a queue the member no longer waits in (leaves).
+LEAVE = "leave"
 FAILED = frozenset({"error", "unchanged"})
 
 
@@ -766,8 +768,7 @@ def _queue_accepted(row) -> bool:
 
 
 def _leave_accepted(row) -> bool:
-    """A `bg-leave` row the module answered "left" or "already". No module
-    build handles the verb today: `DoGuild` answers "refused", so none counts."""
+    """A `bg-leave` row the module answered "left" or "already"."""
     return _accepted(row, "bg-leave", ("left", "already"))
 
 
@@ -886,9 +887,7 @@ def is_queue_row(command: str) -> bool:
 
 
 def leave_command(aim: Aim) -> str:
-    """Never written: mod-overseer has no `bg-leave` verb (#967), and
-    guildcorps.MODULE_GUILD_VERBS leaves it out so a test fails if a guild
-    row is built from it."""
+    """The row that takes the member out of the queue (`leaves`)."""
     return "bg-leave %s" % aim.battleground.key
 
 
@@ -1082,6 +1081,43 @@ def attuned_first(aims: dict, moves: dict, seekers, owing, maps) -> tuple:
     )
 
 
+def still_queued(name: str, recent) -> str | None:
+    """The battleground whose queue this member still sits in by the module's
+    own answers: an accepted `bg-queue` with no accepted `bg-leave` since."""
+    rows = sorted(_pvp_rows(name, recent), key=lambda r: int(r.age_minutes))
+    for row in rows:
+        if _leave_accepted(row):
+            return None
+        if _queue_accepted(row):
+            words = str(row.command).split()
+            key = words[1] if len(words) > 1 else ""
+            return key if key in BATTLEGROUNDS else None
+    return None
+
+
+def leaves(seekers, owing, recent, maps) -> dict:
+    """name -> (Aim, LEAVE Move) for each member in `owing` still in a queue.
+
+    One inside a battleground stays. A leave asked in the last QUEUE_MINUTES
+    is not asked again, whatever the module answered."""
+    out = {}
+    for s in seekers or ():
+        if s.name not in (owing or ()) or _battleground_at(maps.get(s.name)):
+            continue
+        key = still_queued(s.name, recent)
+        asked = any(
+            str(r.command).startswith("bg-leave ")
+            and int(r.age_minutes) < QUEUE_MINUTES
+            for r in _pvp_rows(s.name, recent)
+        )
+        if key is None or asked:
+            continue
+        bg = BATTLEGROUNDS[key]
+        said = "%s leaves the %s queue: the attunement comes first" % (s.name, bg.name)
+        out[s.name] = (_filler(s, bg), Move(LEAVE, said))
+    return out
+
+
 def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None, owing=()):
     """(aims, moves, cohorts) once a battleground needs its cohort.
 
@@ -1091,9 +1127,11 @@ def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None, ow
     every side the members fill reaches its minimum, fillers included; else
     it is GATHERING. A member whose leave the module accepted lately is
     COOLING. A queue that has not popped stays WAITING (see the module notes).
-    `owing` are the raid seats without the attunement (attuned_first).
+    `owing` are the raid seats without the attunement (attuned_first); one
+    still in a queue gets the move out of it (leaves).
     """
     maps = maps or {}
+    leaving = leaves(seekers, owing, recent, maps)
     aims, moves, seekers = attuned_first(aims, moves, seekers, owing, maps)
     by_name = {s.name: s for s in seekers or ()}
     aims, moves = dict(aims), dict(moves)
@@ -1114,6 +1152,8 @@ def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None, ow
         for name in c.fillers if c.go else ():
             aims[name] = _filler(by_name[name], c.battleground, c.line)
             moves[name] = next_move(aims[name], maps.get(name), False, recent)
+    for name, (aim, move) in leaving.items():
+        aims[name], moves[name] = aim, move
     return aims, moves, out
 
 

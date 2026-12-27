@@ -472,11 +472,10 @@ def plan_corps(members) -> dict:
 
 
 # THE kind='guild' VERBS MOD-OVERSEER HANDLES (#967): the first word of every
-# guild row the bridge may write. A cohort whose queue did not pop stays queued;
-# guild jobs write no `bg-leave` row because the module does not handle that verb.
-# Only a leave the module accepted can count toward the leave cooldown.
-# Read from quadseven/mod-overseer's src/overseer_decisions.cpp (BG_QUEUE_VERB)
-# and the *_VERB constants beside it in src/overseer_decisions.h (PARTY_UP_VERB,
+# guild row the bridge may write. Only a `bg-leave` the module accepted counts
+# toward the leave cooldown.
+# Read from quadseven/mod-overseer's src/overseer_decisions.cpp (BG_QUEUE_VERB,
+# IsBattlegroundLeaveRow) and the *_VERB constants beside it in src/overseer_decisions.h (PARTY_UP_VERB,
 # PARTY_DISBAND_VERB, GUILD_FINDER_VERB), which mod_overseer.cpp routes before
 # DoGuild, and DoGuild's own words in ParseGuildRequest (overseer_decisions.cpp).
 # A builder that writes a new verb lands here once the module handles it;
@@ -484,6 +483,7 @@ def plan_corps(members) -> dict:
 MODULE_GUILD_VERBS = frozenset(
     {
         "bg-queue",
+        "bg-leave",
         "party-up",
         "party-disband",
         # A guild bot leaves a group a stranger's bot led it into
