@@ -8597,6 +8597,8 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused:
+        choice = _shelter(m, world, bands, loop, avoid_zones) or choice
+    if choice.refused:
         return None, "", guildlevel.refused_note(m.name, m.level, why, choice), ""
     if choice.orb is not None:
         return (*level_orb_step(m, choice, why, recent, cap), "")
@@ -8639,6 +8641,27 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         )
         return step, doing, note, ""
     return _spot_step(m, spot, guildlevel.ACTION, cap, said), said, "", ""
+
+
+def _shelter(m, world, bands, loop, avoided_zones):
+    """The last way off death ground (guildlevel.shelter), or None: for a
+    member standing on it whose hearthstone is bound on such ground too."""
+    if not _on_death_ground(m, loop, avoided_zones):
+        return None
+    if not home_in_loop_zone(m, loop, avoided_zones):
+        return None
+    return guildlevel.shelter(
+        m.level,
+        m.race,
+        m.map_id,
+        m.zone_id,
+        m.x,
+        m.y,
+        bands,
+        world.masters,
+        avoid=_level_avoid(loop, avoided_zones),
+        roamers=_roamers(world, m),
+    )
 
 
 def _loop_why(m, loop, avoided_zones=()) -> str:
