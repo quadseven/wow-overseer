@@ -349,7 +349,9 @@ class TheRoute(unittest.TestCase):
         self.assertIn("/api/v3/now", apiv3.ROUTES)
         code, payload = apiv3.handle("/api/v3/nope", {}, context())
         self.assertEqual(code, 404)
-        self.assertEqual(payload["endpoints"], ["/api/v3/clips", "/api/v3/now"])
+        self.assertEqual(
+            payload["endpoints"], ["/api/v3/attention", "/api/v3/clips", "/api/v3/now"]
+        )
 
     def test_a_healthy_now_is_one_envelope_with_shell_facts(self):
         reader = FakeReader(
@@ -504,6 +506,44 @@ class Attention(unittest.TestCase):
         self.assertEqual(len(got["data"]["attention"]), 12)
         sinces = [r["since"] for r in got["data"]["attention"]]
         self.assertEqual(sinces, sorted(sinces))
+
+    def test_the_attention_read_answers_every_row_of_the_same_build(self):
+        members = [
+            member("Stuck%02d" % i, stuck=True, blocker="held", since=NOW - i)
+            for i in range(20)
+        ]
+        members.append(member("Gone", life="ghost", level=41))
+        with sources(roster=roster_payload(members, families={})):
+            whole = now_api.build_all(context(), NOW)
+        got = now_api.attention_page(whole)["data"]
+        self.assertEqual(
+            set(got),
+            {"attention", "attention_total", "families", "runs", "recent_runs"},
+        )
+        self.assertEqual(len(got["attention"]), 21)
+        self.assertEqual(got["attention_total"], 21)
+        self.assertEqual(
+            now_api.now_page(whole)["data"]["attention"], got["attention"][:12]
+        )
+        ghost = got["attention"][-1]
+        self.assertEqual((ghost["class"], ghost["level"]), ("Mage", 41))
+
+    def test_both_routes_share_one_build(self):
+        with sources():
+            code, now_got = apiv3.handle("/api/v3/now", {}, context())
+            self.assertEqual(code, 200)
+            code, got = apiv3.handle("/api/v3/attention", {}, context())
+        self.assertEqual(code, 200)
+        self.assertEqual(got["data"]["attention"], now_got["data"]["attention"])
+
+    def test_an_unread_attention_stays_null_on_both_routes(self):
+        whole = {
+            "data": dict.fromkeys(
+                ("attention", "attention_total", "families", "runs", "recent_runs")
+            )
+        }
+        self.assertIsNone(now_api.now_page(whole)["data"]["attention"])
+        self.assertIsNone(now_api.attention_page(whole)["data"]["attention"])
 
     def test_a_dead_member_warns_its_family_and_gets_a_row(self):
         members = roster_payload()["members"]
@@ -1169,7 +1209,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(handler.codes, [404])
         self.assertEqual(
             json.loads(b"".join(handler.chunks))["endpoints"],
-            ["/api/v3/clips", "/api/v3/now"],
+            ["/api/v3/attention", "/api/v3/clips", "/api/v3/now"],
         )
 
     def test_the_shared_send_gives_an_etag_and_then_a_304(self):

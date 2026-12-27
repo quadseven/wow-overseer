@@ -498,6 +498,12 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/attention`
+
+- Query: none
+- Answers: every family, member and run that needs a look, worst first, with the families and the runs.
+- Example: `overseer get /api/v3/attention`
+
 ## `GET /api/v3/clips`
 
 - Query: `limit`, `cursor`

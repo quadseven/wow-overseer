@@ -148,7 +148,7 @@ def row(kind, subject, problem, since=None, zone=None):
         "since": since,
         "guild": "Cave",
         "family": "Grug",
-        "to": "#/m/" + subject,
+        "to": {"type": "member", "id": subject},
         "zone": zone,
     }
 
