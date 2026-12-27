@@ -1,6 +1,7 @@
 """A stalled bag trip can leave a member to its own counter (#3731)."""
 
 import asyncio
+import dataclasses
 import json
 import unittest
 from types import SimpleNamespace
@@ -358,6 +359,52 @@ class Restart(unittest.TestCase):
         self.assertFalse(self.trips)
         self.tick(townerrand.State(ended=100 - WAIT), WAIT)
         self.assertEqual(self.trips, [("Ash",)])  # Elm's floor clock is one second old.
+
+    def went(self, why, ended_because, at=NOW, **state):
+        """An errand as the bridge ends it: `end` writes the release over `why`."""
+        going = dataclasses.replace(
+            townerrand.start(at - 600, {"place": "town"}, why), **state
+        )
+        return townerrand.end(going, at, ended_because)[0]
+
+    def test_an_errand_that_really_ended_starts_the_wait_and_then_the_trip(self):
+        for ended_because in (
+            "the walk to the capital %s" % townerrand.DID_NOT_LAND,
+            "every step ran",
+        ):
+            with self.subTest(ended_because=ended_because):
+                self.store.clear()
+                self.trips.clear()
+                ended = self.went(townerrand.BAG_PRESSURE_WHY, ended_because)
+                owner = self.tick(ended, now=NOW)
+                self.assertTrue(self.store)
+                self.tick(ended, WAIT - 1, owner=owner, now=NOW + WAIT - 1)
+                self.assertFalse(self.trips)
+                self.tick(ended, WAIT, owner=owner, now=NOW + WAIT)
+                self.assertEqual(self.trips, [("Ash",)])
+
+    def test_an_errand_for_something_else_neither_starts_nor_ends_a_wait(self):
+        other = self.went("no weapon", "every step ran")
+        self.tick(other, now=NOW)
+        self.assertFalse(self.store)
+        self.tick(self.missed, now=NOW)
+        self.tick(self.went("no weapon", "every step ran", NOW + 60), 60, now=NOW + 60)
+        self.assertTrue(self.store)
+        self.slots["Ash"] = 7
+        self.tick(self.went("no weapon", "every step ran", NOW + 90), 90, now=NOW + 90)
+        self.assertFalse(self.store)
+
+    def test_reaching_a_banker_together_ends_the_wait_as_the_bridge_ends_it(self):
+        self.tick(self.missed, now=NOW)
+        reached = self.went(
+            townerrand.BAG_PRESSURE_WHY,
+            "every step ran",
+            NOW + 60,
+            route=townerrand.ROUTE_BANKER,
+            phase=townerrand.STEPS,
+        )
+        self.tick(reached, 60, now=NOW + 60)
+        self.assertFalse(self.store)
 
     def test_a_clear_is_not_undone_by_the_next_restart(self):
         for reason in ("room", "run", "banker"):

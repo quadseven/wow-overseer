@@ -29530,7 +29530,8 @@ class Bridge(discord.Client):
                      "errand; not going", why, label,
                      hub.get("place", "the hub"),
                      int(townerrand.AIM_MEMORY_SECONDS))
-            return await missed(dataclasses.replace(state, ended=now, unlanded=True, why=why))
+            return await missed(dataclasses.replace(
+                state, ended=now, unlanded=True, why=why, went_for=""))
         if not hub:
             log.info("town errand: %s%s, but neither %s's hearthstone point nor "
                      "a capital of the family's own auction house on his map "
