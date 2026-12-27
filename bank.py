@@ -639,6 +639,10 @@ class Storage:
     # rule then stores nothing new (`_stored`), because a deposit the plan
     # would have sold is a deposit nobody asked for.
     plan_unread: bool = False
+    # guids of banked stacks the item plan leaves in the holder's own bank
+    # (`itemplan_shadow.stays_banked`). The plan put them there, so the bags,
+    # the spare-copy sale and the guild vault do not fetch them back out.
+    plan_stays: frozenset = frozenset()
 
 
 def _craft_wanted(holding, storage):
@@ -743,6 +747,7 @@ def storage_from(
     plan_leaves=None,
     plan_unread=False,
     gift_books=None,
+    plan_stays=(),
 ):
     """The Storage this family is today, from what the bridge already reads.
 
@@ -782,6 +787,7 @@ def storage_from(
         plan_leaves=dict(plan_leaves or {}),
         plan_unread=bool(plan_unread),
         gift_books=dict(gift_books or {}),
+        plan_stays=frozenset(plan_stays or ()),
     )
 
 
@@ -1240,13 +1246,18 @@ def _wanted_back(holding, member, family, totals, storage):
     A stack the keeper rule stores is never wanted back, so the two halves
     cannot undo each other, and neither is a Darkmoon card, which the item plan
     stores. A recipe its holder can now learn is.
+
+    A stack the item plan leaves in the bank (`Storage.plan_stays`) comes out
+    only for a hand-off, a craft errand or a recipe to learn: the plan
+    deposits it, so any other fetch is undone by the next trip.
     """
     verdict = _verdict(holding, family, member.level, totals)
     if storage is None:
         return verdict.why if verdict.route in WITHDRAW_ROUTES else ""
     if holding.guid in storage.routed and not disposition.recipe(holding.item):
         return "%s is for %s" % (holding.item.name, storage.routed[holding.guid])
-    if holding.guid in storage.spare:
+    stays = holding.guid in storage.plan_stays
+    if holding.guid in storage.spare and not stays:
         return "%s is a spare copy, sold from the bags" % holding.item.name
     if holding.guid in storage.dropped_second_sets:
         return ""
@@ -1265,6 +1276,8 @@ def _wanted_back(holding, member, family, totals, storage):
             holding.item.name,
             storage.routed[holding.guid],
         )
+    if stays:
+        return ""
     if bag_pressure.is_darkmoon(holding.item.name):
         # THE ITEM PLAN BANKS A DARKMOON CARD FOR ITS DECK (#4485), and to
         # disposition it is a quest item, which belongs in the bags. Each trip
@@ -1345,6 +1358,7 @@ def _relocatable(holding, storage) -> bool:
         or holding.bound
         or holding.guid in storage.routed
         or holding.guid in storage.spare
+        or holding.guid in storage.plan_stays
     ):
         return False
     placed = storage.policy.get(holding.guid)
