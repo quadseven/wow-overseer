@@ -66,7 +66,7 @@ here is arithmetic over rows somebody else fetched.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import bag_pressure
 import bankpolicy
@@ -1351,6 +1351,31 @@ def _plan_withdrawals(
     return withdrawals
 
 
+def _without_swaps(member, deposits, storage):
+    """`member` without the banked stacks this visit's deposits would merge into.
+
+    THE COUNTER JOINS STACKS OF ONE ITEM (#4710). Twenty flasks deposited on
+    top of five fill the banked stack to twenty and leave five under the
+    carried stack's guid, so the fetch of "the five to sell" took the twenty
+    out again: the bags gained nothing, and the next visit swapped them back.
+    The next visit reads the counts as they are then and fetches what it wants.
+    Gear and recipes never join, and a class book for a gift goes on its own
+    rule, so those are left in.
+    """
+    put_in = {m.guid for m in deposits}
+    joined = {h.template_id for h in member.carried if h.guid in put_in} - {0}
+    gifts = storage.gift_books if storage is not None else {}
+    kept = tuple(
+        h
+        for h in member.banked
+        if h.template_id not in joined
+        or h.item.equipment
+        or h.item.item_class == itemplan.C_RECIPE
+        or h.guid in gifts
+    )
+    return replace(member, banked=kept)
+
+
 def _relocatable(holding, storage) -> bool:
     """Whether a banked stack may come out for a guild tab."""
     if (
@@ -1547,8 +1572,9 @@ def plan(
         # Every deposit hands a bag slot back, so the room to receive a
         # withdrawal is larger than it was measured. A guild deposit does not
         # count: it is written on a different trip, to a different place.
+        fetchable = _without_swaps(member, deposits, storage)
         withdrawals = _plan_withdrawals(
-            member,
+            fetchable,
             family,
             totals,
             storage,
@@ -1562,7 +1588,7 @@ def plan(
             m.guid in storage.gift_books for m in withdrawals
         )
         withdrawals += _plan_relocations(
-            member,
+            fetchable,
             storage,
             guild_room,
             proved - len(withdrawals) - (itemplan.BAG_FLOOR if gift_fetched else 0),
