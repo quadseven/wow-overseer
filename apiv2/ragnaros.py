@@ -1,11 +1,11 @@
 """GET /api/v2/ragnaros?guild=<cave|bonkers>: the road to a Ragnaros attempt.
 
 One total per guild, the eight goal checkpoints A to H as rows of seats
-passing, every blocker with how many of the 40 seats it holds back, and the
-Molten Core attempt count. It composes reads that exist: the goal read
-(cached, apiv2/goal.py), the raidteams read, the guild's Molten Core runs
-and dungeon runs, the summoner and maintenance coverage and the per-seat
-class quest read.
+passing, every blocker with how many of the 40 seats it holds back, the
+Molten Core attempt count, and `roster`, the raid groups seat by seat. It
+composes reads that exist: the goal read (cached, apiv2/goal.py), the
+raidteams read, the guild's Molten Core runs and dungeon runs, the summoner
+and maintenance coverage and the per-seat class quest read.
 roadtoragnaros.py holds the rules and the arithmetic.
 """
 
@@ -183,6 +183,33 @@ def _attach_quests(rd, teams: dict | None):
         member["class_quests"] = None if found is None else found.get(name)
 
 
+def _roster(teams: dict | None) -> list | None:
+    """The raid groups seat by seat with what the goal asks of each raider, or
+    None for a guild with no approved lineup. An open seat has no name.
+    """
+    if not teams:
+        return None
+    members = teams.get("members") or {}
+    out = []
+    for group in teams["seats"]:
+        row = []
+        for seat in group:
+            member = members.get(seat["name"]) or {}
+            row.append(
+                {
+                    "name": seat["name"],
+                    "class": seat["class"],
+                    "seat": seat["seat"],
+                    "level": member.get("level"),
+                    "class_quests": member.get("class_quests"),
+                    "attuned": member.get("attuned"),
+                    "fire_resistance": member.get("fire_resistance"),
+                }
+            )
+        out.append(row)
+    return out
+
+
 def _dungeons(rd, guild: str) -> list | None:
     """The guild's dungeon runs, or None when the run table cannot be read."""
     try:
@@ -201,7 +228,7 @@ def build(ctx, guild: str) -> dict:
         runs = guildrun.keyword_runs(ctx.read, guild, raidrun.MOLTEN_CORE, _MAX_RUNS)
     except realmread.Gap:
         runs = None
-    return roadtoragnaros.build(
+    road = roadtoragnaros.build(
         guild,
         teams,
         goal,
@@ -209,6 +236,7 @@ def build(ctx, guild: str) -> dict:
         dungeons=_dungeons(ctx.read, guild),
         coverage=_coverage(ctx.read, guild),
     )
+    return {**road, "roster": _roster(teams)}
 
 
 def ragnaros(query: dict, ctx) -> tuple[int, dict]:

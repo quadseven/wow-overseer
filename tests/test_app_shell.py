@@ -639,7 +639,7 @@ const r = (h) => M.resolve(M.parse(h));
 console.log(JSON.stringify([r("#/guilds/cave/runs"), r("#/guilds"), r("#/now/family/zug"), r("#/raid/mc")]));"""
         got = node_module("router.js", script)
         self.assertEqual(got[0]["params"], {"guild": "cave", "tab": "runs"})
-        self.assertEqual(got[1], {"redirect": "#/now"})
+        self.assertEqual(got[1]["view"], "guilds")
         self.assertEqual(got[2]["params"], {"family": "zug"})
         self.assertEqual(got[3], {"redirect": "#/now"})
 

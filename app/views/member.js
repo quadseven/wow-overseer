@@ -31,6 +31,7 @@ import { badgesCard, CSS as ACH_CSS } from "./_achievements.js";
 import { changesPath, pageKey } from "../models/gearchanges.js";
 import { bindMarkSeen, renderFeed } from "./gearchanges.js";
 import { spellName, wowheadSpellUrl } from "../models/spelllookup.js";
+import { CORE_LEVEL, coreReady } from "../models/core.js";
 
 const TABS = [["overview", "Overview"], ["gear", "Gear"], ["quests", "Quests"], ["bags", "Inventory"], ["activity", "Activity"]];
 const TAB_OF = { upgrades: "gear", bank: "bags" };
@@ -140,9 +141,6 @@ function numbers(arm, bags, ser) {
   return html`<div class="card pf-nums">${cellOf("XP per hour", xpRate(ser))}${cellOf("Item level", ilvl)}${cellOf("Gold", money === null ? null : gold(money))}${cellOf("Bags", fill)}</div>`;
 }
 
-// The level the goal asks of every raider.
-const CORE_LEVEL = 60;
-
 // How far this member is from Molten Core, by the four things the goal asks:
 // level 60, the class quests done, the attunement done, and the fire
 // resistance measured. `team` is the member's row of its guild's lineup, null
@@ -152,7 +150,7 @@ export function coreCard(m, team, chains) {
   const quests = chains ? done === chains.length : null;
   const attuned = team && typeof team.attuned === "boolean" ? team.attuned : null;
   const fire = team && team.fire_resistance !== undefined ? team.fire_resistance : null;
-  const ready = m.level >= CORE_LEVEL && quests === true && attuned === true && fire !== null;
+  const ready = coreReady({ level: m.level, class_quests: quests, attuned, fire_resistance: fire });
   const fact = (k, v, ok) => html`<div class="pf-num"><span class="dim mb-s">${k}</span><span class="${"mb-b num" + (ok ? " ok" : "")}">${v}</span></div>`;
   const tag = !team ? html`<span class="tag tag-neutral">no raid seat</span>`
     : ready ? html`<span class="tag tag-accent">ready</span>` : html`<span class="tag tag-warn">not ready yet</span>`;

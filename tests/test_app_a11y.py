@@ -1162,6 +1162,7 @@ class TheTouchTargets(unittest.TestCase):
             "#/guilds/cave/chronicle",
             "#/guilds/bonkers",
             "#/runs/42",
+            "#/guilds",
             "#/members",
             "#/members/gear",
             "#/members/gear/upgrades",
@@ -1277,7 +1278,7 @@ const MEMBERS = [
   { name: "Caster", level: 58, class: "Mage", guild: "Cave", family: "Grug", online: false, zone: "Stormwind", doing: "", ilvl: 55, role: "dps", stuck: false, money: 50000, bags_used: 20, bags_total: 64 },
   { name: "Shield", level: 60, class: "Paladin", guild: "Bonkers", family: "Zug", online: true, zone: "Westfall", doing: "Questing", ilvl: 59, role: "tank", stuck: false, money: 95000, bags_used: 30, bags_total: 64 },
 ];
-const RAGNAROS = { milestones: [], blockers: [], total: { percent: 40, measured: 4, total: 8 }, attempts: 0 };
+const RAGNAROS = { milestones: [], blockers: [], total: { percent: 40, measured: 4, total: 8 }, attempts: 0, roster: [[{ name: "Tanker", class: "Warrior", seat: "tank", level: 60, class_quests: true, attuned: false, fire_resistance: null }], [{ name: null, class: "Mage", seat: "dps", level: null, class_quests: null, attuned: null, fire_resistance: null }]] };
 const FIXTURES = {
   "/api/realm": REALM,
   "/api/v2/operator": { enabled: false },
@@ -1441,6 +1442,7 @@ console.log(JSON.stringify({ views: [...views].sort(), portrait, landscape }));
                 "gear",
                 "gearchanges",
                 "guild",
+                "guilds",
                 "map",
                 "member",
                 "members",

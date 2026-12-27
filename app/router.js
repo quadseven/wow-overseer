@@ -103,7 +103,8 @@ export function resolve(route) {
     return { view: "now", section: "now", params: {} };
   }
   if (top === "guilds") {
-    const g = (p[1] || "").toLowerCase();
+    if (!p[1]) return { view: "guilds", section: "guilds", params: {} };
+    const g = p[1].toLowerCase();
     if (!isGuild(g)) return { redirect: guildHome("#/guilds/") };
     const tab = p[2] === "runs" || p[2] === "chronicle" ? p[2] : "progress";
     if (p[2] && tab === "progress" && p[2] !== "progress") return { redirect: "#/guilds/" + g };
