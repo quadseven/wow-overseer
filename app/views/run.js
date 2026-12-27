@@ -13,7 +13,7 @@ import {
 } from "./_runs.js";
 import { toSeconds, fromClock, ageOf, nowSeconds, since, clock } from "../models/time.js";
 import { formedAt, endedAt, lastAt, chose, cause } from "../models/guildruns.js";
-import { guilds, guildSlug, firstGuild } from "../families.js";
+import { guilds } from "../families.js";
 
 const THOUGHTS = 30;
 const SHOWN = 40;
@@ -46,10 +46,6 @@ export function readFailed(read) {
 function byIdPending(ctx) {
   const one = ctx.get(runPath(ctx.params.id));
   return one.data === undefined && !one.error;
-}
-
-function guildKey(r) {
-  return guildSlug(r.guild) || firstGuild();
 }
 
 // What the seats said between the run forming and coming back, oldest first.
@@ -412,14 +408,13 @@ export default {
 ${state("empty", "No run #" + ctx.params.id + " in the guild runs the realm has recorded.", raw(guilds().map((g) => html`<a href="${"#/guilds/" + g.slug + "/runs"}">${g.name} runs</a>`.s).join(" | ")))}`;
     }
     if (tlRun !== String(ctx.params.id)) { tlRun = String(ctx.params.id); tlFilter = "all"; }
-    const g = guildKey(r);
     const when = r.state === "inside" ? "started " + since(formedAt(r)) : since(lastAt(r));
     const upd = Math.max(one.at || 0, gr.at || 0);
     const fresh = upd ? " | updated " + clock(fromClock(upd)) + " | refreshes every 15 seconds" : "";
     const { summary, tone } = runSummary(r);
     const head = pageHead({
       title: r.place || "A dungeon",
-      back: { href: "#/guilds/" + g + "/runs", label: (r.guild || g) + " runs" },
+      back: { href: "#/runs", label: "Runs" },
       aside: html`run #${r.id} | ${r.guild} | ${when}${fresh}`,
       actions: leadTag(r),
       summary,

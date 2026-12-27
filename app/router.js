@@ -110,7 +110,7 @@ export function resolve(route) {
     return { view: "guild", section: tab === "runs" ? "runs" : "guilds", params: { guild: g, tab } };
   }
   if (top === "runs") {
-    if (!p[1]) return { redirect: guildHome("#/guilds/", "/runs") };
+    if (!p[1]) return { view: "runs", section: "runs", params: {} };
     return { view: "run", section: "runs", params: { id: p[1] } };
   }
   if (top === "members") {
