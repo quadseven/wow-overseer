@@ -28,9 +28,8 @@ WHAT THIS DECIDES, per family, on the campaign queue's own cycle:
     #4714): the step ends it between runs, and the planner chooses again after
     the walk.
   * Otherwise the step is the family's: the planner is held so it does not
-    queue the next dungeon over the walk; the leader is aimed at Lothos
-    (creature 14387, the bare entry mod-overseer resolves to the nearest
-    spawn) through the town slot; and each member standing within REACH_YARDS
+    queue the next dungeon over the walk; the leader is aimed at the ground
+    Lothos stands on, through the town slot; and each member standing within REACH_YARDS
     of his spawn gets one kind='quest' row, `take quest:<id>` or
     `turnin quest:<id>` (quadseven/mod-overseer#678). A row is not written
     again for ROW_RETRY_SECONDS, whatever it answered.
@@ -43,6 +42,19 @@ it to Lothos with a spawn walk and writes that row.
 WHICH QUEST ROW. The core carries two, 7848 and 7487, one per faction. The row
 whose quest_template.AllowableRaces admits the member's race is that member's;
 nothing here names a faction.
+
+THE AIM IS HIS GROUND, NOT HIS ENTRY. mod-overseer resolves a bare creature
+entry through an index of the creatures that hold a town service (vendor,
+trainer, innkeeper). Lothos holds none, so an errand to `14387` ended in the
+poll that read it, with "there is no such spawn". A point needs no index.
+
+THE WALK IN IS THE MODULE'S MEASURED ONE. Lothos stands on a ledge over the
+lava of Blackrock Mountain, and a walk that makes its own way there ends in
+it. mod-overseer holds a surveyed corridor from the mountain's graveyard to
+the Blackrock Depths door, and walks it for any aim that stands on one of its
+points. WAY_AIM is the point beside him. From HOP_YARDS the leader is aimed
+at Lothos himself, so that the members who follow stand within REACH_YARDS
+too.
 
 WHERE HE STANDS comes from acore_world.creature, and where the members stand
 from overseer_snapshot, readings no older than SNAPSHOT_MAX_AGE_SECONDS. An
@@ -62,8 +74,10 @@ import math
 import os
 from dataclasses import dataclass, field, replace
 
+import places
 import raidrun
 import raidready
+import travel
 
 LOTHOS = raidrun.LOTHOS
 QUESTS = raidready.ATTUNEMENT_QUESTS
@@ -72,13 +86,20 @@ EASTERN_KINGDOMS = 0
 # mod-overseer's TRAVEL_ARRIVED_YARDS: the radius the travel errand arrives at
 # and the one DoQuest looks for the giver in.
 REACH_YARDS = 12.0
+# The corridor point beside Lothos, in the module's own digits (DungeonPortals,
+# the `blackrock-depths` row), as (map, x, y, z).
+WAY = (0, -7509.33, -1050.67, 182.68)
+WAY_AIM = travel.ground_aim(*WAY)
+# From here the last steps are one short hop on his own ledge.
+HOP_YARDS = 30.0
+# The leader stands beside him: the module ends a walk to a point 5 yards off.
+BESIDE_YARDS = 7.0
 SNAPSHOT_MAX_AGE_SECONDS = 60
 ROW_RETRY_SECONDS = 600
 HOLD_LIMIT_SECONDS = 7200
 
 SOURCE = "overseer:attunement"
 CLAIMANT = "attunement"
-AIM = str(LOTHOS)
 
 # The core's QuestStatus values a log row carries.
 STATUS_NONE, STATUS_COMPLETE, STATUS_INCOMPLETE = 0, 1, 3
@@ -212,6 +233,14 @@ def in_reach(member: Member, spawn) -> bool:
     return d is not None and d <= REACH_YARDS
 
 
+def hop(aim) -> bool:
+    """Whether a ground aim is the short last walk that starts at WAY."""
+    ground = places.parse_ground_aim(aim)
+    if ground is None or ground[0] != WAY[0]:
+        return False
+    return 0.5 < math.dist(ground[1:3], WAY[1:3]) <= HOP_YARDS
+
+
 # --- the step -----------------------------------------------------------------
 
 
@@ -221,6 +250,7 @@ class Step:
     line: str
     hold_planner: bool = False
     aim: bool = False  # aim the leader at Lothos through the town slot
+    point: str = ""  # the aim to claim or hand back (WAY_AIM, then his ground)
     release: bool = False  # the leader stands at Lothos: hand the aim back
     rows: tuple = ()  # (name, command) to write
     finish: int = 0  # the overseer's own queue entry to end first (#4714)
@@ -339,8 +369,10 @@ def _go(facts: Facts, members: tuple, ready: list) -> Step:
         if in_reach(m, facts.spawn) and (m.name, said) not in facts.recent
     )
     leader = next((m for m in members if m.name == facts.leader), None)
-    at_lothos = leader is not None and in_reach(leader, facts.spawn)
     far = yards(leader, facts.spawn) if leader else None
+    at_lothos = far is not None and far <= BESIDE_YARDS
+    near = far is not None and far <= HOP_YARDS
+    point = (travel.ground_aim(*facts.spawn) or "") if near else WAY_AIM
     if rows:
         line = "at Lothos Riftwaker: %s" % "; ".join("%s %s" % r for r in rows)
     elif at_lothos:
@@ -357,8 +389,9 @@ def _go(facts: Facts, members: tuple, ready: list) -> Step:
         GO,
         line,
         hold_planner=True,
-        aim=not at_lothos,
-        release=at_lothos,
+        aim=not at_lothos and bool(point),
+        release=at_lothos and bool(point),
+        point=point,
         rows=rows,
     )
 
