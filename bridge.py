@@ -7114,7 +7114,7 @@ def _fetch_queue_roster() -> list:
 
 
 def _attunement_facts(family: str, leader: str, names: list, job: str,
-                      mid_run: bool, due: bool) -> attunestep.Facts:
+                      mid_run: bool, due: bool, yields: int = 0) -> attunestep.Facts:
     """Everything attunestep.step reads, on one connection; no judgement here."""
     holes = ", ".join(["%s"] * len(names))
     quests = attunestep.quest_list()
@@ -7149,7 +7149,7 @@ def _attunement_facts(family: str, leader: str, names: list, job: str,
     return attunestep.facts_from_rows(
         family, leader, names, member_rows, snapshot_rows, rewarded_rows,
         log_rows, quest_rows, spawn_rows, recent_rows,
-        job=job, mid_run=mid_run, due=due)
+        job=job, mid_run=mid_run, due=due, yields=yields)
 
 
 def _hydraxian_optional_rows(cur, sql: str, args: tuple, what: str) -> list:
@@ -32982,6 +32982,8 @@ class Bridge(discord.Client):
         (attunestep.py), and a family on that walk is not planned for.
         """
         held = await self._attunement_pass(pending, fams)
+        # Read by the idle quest pass, which would queue a dungeon over the walk.
+        self._attuning = frozenset(held)
         held.update(await self._hydraxian_pass(pending, fams, skip=held))
         if not campaignplan.enabled():
             return False
@@ -33189,6 +33191,8 @@ class Bridge(discord.Client):
         """
         candidates = []
         for key, fam in sorted(fams.items()):
+            if key in getattr(self, "_attuning", ()):
+                continue  # on its walk to Lothos Riftwaker (#4714)
             looped_by = globals().get("_prof_loop_family")
             if looped_by is not None and looped_by(key):
                 continue
@@ -33287,7 +33291,7 @@ class Bridge(discord.Client):
         held = set()
         for key, fam in sorted(fams.items()):
             try:
-                if await self._attunement_for(key, fam, pending.get(key, []),
+                if await self._attunement_for(key, fam, pending,
                                               key == (own or "")):
                     held.add(key)
             except Exception:
@@ -33296,9 +33300,14 @@ class Bridge(discord.Client):
                               campaignqueue._family(key))
         return held
 
-    async def _attunement_for(self, key: str, fam: dict, rows: list,
+    async def _attunement_for(self, key: str, fam: dict, pending: dict,
                               own: bool) -> bool:
         """One family's attunement step, carried out. True holds its planner.
+
+        A step may end the overseer's own queue entry (#4714,
+        `_attune_end_entry`), but only for a family on a job that entry gave it
+        or on none: a craft or farm job is another pass's, and ending the entry
+        would not bring the family off it.
 
         attunestep decides; this reads the rows, writes kind='quest' rows for
         members standing at Lothos, and asks the town slot for the leader's
@@ -33315,11 +33324,15 @@ class Bridge(discord.Client):
         if not names or not leader:
             return False
         level_rows = await asyncio.to_thread(_queue_level_rows, fam)
+        rows = pending.get(key, [])
         due = bool(campaignplan.due(rows, fam["leader"], level_rows).reason)
-        mid = await self._mid_run(names) if due else False
+        job = str(fam["leader"].get("job") or "").strip().lower()
+        ours = job in ("", jobs.DEFAULT, jobs.TOWN_RUN) or jobs.is_dungeon_job(job)
+        yields = campaignplan.yielding_entry(rows) if ours and not due else 0
+        mid = await self._mid_run(names) if due or yields else False
         facts = await asyncio.to_thread(
             _attunement_facts, key, leader, names,
-            str(fam["leader"].get("job") or ""), mid, due)
+            str(fam["leader"].get("job") or ""), mid, due, yields)
         step = attunestep.step(facts)
         if self._attune_hold_spent(key, who, step):
             return False
@@ -33327,7 +33340,26 @@ class Bridge(discord.Client):
             log.info("attunement: %s: %s", who, step.line)
         self._attune_said[key] = step.line
         claimed = await self._attune_carry_out(key, who, leader, own, step)
+        if step.finish and (not step.aim or claimed):
+            await self._attune_end_entry(key, who, names, pending, step.finish)
         return step.hold_planner and (not step.aim or claimed)
+
+    async def _attune_end_entry(self, key: str, who: str, names: list,
+                                pending: dict, entry: int) -> None:
+        """End the overseer's own queue entry for the walk to Lothos (#4714).
+
+        The entry leaves `pending` too, so no later step of this pass carries
+        it out, and the members come off the job it gave them, which would
+        otherwise walk them to its door with the entry gone.
+        """
+        if not await asyncio.to_thread(_finish_planned, entry):
+            return
+        ended = pending.pop(key, None) or [{}]
+        written = await asyncio.to_thread(_pace_jobs, names, jobs.DEFAULT)
+        log.info("attunement: %s: ended %s (entry %d) for the walk to Lothos "
+                 "Riftwaker, %d member(s) back on job=%s; the planner chooses "
+                 "again after the walk", who, ended[0].get("keyword"), entry,
+                 written, jobs.DEFAULT)
 
     def _attune_hold_spent(self, key: str, who: str, step) -> bool:
         """Has this stretch of holding the planner run past its limit?

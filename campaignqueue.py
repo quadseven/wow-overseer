@@ -86,7 +86,8 @@ CREATE_SQL = (
 # `source` rides along so the planner (campaignplan.py) can tell its own
 # entries from an operator's order.
 SELECT_PENDING_SQL = (
-    "SELECT id, family, position, keyword, runs_wanted, status, source, goal_item, first_kill "
+    "SELECT id, family, position, keyword, runs_wanted, status, source, goal_item, first_kill, "
+    "TIMESTAMPDIFF(SECOND, started_at, NOW()) AS active_seconds "
     "FROM overseer_dungeon_queue WHERE status IN ('queued', 'active') "
     "ORDER BY family, position, id"
 )
