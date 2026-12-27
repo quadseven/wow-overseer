@@ -191,6 +191,30 @@ class WhenItWalks(unittest.TestCase):
         self.assertIn("Grug walks the family to Lothos Riftwaker", s.line)
         self.assertIn("yards", s.line)
 
+    def test_the_walk_in_is_aimed_at_the_corridor_point_beside_him(self):
+        """A bare entry finds only creatures with a town service, and Lothos
+        has none. A walk of its own making crosses the lava."""
+        s = attunestep.step(facts([member(n) for n in FAMILY]))
+        self.assertEqual(s.point, "at:0:-7509.3,-1050.7,182.7")
+
+    def test_from_the_corridor_the_leader_hops_to_lothos_himself(self):
+        s = attunestep.step(facts([member(n, at=attunestep.WAY[1:]) for n in FAMILY]))
+        self.assertTrue(s.aim and not s.release)
+        self.assertEqual(s.point, "at:0:-7508.6,-1039.8,181.0")
+        self.assertEqual(len(s.rows), len(FAMILY), "in reach already: rows are written")
+
+    def test_beside_him_the_hop_is_handed_back(self):
+        there = attunestep.step(facts([at_lothos(n) for n in FAMILY]))
+        self.assertTrue(there.release and not there.aim)
+        self.assertEqual(there.point, "at:0:-7508.6,-1039.8,181.0")
+
+    def test_only_his_own_ledge_is_a_hop(self):
+        self.assertTrue(attunestep.hop("at:0:-7508.6,-1039.8,181.0"))
+        self.assertFalse(attunestep.hop(attunestep.WAY_AIM))
+        self.assertFalse(attunestep.hop("at:1:-7508.6,-1039.8,181.0"))
+        self.assertFalse(attunestep.hop("at:0:-7215.0,-1249.0,250.0"))
+        self.assertFalse(attunestep.hop("vendor"))
+
     def test_at_lothos_each_member_in_reach_takes_the_quest(self):
         members = [at_lothos(n) for n in FAMILY[:4]] + [member("Ugga")]
         s = attunestep.step(facts(members))
@@ -303,7 +327,7 @@ class TheBridgeCarriesItOut(unittest.TestCase):
     def test_the_walk_goes_through_the_town_slot_with_a_long_lease(self):
         self.assertIn(
             "claimed = await self._claim_town_slot(\n"
-            "                ATTUNE_CLAIMANT, leader, attunestep.AIM,",
+            "                ATTUNE_CLAIMANT, leader, step.point,",
             BRIDGE,
         )
         self.assertIn(

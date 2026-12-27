@@ -10496,6 +10496,10 @@ def _retaskable_from(travel_npc: str) -> tuple:
     # therefore starved behind a live vendor errand is real, measured, and
     # tracker-8cabd791's to fix - it is not fixed by widening this tuple.
     if travel.is_ground_aim(aim):
+        # THE LAST STEPS TO LOTHOS SHARPEN THE WALK TO HIM (attunestep.hop):
+        # the same errand, so it does not wait behind its own first leg.
+        if attunestep.hop(aim):
+            return ("", aim, attunestep.WAY_AIM)
         return ("", aim)
     # A FLIGHT-DISCOVERY ERRAND IS AN ECONOMY ERRAND TOO (tracker-d1d515cf), and it
     # is here for exactly the reason the ground aim above is. `flight
@@ -33448,11 +33452,11 @@ class Bridge(discord.Client):
                          command, name, written)
         if step.aim:
             claimed = await self._claim_town_slot(
-                ATTUNE_CLAIMANT, leader, attunestep.AIM,
+                ATTUNE_CLAIMANT, leader, step.point,
                 cohort=None if own else key)
         if step.release:
             released = await asyncio.to_thread(_release_trade_errand, leader,
-                                               attunestep.AIM)
+                                               step.point)
             if released:
                 log.info("attunement: %s: %s stands at Lothos Riftwaker, so the "
                          "walk is handed back", who, leader)
@@ -56986,6 +56990,10 @@ def _death_disc_refusal(leader: str, aim: str) -> str:
     ground = places.parse_ground_aim(aim)
     if not (ground or deathcells.keyword_mask(aim)):
         return ""
+    # THE MODULE WALKS THIS ONE BY ITS SURVEYED CORRIDOR (attunestep.WAY),
+    # round the lava the straight line crosses.
+    if aim == attunestep.WAY_AIM:
+        return ""
     discs = _fetch_death_discs()
     if not discs:
         return ""
@@ -57151,7 +57159,8 @@ def _deadly_standing_aims(names: list, aims: dict) -> dict:
                 "y": row.get("pos_y"), "z": row.get("pos_z")}
         spawn = (None if places.parse_ground_aim(aim)
                  else _nearest_keyword_spawn(name, aim))
-        why = deathcells.standing_aim_refusal(discs, deaths, here, aim,
+        judged = () if aim == attunestep.WAY_AIM else discs
+        why = deathcells.standing_aim_refusal(judged, deaths, here, aim,
                                               spawn=spawn)
         if why:
             out[name] = why
