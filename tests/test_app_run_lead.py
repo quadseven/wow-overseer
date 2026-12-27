@@ -741,6 +741,25 @@ class TheRunPageHead(unittest.TestCase):
         self.assertIn("Inside now, 2 of 23 bosses down", page)
         self.assertRegex(page, r"Last boss 4[78]m ago\.")
 
+    def test_the_page_puts_the_seats_in_cells_beside_the_timeline(self):
+        page = draw(live_run(datetime.datetime.now(datetime.timezone.utc)))
+        seats = page.index('<div class="rd-seats">')
+        self.assertIn('class="g-seat-row" href="#/m/Grug"', page[seats:])
+        columns = page.split('<div class="g-r-col">')
+        self.assertEqual(len(columns), 3)
+        self.assertIn('id="g-r-timeline"', columns[2])
+        self.assertNotIn('id="g-r-timeline"', columns[1])
+
+    def test_the_page_says_the_header_warning_once(self):
+        run = live_run(datetime.datetime.now(datetime.timezone.utc))
+        run["bosses"] = []
+        self.assertEqual(draw(run).count("Treat this run as unverified."), 1)
+        alone = render(
+            "views/run.js",
+            "console.log(JSON.stringify(String(M.leadCard(%s))));" % json.dumps(run),
+        )
+        self.assertIn("Treat this run as unverified.", alone)
+
     def test_run_summary_tones_and_not_measured_boss_count(self):
         cleared = {
             "state": "ended",
