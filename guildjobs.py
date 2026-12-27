@@ -8014,6 +8014,7 @@ def _upkeep_first(
     class_reagents=None,
     spell_reagents=None,
     loop=None,
+    avoided_zones=(),
 ):
     """(the member's step as _member_step returns it, or None; the supply
     note; the gear note): food for a member with nothing to eat or drink, then
@@ -8032,7 +8033,7 @@ def _upkeep_first(
             return (step, doing, quest_note, ""), supply_note, ""
     step = (
         _full_bags_first(m, kept, recent, cap)
-        or _inn_first(m, leveling, recent, cap, loop)[0]
+        or _inn_first(m, leveling, recent, cap, loop, avoided_zones)[0]
     )
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
@@ -8373,6 +8374,7 @@ def _member_step(
         class_reagents=class_reagents,
         spell_reagents=spell_reagents,
         loop=loop,
+        avoided_zones=avoided_zones,
     )
     if found is not None:
         return found
@@ -9446,7 +9448,7 @@ def death_loop_first(
     return None, held, _join(note, held, line, help_line), ""
 
 
-def inn_step(m, world, recent, cap, loop=None):
+def inn_step(m, world, recent, cap, loop=None, avoided_zones=()):
     """(step or None): a member that has reached a zone whose band fits its
     level, with its hearthstone bound somewhere it has outgrown, walks to that
     zone's innkeeper and sets its hearth there (guildlevel.bind_inn): the spawn
@@ -9457,12 +9459,18 @@ def inn_step(m, world, recent, cap, loop=None):
     whose hearthstone is bound in it binds at the inn of the zone it stands
     in, at any level: the hearth skips such a home (death_loop_hearth), so
     leaving it bound there leaves the member's every later hearth, and the
-    town errand that ends in one, a way back into the loop."""
+    town errand that ends in one, a way back into the loop.
+
+    SO IS A HEARTH IN ANY ZONE ITS DEATHS LEAVE AVOIDED (#4719). The zone that
+    fits a member's level is often the zone that kills it, so the deaths come
+    after the bind, and every escape then refuses to land it back there. Such
+    a member binds at the next friendly hub it stands in, and never on other
+    ground it keeps dying on."""
     if world is None or not (m.online and m.alive and not m.in_combat):
         return None
-    leaves = (
-        loop is not None and not _in_loop_zone(m, loop) and home_in_loop_zone(m, loop)
-    )
+    if _on_death_ground(m, loop, avoided_zones):
+        return None
+    leaves = home_in_loop_zone(m, loop, avoided_zones)
     if m.name in getattr(world, "roster", ()):
         return None
     if _cooling(m, guildlevel.INN_ACTION, recent):
@@ -9509,7 +9517,7 @@ def inn_step(m, world, recent, cap, loop=None):
         m.name,
         guildlevel.INN_ACTION,
         int(inn.spawn),
-        guildlevel.bind_said(m.name, m.level, inn, hub, home),
+        guildlevel.bind_said(m.name, m.level, inn, hub, home, leaves=leaves),
         rows=(guildcorps.Row("bind", "here", "", source),),
         walk=guildcorps.Row(
             "job",
@@ -9522,9 +9530,9 @@ def inn_step(m, world, recent, cap, loop=None):
     )
 
 
-def _inn_first(m, world, recent, cap, loop=None):
+def _inn_first(m, world, recent, cap, loop=None, avoided_zones=()):
     """The inn walk (inn_step) as a _member_step rung."""
-    step = inn_step(m, world, recent, cap, loop)
+    step = inn_step(m, world, recent, cap, loop, avoided_zones)
     if step is None:
         return None, "", ""
     return step, step.said, ""

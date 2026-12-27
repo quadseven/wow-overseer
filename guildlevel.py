@@ -1097,8 +1097,9 @@ def bind_inn(
     (`fits`), where that hub has an inn on the member's map (`hub_inns`). Of
     several such hubs in the zone, the nearest inn.
 
-    With `leaves` (the home is bound in the zone of the member's death loop,
-    #2152) the home need not be outgrown: it is bound where the member dies."""
+    With `leaves` (the home is bound in a zone the member keeps dying in,
+    #2152, #4719) the home need not be outgrown and the zone's band need not
+    fit: any friendly hub's inn is a better home than the one it has."""
     team = side_of(race)
     if not _bind_due(
         team, level, race, map_id, zone_id, home_map, home_zone, bands, leaves
@@ -1111,13 +1112,16 @@ def _bind_due(
     team, level, race, map_id, zone_id, home_map, home_zone, bands, leaves=False
 ) -> bool:
     """Whether a member of `team` is bound where it has outgrown and stands in
-    a zone whose band fits its level; False when anything is unread."""
+    a zone whose band fits its level, or is bound where it keeps dying
+    (`leaves`); False when anything is unread."""
     if not team or map_id is None or not zone_id or home_map is None:
         return False
     side_bands = (bands or {}).get(team, {})
     if not home_zone:
         return False
-    if not leaves and not outgrown(level, race, home_map, home_zone, side_bands):
+    if leaves:
+        return True
+    if not outgrown(level, race, home_map, home_zone, side_bands):
         return False
     return fits(side_bands.get(int(zone_id)), level)
 
@@ -1145,8 +1149,18 @@ def _yards_to(x, y, spawn) -> float:
     return math.hypot(float(x) - spawn.x, float(y) - spawn.y)
 
 
-def bind_said(name, level, inn, hub, home_zone) -> str:
+def bind_said(name, level, inn, hub, home_zone, *, leaves=False) -> str:
     """The sentence the pass logs for a walk to bind at a zone's inn."""
+    if leaves:
+        return (
+            "%s sets its hearth at %s in %s: it keeps dying in %s, where it is bound"
+            % (
+                name,
+                inn.name or "the innkeeper",
+                "%s, %s" % (hub.name, hub.zone),
+                levelroute.zone_name(home_zone),
+            )
+        )
     return (
         "%s sets its hearth at %s in %s, the zone it levels in at %d: its "
         "hearthstone is bound in %s, which it has outgrown"
