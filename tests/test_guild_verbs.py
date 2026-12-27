@@ -83,7 +83,7 @@ def _setup():
 # builder where it has one; the planners that format their command inline
 # (recruit, team sync, the deposits) are given in the shape they write.
 WRITERS = {
-    ("guildjobs.py", "pvp_step", "pvpgear.leave_command(aim)"): lambda: [
+    ("guildjobs.py", "queue_leave_row", "pvpgear.leave_command(aim)"): lambda: [
         pvpgear.leave_command(_aim(k)) for k in pvpgear.BATTLEGROUNDS
     ],
     ("guildjobs.py", "pvp_step", "pvpgear.queue_command(aim)"): lambda: [
