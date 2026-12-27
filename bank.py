@@ -642,7 +642,8 @@ class Storage:
     plan_unread: bool = False
     # guids of banked stacks the item plan leaves in the holder's own bank
     # (`itemplan_shadow.stays_banked`). The plan put them there, so the bags,
-    # the spare-copy sale and the guild vault do not fetch them back out.
+    # the spare-copy sale and the guild vault do not fetch them back out. A
+    # stack banked since that plan was read is among them until the next one.
     plan_stays: frozenset = frozenset()
 
 

@@ -52493,6 +52493,7 @@ def _bank_plan_leaves(names: list) -> tuple:
                 | {m[0] for m in (extras.guild_class_members or ())}
             )
             gift_books, stays = {}, frozenset()
+            judged = frozenset(int(r["item_guid"]) for r in banked_rows)
             leaves = itemplan_shadow.leaving(
                 report.plan, list(zip(stacks, rows, strict=True)), routes, key,
                 guild_names=guild_names)
@@ -52515,16 +52516,30 @@ def _bank_plan_leaves(names: list) -> tuple:
             log.exception("bank: the item plan could not be read; nothing new is "
                           "stored on the keeper rule's word this pass")
             leaves, unread, gift_books, stays = {}, True, {}, frozenset()
-        _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books, stays)
+            judged = None
+        _BANK_LEAVES_CACHE[key] = (
+            now, routes, leaves, unread, gift_books, stays, judged)
         return leaves, unread, gift_books
 
 
-def _bank_plan_stays(names: list) -> frozenset:
+def _bank_plan_stays(names: list, rows=()) -> frozenset:
     """Guids of banked stacks the item plan leaves in the bank, from the plan
     `_bank_plan_leaves` read last; empty when it read none, or while nothing
-    carries the plan's bank routes out (`itemplan_route.enabled`)."""
+    carries the plan's bank routes out (`itemplan_route.enabled`).
+
+    A STACK THAT PLAN DID NOT SEE IN THE BANK STAYS TOO (#4710). The world saves
+    a deposit some minutes after it is made, so a plan read just before the save
+    still has the stack in the bags and names nothing. `rows` are this visit's
+    fresh `_fetch_bank_items`: what they show banked and the plan never judged
+    waits for the next plan, a minute or two, instead of coming straight out."""
     hit = _BANK_LEAVES_CACHE.get(tuple(sorted(str(n) for n in names or ())))
-    return hit[5] if hit is not None and itemplan_route.enabled() else frozenset()
+    if hit is None or not itemplan_route.enabled():
+        return frozenset()
+    stays, judged = hit[5], hit[6]
+    if judged is None or not rows:
+        return stays
+    banked = {h.guid for m in bank.members_from_rows(rows, names) for h in m.banked}
+    return stays | (banked - judged)
 
 
 # Whether the item plan wants more guild bank slots than are free (#4485).
@@ -52665,7 +52680,7 @@ def _plan_bank(names: list) -> "bank.Plan":
             plan_leaves=plan_leaves, plan_unread=plan_unread,
             gift_books=gift_books,
             # WHAT THE ITEM PLAN LEAVES IN A BANK IS NOT FETCHED BACK OUT.
-            plan_stays=_bank_plan_stays(names),
+            plan_stays=_bank_plan_stays(names, rows),
         )
         # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
         # the resume floor puts its trade goods down, and nothing is fetched back
