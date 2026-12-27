@@ -426,6 +426,7 @@ class Choice:
     open: int | None = None
     transport: str = ""
     ride_to: tuple | None = None
+    shelter: bool = False  # only a way off death ground (`shelter`), not to level
 
     @property
     def crosses(self) -> bool:
@@ -931,6 +932,42 @@ def choose(
     return _across(team, level, map_id, zone_id, fitting)
 
 
+def shelter(
+    level, race, map_id, zone_id, x, y, bands, masters, avoid=(), roamers=None
+) -> Choice | None:
+    """The hub a member dying where it stands is walked to for safety, or None.
+
+    FOR A MEMBER WITH NO OTHER WAY OUT: its hearth lands on ground it keeps
+    dying on, and `choose` found no hub whose quests fit it. The walk is not to
+    level, so a hub it has outgrown comes first, as nothing there is a match
+    for it, then the nearest. One whose quests start above its level
+    (`council.NEAR_ENOUGH`) will not do, nor one in `avoid` or with roaming
+    elites near its level. Only on its own map and ground, by the walk alone."""
+    team = side_of(race)
+    if not team or map_id is None or x is None or y is None:
+        return None
+    ground = ground_of(team, map_id, zone_id)
+    avoided = {int(z) for z in avoid or ()}
+    found = []
+    for hub in hubs_from(team, map_id, zone_id):
+        band = (bands or {}).get(hub.zone_id)
+        master = (masters or {}).get(hub.key)
+        if not hub.friendly or master is None or band is None:
+            continue
+        if master.map_id != int(map_id) or _ground(team, hub) != ground:
+            continue
+        if int(band[0]) > int(level) + int(council.NEAR_ENOUGH):
+            continue
+        if hub.zone_id in avoided or roamer_why(level, hub.zone_id, roamers):
+            continue
+        yards = math.hypot(float(x) - master.x, float(y) - master.y)
+        found.append((int(band[1]) >= int(level), yards, hub.key, hub, band, master))
+    if not found:
+        return None
+    hub, band, master = min(found, key=lambda f: f[:3])[3:]
+    return Choice(hub=hub, band=band, master=master, shelter=True)
+
+
 @dataclass(frozen=True)
 class _Fit:
     """A hub that fits, with what it is ranked by."""
@@ -1176,6 +1213,12 @@ def bind_said(name, level, inn, hub, home_zone, *, leaves=False) -> str:
 
 def said(name, level, why, choice: Choice) -> str:
     """The sentence the pass logs for a level walk."""
+    if choice.shelter:
+        return (
+            "%s walks to the flight master at %s for shelter (no hub fits its "
+            "level %d, and its hearthstone is bound where it keeps dying): %s"
+            % (name, choice.place, int(level), why)
+        )
     return (
         "%s walks to the flight master at %s to level (quests %d to %d fit its "
         "level %d%s): %s"
