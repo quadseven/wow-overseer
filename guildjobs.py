@@ -6411,9 +6411,10 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
     """The step a member starts in place of one the commit refused, its note
     recorded, or None: its boat off the isle, an assigned trade, the raid
     seat's flight point walk (when the refusal was a seat-bag step), the walk
-    to Lothos (when the refusal was a limit used up, `spent`), then the rung
-    below a class quest. A boat that queues for one of the realm's crossings
-    is None here too: _grant_crossings records it."""
+    to Lothos (when the refusal was a limit used up, `spent`) or the boat to
+    his continent (_attune_boat), then the rung below a class quest. A boat
+    that queues for one of the realm's crossings is None here too:
+    _grant_crossings records it."""
     crossing = isle_crossing_instead(
         member,
         state.busy,
@@ -6461,6 +6462,8 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
             "%s walks to Lothos Riftwaker instead of waiting" % member.name
         )
         return step
+    if spent and _attune_boat(member, refused, inputs, state):
+        return None
     step = below_class_instead(member, refused, inputs, state)
     if step is not None:
         state.class_instead.append(_instead_line(member, step, refused))
@@ -7160,6 +7163,7 @@ class _Boats:
     standby: list = field(default_factory=list)
     waiting: list = field(default_factory=list)  # boatqueue.Waiting
     others: list = field(default_factory=list)  # boatqueue.Waiting, OTHER
+    spare: set[str] = field(default_factory=set)  # asks served last (_attune_boat)
 
     def ask(self, member, step, busy, roster=False) -> bool:
         """Queue the crossing, holding its member; False, with the member's
@@ -7386,6 +7390,7 @@ def _grant_crossings(inputs, state) -> None:
             )
     boats = state.boats
     ordered = cross_turns(queue, inputs.recent, inputs.loops)
+    ordered.sort(key=lambda item: item[0] in boats.spare)
     free = boats.slots.free
     due = (
         _raid_flight_due(ordered, inputs.recent)
@@ -7611,7 +7616,7 @@ def attune_instead(m, inputs, state):
     2026-12-21 a raid seat on Lothos's continent had its riding trip held in
     one guild pass and its bank trip in the next, and never reached the walk.
     Taking or handing in the quest needs no bag room. A crossing is never
-    started here: the realm's crossing limit refuses most of them."""
+    started here: _attune_boat queues for one."""
     if m.name in state.busy or not m.online or m.in_combat:
         return None
     step = attune_step(m, inputs.recent, inputs.cap, state.far)
@@ -7626,6 +7631,30 @@ def attune_instead(m, inputs, state):
         _release_slots(m.name, state.far, None)
         return None
     return step
+
+
+def _attune_boat(m, refused, inputs, state) -> bool:
+    """Queue a raid seat for the boat to Lothos's continent in place of a bag
+    step refused on its used-up allowance; whether it did.
+
+    A seat with full bags has a bag step due in nearly every pass, and only a
+    few a guild get one, so on the other continent it stood still for hours
+    and never came to the rung that crosses. It rides with full bags as well
+    as with empty ones. Such an ask is served after every other crossing of
+    the pass (_Boats.spare), so it takes only a boat that would sail empty."""
+    if refused.action not in SEAT_BAG_ACTIONS:
+        return False
+    step = attune_cross_step(m, inputs.recent)
+    boats = state.boats
+    if step is None or not boats.slots.rations(step):
+        return False
+    if _boat_refusal(m, step, inputs.recent, state.busy, boats):
+        return False
+    boats.spare.add(m.name)
+    if not boats.ask(m, step, state.busy, roster=True):
+        return False
+    state.lines[m.name] = step.said
+    return True
 
 
 # A CLASS STEP THAT WAITS DOES NOT KEEP A MEMBER STANDING (#4431). The class
