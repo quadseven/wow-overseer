@@ -136,6 +136,21 @@ class FirstRouteStartup(unittest.TestCase):
             got["after"], ["#/now/family/cave", "#/guilds/cave", "#/gaming"]
         )
 
+    def test_a_raid_link_without_a_guild_waits_for_the_realm_read(self):
+        got = run(
+            "const events = [];"
+            "const realm = M.load('/api/realm');"
+            "const routes = ['#/raid/mc', '#/raid/mc?tab=x', '#raid'].map((hash) => "
+            "S.waitForRouteRealm(hash, false, realm).then(() => { events.push(hash); }));"
+            "await new Promise((resolve) => setTimeout(resolve, 0));"
+            "const before = events.slice();"
+            "globalThis.__releaseRealm();"
+            "await Promise.all([realm, ...routes]);"
+            "console.log(JSON.stringify({before, after: events}));"
+        )
+        self.assertEqual(got["before"], [])
+        self.assertEqual(got["after"], ["#/raid/mc", "#/raid/mc?tab=x", "#raid"])
+
     def test_saved_realm_lists_let_family_routes_start_during_refresh(self):
         got = run(
             "const events = [];"
