@@ -158,6 +158,9 @@ CHAT_QUIET_MINUTES = 60
 ACTION = "pvp"
 # After the module accepts its leave, a member does not queue again for this long.
 LEAVE_COOLDOWN_MINUTES = 60
+# A leave the core did not carry out is asked again this soon: it lets nobody
+# out of a queue in a fight, and a fight is short.
+LEAVE_RETRY_MINUTES = 4
 # The realm's override of the minimum per team: "wsg=5,ab=8" (battleground key
 # = players a team). Unset, the world database's own minimum rules.
 ENV_MIN_PER_TEAM = "PVP_BG_MIN_PER_TEAM"
@@ -1100,7 +1103,7 @@ def leaves(seekers, owing, recent, maps) -> dict:
     """name -> (Aim, LEAVE Move) for each member in `owing` still in a queue.
 
     One inside a battleground stays. A leave asked in the last QUEUE_MINUTES
-    is not asked again, whatever the module answered."""
+    is not asked again, a failed one after LEAVE_RETRY_MINUTES."""
     out = {}
     for s in seekers or ():
         if s.name not in (owing or ()) or _battleground_at(maps.get(s.name)):
@@ -1108,7 +1111,8 @@ def leaves(seekers, owing, recent, maps) -> dict:
         key = still_queued(s.name, recent)
         asked = any(
             str(r.command).startswith("bg-leave ")
-            and int(r.age_minutes) < QUEUE_MINUTES
+            and int(r.age_minutes)
+            < (LEAVE_RETRY_MINUTES if r.status in FAILED else QUEUE_MINUTES)
             for r in _pvp_rows(s.name, recent)
         )
         if key is None or asked:

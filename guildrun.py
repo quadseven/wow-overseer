@@ -976,13 +976,19 @@ def benched(recent: list) -> set:
 # Below the cap a queue is held for as long as the worldserver has been up (a
 # restart empties every queue), at the cap only while the row is fresh: the pvp
 # rung asks again inside QUEUED_FRESH_MINUTES (pvpgear.WAITING_MINUTES).
+#
+# A `bg-leave` the core did not carry out (STILL_IN_QUEUE) says the seat is in
+# the queue now: the core lets nobody out in a fight. The pvp pass asks again
+# (pvpgear.LEAVE_RETRY_MINUTES), so it too holds only while fresh.
+STILL_IN_QUEUE = "the core did not remove the character from the queue"
 QUEUED_FRESH_MINUTES = 45
 QUEUED_LEVEL_CAP = 60
 QUEUED_LOOKBACK_HOURS = 24
 QUEUED_SEATS_SQL = (
     "SELECT o.target_name AS name, c.level AS level, "
     "IF(o.command LIKE 'bg-leave %%', 'bg-leave', 'bg-queue') AS verb, "
-    "CASE WHEN o.status = 'error' THEN '' "
+    "CASE WHEN o.result LIKE '%%" + STILL_IN_QUEUE + "%%' THEN 'still in' "
+    "WHEN o.status = 'error' THEN '' "
     "WHEN o.result LIKE '%%\"outcome\":\"queued\"%%' THEN 'queued' "
     "WHEN o.result LIKE '%%\"outcome\":\"already\"%%' THEN 'already' "
     "WHEN o.result LIKE '%%\"outcome\":\"left\"%%' THEN 'left' "
@@ -1007,13 +1013,17 @@ def queued_seats(rows, uptime_minutes) -> set:
     for row in sorted(rows or (), key=lambda r: int(r.get("age_minutes") or 0)):
         name = str(row.get("name") or "")
         verb, said = str(row.get("verb") or ""), str(row.get("answer") or "")
+        age = int(row.get("age_minutes") or 0)
         if not name or name in decided:
             continue
         if verb == "bg-leave" and said in ("left", "already"):
             decided.add(name)
+        elif verb == "bg-leave" and said == "still in":
+            decided.add(name)
+            if age <= QUEUED_FRESH_MINUTES:
+                held.add(name)
         elif verb == "bg-queue" and said in ("queued", "already"):
             decided.add(name)
-            age = int(row.get("age_minutes") or 0)
             level = row.get("level")
             below = level is not None and int(level) < QUEUED_LEVEL_CAP
             window = (

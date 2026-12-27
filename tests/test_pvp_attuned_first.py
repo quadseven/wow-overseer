@@ -113,9 +113,15 @@ class LeavesTheQueue(unittest.TestCase):
     def test_a_refused_leave_is_asked_again_later(self):
         queue = answered("Seat", "bg-queue av", 60, "queued")
         refused = answered(
-            "Seat", "bg-leave av", pvpgear.QUEUE_MINUTES, "refused", "error"
+            "Seat", "bg-leave av", pvpgear.LEAVE_RETRY_MINUTES, "refused", "error"
         )
         self.assertEqual(self.move(refused, queue).kind, pvpgear.LEAVE)
+        pending = answered(
+            "Seat", "bg-leave av", pvpgear.LEAVE_RETRY_MINUTES, "", "pending"
+        )
+        self.assertNotEqual(
+            getattr(self.move(pending, queue), "kind", ""), pvpgear.LEAVE
+        )
 
     def test_a_seat_inside_a_battleground_does_not_leave(self):
         queue = answered("Seat", "bg-queue wsg", 5, "queued")
