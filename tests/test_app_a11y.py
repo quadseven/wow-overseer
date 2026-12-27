@@ -1163,6 +1163,7 @@ class TheTouchTargets(unittest.TestCase):
             "#/guilds/bonkers",
             "#/runs/42",
             "#/guilds",
+            "#/attention",
             "#/members",
             "#/members/gear",
             "#/members/gear/upgrades",
@@ -1282,6 +1283,11 @@ const RAGNAROS = { milestones: [], blockers: [], total: { percent: 40, measured:
 const FIXTURES = {
   "/api/realm": REALM,
   "/api/v2/operator": { enabled: false },
+  "/api/v3/attention": { data: { attention_total: 3, attention: [
+    { kind: "run", tone: "bad", subject: "Deadmines", problem: "No named boss", since: 1700000000, guild: "Cave", family: "", to: { type: "run", id: "42" } },
+    { kind: "stalled_family", tone: "bad", subject: "Tanker", problem: "No progress", since: 1700000000, guild: "Cave", family: "Grug", to: { type: "family", id: "Grug" }, zone: "Ironforge" },
+    { kind: "stuck", tone: "warn", subject: "Shield", problem: "Stood still", since: 1700000000, guild: "Bonkers", family: "", to: { type: "member", id: "Shield" }, zone: "Westfall", class: "Paladin", level: 60 },
+  ], families: [{ key: "Grug", stalled: true, verdict: { tone: "bad", label: "Stalled" }, members: MEMBERS.slice(0, 3) }], runs: [{ id: 42, guild: "Cave", place: "Deadmines", live: true, seconds_inside: 60 }], recent_runs: [{ id: 41, guild: "Cave", place: "Stockade", verdict: { label: "Cleared" } }] } },
   "/api/v2/roster": { checked_at: 1700000000, members: MEMBERS },
   "/api/armory": { members: [{ name: "Tanker", level: 60, class: "Warrior", race: "Dwarf", guild: "Cave", ilvl: 62, slots: { head: ITEM } }] },
   "/api/armory/member?name=Tanker": { name: "Tanker", level: 60, class: "Warrior", race: "Dwarf", guild: "Cave", ilvl: 62, slots: { head: ITEM }, talents: [] },
@@ -1436,6 +1442,7 @@ console.log(JSON.stringify({ views: [...views].sort(), portrait, landscape }));
 
         expected_views = sorted(
             [
+                "attention",
                 "economy",
                 "family",
                 "gaming",

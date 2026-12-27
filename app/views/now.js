@@ -333,7 +333,7 @@ function watcherSection(m) {
   if (!line) {
     return html`<section class="watcher-line" aria-label="Watcher"><span class="wl-label">Watcher</span><span class="muted">not measured: the attention read did not answer.</span></section>`;
   }
-  const more = line.total > 1 ? html`<span class="muted">(${line.total} need attention)</span>` : "";
+  const more = line.total > 1 ? html`<a class="wl-all" href="#/attention">All ${line.total}</a>` : "";
   const body = line.href ? html`<a href="${line.href}">${line.text}</a>` : html`<span>${line.text}</span>`;
   return html`<section class="watcher-line" aria-label="Watcher"><span class="wl-label">Watcher</span>${body}${more}</section>`;
 }

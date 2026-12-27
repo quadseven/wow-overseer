@@ -725,6 +725,8 @@ a.np-row:hover { background: var(--color-neutral-900); color: var(--color-text);
 .nowfoot .wl-label::after { content: ":"; }
 .nowfoot .watcher-line a { color: var(--color-text); text-decoration: none; }
 .nowfoot .watcher-line a:hover { text-decoration: underline; }
+.nowfoot .watcher-line .wl-all { color: var(--color-accent-300); }
+@media (pointer: coarse) { .watcher-line a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; } }
 .nowfoot .sp-live > .kicker { display: none; }
 /* Phone: the same cards in one column, the other families on a sideways rail. */
 .families[data-wall="stacked"] { row-gap: 12px; }

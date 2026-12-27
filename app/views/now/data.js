@@ -3,7 +3,7 @@
 // read models of their own (app/models/), and every time is read by
 // models/time.js, in unix seconds.
 
-import { ready } from "../../ui.js";
+import { ready, memberHref } from "../../ui.js";
 import { ageOf } from "../../models/time.js";
 
 // familyKeys(): "Grug", "Zug", every family the realm reports, default first.
@@ -239,6 +239,15 @@ export function guildProgress(model) {
   });
 }
 
+// The page of what an attention row names: a run, a family or a member.
+export function attentionHref(to) {
+  if (!to || !to.id) return null;
+  if (to.type === "run") return "#/runs/" + encodeURIComponent(to.id);
+  if (to.type === "family") return "#/now/family/" + encodeURIComponent(String(to.id).toLowerCase());
+  if (to.type === "member") return memberHref(to.id);
+  return null;
+}
+
 // The watcher line: the single worst attention row, or null when the
 // attention list itself is unknown (a source behind it did not answer).
 export function watcherLine(model) {
@@ -249,7 +258,7 @@ export function watcherLine(model) {
   const top = model.attention[0];
   return {
     text: (top.subject || "") + " " + (top.problem || ""),
-    href: top.to || null,
+    href: attentionHref(top.to),
     total: model.attentionTotal !== null ? model.attentionTotal : model.attention.length,
   };
 }

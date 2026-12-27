@@ -1,4 +1,5 @@
 """GET /api/v3/now: the Now page in one read, with the server's verdicts.
+GET /api/v3/attention: every attention row of that same build.
 
 The page this replaces polls the eye, the roster, the stuck list, the runs,
 the wall, the map and more, then decides in the browser what is wrong. This
@@ -16,10 +17,10 @@ answer, so a page needs no separate shell read. Nothing else is here: no
 agenda, chronicle, series, wall, map, decree, council, wealth or recap.
 
 EVERY VERDICT IS THE SERVER'S. The realm's is its worst tier. Attention is
-ranked, deduped and capped here: a stalled family is one row that subsumes
-its members' stuck, ghost and corpse records, a ghost or a corpse needs a
-measured life, a stuck member nobody covers keeps its own row, and a slow
-or unverified run names itself. A guild's placed seats are never called ready:
+ranked and deduped here, and capped for the Now page alone: a stalled family
+is one row that subsumes its members' stuck, ghost and corpse records, a ghost
+or a corpse needs a measured life, a stuck member nobody covers keeps its own
+row, and a slow or unverified run names itself. A guild's placed seats are never called ready:
 nothing in the readiness read counts a seat that passes every gate, so no
 such field is invented.
 
@@ -349,6 +350,7 @@ def _item(
     life=None,
     zone=_UNSET,
     stuck_kind=None,
+    member=None,
 ) -> dict:
     row = {
         "id": "%s:%s" % (kind, to["id"]),
@@ -368,6 +370,9 @@ def _item(
         row["zone"] = zone or None
     if stuck_kind is not None:
         row["stuck_kind"] = stuck_kind
+    if member is not None:
+        row["class"] = member.get("class") or ""
+        row["level"] = member.get("level")
     return row
 
 
@@ -424,6 +429,7 @@ def _roster_attention(roster: dict) -> list:
             life=row["life"] if row.get("life") in ("ghost", "dead") else None,
             zone=row.get("zone"),
             stuck_kind=row.get("stuck_kind") or "",
+            member=row,
         )
         for row in stuck
     ]
@@ -447,6 +453,7 @@ def _roster_attention(roster: dict) -> list:
             row.get("family"),
             {"type": "member", "id": row.get("name") or ""},
             zone=row.get("zone"),
+            member=row,
         )
         for row in down
     ]
@@ -473,7 +480,7 @@ def _run_attention(runs: list) -> list:
 def _attention(
     roster: dict | None, runs: list | None
 ) -> tuple[list | None, int | None]:
-    """(the ranked rows a page draws, how many there are), or (None, None)
+    """(every row, ranked, and how many there are), or (None, None)
     when neither source that can name a problem answered. The total is null
     when one source failed: the rows that answered still draw, but their
     count is no exact total for a realm half read."""
@@ -492,7 +499,7 @@ def _attention(
         )
     )
     total = len(deduped) if roster is not None and runs is not None else None
-    return deduped[:ATTENTION_SHOWN], total
+    return deduped, total
 
 
 def _unknowns(readings: dict, states: dict, data: dict) -> list:
@@ -551,8 +558,9 @@ def _data(readings: dict, names: list, readiness: dict) -> dict:
     }
 
 
-def build_now(ctx, now_at: int) -> dict:
-    """The whole answer from its sources, at `now_at` Unix seconds."""
+def build_all(ctx, now_at: int) -> dict:
+    """The whole answer from its sources, at `now_at` Unix seconds, with every
+    attention row."""
     # The context's presence reader is bound to the request's reader, and a
     # stale window refreshes this build after that request has closed it.
     # Bind presence to the reader this build owns.
@@ -582,16 +590,48 @@ def build_now(ctx, now_at: int) -> dict:
     return _envelope.envelope(now_at, sources, _unknowns(readings, states, data), data)
 
 
-def now(_query: dict, ctx) -> tuple[int, dict]:
-    """GET /api/v3/now - the Now page in one read: shell facts, the realm's
-    verdict, ranked attention, guilds, families and runs."""
-    return 200, shared_build(
+def now_page(whole: dict) -> dict:
+    """The Now page's share of a build: its first attention rows, and the count
+    of them all."""
+    data = whole["data"]
+    if data["attention"] is None:
+        return whole
+    shown = data["attention"][:ATTENTION_SHOWN]
+    return {**whole, "data": {**data, "attention": shown}}
+
+
+def attention_page(whole: dict) -> dict:
+    """The Attention page's share of a build: every row, the families and the runs."""
+    keys = ("attention", "attention_total", "families", "runs", "recent_runs")
+    return {**whole, "data": {key: whole["data"][key] for key in keys}}
+
+
+def build_now(ctx, now_at: int) -> dict:
+    """What /api/v3/now answers, at `now_at` Unix seconds."""
+    return now_page(build_all(ctx, now_at))
+
+
+def _shared(ctx) -> dict:
+    """One build for both routes, so the two pages never disagree."""
+    return shared_build(
         ctx,
         "/api/v3/now",
-        lambda shared_ctx: build_now(shared_ctx, int(time.time())),
+        lambda shared_ctx: build_all(shared_ctx, int(time.time())),
         ttl=TTL_SECONDS,
         stale=STALE_SECONDS,
     )
 
 
-ROUTES = {"/api/v3/now": now}
+def now(_query: dict, ctx) -> tuple[int, dict]:
+    """GET /api/v3/now - the Now page in one read: shell facts, the realm's
+    verdict, ranked attention, guilds, families and runs."""
+    return 200, now_page(_shared(ctx))
+
+
+def attention(_query: dict, ctx) -> tuple[int, dict]:
+    """GET /api/v3/attention - every family, member and run that needs a look,
+    worst first, with the families and the runs."""
+    return 200, attention_page(_shared(ctx))
+
+
+ROUTES = {"/api/v3/now": now, "/api/v3/attention": attention}
