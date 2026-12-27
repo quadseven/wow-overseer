@@ -510,6 +510,12 @@ body is read.
 - Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
 - Example: `overseer get /api/v3/clips limit=20`
 
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one filtered page of the guild chronicle, newest first.
+- Example: `overseer get /api/v3/feed guild=cave`
+
 ## `GET /api/v3/now`
 
 - Query: none
