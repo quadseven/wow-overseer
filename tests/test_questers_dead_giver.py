@@ -71,17 +71,33 @@ def dead_giver_world():
     ]
     givers = [
         giver_row(893, STEELFORGE, TATTERNACK, 0, 275, name="Tatternack Steelforge"),
-        giver_row(893, STEELFORGE, TATTERNACK, 0, 275, name="Tatternack Steelforge",
-                  role="end"),
-        giver_row(650, QUARTER_MINUTE_SPAWN, QUARTER_MINUTE, 40, 25,
-                  name="A Quick Marshal"),
-        giver_row(650, QUARTER_MINUTE_SPAWN, QUARTER_MINUTE, 40, 25,
-                  name="A Quick Marshal", role="end"),
+        giver_row(
+            893,
+            STEELFORGE,
+            TATTERNACK,
+            0,
+            275,
+            name="Tatternack Steelforge",
+            role="end",
+        ),
+        giver_row(
+            650, QUARTER_MINUTE_SPAWN, QUARTER_MINUTE, 40, 25, name="A Quick Marshal"
+        ),
+        giver_row(
+            650,
+            QUARTER_MINUTE_SPAWN,
+            QUARTER_MINUTE,
+            40,
+            25,
+            name="A Quick Marshal",
+            role="end",
+        ),
         giver_row(895, 14500, THIRD_MARSHAL, 80, 275, name="A Third Marshal"),
         giver_row(895, 14501, THIRD_MARSHAL, 82, 275, name="A Third Marshal"),
         giver_row(895, 14502, THIRD_MARSHAL, 84, 275, name="A Third Marshal"),
-        giver_row(895, 14500, THIRD_MARSHAL, 80, 275, name="A Third Marshal",
-                  role="end"),
+        giver_row(
+            895, 14500, THIRD_MARSHAL, 80, 275, name="A Third Marshal", role="end"
+        ),
         giver_row(896, UNREAD_MARSHAL_SPAWN, UNREAD_MARSHAL, 120, 0),
         giver_row(896, UNREAD_MARSHAL_SPAWN, UNREAD_MARSHAL, 120, 0, role="end"),
     ]
@@ -149,8 +165,9 @@ def dead_ask(qid=893, age=2, name="Mirra", giver=0, yards=9.8, walk=True):
     ]
     if walk:
         for guid in (
-            (GIVER_SPAWN[qid],) if isinstance(GIVER_SPAWN.get(qid), int) else
-            tuple(GIVER_SPAWN.get(qid, ()))
+            (GIVER_SPAWN[qid],)
+            if isinstance(GIVER_SPAWN.get(qid), int)
+            else tuple(GIVER_SPAWN.get(qid, ()))
         ):
             rows.append(arrived_walk(guid=guid, age=age + 2, yards=yards, name=name))
     return rows

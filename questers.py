@@ -3461,9 +3461,7 @@ def next_move(
     # even when the quester has left the giver's zone (#4260), and a quest
     # resting its dead-giver asks the same (#4627).
     unsailed = failed_crossings(member.name, crossings, no_boat, waits)
-    move, why = _travel(
-        cat, member, skip | giver_waits | rests, left, unsailed, avoid
-    )
+    move, why = _travel(cat, member, skip | giver_waits | rests, left, unsailed, avoid)
     if move is None and crossing_wait:
         why = crossing_wait
     elif move is None and giver_waits:
