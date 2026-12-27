@@ -41,8 +41,8 @@ class AttunedFirst(unittest.TestCase):
         seekers = [wanter("Want"), filler("Fill")]
         _aims, moves, _cohorts = gated(seekers, recent=recent)
         self.assertTrue(moves["Want"].holds and moves["Fill"].holds)
-        aims, moves, _cohorts = gated(seekers, owing=["Want", "Fill"], recent=recent)
-        self.assertEqual((aims, moves), ({}, {}))
+        _aims, moves, _cohorts = gated(seekers, owing=["Want", "Fill"], recent=recent)
+        self.assertFalse(moves["Want"].holds or moves["Fill"].holds)
 
     def test_a_seat_that_owes_it_fills_no_cohort(self):
         seekers = [*rows("W", 4), filler("Fill")]
@@ -61,6 +61,65 @@ class AttunedFirst(unittest.TestCase):
         rich = pvpgear.replace(wanter("Rich"), honor=5000)
         _aims, moves, _cohorts = gated([rich], owing=["Rich"])
         self.assertIn(moves["Rich"].kind, (pvpgear.BUY, pvpgear.ACROSS))
+
+
+def answered(name, command, age, outcome, status="delivered"):
+    return recent_row(name, command, age, status, '{"outcome":"%s"}' % outcome)
+
+
+class LeavesTheQueue(unittest.TestCase):
+    """The module refuses a whole run over one member still in a queue."""
+
+    def move(self, *recent, owing=("Seat",), maps=None):
+        _aims, moves, _cohorts = gated([filler("Seat")], owing, recent, maps)
+        return moves.get("Seat")
+
+    def test_a_seat_in_a_queue_leaves_the_one_it_is_in(self):
+        for age in (5, 600):
+            with self.subTest(age=age):
+                row = answered("Seat", "bg-queue av", age, "already")
+                aims, moves, _cohorts = gated([filler("Seat")], ["Seat"], (row,))
+                step, doing, held = guildjobs._pvp_first(
+                    member("Seat"), (aims["Seat"], moves["Seat"]), (row,), 0
+                )
+                self.assertEqual(
+                    [(r.kind, r.command) for r in step.rows], [("guild", "bg-leave av")]
+                )
+                self.assertIn("leaves the Alterac Valley queue", doing)
+                self.assertFalse(held)
+
+    def test_no_leave_is_asked(self):
+        queue = answered("Seat", "bg-queue av", 60, "queued")
+        for why, recent, kw in (
+            ("never queued", (), {}),
+            (
+                "the queue was refused",
+                (answered("Seat", "bg-queue av", 60, "refused", "error"),),
+                {},
+            ),
+            ("it left", (answered("Seat", "bg-leave av", 30, "left"), queue), {}),
+            (
+                "asked just now",
+                (answered("Seat", "bg-leave av", 3, "refused", "error"), queue),
+                {},
+            ),
+            ("it owes nothing", (queue,), {"owing": ()}),
+        ):
+            with self.subTest(why=why):
+                move = self.move(*recent, **kw)
+                self.assertNotEqual(getattr(move, "kind", ""), pvpgear.LEAVE)
+
+    def test_a_refused_leave_is_asked_again_later(self):
+        queue = answered("Seat", "bg-queue av", 60, "queued")
+        refused = answered(
+            "Seat", "bg-leave av", pvpgear.QUEUE_MINUTES, "refused", "error"
+        )
+        self.assertEqual(self.move(refused, queue).kind, pvpgear.LEAVE)
+
+    def test_a_seat_inside_a_battleground_does_not_leave(self):
+        queue = answered("Seat", "bg-queue wsg", 5, "queued")
+        move = self.move(queue, maps={"Seat": pvpgear.WSG.map_id})
+        self.assertEqual(move.kind, pvpgear.INSIDE)
 
 
 def member(name):

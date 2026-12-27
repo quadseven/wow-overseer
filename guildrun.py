@@ -965,10 +965,9 @@ def benched(recent: list) -> set:
 
 
 # A SEAT IN A BATTLEGROUND QUEUE IS NOT PROPOSED (#2654). The module refuses a
-# run over one named member waiting in a battleground queue, and nothing can
-# leave a queue: mod-overseer has no `bg-leave` verb, and the playerbots
-# `bg leave` action reads a value only its own join sets. A queue the pvp rung
-# opened before levelling came first (#2583) therefore stands until the
+# run over one named member waiting in a battleground queue. Only a raid seat
+# that owes the attunement is sent out of one (pvpgear.leaves); a queue the pvp
+# rung opened before levelling came first (#2583) stands until the
 # worldserver restarts, and each seat in one cost a run's whole minute as a
 # refusal while the run was formed again without it. The module's own answers
 # say who is queued: a `bg-queue` row it answered "queued" or "already", newer
