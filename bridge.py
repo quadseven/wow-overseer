@@ -19841,7 +19841,13 @@ class Bridge(discord.Client):
         pressure: bool,
         in_run: bool,
         errand_active: bool,
+        cohort=None,
     ) -> None:
+        # A WALK NOBODY CUTS SHORT STAYS (townslot.KEEPS_WHILE_CLOSING, #4714).
+        # Looked up: the economy tests load this step in isolation.
+        slot_for = getattr(self, "_cohort_town_slot", None)
+        if slot_for and slot_for(cohort).walk_kept(current_aim, time.monotonic()):
+            return
         release = self._claims.release_ground(
             aim=current_aim,
             pressure=pressure,
@@ -20047,7 +20053,7 @@ class Bridge(discord.Client):
             free_slots, sellable=sellable_counts)
         errand_active = _town_errand_active(names)
         await self._release_stale_ground_aim_for_vendor(
-            names, leader, current_aim, pressure, in_run, errand_active
+            names, leader, current_aim, pressure, in_run, errand_active, cohort
         )
 
         # THE RECIPE HAND-OFF RUNS ABOVE THE TOWN-RUN GATE, ON PURPOSE
@@ -33451,9 +33457,13 @@ class Bridge(discord.Client):
                 log.info("attunement: %s: wrote %s for %s (command %d)", who,
                          command, name, written)
         if step.aim:
+            # NEXT IN LINE, NOT LAST (#4714). A town pass that had waited a
+            # little longer flew the leader home from 429 yards short of him.
+            # Another errand's lease and a starved pass still come first.
             claimed = await self._claim_town_slot(
                 ATTUNE_CLAIMANT, leader, step.point,
-                cohort=None if own else key)
+                cohort=None if own else key,
+                closing_yards=step.yards, priority_after=0.0)
         if step.release:
             released = await asyncio.to_thread(_release_trade_errand, leader,
                                                step.point)

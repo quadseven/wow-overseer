@@ -251,6 +251,7 @@ class Step:
     hold_planner: bool = False
     aim: bool = False  # aim the leader at Lothos through the town slot
     point: str = ""  # the aim to claim or hand back (WAY_AIM, then his ground)
+    yards: float | None = None  # how far the leader stands from Lothos
     release: bool = False  # the leader stands at Lothos: hand the aim back
     rows: tuple = ()  # (name, command) to write
     finish: int = 0  # the overseer's own queue entry to end first (#4714)
@@ -392,6 +393,7 @@ def _go(facts: Facts, members: tuple, ready: list) -> Step:
         aim=not at_lothos and bool(point),
         release=at_lothos and bool(point),
         point=point,
+        yards=far,
         rows=rows,
     )
 
