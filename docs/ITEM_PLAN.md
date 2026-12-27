@@ -126,4 +126,6 @@ Each executor route has its own ticket, and each ticket refers to #1967.
 
 ## Raid seats (#2609)
 
+A banked stack has one answer too (#4710). The bank pass reads the stacks the plan leaves in the bank (`itemplan_shadow.stays_banked`) and withdraws none of them as a spare copy, for the bags or for the guild vault. A hand-off, a craft errand that is short of the stack, and a recipe its holder can learn still fetch it.
+
 The approved raid seats outside each family's first group run the same plan at a town stop (`seatbags.py`). A seat under `TRIGGER_FREE` free carried slots has its whole bags read (the guild job read holds only what a vendor buys) and planned without the guild bank or gift routes, which a seat does not have. The plan's sales and its personal bank deposits reach the guild job as `plan_sales` and `plan_bank`; `guildjobs.seat_loop_first` sends the seat to a vendor (`seat-sell`, every 20 minutes at most) and then to the nearest banker spawn (`seat-bank`, every 30 minutes at most, `GUILD_SEAT_BANK=off` stops it). The sale rides `ITEMPLAN_SELL_VENDOR` and its release gates; the sell row still passes the keep and epic gates. Log lines: `seat bags:` (the plan per seat) and `guild jobs: ... walks to a vendor to sell` / `walks to a banker to bank`.

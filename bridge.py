@@ -50311,7 +50311,7 @@ def _bank_plan_leaves(names: list) -> tuple:
                 | {m[0] for m in (extras.guild_crafters or ())}
                 | {m[0] for m in (extras.guild_class_members or ())}
             )
-            gift_books = {}
+            gift_books, stays = {}, frozenset()
             leaves = itemplan_shadow.leaving(
                 report.plan, list(zip(stacks, rows, strict=True)), routes, key,
                 guild_names=guild_names)
@@ -50320,6 +50320,7 @@ def _bank_plan_leaves(names: list) -> tuple:
                 banked, pairs = itemplan_shadow.banked_plan(
                     list(key), family, banked_rows, rows, free_slots, extras,
                     gear_rows=gear_rows, worn_rows=worn_rows)
+                stays = itemplan_shadow.stays_banked(banked, pairs)
                 if itemplan.SELL_VENDOR in routes:
                     leaves.update(itemplan_shadow.sold_from_bank(banked, pairs))
                 leaves.update(
@@ -50332,9 +50333,17 @@ def _bank_plan_leaves(names: list) -> tuple:
         except Exception:
             log.exception("bank: the item plan could not be read; nothing new is "
                           "stored on the keeper rule's word this pass")
-            leaves, unread, gift_books = {}, True, {}
-        _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books)
+            leaves, unread, gift_books, stays = {}, True, {}, frozenset()
+        _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books, stays)
         return leaves, unread, gift_books
+
+
+def _bank_plan_stays(names: list) -> frozenset:
+    """Guids of banked stacks the item plan leaves in the bank, from the plan
+    `_bank_plan_leaves` read last; empty when it read none, or while nothing
+    carries the plan's bank routes out (`itemplan_route.enabled`)."""
+    hit = _BANK_LEAVES_CACHE.get(tuple(sorted(str(n) for n in names or ())))
+    return hit[5] if hit is not None and itemplan_route.enabled() else frozenset()
 
 
 # Whether the item plan wants more guild bank slots than are free (#4485).
@@ -50474,6 +50483,8 @@ def _plan_bank(names: list) -> "bank.Plan":
             # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604).
             plan_leaves=plan_leaves, plan_unread=plan_unread,
             gift_books=gift_books,
+            # WHAT THE ITEM PLAN LEAVES IN A BANK IS NOT FETCHED BACK OUT.
+            plan_stays=_bank_plan_stays(names),
         )
         # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
         # the resume floor puts its trade goods down, and nothing is fetched back
