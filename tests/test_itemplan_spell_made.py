@@ -48,6 +48,15 @@ class SpellMade(unittest.TestCase):
             got, {"Major Healthstone": KEEP_CARRY, "Greater Healthstone": DESTROY}
         )
 
+    def test_a_glyph_of_a_stone_is_no_stone(self):
+        """It asks a higher level than a soulstone, so as a stone it would be
+        the better one and the soulstone the spare."""
+        glyph = (42470, "Glyph of Soulstone", 16, 18, 1)
+        self.assertEqual(
+            self.routes((SOUL, glyph), WARLOCK)["Major Soulstone"], KEEP_CARRY
+        )
+        self.assertEqual(itemplan._spell_made_kind(item(glyph), WARLOCK), "")
+
     def test_another_class_and_another_item_go_the_way_they_went(self):
         self.assertEqual(
             self.routes((HEALTH,), itemplan.ROGUE), {"Major Healthstone": DESTROY}
