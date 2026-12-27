@@ -4797,6 +4797,23 @@ def _memo_job(write, *args) -> None:
         log.exception("bridge memo: a clock memo write failed")
 
 
+def _stored_strand_watch() -> holdclock.SplitWatch:
+    """The strand hearth's watch, holding the split clocks the last process left.
+
+    The split clock ends the leader's fetch after an hour and opens the far
+    stone after two (strandhearth.py); a bridge that starts again within the
+    hour never reached either. Reads the store, so call it off the event loop.
+    """
+    watch = holdclock.SplitWatch(holdclock.Clocks(
+        holdclock.STRAND_SPLIT_KIND, lambda k: _memo_read(k),
+        lambda *a: _MEMO_WRITER.submit(_memo_job, _memo_upsert, *a),
+        lambda *a: _MEMO_WRITER.submit(_memo_job, _memo_delete, *a),
+        mono=lambda: time.monotonic(), wall=lambda: time.time()),
+        strandhearth.SPLIT)
+    watch.load()
+    return watch
+
+
 class _ClockMemo(dict):
     """A bridge clock that a restart does not start over (#817).
 
@@ -21982,7 +21999,9 @@ class Bridge(discord.Client):
         nothing is granted.
         """
         intents = await asyncio.to_thread(_fetch_family_intents)
-        watch = self.__dict__.setdefault("_strand_watch", {})
+        watch = self.__dict__.get("_strand_watch")
+        if watch is None:
+            watch = self._strand_watch = await asyncio.to_thread(_stored_strand_watch)
         now = time.monotonic()
         wanted = {}
         inside = set()
