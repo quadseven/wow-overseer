@@ -12,10 +12,10 @@ import { card, fact, linksCard, partyCard, runCard } from "./_character.js";
 // (bag_pressure.TOWN_RUN_FREE_SLOTS), so the page warns at the same count.
 export const LOW_FREE = 3;
 
-const KIND_OF = {
-  Consumables: "Consumables", "Quest items": "Quest items", Weapons: "Gear", Armor: "Gear",
-  Bags: "Other", Recipes: "Other", Reagents: "Other", Miscellaneous: "Other", Other: "Other",
-};
+const KIND_OF = { Consumables: "Consumables", "Quest items": "Quest items", Weapons: "Gear", Armor: "Gear" };
+// vclient.py ranks every trade goods label below its other kinds.
+const TRADE_RANKS = 10;
+const kindOf = (c) => KIND_OF[c.category] || (c.category_rank < TRADE_RANKS ? "Trade goods" : "Other");
 const KINDS = ["Consumables", "Trade goods", "Quest items", "Gear", "Other"];
 const SHOWN = 8;
 
@@ -31,7 +31,7 @@ export function byKind(f) {
   for (const c of cells) {
     const seen = items.get(c.entry);
     if (seen) seen.count += c.count;
-    else items.set(c.entry, { ...c, kind: c.category ? KIND_OF[c.category] || "Trade goods" : "Other" });
+    else items.set(c.entry, { ...c, kind: kindOf(c) });
   }
   const all = [...items.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   return KINDS.map((kind) => [kind, all.filter((i) => i.kind === kind)]).filter(([, list]) => list.length);

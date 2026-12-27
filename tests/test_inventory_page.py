@@ -88,9 +88,24 @@ class TheInventoryPages(unittest.TestCase):
         self.assertIn('Gear <span class="num">1</span>', out)
         self.assertIn("2 different items", out)
 
-    def test_a_trade_subclass_is_a_trade_good(self):
-        out = page(frame([cell(1, 1, "Cloth"), None]))["page"]
-        self.assertIn('Trade goods <span class="num">1</span>', out)
+    def test_trade_goods_are_the_servers_own_ranks(self):
+        for sub in (*vclient._TRADE_SUB, None):
+            kind = vclient.item_category({"item_class": 7, "item_subclass": sub})
+            with self.subTest(kind=kind):
+                out = page(frame([cell(1, **kind), None]))["page"]
+                self.assertIn('Trade goods <span class="num">1</span>', out)
+
+    def test_every_other_kind_and_an_unknown_one_is_no_trade_good(self):
+        known = [
+            vclient.item_category({"item_class": n})
+            for n in vclient._CLASS_LABEL
+            if n != vclient._GEM
+        ]
+        cells = [cell(n, **kind) for n, kind in enumerate(known, 1)]
+        cells.append(cell(99, category="A new kind"))
+        out = page(frame(cells))["page"]
+        self.assertNotIn("Trade goods", out)
+        self.assertIn('data-item-row="Item 99"', out.split("Other <")[1])
 
     def test_a_read_without_kinds_says_so(self):
         out = page(frame([cell(1, category=None), None]))["page"]
