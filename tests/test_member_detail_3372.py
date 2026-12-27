@@ -625,7 +625,15 @@ class TheMoltenCoreCard(unittest.TestCase):
     CHAINS = "/api/v2/classchain?name=Grug"
     ACTIVITY = "/api/v2/activity?name=Grug"
 
-    def page(self, seat=None, chains=None, level=60, raid_guilds=("Cave",), start=59):
+    def page(
+        self,
+        seat=None,
+        chains=None,
+        level=60,
+        raid_guilds=("Cave",),
+        start=59,
+        lineup=True,
+    ):
         roster = {
             "members": [dict(member(), level=level)],
             "raid_guilds": list(raid_guilds),
@@ -644,6 +652,8 @@ class TheMoltenCoreCard(unittest.TestCase):
                 "checked_at": 1_800_000_000,
             },
         }
+        if not lineup:
+            del reads[self.LINEUP]
         if chains is not None:
             reads[self.CHAINS] = {"chains": [{"done": d} for d in chains]}
         return render_member("overview", reads)
@@ -678,6 +688,11 @@ class TheMoltenCoreCard(unittest.TestCase):
         self.assertIn(">no raid seat<", got)
         # Class quests, attunement and fire resistance: none was read.
         self.assertEqual(got.count("not measured"), 3)
+
+    def test_an_unread_lineup_is_not_said_to_be_no_seat(self):
+        got = self.card(lineup=False)
+        self.assertIn(">raid seat not measured<", got)
+        self.assertNotIn("no raid seat", got)
 
     def test_only_a_raiding_guild_is_asked_for_its_lineup(self):
         script = """
