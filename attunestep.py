@@ -23,7 +23,10 @@ WHAT THIS DECIDES, per family, on the campaign queue's own cycle:
     Mountain's first (campaignplan._toward_lothos, #4092).
   * The family's queue still has runs to make (campaignplan.due says nothing
     is due), or the family is on another job or mid-run: wait. An operator's
-    order and a planned run always come first.
+    order and a run under way always come first. An entry the overseer wrote
+    itself has its turn and then gives way (campaignplan.yielding_entry,
+    #4714): the step ends it between runs, and the planner chooses again after
+    the walk.
   * Otherwise the step is the family's: the planner is held so it does not
     queue the next dungeon over the walk; the leader is aimed at Lothos
     (creature 14387, the bare entry mod-overseer resolves to the nearest
@@ -168,6 +171,7 @@ class Facts:
     job: str = ""
     mid_run: bool = False
     due: bool = False  # campaignplan.due has a reason: the queue ran out
+    yields: int = 0  # the overseer's own entry this walk may end (#4714)
     recent: frozenset = field(default_factory=frozenset)  # (name, command)
 
 
@@ -219,6 +223,7 @@ class Step:
     aim: bool = False  # aim the leader at Lothos through the town slot
     release: bool = False  # the leader stands at Lothos: hand the aim back
     rows: tuple = ()  # (name, command) to write
+    finish: int = 0  # the overseer's own queue entry to end first (#4714)
 
 
 def _names(members) -> str:
@@ -280,6 +285,12 @@ def _blocked_note(blocked) -> str:
     return "; ".join("%s %s" % (_names(ms), why) for why, ms in reasons.items())
 
 
+def _entry_to_end(facts: Facts) -> int:
+    """The queue entry the walk ends before it starts (#4714), or 0. Never
+    while a run is under way."""
+    return 0 if facts.due or facts.mid_run else int(facts.yields or 0)
+
+
 def _not_now(facts: Facts, members: tuple, needing: list, idle_jobs) -> Step | None:
     """Why the family cannot walk to Lothos this pass, or None."""
     away = [m for m in members if m.map_id is None or int(m.map_id) != EASTERN_KINGDOMS]
@@ -297,7 +308,7 @@ def _not_now(facts: Facts, members: tuple, needing: list, idle_jobs) -> Step | N
                 " (%s unread)" % _names(unread) if unread else "",
             ),
         )
-    if not facts.due:
+    if not facts.due and not _entry_to_end(facts):
         return Step(
             WAIT,
             "%s need%s Lothos Riftwaker, after the family's queued runs"
@@ -382,10 +393,10 @@ def step(facts: Facts, idle_jobs=("", "quest")) -> Step:
     if facts.spawn is None:
         return Step(WAIT, "Lothos Riftwaker has no spawn in the world database")
     needing = [m for m, _ in ready]
-    return _with_note(
-        _not_now(facts, members, needing, idle_jobs) or _go(facts, members, ready),
-        blocked,
-    )
+    found = _not_now(facts, members, needing, idle_jobs) or _go(facts, members, ready)
+    if found.hold_planner:
+        found = replace(found, finish=_entry_to_end(facts))
+    return _with_note(found, blocked)
 
 
 # --- the raid seats outside the campaign families (#4091) ---------------------
@@ -501,6 +512,7 @@ def facts_from_rows(
     job: str = "",
     mid_run: bool = False,
     due: bool = False,
+    yields: int = 0,
 ) -> Facts:
     """Facts out of the rows the bridge read with the statements above."""
     chars = {str(r.get("name")): r for r in member_rows or ()}
@@ -531,6 +543,7 @@ def facts_from_rows(
         job=job,
         mid_run=mid_run,
         due=due,
+        yields=yields,
         recent=recent,
     )
 

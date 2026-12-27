@@ -1393,6 +1393,34 @@ def due(rows: list, leader: dict | None, level_rows: list, dry=None) -> Due:
     return _outgrown(head, level_rows, dry)
 
 
+# How long an entry the overseer wrote itself has the family before the walk to
+# Lothos Riftwaker may end it (#4714). The walk has as long
+# (attunestep.HOLD_LIMIT_SECONDS), so the two take turns.
+OWN_ENTRY_TURN_SECONDS = 7200
+
+
+def yielding_entry(rows: list) -> int:
+    """The entry that gives way to the walk to Lothos (#4714), or 0.
+
+    The family's only entry, active for its turn, and written by the overseer:
+    the planner, or the switch off an idle quest drive. Such an entry is
+    replaced by the next plan, and one whose family never comes to its door
+    kept the family from the attunement for as long as it stood. An
+    operator's order never gives way, and neither does an entry whose age was
+    not read. Whether a run is under way is the caller's to judge.
+    """
+    if len(rows or ()) != 1:
+        return 0
+    head = rows[0]
+    if str(head.get("source") or "") not in (*PLANNED_SOURCES, IDLE_QUEST_SOURCE):
+        return 0
+    if str(head.get("status")) != "active":
+        return 0
+    if int(head.get("active_seconds") or 0) < OWN_ENTRY_TURN_SECONDS:
+        return 0
+    return int(head["id"])
+
+
 def _planned_run(head: dict) -> Run | None:
     """The run of a planner's own entry; None for an operator's order, which
     runs to its count, and for a door the planner does not know."""
