@@ -72,7 +72,6 @@ NON_TEXT_BORDER_TOKENS = (
 )
 CHART_FILL_TOKENS = (
     "--color-chart-fill",
-    "--color-chart-fill-gold",
     "--ok",
     "--warn",
     "--bad",
@@ -866,11 +865,11 @@ class TheTouchTargets(unittest.TestCase):
             '<article class="card"><div class="row">'
             '<a class="card-title" href="#/guilds/cave">Cave</a>'
             '<span class="tag tag-neutral">Grug</span></div>'
-            "<span>3 of 40 raid-ready (level 60)</span></article>"
+            "<span>3 at level 60</span></article>"
             '<article class="card"><div class="row">'
             '<a class="card-title" href="#/guilds/bonkers">Bonkers</a>'
             '<span class="tag tag-neutral">Zug</span></div>'
-            "<span>1 of 40 raid-ready (level 60)</span></article>"
+            "<span>1 at level 60</span></article>"
             "</div>"
             '<article class="card"><div class="row">'
             '<span class="card-title">Blackrock Depths clear</span>'

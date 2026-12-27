@@ -52,8 +52,8 @@ function summary(data, sync) {
   const counts = [];
   const measured = (data.guilds || []).filter((g) => g && g.at60 !== null && g.at60 !== undefined);
   if (measured.length) {
-    const ready = measured.reduce((n, g) => n + g.at60, 0);
-    counts.push(plural(ready, "raid-ready member") + " across " + plural(measured.length, "guild"));
+    const at60 = measured.reduce((n, g) => n + g.at60, 0);
+    counts.push(plural(at60, "member") + " at level 60 across " + plural(measured.length, "guild"));
   }
   const moments = (data.moments || []).length;
   if (moments) {
@@ -81,7 +81,7 @@ function guildSection(realm, guilds) {
   const wait = pendingRead(realm, 2);
   if (wait) return wait;
   if (!guilds.length) return state("empty", "No guilds reported", "The realm read returned an empty guild list.");
-  return html`<div class="grid">${guilds.map((g) => html`<article class="card"><div class="row">${cardHead(html`<a href="${g.href}">${g.name}</a>`, 3)}${g.family ? html`<span class="tag tag-neutral">${g.family}</span>` : ""}</div><span>${g.headline}</span><span class="muted">${value(g.size, (n) => plural(n, "member"))}${g.needed === null ? "" : ", " + g.needed + " needed"}</span></article>`)}</div>`;
+  return html`<div class="grid">${guilds.map((g) => html`<article class="card"><div class="row">${cardHead(html`<a href="${g.href}">${g.name}</a>`, 3)}${g.family ? html`<span class="tag tag-neutral">${g.family}</span>` : ""}</div><span>${g.headline}</span><span class="muted">${value(g.size, (n) => plural(n, "member"))}</span></article>`)}</div>`;
 }
 
 function momentSection(loot, chronicle, moments) {

@@ -233,14 +233,16 @@ class GamingView(unittest.TestCase):
         self.assertIn("L60", html)
         self.assertIn("offline", html)
 
-    def test_renders_guild_readiness_without_counting_unassigned_members(self):
+    def test_a_guild_counts_its_level_60s_and_calls_nobody_raid_ready(self):
         html = render()["html"]
         self.assertIn("Cave", html)
         self.assertIn("Bonkers", html)
-        self.assertIn("2 of 40 raid-ready (level 60)", html)
+        self.assertIn("2 at level 60", html)
         self.assertIn("4 members", html)
         self.assertIn("2 members", html)
-        self.assertNotIn("3 of 40 raid-ready (level 60)", html)
+        self.assertNotIn("3 at level 60", html)
+        self.assertNotIn("raid-ready", html)
+        self.assertNotIn("needed", html)
 
     def test_major_moments_render_the_full_story_source_time_and_chronicle_link(self):
         html = render()["html"]
@@ -309,7 +311,7 @@ class GamingView(unittest.TestCase):
         html = render()["html"]
         self.assertIn(
             '<p class="summary summary-ok" data-tone="ok">Grug is in Blackrock Depths. '
-            "4 raid-ready members across 2 guilds, 4 major moments.</p>",
+            "4 members at level 60 across 2 guilds, 4 major moments.</p>",
             html,
         )
         self.assertNotIn("from the overseer reads", html)
@@ -320,14 +322,14 @@ class GamingView(unittest.TestCase):
         self.assertIn(
             '<p class="summary summary-warn" data-tone="warn">Refresh failed, showing stale data. '
             "Grug is in Blackrock Depths. "
-            "4 raid-ready members across 2 guilds, 4 major moments.</p>",
+            "4 members at level 60 across 2 guilds, 4 major moments.</p>",
             failed_html,
         )
         overdue_html = render(ats={"/api/loot": NOW - 86400000})["html"]
         self.assertIn(
             '<p class="summary summary-warn" data-tone="warn">Daily refresh is overdue, showing stale data. '
             "Grug is in Blackrock Depths. "
-            "4 raid-ready members across 2 guilds, 4 major moments.</p>",
+            "4 members at level 60 across 2 guilds, 4 major moments.</p>",
             overdue_html,
         )
 
@@ -344,7 +346,7 @@ class GamingView(unittest.TestCase):
             "Grug is in Blackrock Depths. 4 major moments.</p>",
             html,
         )
-        self.assertNotIn("0 raid-ready", html)
+        self.assertNotIn("at level 60 across", html)
 
     def test_header_summary_shows_not_measured_when_all_reads_fail(self):
         got = run(
