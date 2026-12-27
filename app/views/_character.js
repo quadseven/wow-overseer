@@ -15,11 +15,11 @@ const SEATS = { tank: "Tank", healer: "Healer", dps: "Damage" };
 
 const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
 
-function card(title, aside, body, extra) {
+export function card(title, aside, body, extra) {
   return html`<section class="${"card ch-card" + (extra ? " " + extra : "")}"><div class="row mb-between"><h2 class="pf-h">${title}</h2>${aside ? html`<span class="dim mb-s">${aside}</span>` : ""}</div>${body}</section>`;
 }
 
-function fact(k, v) {
+export function fact(k, v) {
   return html`<div class="pd-stat"><span>${k}</span><span class="num">${v}</span></div>`;
 }
 
@@ -53,7 +53,7 @@ export function runOf(now, name) {
   return now.data.runs.find((r) => r.live && (r.party || []).some((p) => p.name === name)) || null;
 }
 
-function runCard(run) {
+export function runCard(run) {
   if (run === undefined) return card("Current run", "", notMeasured());
   if (!run) return card("Current run", "", html`<p class="muted ch-line">Not in a run.</p><a href="#/runs">All runs</a>`);
   const known = run.bosses_total !== null && run.bosses_total !== undefined && run.bosses_done !== null && run.bosses_done !== undefined;
@@ -67,7 +67,7 @@ function seatRow(p, note) {
 }
 
 // The party of its run, or the family when it is in none.
-function partyCard(m, run, roster) {
+export function partyCard(m, run, roster) {
   if (run) return card("Party", plural(run.party.length, "seat"), run.party.map((p) => seatRow(p, "L" + p.level + " " + (SEATS[p.seat] || cap(p.seat)))));
   const kin = m.family ? (roster.members || []).filter((x) => x.family === m.family) : [];
   if (!kin.length) return "";
@@ -100,8 +100,8 @@ function originCard(member, origin) {
   return card("Where the gear came from", rows.length ? plural(rows.length, "piece") + " recorded" : "", body);
 }
 
-function linksCard(name) {
-  const to = [["Bags", "bags"], ["Bank", "bank"], ["Quests", "quests"], ["Upgrades", "upgrades"]];
+export function linksCard(name, here = "gear") {
+  const to = [["Character", "gear"], ["Bags", "bags"], ["Bank", "bank"], ["Quests", "quests"], ["Upgrades", "upgrades"]].filter(([, tab]) => tab !== here);
   return card("Quick links", name, html`<div class="ch-links">${to.map(([label, tab]) => html`<a class="btn btn-secondary" href="${memberHref(name, tab)}">${label}</a>`)}</div>`);
 }
 

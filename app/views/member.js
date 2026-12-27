@@ -15,7 +15,8 @@
 //              Upgrades is /api/v2/upgrades
 //   Quests     the class quest chains (/api/v2/classchain) and the quest log
 //              (/api/client/quests)
-//   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
+//   Inventory  the Bags and Bank pages (_inventory.js): 44px cells, the items
+//              by kind (/api/client/bags, /api/client/bank) and the live run
 //   Activity   every command and the realm's answer (/api/v2/activity)
 
 import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status, filterField, announceStatus } from "../ui.js";
@@ -31,6 +32,7 @@ import { handoffFocus } from "../focus.js";
 import { guildSlug } from "../families.js";
 import { badgesCard, CSS as ACH_CSS } from "./_achievements.js";
 import { characterGrid, runOf } from "./_character.js";
+import { inventoryPage } from "./_inventory.js";
 import { changesPath, pageKey } from "../models/gearchanges.js";
 import { bindMarkSeen, renderFeed } from "./gearchanges.js";
 import { spellName, wowheadSpellUrl } from "../models/spelllookup.js";
@@ -385,7 +387,9 @@ function coarsePointer() {
   return typeof window !== "undefined" && !!window.matchMedia && !!window.matchMedia("(pointer: coarse)").matches;
 }
 
-export function inventoryTab(ctx, m, tab) {
+// With the roster it is the Bags or Bank page (_inventory.js); without it, the
+// plain grids of Now's panels.
+export function inventoryTab(ctx, m, tab, roster) {
   const bank = tab === "bank";
   const r = read(ctx, (bank ? "/api/client/bank" : "/api/client/bags") + q(m.name));
   const s = seg("Inventory", [{ label: "Bags", href: href(m.name, "bags"), current: !bank }, { label: "Bank", href: href(m.name, "bank"), current: bank }]);
@@ -397,7 +401,7 @@ export function inventoryTab(ctx, m, tab) {
   // the cells and the money. The hint follows the pointer, not the width:
   // a touch screen is not told to hover, whatever size it is.
   const hint = coarsePointer() ? "tap an item" : "hover or tap an item";
-  return html`${s}<div class="inv-head"><h2 class="inv-title mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</h2><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><div class="row inv-filter-row">${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}<span class="dim mb-s inv-count" data-bag-count></span></div>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
+  return html`${s}<div class="inv-head"><h2 class="inv-title mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</h2><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><div class="row inv-filter-row">${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}<span class="dim mb-s inv-count" data-bag-count></span></div>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${roster ? inventoryPage({ m, f, bank, roster, grid: invCells, run: runOf(read(ctx, NOW_READ).data, m.name) }) : invBags(f)}`;
 }
 
 // The bag name filter (#3372): what does not match dims in place, and the
@@ -419,6 +423,9 @@ function bindBagFilter(root) {
       const hit = !needle || name.includes(needle);
       if (name && hit) matched += 1;
       c.classList.toggle("inv-dim", !!needle && !name.includes(needle));
+    });
+    root.querySelectorAll("[data-item-row]").forEach((r) => {
+      r.classList.toggle("inv-dim", !!needle && !(r.getAttribute("data-item-row") || "").toLowerCase().includes(needle));
     });
     if (countEl) countEl.textContent = needle ? matched + " of " + total + " items match" : "";
     if (announce) {
@@ -531,13 +538,13 @@ function body(ctx, m, roster) {
   if (tab === "gear") return gearTab(ctx, m, roster);
   if (tab === "upgrades") return upgradesTab(ctx, m);
   if (tab === "quests") return questsTab(ctx, m);
-  if (tab === "bags" || tab === "bank") return inventoryTab(ctx, m, tab);
+  if (tab === "bags" || tab === "bank") return inventoryTab(ctx, m, tab, roster);
   if (tab === "activity") return activityTab(ctx, m);
   return overview(ctx, m, roster);
 }
 
 export default {
-  css: ["views/members.css", "views/character.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
+  css: ["views/members.css", "views/character.css", "views/inventory.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
   // The roster first: a name it does not hold is not a guild member, and that
   // member's own reads would only be refused. Once the roster is in and holds
   // the name, main.js widens the reads to the tab's.
@@ -546,7 +553,7 @@ export default {
     if (!roster || !byName(roster.members).has(ctx.params.name)) return ["/api/v2/roster"];
     const tab = ctx.params.tab || "overview";
     const teams = tab === "overview" || tab === "gear" ? teamsPath(roster, byName(roster.members).get(ctx.params.name).guild) : "";
-    const page = tab === "gear" ? [NOW_READ, "/api/v2/classchain" + q(ctx.params.name)] : [];
+    const page = tab === "gear" ? [NOW_READ, "/api/v2/classchain" + q(ctx.params.name)] : tab === "bags" || tab === "bank" ? [NOW_READ] : [];
     return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab), page, teams || []);
   },
   every: 30000,
