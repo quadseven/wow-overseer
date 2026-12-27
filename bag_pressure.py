@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Iterable
 
 import disposition
+import fireplan
 import gear
 import jobs
 import places
@@ -109,6 +110,22 @@ _QUEST_ITEMS_SQL = (
 # used to be `it.startquest > 0` alone, so a starter stayed protected for
 # ever after its quest was turned in. It now asks the holder's own
 # character_queststatus_rewarded for the quest it starts.
+# A TURN-IN NOBODY IS ON (#4693). At the level cap a priced white quest-class
+# item that no quest in the holder's log names is not held for a quest it could
+# still take: such a turn-in pays no experience there, no pass takes it, and
+# the stacks filled the bags a class quest and a run need. The items the fire
+# plan turns in for reputation stay. A holder whose level is unread keeps its
+# stacks, and an item with no vendor price is untouched, so nothing here lets a
+# destroy through.
+LEVEL_CAP = 60
+_SPARE_TURNIN_SQL = (
+    "(it.class = 12 AND it.Quality <= 1 AND it.SellPrice > 0 "  # noqa: S608 - module constants only
+    "AND it.entry NOT IN (%d, %d) "
+    "AND COALESCE((SELECT chl.level FROM characters chl "
+    "WHERE chl.guid = ci.guid), 0) >= %d)"
+    % (fireplan.INCENDOSAUR_SCALE, fireplan.DARK_IRON_RESIDUE, LEVEL_CAP)
+)
+
 # The same test for a stack of any class: does an open quest name it, or does
 # it start a quest not yet rewarded? QUEST_NEEDED_SQL gates it to class 12;
 # the guild sale also asks it of a consumable (#1592), which a quest may name.
@@ -129,12 +146,12 @@ STACK_QUEST_NEEDED_SQL = (
     # The two holder tests sit in the MAX and not in the WHERE (#4473): with
     # them in the WHERE, MySQL walks the whole list of pairs for each stack
     # instead of looking the item up by key.
-    " OR COALESCE((SELECT MAX("
+    " OR (NOT " + _SPARE_TURNIN_SQL + " AND COALESCE((SELECT MAX("
     "NOT EXISTS (SELECT 1 FROM character_queststatus_rewarded qr2 "
     "WHERE qr2.guid = ci.guid AND qr2.quest = qt2.ID) "
     "AND (qt2.AllowableRaces = 0 OR (qt2.AllowableRaces & (1 << ("
     "(SELECT ch.race FROM characters ch WHERE ch.guid = ci.guid) - 1))) <> 0)) "
-    "FROM (" + _QUEST_ITEMS_SQL + ") qt2 WHERE qt2.item = ii.itemEntry), 0))"
+    "FROM (" + _QUEST_ITEMS_SQL + ") qt2 WHERE qt2.item = ii.itemEntry), 0)))"
 )
 QUEST_NEEDED_SQL = "(it.class = 12 AND " + STACK_QUEST_NEEDED_SQL + ")"
 
@@ -2464,7 +2481,7 @@ def bag_candidates(
 # not this rule, as before.
 EPIC_QUALITY = 4
 RARE_QUALITY = 3
-GUILD_LEVEL_CAP = 60
+GUILD_LEVEL_CAP = LEVEL_CAP
 
 
 def _read_int(value):
