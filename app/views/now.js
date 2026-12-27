@@ -14,7 +14,7 @@ import { wall as wallModel, headOf } from "../models/wall.js";
 import * as streams from "./now/streams.js";
 import { openPanel, pressed } from "./now/panel.js";
 import * as wm from "./now/worldmap.js";
-import { firstFamily, firstGuild } from "../families.js";
+import { firstFamily } from "../families.js";
 import * as stage from "./now/stage.js";
 import { pickStaged, connectPlan } from "./now/stagechoice.js";
 import { swapKeeping } from "./now/keepslots.js";
@@ -41,7 +41,7 @@ function chip(kind, label, href, n) {
 }
 
 function chips(m, c) {
-  const runsHref = "#/guilds/" + firstGuild() + "/runs";
+  const runsHref = "#/runs";
   if (!m) {
     return html`<div class="nchips" role="group" aria-label="What needs you">${[
       chip("stalled", "Stalled families not measured", "#/now/family/" + firstFamily(), null),
