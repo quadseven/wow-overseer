@@ -354,6 +354,17 @@ class TheRoadGrouped(unittest.TestCase):
         c_row = between(self.page, "6 seats at level 60", "Classic dungeons cleared")
         self.assertNotIn("not in the total", c_row)
 
+    def test_a_milestone_keeps_its_badge_name_and_tag_together(self):
+        titles = [
+            t.split('<span class="gate-rule"')[0]
+            for t in self.page.split('<span class="road-title">')[1:]
+        ]
+        self.assertEqual(8, len(titles))
+        for title in titles:
+            self.assertTrue(title.startswith('<span class="road-key">'), title)
+        tagged = [t for t in titles if "not in the total" in t.split("road-count")[0]]
+        self.assertEqual(2, len(tagged))
+
     def test_letters_are_chips_not_headings_and_counts_carry_units(self):
         self.assertIn("road-key", self.page)
         self.assertNotIn("<b>A</b>", self.page)
