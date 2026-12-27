@@ -144,7 +144,8 @@ function numbers(arm, bags, ser) {
 // How far this member is from Molten Core, by the four things the goal asks:
 // level 60, the class quests done, the attunement done, and the fire
 // resistance measured. `team` is the member's row of its guild's lineup, null
-// without a seat; `chains` its class quest chains, null when not read.
+// without a seat and undefined when the lineup was not read; `chains` its class
+// quest chains, null when not read.
 export function coreCard(m, team, chains) {
   const done = chains ? chains.filter((c) => c.done).length : 0;
   const quests = chains ? done === chains.length : null;
@@ -152,7 +153,7 @@ export function coreCard(m, team, chains) {
   const fire = team && team.fire_resistance !== undefined ? team.fire_resistance : null;
   const ready = coreReady({ level: m.level, class_quests: quests, attuned, fire_resistance: fire });
   const fact = (k, v, ok) => html`<div class="pf-num"><span class="dim mb-s">${k}</span><span class="${"mb-b num" + (ok ? " ok" : "")}">${v}</span></div>`;
-  const tag = !team ? html`<span class="tag tag-neutral">no raid seat</span>`
+  const tag = !team ? html`<span class="tag tag-neutral">${team === undefined ? "raid seat not measured" : "no raid seat"}</span>`
     : ready ? html`<span class="tag tag-accent">ready</span>` : html`<span class="tag tag-warn">not ready yet</span>`;
   return html`<section class="card pf-core" aria-labelledby="pf-core-h"><div class="row mb-between"><h2 id="pf-core-h" class="pf-h">Molten Core</h2>${tag}</div><div class="pf-nums">${fact("Level", m.level + " of " + CORE_LEVEL, m.level >= CORE_LEVEL)}${fact("Class quests", chains === null ? notMeasured() : chains.length ? done + " of " + chains.length + " done" : "none to do", quests)}${fact("Attunement", attuned === null ? notMeasured() : attuned ? "done" : "not yet", attuned)}${fact("Fire resistance", fire === null ? notMeasured() : fire)}</div></section>`;
 }
@@ -205,8 +206,8 @@ function overview(ctx, m, roster) {
   const bags = read(ctx, "/api/client/bags" + n);
   const ser = read(ctx, "/api/v2/series" + n).data;
   const chain = read(ctx, "/api/v2/classchain" + n);
-  const teams = teamsPath(roster, m.guild) ? read(ctx, teamsPath(roster, m.guild)).data : null;
-  const team = (teams && teams.members && teams.members[m.name]) || null;
+  const lineup = teamsPath(roster, m.guild) ? read(ctx, teamsPath(roster, m.guild)).data : {};
+  const team = lineup ? (lineup.members && lineup.members[m.name]) || null : undefined;
   const cmds = act.data ? (act.data.commands || []).slice(0, 3) : [];
   return html`<div class="pf-grid pf-over"><div class="pf-col">${stepCard(m, roster.checked_at)}${numbers(arm.data, bags.data, ser)}${levelled(m, act.data) ? "" : levelLine(act.data, ser)}${family(m, roster)}</div><div class="pf-col">${coreCard(m, team, chain.data ? chain.data.chains || [] : null)}<div class="card"><span class="dim mb-s">Recent commands and answers</span>${act.data ? (cmds.length ? commandRows(cmds) : notMeasured("no commands recorded")) : pendingRead(act, 1)}<a href="${href(m.name, "activity")}">All activity</a></div></div></div>${badgesCard(read(ctx, "/api/v2/achievements" + n), m.name)}`;
 }
