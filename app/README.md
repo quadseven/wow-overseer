@@ -32,6 +32,7 @@ empty list means no zone met the routing threshold on the sampled member's map.
 | `shell.js` | The top bar, phone header and tab bar, data age, `setBadge`, and `setThumb` (the guild switch on phone). |
 | `families.js` | The realm's families and family guilds from `/api/realm`: the routes, the nav and the views draw these, never names written into the app. |
 | `badges.js` | Nav badge providers. |
+| `views/_character.js` | The Character page: the member profile's gear tab at full width, drawn from the armory read, the live runs and the roster. Now's panel keeps the compact `paperdoll` card. |
 | `views/<name>.js` | One view per route kind. |
 | `views/<name>.css` | That view's own styles, listed in its `css`. |
 

@@ -9,8 +9,10 @@
 //              announcer has handed out (/api/v2/achievements); and the
 //              member's own Molten Core readiness (/api/v2/raidteams of
 //              its guild and its class quest chains, /api/v2/classchain)
-//   Gear       the paperdoll card (/api/armory/member) and Standing
-//              (/api/v2/training); Upgrades is /api/v2/upgrades
+//   Gear       the Character page (_character.js): the worn gear around the
+//              turntable (/api/armory/member), the Molten Core readiness, the
+//              live run (/api/v3/now), then Standing (/api/v2/training);
+//              Upgrades is /api/v2/upgrades
 //   Quests     the class quest chains (/api/v2/classchain) and the quest log
 //              (/api/client/quests)
 //   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
@@ -28,12 +30,14 @@ import { nowSeconds } from "../models/time.js";
 import { handoffFocus } from "../focus.js";
 import { guildSlug } from "../families.js";
 import { badgesCard, CSS as ACH_CSS } from "./_achievements.js";
+import { characterGrid, runOf } from "./_character.js";
 import { changesPath, pageKey } from "../models/gearchanges.js";
 import { bindMarkSeen, renderFeed } from "./gearchanges.js";
 import { spellName, wowheadSpellUrl } from "../models/spelllookup.js";
 import { CORE_LEVEL, coreReady } from "../models/core.js";
 
-const TABS = [["overview", "Overview"], ["gear", "Gear"], ["quests", "Quests"], ["bags", "Inventory"], ["activity", "Activity"]];
+const TABS = [["overview", "Overview"], ["gear", "Character"], ["quests", "Quests"], ["bags", "Inventory"], ["activity", "Activity"]];
+const NOW_READ = "/api/v3/now";
 const TAB_OF = { upgrades: "gear", bank: "bags" };
 
 // The raid lineup of a member's guild, or "" for a guild that raises none.
@@ -158,6 +162,13 @@ export function coreCard(m, team, chains) {
   return html`<section class="card pf-core" aria-labelledby="pf-core-h"><div class="row mb-between"><h2 id="pf-core-h" class="pf-h">Molten Core</h2>${tag}</div><div class="pf-nums">${fact("Level", m.level + " of " + CORE_LEVEL, m.level >= CORE_LEVEL)}${fact("Class quests", chains === null ? notMeasured() : chains.length ? done + " of " + chains.length + " done" : "none to do", quests)}${fact("Attunement", attuned === null ? notMeasured() : attuned ? "done" : "not yet", attuned)}${fact("Fire resistance", fire === null ? notMeasured() : fire)}</div></section>`;
 }
 
+function coreOf(ctx, m, roster) {
+  const chain = read(ctx, "/api/v2/classchain" + q(m.name)).data;
+  const lineup = teamsPath(roster, m.guild) ? read(ctx, teamsPath(roster, m.guild)).data : {};
+  const team = lineup ? (lineup.members && lineup.members[m.name]) || null : undefined;
+  return coreCard(m, team, chain ? chain.chains || [] : null);
+}
+
 // A member at the level cap for the whole window has no line to draw.
 function levelled(m, act) {
   return m.level >= CORE_LEVEL && !!act && act.start_level === act.level;
@@ -205,11 +216,8 @@ function overview(ctx, m, roster) {
   const arm = read(ctx, "/api/armory/member" + n);
   const bags = read(ctx, "/api/client/bags" + n);
   const ser = read(ctx, "/api/v2/series" + n).data;
-  const chain = read(ctx, "/api/v2/classchain" + n);
-  const lineup = teamsPath(roster, m.guild) ? read(ctx, teamsPath(roster, m.guild)).data : {};
-  const team = lineup ? (lineup.members && lineup.members[m.name]) || null : undefined;
   const cmds = act.data ? (act.data.commands || []).slice(0, 3) : [];
-  return html`<div class="pf-grid pf-over"><div class="pf-col">${stepCard(m, roster.checked_at)}${numbers(arm.data, bags.data, ser)}${levelled(m, act.data) ? "" : levelLine(act.data, ser)}${family(m, roster)}</div><div class="pf-col">${coreCard(m, team, chain.data ? chain.data.chains || [] : null)}<div class="card"><span class="dim mb-s">Recent commands and answers</span>${act.data ? (cmds.length ? commandRows(cmds) : notMeasured("no commands recorded")) : pendingRead(act, 1)}<a href="${href(m.name, "activity")}">All activity</a></div></div></div>${badgesCard(read(ctx, "/api/v2/achievements" + n), m.name)}`;
+  return html`<div class="pf-grid pf-over"><div class="pf-col">${stepCard(m, roster.checked_at)}${numbers(arm.data, bags.data, ser)}${levelled(m, act.data) ? "" : levelLine(act.data, ser)}${family(m, roster)}</div><div class="pf-col">${coreOf(ctx, m, roster)}<div class="card"><span class="dim mb-s">Recent commands and answers</span>${act.data ? (cmds.length ? commandRows(cmds) : notMeasured("no commands recorded")) : pendingRead(act, 1)}<a href="${href(m.name, "activity")}">All activity</a></div></div></div>${badgesCard(read(ctx, "/api/v2/achievements" + n), m.name)}`;
 }
 
 // ---- Gear and Standing --------------------------------------------------------------------
@@ -263,7 +271,9 @@ function gearSummary(arm, tr) {
   return html`<p class="muted pf-gear-summary">${joinParts(parts, " | ")}</p>`;
 }
 
-export function gearTab(ctx, m) {
+// With the roster it is the Character page; without it, the compact card of
+// Now's panel, which reads only readsFor's paths.
+export function gearTab(ctx, m, roster) {
   const n = q(m.name);
   const arm = read(ctx, "/api/armory/member" + n);
   const tr = read(ctx, "/api/v2/training" + n);
@@ -271,8 +281,11 @@ export function gearTab(ctx, m) {
   const changes = read(ctx, changesPath(key, m.name));
   const wait = pendingRead(arm, 3);
   const data = arm.data || {};
-  const card = wait || paperdoll(data.member, data.doll, { bare: true });
-  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}${gearSummary(arm, tr)}<div class="pf-gear">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
+  const whole = !wait && roster && data.member && data.member.present;
+  const card = wait || (whole
+    ? characterGrid({ m, d: data, roster, run: runOf(read(ctx, NOW_READ).data, m.name), progress: coreOf(ctx, m, roster), step: stepCard(m, roster.checked_at) })
+    : paperdoll(data.member, data.doll, { bare: true }));
+  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}${gearSummary(arm, tr)}<div class="${whole ? "pf-gear ch-page" : "pf-gear"}">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
 }
 
 function upgradesTab(ctx, m) {
@@ -515,7 +528,7 @@ function bindActivity(root) {
 
 function body(ctx, m, roster) {
   const tab = ctx.params.tab;
-  if (tab === "gear") return gearTab(ctx, m);
+  if (tab === "gear") return gearTab(ctx, m, roster);
   if (tab === "upgrades") return upgradesTab(ctx, m);
   if (tab === "quests") return questsTab(ctx, m);
   if (tab === "bags" || tab === "bank") return inventoryTab(ctx, m, tab);
@@ -524,15 +537,17 @@ function body(ctx, m, roster) {
 }
 
 export default {
-  css: ["views/members.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
+  css: ["views/members.css", "views/character.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
   // The roster first: a name it does not hold is not a guild member, and that
   // member's own reads would only be refused. Once the roster is in and holds
   // the name, main.js widens the reads to the tab's.
   reads: (ctx) => {
     const roster = ctx.get("/api/v2/roster").data;
     if (!roster || !byName(roster.members).has(ctx.params.name)) return ["/api/v2/roster"];
-    const teams = !ctx.params.tab || ctx.params.tab === "overview" ? teamsPath(roster, byName(roster.members).get(ctx.params.name).guild) : "";
-    return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab), teams || []);
+    const tab = ctx.params.tab || "overview";
+    const teams = tab === "overview" || tab === "gear" ? teamsPath(roster, byName(roster.members).get(ctx.params.name).guild) : "";
+    const page = tab === "gear" ? [NOW_READ, "/api/v2/classchain" + q(ctx.params.name)] : [];
+    return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab), page, teams || []);
   },
   every: 30000,
   title: (ctx) => ctx.params.name,
