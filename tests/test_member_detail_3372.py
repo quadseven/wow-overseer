@@ -703,7 +703,8 @@ console.log(JSON.stringify(M.default.reads(c)));
         for guilds, tab, asked in (
             (["Cave"], "overview", True),
             (["Bonkers"], "overview", False),
-            (["Cave"], "gear", False),
+            (["Cave"], "gear", True),
+            (["Cave"], "quests", False),
         ):
             with self.subTest(guilds=guilds, tab=tab):
                 got = render(
