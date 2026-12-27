@@ -306,7 +306,9 @@ class TheBridgeCarriesItOut(unittest.TestCase):
             "                ATTUNE_CLAIMANT, leader, attunestep.AIM,",
             BRIDGE,
         )
-        self.assertIn("return step.hold_planner and (not step.aim or claimed)", BRIDGE)
+        self.assertIn(
+            "holds = step.hold_planner and (claimed or not pending.get(key))", BRIDGE
+        )
         self.assertIn('ATTUNE_CLAIMANT = "%s"' % attunestep.CLAIMANT, BRIDGE)
         self.assertEqual(
             BRIDGE.count("ATTUNE_CLAIMANT: TOWN_SLOT_FLIGHT_LEASE_SECONDS"), 1

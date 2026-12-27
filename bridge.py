@@ -8159,6 +8159,10 @@ def _queue_owns_job(family: str | None = None, dungeon: bool = False) -> bool:
     """
     try:
         family = family or _cohort_of(bonds.head_of_family()) or ""
+        # THE WALK TO LOTHOS OWNS IT TOO (#4714): the family's queue is empty
+        # then, and every pass that asks here read that as a free family.
+        if family in globals().get("_ATTUNE_WALKS", ()):
+            return True
         # Looked up through globals(), as the gear helpers are, because the
         # campaign tests load this function without the pace pass.
         if family in globals().get("_PACE_QUESTING", {}) and not dungeon:
@@ -8200,6 +8204,9 @@ def _queue_owns_job(family: str | None = None, dungeon: bool = False) -> bool:
 # can hand their time back to the craft rhythm and the skill goal and the
 # activity choice can say why the run waits.
 _PACE_QUESTING: dict = {}
+# The families on their walk to Lothos Riftwaker (`Bridge._attunement_for`),
+# whose job no other pass may take while it lasts (#4714).
+_ATTUNE_WALKS: set[str] = set()
 
 # Passes that have completed one cycle in this process. Dependents wait for
 # their producer before using its in-memory snapshot.
@@ -33286,6 +33293,7 @@ class Bridge(discord.Client):
         """Walk each family that needs it to Lothos Riftwaker; the keys whose
         planner waits for that walk. One family's failure costs no other."""
         if not attunestep.enabled():
+            _ATTUNE_WALKS.clear()
             return set()
         own = await asyncio.to_thread(_cohort_of, bonds.head_of_family())
         held = set()
@@ -33295,6 +33303,7 @@ class Bridge(discord.Client):
                                               key == (own or "")):
                     held.add(key)
             except Exception:
+                _ATTUNE_WALKS.discard(key)
                 log.exception("attunement: the step for %s failed; its planner "
                               "is not held and it is tried again next cycle",
                               campaignqueue._family(key))
@@ -33308,6 +33317,15 @@ class Bridge(discord.Client):
         `_attune_end_entry`), but only for a family on a job that entry gave it
         or on none: a craft or farm job is another pass's, and ending the entry
         would not bring the family off it.
+
+        THE WALK STARTS IN THE PASS THAT FREES THE FAMILY. Left for the next
+        pass, a minute later, the family stood on job=quest with no errand: one
+        leader boarded a flight of its own to the other end of the continent,
+        and one family was sent to farm. So the step is asked again at once.
+
+        A FAMILY WITH NO ENTRY IS HELD EVEN WHILE ITS WALK WAITS ITS TURN for
+        the town slot. Let go, it was given a new dungeon in the same minute,
+        and the walk then waited for that. HOLD_LIMIT_SECONDS bounds it.
 
         attunestep decides; this reads the rows, writes kind='quest' rows for
         members standing at Lothos, and asks the town slot for the leader's
@@ -33335,31 +33353,44 @@ class Bridge(discord.Client):
             str(fam["leader"].get("job") or ""), mid, due, yields)
         step = attunestep.step(facts)
         if self._attune_hold_spent(key, who, step):
+            _ATTUNE_WALKS.discard(key)
             return False
         if self._attune_said.get(key) != step.line:
             log.info("attunement: %s: %s", who, step.line)
         self._attune_said[key] = step.line
         claimed = await self._attune_carry_out(key, who, leader, own, step)
-        if step.finish and (not step.aim or claimed):
-            await self._attune_end_entry(key, who, names, pending, step.finish)
-        return step.hold_planner and (not step.aim or claimed)
+        if step.finish and claimed:
+            freed = await self._attune_end_entry(key, who, names, pending,
+                                                 step.finish)
+            if freed and step.verdict == attunestep.WAIT:
+                lead = {**fam["leader"], "job": jobs.DEFAULT}
+                return await self._attunement_for(
+                    key, {**fam, "leader": lead}, pending, own)
+        holds = step.hold_planner and (claimed or not pending.get(key))
+        if holds and step.verdict == attunestep.GO:
+            _ATTUNE_WALKS.add(key)
+        else:
+            _ATTUNE_WALKS.discard(key)
+        return holds
 
     async def _attune_end_entry(self, key: str, who: str, names: list,
-                                pending: dict, entry: int) -> None:
-        """End the overseer's own queue entry for the walk to Lothos (#4714).
+                                pending: dict, entry: int) -> int:
+        """End the overseer's own queue entry for the walk to Lothos (#4714);
+        how many members came off the job it gave them.
 
         The entry leaves `pending` too, so no later step of this pass carries
         it out, and the members come off the job it gave them, which would
         otherwise walk them to its door with the entry gone.
         """
         if not await asyncio.to_thread(_finish_planned, entry):
-            return
+            return 0
         ended = pending.pop(key, None) or [{}]
         written = await asyncio.to_thread(_pace_jobs, names, jobs.DEFAULT)
         log.info("attunement: %s: ended %s (entry %d) for the walk to Lothos "
                  "Riftwaker, %d member(s) back on job=%s; the planner chooses "
                  "again after the walk", who, ended[0].get("keyword"), entry,
                  written, jobs.DEFAULT)
+        return written
 
     def _attune_hold_spent(self, key: str, who: str, step) -> bool:
         """Has this stretch of holding the planner run past its limit?
