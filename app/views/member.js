@@ -6,7 +6,9 @@
 //              bags, the level line of the last week and the latest commands
 //              (/api/v2/activity, /api/armory/member, /api/client/bags,
 //              /api/v2/series for XP per hour), and the achievements the
-//              announcer has handed out (/api/v2/achievements)
+//              announcer has handed out (/api/v2/achievements); and the
+//              member's own Molten Core readiness (/api/v2/raidteams of
+//              its guild and its class quest chains, /api/v2/classchain)
 //   Gear       the paperdoll card (/api/armory/member) and Standing
 //              (/api/v2/training); Upgrades is /api/v2/upgrades
 //   Quests     the class quest chains (/api/v2/classchain) and the quest log
@@ -33,6 +35,11 @@ import { spellName, wowheadSpellUrl } from "../models/spelllookup.js";
 const TABS = [["overview", "Overview"], ["gear", "Gear"], ["quests", "Quests"], ["bags", "Inventory"], ["activity", "Activity"]];
 const TAB_OF = { upgrades: "gear", bank: "bags" };
 
+// The raid lineup of a member's guild, or "" for a guild that raises none.
+function teamsPath(roster, guild) {
+  return (roster.raid_guilds || []).includes(guild) ? "/api/v2/raidteams?guild=" + encodeURIComponent(guild.toLowerCase()) : "";
+}
+
 function q(name) { return "?name=" + encodeURIComponent(name); }
 
 // The reads and tabs below are also the Now tiles' panels (now/panel.js).
@@ -45,7 +52,7 @@ export function readsFor(name, tab) {
     case "bags": return ["/api/client/bags" + n];
     case "bank": return ["/api/client/bank" + n];
     case "activity": return ["/api/v2/activity" + n];
-    default: return ["/api/v2/activity" + n, "/api/armory/member" + n, "/api/client/bags" + n, "/api/v2/series" + n, "/api/v2/achievements" + n];
+    default: return ["/api/v2/activity" + n, "/api/armory/member" + n, "/api/client/bags" + n, "/api/v2/series" + n, "/api/v2/achievements" + n, "/api/v2/classchain" + n];
   }
 }
 
@@ -133,6 +140,30 @@ function numbers(arm, bags, ser) {
   return html`<div class="card pf-nums">${cellOf("XP per hour", xpRate(ser))}${cellOf("Item level", ilvl)}${cellOf("Gold", money === null ? null : gold(money))}${cellOf("Bags", fill)}</div>`;
 }
 
+// The level the goal asks of every raider.
+const CORE_LEVEL = 60;
+
+// How far this member is from Molten Core, by the four things the goal asks:
+// level 60, the class quests done, the attunement done, and the fire
+// resistance measured. `team` is the member's row of its guild's lineup, null
+// without a seat; `chains` its class quest chains, null when not read.
+export function coreCard(m, team, chains) {
+  const done = chains ? chains.filter((c) => c.done).length : 0;
+  const quests = chains ? done === chains.length : null;
+  const attuned = team && typeof team.attuned === "boolean" ? team.attuned : null;
+  const fire = team && team.fire_resistance !== undefined ? team.fire_resistance : null;
+  const ready = m.level >= CORE_LEVEL && quests === true && attuned === true && fire !== null;
+  const fact = (k, v, ok) => html`<div class="pf-num"><span class="dim mb-s">${k}</span><span class="${"mb-b num" + (ok ? " ok" : "")}">${v}</span></div>`;
+  const tag = !team ? html`<span class="tag tag-neutral">no raid seat</span>`
+    : ready ? html`<span class="tag tag-accent">ready</span>` : html`<span class="tag tag-warn">not ready yet</span>`;
+  return html`<section class="card pf-core" aria-labelledby="pf-core-h"><div class="row mb-between"><h2 id="pf-core-h" class="pf-h">Molten Core</h2>${tag}</div><div class="pf-nums">${fact("Level", m.level + " of " + CORE_LEVEL, m.level >= CORE_LEVEL)}${fact("Class quests", chains === null ? notMeasured() : chains.length ? done + " of " + chains.length + " done" : "none to do", quests)}${fact("Attunement", attuned === null ? notMeasured() : attuned ? "done" : "not yet", attuned)}${fact("Fire resistance", fire === null ? notMeasured() : fire)}</div></section>`;
+}
+
+// A member at the level cap for the whole window has no line to draw.
+function levelled(m, act) {
+  return m.level >= CORE_LEVEL && !!act && act.start_level === act.level;
+}
+
 function levelLine(act, ser) {
   if (!act) return pendingRead({ data: undefined }, 1);
   const start = act.start_level ?? act.level;
@@ -175,8 +206,11 @@ function overview(ctx, m, roster) {
   const arm = read(ctx, "/api/armory/member" + n);
   const bags = read(ctx, "/api/client/bags" + n);
   const ser = read(ctx, "/api/v2/series" + n).data;
+  const chain = read(ctx, "/api/v2/classchain" + n);
+  const teams = teamsPath(roster, m.guild) ? read(ctx, teamsPath(roster, m.guild)).data : null;
+  const team = (teams && teams.members && teams.members[m.name]) || null;
   const cmds = act.data ? (act.data.commands || []).slice(0, 3) : [];
-  return html`<div class="pf-grid"><div class="pf-col">${stepCard(m, roster.checked_at)}${numbers(arm.data, bags.data, ser)}</div><div class="pf-col">${levelLine(act.data, ser)}<div class="card"><span class="dim mb-s">Recent commands and answers</span>${act.data ? (cmds.length ? commandRows(cmds) : notMeasured("no commands recorded")) : pendingRead(act, 1)}<a href="${href(m.name, "activity")}">All activity</a></div></div></div>${badgesCard(read(ctx, "/api/v2/achievements" + n), m.name)}${family(m, roster)}`;
+  return html`<div class="pf-grid pf-over"><div class="pf-col">${stepCard(m, roster.checked_at)}${numbers(arm.data, bags.data, ser)}${levelled(m, act.data) ? "" : levelLine(act.data, ser)}${family(m, roster)}</div><div class="pf-col">${coreCard(m, team, chain.data ? chain.data.chains || [] : null)}<div class="card"><span class="dim mb-s">Recent commands and answers</span>${act.data ? (cmds.length ? commandRows(cmds) : notMeasured("no commands recorded")) : pendingRead(act, 1)}<a href="${href(m.name, "activity")}">All activity</a></div></div></div>${badgesCard(read(ctx, "/api/v2/achievements" + n), m.name)}`;
 }
 
 // ---- Gear and Standing --------------------------------------------------------------------
@@ -498,7 +532,8 @@ export default {
   reads: (ctx) => {
     const roster = ctx.get("/api/v2/roster").data;
     if (!roster || !byName(roster.members).has(ctx.params.name)) return ["/api/v2/roster"];
-    return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab));
+    const teams = !ctx.params.tab || ctx.params.tab === "overview" ? teamsPath(roster, byName(roster.members).get(ctx.params.name).guild) : "";
+    return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab), teams || []);
   },
   every: 30000,
   title: (ctx) => ctx.params.name,
