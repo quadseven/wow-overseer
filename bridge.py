@@ -26413,8 +26413,12 @@ class Bridge(discord.Client):
                                     facts["crossings"].get(name))
             for name, aim in aims.items()
         }
+        # A seat that owes the attunement stays free for the runs it needs.
+        owing = await asyncio.to_thread(
+            _unattuned, [m.name for m in wanted if seatbags.is_seat(m)])
         aims, moves, cohorts = pvpgear.gate(
-            aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"])
+            aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
+            owing)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
         self._pvp_pass = (aims, moves)
@@ -41908,6 +41912,19 @@ def _seat_flightpoint(members):
     return (guildjobs.with_flightpoint(
         members, found.names, guildjobs.FlightpointWalk(*spots)),
         "flight point Thorium Point: " + found.line)
+
+
+def _unattuned(names) -> frozenset:
+    """The names whose Attunement to the Core is not rewarded; nobody while
+    the attunement step is off."""
+    if not names or not attunestep.enabled():
+        return frozenset()
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(attunestep.REWARDED_SQL.format(  # noqa: S608 - placeholders and ids only
+            holes=", ".join(["%s"] * len(names)), quests=attunestep.quest_list()),
+            tuple(names))
+        done = {str(r["name"]) for r in cur.fetchall()}
+    return frozenset(names) - done
 
 
 def _read_seat_attunement(names):
