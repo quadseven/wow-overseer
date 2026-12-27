@@ -4,7 +4,7 @@ Verifies that:
 - Every routed view module in app/router.js (all 15 dashboard views plus
   notfound.js) imports and calls pageHead from app/ui.js, and app/views/_members.js
   does not define a private head() helper.
-- Every one of the 25 routed dashboard surfaces renders <header class="page-head">
+- Every one of the 26 routed dashboard surfaces renders <header class="page-head">
   with a non-empty <h1> and a non-empty dynamic <p class="summary"> above tabs
   and detail tables when reads are populated, and keeps <header class="page-head">
   with <h1> and a non-empty loading or notMeasured() summary when reads are
@@ -54,7 +54,7 @@ globalThis.document = {
 };
 """
 
-# All 25 routed dashboard surfaces across the 16 routed dashboard view modules
+# All 26 routed dashboard surfaces across the 17 routed dashboard view modules
 # in app/router.js (notfound.js is the 17th, fallback view, tested separately).
 SURFACES = [
     ("now", "#/now"),
@@ -65,6 +65,7 @@ SURFACES = [
     ("guild", "#/guilds/cave/runs"),
     ("guild", "#/guilds/cave/chronicle"),
     ("runs", "#/runs"),
+    ("guilds", "#/guilds"),
     ("run", "#/runs/391"),
     ("members", "#/members"),
     ("gear", "#/members/gear"),
@@ -92,7 +93,7 @@ def _routed_views():
 
 
 def _populated_reads():
-    """Minimal fictional server read payloads covering all 25 routed surfaces."""
+    """Minimal fictional server read payloads covering all 26 routed surfaces."""
     roster_members = [
         {
             "name": "Grug",
@@ -512,6 +513,19 @@ def _populated_reads():
             "ready": 1,
             "total": 2,
             "blockers": [],
+            "roster": [
+                [
+                    {
+                        "name": "Grug",
+                        "class": "Warrior",
+                        "seat": "tank",
+                        "level": 60,
+                        "class_quests": True,
+                        "attuned": False,
+                        "fire_resistance": 0,
+                    }
+                ]
+            ],
         },
         "/api/wealth": {
             "members": [
@@ -708,7 +722,7 @@ def validate_surface_header(markup, label, require_summary=True):
 
 
 def _resolve_surfaces():
-    """Resolve all 25 surface hashes through app/router.js."""
+    """Resolve all 26 surface hashes through app/router.js."""
     hashes = [h for _, h in SURFACES]
     return node_module(
         "router.js",
@@ -815,7 +829,7 @@ class HeaderStructureContract(unittest.TestCase):
         views = _routed_views()
         # Acceptance criterion (#748): all 16 routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 17, views)
+        self.assertEqual(len(views), 18, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -843,8 +857,8 @@ class HeaderStructureContract(unittest.TestCase):
         shutil.which("node"), "node is needed to run the app's modules"
     )
     def test_surface_matrix_covers_every_dashboard_view(self):
-        # Acceptance criterion (#748): every routed dashboard view, 25 routed surfaces.
-        self.assertEqual(len(SURFACES), 25)
+        # Acceptance criterion (#748): every routed dashboard view, 26 routed surfaces.
+        self.assertEqual(len(SURFACES), 26)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)
@@ -926,7 +940,7 @@ class HeaderContractChecker(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class RoutedSurfaceHeaders(unittest.TestCase):
-    """Runtime contract tests rendering all 25 routed surfaces in Node."""
+    """Runtime contract tests rendering all 26 routed surfaces in Node."""
 
     def test_all_routed_surfaces_render_page_head_with_dynamic_summary(self):
         populated = _populated_reads()

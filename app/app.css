@@ -258,6 +258,9 @@ a.card:hover { box-shadow: var(--shadow-sm); }
 }
 .topbar-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .topbar .age { padding: 0; margin-left: auto; white-space: nowrap; }
+/* A phone's bar has room for one of the two: the restart, while there is one. */
+.topbar .deploy { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.topbar .topbar-row:has(> .deploy[data-restarting="1"]:not([hidden])) > .age:not(.deploy) { display: none; }
 /* A longer title than Now leaves the pill room for its first word only. */
 .app:not([data-view="now"]) .topbar :is(.pill-more, .pill-sep) { display: none; }
 .topbar .bar-title { font-size: 24px; line-height: 30px; }
