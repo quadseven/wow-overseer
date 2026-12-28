@@ -499,6 +499,11 @@ def _portal_fault(seat: Seat, taken: frozenset, route: Route) -> str:
     return ""
 
 
+def _opens(seat: Seat, route: Route) -> bool:
+    """The mage knows the portal and has a rune for it, wherever it stands."""
+    return route.portal in _known(seat) and _as_int(seat.portal_runes) > 0
+
+
 def _rider_fault(seat: Seat, taken: frozenset, route: Route) -> str:
     """Why `seat` is not a passenger, or "" when they are."""
     if _as_int(seat.level) < LEVEL_CAP:
@@ -583,15 +588,11 @@ def _teleport_key(seat: Seat):
 def _needed(seat: Seat, seats: tuple, route: Route) -> bool:
     """A mage that can open the portal stays while another seat still stands on
     this continent, also one that is busy this minute: it can ride later."""
-    return (
-        route.portal in _known(seat)
-        and _as_int(seat.portal_runes) > 0
-        and any(
-            other.name != seat.name
-            and other.raid_map == DEST_MAP
-            and _as_int(other.map_id) == MEETING_MAP
-            for other in seats
-        )
+    return _opens(seat, route) and any(
+        other.name != seat.name
+        and other.raid_map == DEST_MAP
+        and _as_int(other.map_id) == MEETING_MAP
+        for other in seats
     )
 
 
@@ -671,8 +672,11 @@ def _idle_why(facts, seats, taken, mage, riders, leaders) -> str:
     mages = [seat for seat in seats if _as_int(seat.class_id) == MAGE_CLASS]
     if not mages:
         return "no mage stands with this guild"
-    mages.sort(key=lambda seat: seat.name)
-    return _portal_fault(mages[0], taken, route) or "no mage can open the portal"
+    # Of several mages, one that could open the portal but for what holds it now
+    # says more than one that never learned it or has no rune.
+    mages.sort(key=lambda seat: (not _opens(seat, route), seat.name))
+    fault = _portal_fault(mages[0], taken, route)
+    return "%s: %s" % (mages[0].name, fault) if fault else "no mage can open the portal"
 
 
 def _onward(run: Run) -> Run:

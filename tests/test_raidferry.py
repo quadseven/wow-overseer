@@ -131,6 +131,13 @@ class ThePlannerRefusesAMageWhoCannotOpenThePortal(unittest.TestCase):
                 self.assertEqual(action.walks, ())
                 self.assertIn(phrase, action.why)
 
+    def test_the_reason_names_the_mage_that_could_open_it_but_for_a_hold(self):
+        bare = mage("Ada", portal_runes=0, teleport_runes=0)
+        held = mage("Mageo", busy=True)
+        action = raidferry.plan(facts([bare, held, person("Pax"), person("Bev")]))
+        self.assertEqual(action.word, raidferry.NONE)
+        self.assertEqual(action.why, "Mageo: the character is already held")
+
     def test_an_alliance_race_is_not_a_horde_portal_mage(self):
         action = raidferry.plan(facts([mage(race=1), person("Pax")]))
         self.assertEqual(action.word, raidferry.NONE)
