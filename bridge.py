@@ -41436,12 +41436,30 @@ async def _raid_ferry_gather(owner, action):
 async def _raid_ferry_walk(owner, action, name, command) -> str:
     """Bring one member to the inn: "" when it stands there, else why not.
 
-    A mage far away teleports to the city first when it can. A walk the realm
-    has no far walk slot for waits its turn in the guild's one line."""
-    if name == action.mage and action.hop:
-        answer = await _raid_ferry_order(owner, name, "cast", str(raidferry.HOP_SPELL))
-        if answer["outcome"] != "moved":
-            return answer["why"] or "the teleport to the meeting city was not answered"
+    A member that is busy for the moment, on a flight for one, is asked again
+    until the gathering is over (raidferry.passes)."""
+    until = time.monotonic() + raidferry.GATHER_SECONDS
+    hop = name == action.mage and action.hop
+    while True:
+        why = await _raid_ferry_hop(owner, name) if hop else ""
+        hop = hop and bool(why)
+        why = why or await _raid_ferry_go(owner, name, command)
+        if not raidferry.passes(why) or time.monotonic() >= until:
+            return why
+        await asyncio.sleep(raidferry.BUSY_SECONDS)
+
+
+async def _raid_ferry_hop(owner, name) -> str:
+    """A mage far away teleports to the meeting city first: "" when it did."""
+    answer = await _raid_ferry_order(owner, name, "cast", str(raidferry.HOP_SPELL))
+    if answer["outcome"] == "moved":
+        return ""
+    return answer["why"] or "the teleport to the meeting city was not answered"
+
+
+async def _raid_ferry_go(owner, name, command) -> str:
+    """One walk to the inn: "" on arrival, else why not. A walk the realm has
+    no far walk slot for waits its turn in the guild's one line."""
     row = guildcorps.Row("job", command, "", raidferry.SOURCE)
     cap = guildroute.walk_max(command) or guildroute.TRAINER_WALK_YARDS
     waiter = SimpleNamespace(holder=name, action=raidferry.SOURCE)
