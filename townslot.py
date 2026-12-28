@@ -2166,6 +2166,7 @@ class Slot:
         distance: float | None = None,
         trainer_route: bool = False,
         closing_yards: float | None = None,
+        walk_held: bool = False,
     ) -> Decision:
         """Decide, and register the wait if the answer is no.
 
@@ -2290,18 +2291,30 @@ class Slot:
                 character=character,
             )
         if decision.granted and closing_yards is not None:
-            self._note_closing(decision, float(closing_yards), now)
+            self._note_closing(decision, float(closing_yards), now, walk_held)
         if decision.verdict == SLOT_WAIT and decision.aim:
             self._note_wait(claimant, now)
         if decision.verdict == SLOT_HOLD and distance is not None:
             return self._measure(decision, float(distance), now)
         return decision
 
-    def _note_closing(self, decision: Decision, yards: float, now: float) -> None:
-        """Keep the nearest reading of a granted walk and when it was (#4185)."""
+    def _note_closing(
+        self, decision: Decision, yards: float, now: float, held: bool = False
+    ) -> None:
+        """Keep the nearest reading of a granted walk and when it was (#4185).
+
+        `held`: the module has the leader stand still for a member who is
+        walking back. He can gain no ground then, so a walk nobody cuts short
+        is measured from where he stands when he is let go (#4714)."""
         key = (decision.claimant, decision.aim)
         best = self._closing.get(key)
-        if decision.writes or best is None or yards <= best[0] - PROGRESS_YARDS:
+        waits = held and decision.claimant in KEEPS_WHILE_CLOSING
+        if (
+            decision.writes
+            or best is None
+            or waits
+            or yards <= best[0] - PROGRESS_YARDS
+        ):
             self._closing[key] = (yards, now)
         elif (
             decision.claimant in KEEPS_WHILE_CLOSING

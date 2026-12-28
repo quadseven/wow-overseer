@@ -45,12 +45,17 @@ def ask(slot, claimant, aim, column, now, **over):
     )
 
 
-def walking(readings, claimant="attunement"):
+# Near him, then held still for a member who walks back, then let go.
+HELD = ((0.0, 900.0), (240.0, 154.0), (360.0, 240.0), (480.0, 240.0), (720.0, 239.0))
+
+
+def walking(readings, claimant="attunement", held=()):
     """A slot whose leader walks to Lothos, with a pass starved behind it."""
     slot = townslot.Slot(releasable=releasable, long_leases={claimant: LEASE})
     column = ""
     for now, yards in readings:
-        got = ask(slot, claimant, WAY, column, now, closing_yards=yards)
+        over = {"walk_held": True} if now in held else {}
+        got = ask(slot, claimant, WAY, column, now, closing_yards=yards, **over)
         assert got.granted, got.reason
         slot.settle(got, True, now)
         column = WAY
@@ -106,6 +111,29 @@ class AfterItWasCarriedOff(unittest.TestCase):
         near = CLOSING[:2] + ((480.0, 1200.0), (720.0, 1000.0))
         got = ask(walking(near), "guild bank", VAULT, WAY, 800.0)
         self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+
+class WhileTheModuleHoldsHim(unittest.TestCase):
+    def bank_asks(self, now, held):
+        return ask(walking(HELD, held=held), "guild bank", VAULT, WAY, now)
+
+    def test_waiting_for_a_member_is_not_standing_still(self):
+        got = self.bank_asks(800.0, (360.0, 480.0, 720.0))
+        self.assertEqual(got.verdict, townslot.SLOT_WAIT, got.reason)
+        self.assertIn("still closing", got.reason)
+
+    def test_the_same_walk_with_no_hold_has_stopped(self):
+        got = self.bank_asks(800.0, ())
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+    def test_once_let_go_he_has_the_usual_time_to_gain_ground(self):
+        got = self.bank_asks(720.0 + townslot.STALL_SECONDS, (720.0,))
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+    def test_a_hold_does_not_help_any_other_walk(self):
+        slot = walking(HELD, claimant="economy", held=(360.0, 480.0, 720.0))
+        self.assertFalse(slot.walk_kept(WAY, 800.0))
+        self.assertEqual(slot._closing[("economy", WAY)], (154.0, 240.0))
 
 
 class WhenItsTurnComes(unittest.TestCase):

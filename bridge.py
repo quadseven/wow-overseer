@@ -14833,6 +14833,14 @@ class Bridge(discord.Client):
             claimant == WEAPON_SKILL_CLAIMANT
             and await asyncio.to_thread(_is_weapon_training_route, column)
         )
+        # A LEADER THE MODULE HOLDS FOR A MEMBER GAINS NO GROUND (#4714), so
+        # that wait is not read as a walk that stands. Looked up like the
+        # holds above.
+        intent = globals().get("_walk_intent_signal")
+        walk_held = (
+            intent is not None and closing_yards is not None
+            and claimant in townslot.KEEPS_WHILE_CLOSING
+            and await asyncio.to_thread(intent, leader) == ("regroup", True))
         cohort_key = getattr(cohort, "slot_key", getattr(cohort, "key", cohort))
         decision = self._claims.want_column(
             cohort_key,
@@ -14841,7 +14849,7 @@ class Bridge(discord.Client):
             urgent=urgent, distance=distance,
             priority_after=priority_after,
             trainer_route=trainer_route,
-            closing_yards=closing_yards,
+            closing_yards=closing_yards, walk_held=walk_held,
         )
         lapsed = getattr(slot, "take_lapse", lambda _now: "")(now)
         if lapsed:
