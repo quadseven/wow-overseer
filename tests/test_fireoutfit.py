@@ -140,6 +140,32 @@ class WhatIsAsked(unittest.TestCase):
         self.assertEqual("wear-outfit 0:11 14:12 for Alpha", one.command)
         self.assertEqual(1, one.banked)
 
+    def test_a_tank_keeps_to_its_own_armour_type(self):
+        cloth, leather, mail, plate, shield = 1, 2, 3, 4, 6
+        gear = [
+            piece(51, 1, 20, item_subclass=cloth),
+            piece(52, 7, 20, item_subclass=mail),
+            piece(53, 8, 5, item_subclass=plate),
+            piece(54, 16, 5, item_subclass=cloth),  # a cloak
+            piece(55, 14, 5, item_subclass=shield),
+            piece(56, 9, 5, item_subclass=leather, equipment_slot=WRIST),
+        ]
+        skills = frozenset({415, 414, 413, 293, 433})  # cloth to plate, shield
+        warrior = equipscore.Wearer("Testbear", 1, 60, skills=skills)
+        for row, wanted in (
+            (seat_row(), "wear-outfit 7:53 8:56 14:54 16:55 for Alpha"),
+            (
+                seat_row(role="healer"),
+                "wear-outfit 0:51 6:52 7:53 8:56 14:54 16:55 for Alpha",
+            ),
+        ):
+            with self.subTest(role=row["role"]):
+                seats = fireoutfit.seats([row], ORDERS)
+                (one,) = fireoutfit.plan(
+                    seats, {"Testbear": warrior}, gear, [gear[0]], {}, []
+                )
+                self.assertEqual(wanted, one.command)
+
     def test_a_long_set_keeps_the_pieces_that_change(self):
         base = 4000000000
         types = (1, 2, 3, 5, 6, 7, 8, 9, 10, 16)

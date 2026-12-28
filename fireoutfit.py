@@ -29,6 +29,9 @@ WAIT_SECONDS = 300
 MAX_ASKS = 10
 COMMAND_CHARS = 255  # overseer_command.command
 
+BACK = 16  # item_template.InventoryType; its subclass is cloth for everybody
+ARMOUR_TYPES = (fireplan.CLOTH, fireplan.LEATHER, fireplan.MAIL, fireplan.PLATE)
+
 # The seats walk to the door from ASSEMBLE on; before it the order only waits.
 PHASES = guildrun.RAID_SEAT_PROGRESS_PHASES | {"ASSEMBLE"}
 
@@ -138,6 +141,19 @@ def _again(seat, rows, held):
     return None
 
 
+def _fits(seat, wearer, row) -> bool:
+    """A tank keeps to its own armour type (fireplan.wears): a mail or cloth
+    piece costs it more armour than its fire resistance is worth."""
+    if seat.role == fireplan.HEALER or row.get("equipment_slot") is not None:
+        return True
+    kind = row["item_subclass"] if row["item_class"] == fireplan.ARMOUR else 0
+    return (
+        row["inventory_type"] == BACK
+        or kind not in ARMOUR_TYPES
+        or kind == fireplan.ARMOUR_OF_CLASS.get(wearer.class_id)
+    )
+
+
 def _judge(seat, wearer, owned, banked, held, asks) -> Verdict:
     limit = min(EVENING_SECONDS, seat.order_seconds)
     recent = [r for r in asks if int(r["age_seconds"]) < limit]
@@ -151,6 +167,8 @@ def _judge(seat, wearer, owned, banked, held, asks) -> Verdict:
         return Verdict(seat.family, seat.name, WEARS)
     if wearer is None:
         return Verdict(seat.family, seat.name, REFUSED, why="its class is not readable")
+    owned = [row for row in owned if _fits(seat, wearer, row)]
+    banked = [row for row in banked if _fits(seat, wearer, row)]
     in_bank = {row["item_guid"] for row in banked}
     best = equipscore.mc_fire_set(seat.role, wearer, [*owned, *banked])
     better = sum(row["item_guid"] in in_bank for _slot, row in best)
