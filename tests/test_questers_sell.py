@@ -73,9 +73,11 @@ WANTED = stack(5, 504, TRADE_GOODS, subclass=MEAT, price=3)
 RESERVED = stack(6, 505, ARMOR, quality=0, price=50)
 
 
-def catalogue():
+def catalogue(level=18):
+    """The world with one quest of `level` that asks for WANTED; by default one
+    a level 20 quester still takes (questers.WORTH_BELOW)."""
     wants = dict(
-        quest(40, ELWYNN, 4, title="Goretusk Liver Pie"), item1=504, item_count1=4
+        quest(40, ELWYNN, level, title="Goretusk Liver Pie"), item1=504, item_count1=4
     )
     return world(
         extra_quests=[wants],
@@ -188,6 +190,54 @@ class WhatAQuesterKeeps(unittest.TestCase):
         self.assertIsNone(
             questers.sell_step(quester(), (GREY,), worn(), None, catalogue(), (), 0)
         )
+
+
+class AnItemAQuestNamesInVain(unittest.TestCase):
+    """#1813: a quest the quester is done with, or never takes, holds no stack.
+
+    Read live on 2026-12-28: of 79 gray and white stacks thirteen full questers
+    could have sold but for a quest's name on the item, 18 were for a quest in
+    the quester's own log."""
+
+    def test_a_quest_too_low_for_the_quester_to_take_holds_nothing(self):
+        step = sale(quester(level=20), (WANTED,), cat=catalogue(level=4))
+        self.assertEqual(sold(step), ["guid:5"])
+
+    def test_the_line_is_the_one_the_take_is_judged_by(self):
+        cat = catalogue(level=16)
+        self.assertIsNone(sale(quester(level=20), (WANTED,), cat=cat))
+        self.assertEqual(sold(sale(quester(level=21), (WANTED,), cat=cat)), ["guid:5"])
+
+    def test_a_low_quest_in_the_log_holds_its_items(self):
+        who = quester(level=20, quest_log={40: questers.STATUS_INCOMPLETE})
+        self.assertIsNone(sale(who, (WANTED,), cat=catalogue(level=4)))
+
+    def test_a_low_quest_just_taken_holds_its_items_before_the_log_is_saved(self):
+        took = questers.Attempt("Mirra", "take quest:40", "applied", age_minutes=1)
+        step = questers.sell_step(
+            quester(level=20),
+            (GREY, WANTED),
+            worn(),
+            kept(),
+            catalogue(level=4),
+            (),
+            0,
+            tried=(took,),
+        )
+        self.assertEqual(sold(step), ["guid:1"])
+
+    def test_a_quest_handed_in_holds_nothing(self):
+        who = quester(level=20, quests_done=frozenset({40}))
+        self.assertEqual(sold(sale(who, (WANTED,))), ["guid:5"])
+
+    def test_a_quest_above_the_quester_holds_its_items(self):
+        self.assertIsNone(sale(quester(level=20), (WANTED,), cat=catalogue(level=45)))
+
+    def test_a_low_quest_met_only_at_elites_holds_its_items(self):
+        # `open_to` still takes such a quest under the line (#1094).
+        with mock.patch.object(questers.classquest, "elite_only", return_value=True):
+            step = sale(quester(level=20), (WANTED,), cat=catalogue(level=4))
+        self.assertIsNone(step)
 
 
 def item_facts(c, quest_needed=None, **kw):
