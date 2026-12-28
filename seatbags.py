@@ -87,9 +87,9 @@ def is_corps_member(member) -> bool:
     maintenance, summoner and raider corps. The families' heads (role FAMILY)
     run the economy pass's own loop, and a seat is `is_seat`.
 
-    THE GUILD LOOT POLICY (lootpolicy.py) stops every vendor sale of an
-    uncommon or better item, so these members' bags would only fill. They take
-    the seat loop's route instead: at the item plan's trigger, on a town stop,
+    THE GUILD LOOT POLICY (lootpolicy.py) stops the vendor sale of an uncommon
+    or better item, but for a bound piece its holder will never use (#1592), so
+    these members' bags would mostly fill. They take the seat loop's route: at the item plan's trigger, on a town stop,
     the plan's deposit at the nearest banker.
     """
     return member.role in (guildjobs.MAINTENANCE, guildjobs.SUMMONER, guildjobs.RAIDER)
@@ -114,6 +114,7 @@ class SeatPlan:
     destroys: dict = field(default_factory=dict)  # name -> Carried to destroy
     lines: tuple = ()  # one log line per seat that got a plan
     auctions: dict = field(default_factory=dict)  # name -> auction.Sale to list
+    lets_go: dict = field(default_factory=dict)  # name -> guids it does not keep
 
 
 def _int(value, default=0) -> int:
@@ -121,6 +122,20 @@ def _int(value, default=0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+# The routes that take a stack out of the holder's hands for good.
+_LEAVES = frozenset({itemplan.SELL_VENDOR, itemplan.DISENCHANT})
+
+
+def lets_go(decision) -> bool:
+    """Is a sale or a breakdown what the plan wants for this stack (#1592)?
+
+    False for one it banks, wears, gives or lists, also when that has no room
+    and the vendor is only the fallback. Stock past a full share is let go."""
+    if decision.route not in _LEAVES:
+        return False
+    return itemplan_vendor.chosen_first(decision) or decision.options[0] in _LEAVES
 
 
 def carried_of(row) -> guildjobs.Carried:
@@ -189,7 +204,11 @@ def plan_for(
             sold.setdefault(sale.holder, []).append(carried_of(row))
     banked: dict = {}
     destroyed: dict = {}
+    free_to_go: dict = {name: set() for name in names}
     for d in report.plan.decisions:
+        if d.from_loc in itemplan.CARRIED and d.key in row_of and lets_go(d):
+            guid = _int(row_of[d.key].get("item_guid"))
+            free_to_go.setdefault(d.holder, set()).add(guid)
         if d.route not in (itemplan.BANK_PERSONAL, itemplan.DESTROY):
             continue
         if d.from_loc not in itemplan.CARRIED:
@@ -221,6 +240,7 @@ def plan_for(
         {k: tuple(v) for k, v in destroyed.items()},
         lines,
         auctions,
+        {k: frozenset(v) for k, v in free_to_go.items()},
     )
 
 
@@ -339,7 +359,8 @@ def attach(members, seat_plan, bankers, cap, bank=True, auctioneers=()) -> list:
         banks = seat_plan.banks.get(m.name, ()) if bank else ()
         destroys = seat_plan.destroys.get(m.name, ())
         listings = seat_plan.auctions.get(m.name, ())
-        if not sales and not banks and not destroys and not listings:
+        free_to_go = seat_plan.lets_go.get(m.name, frozenset())
+        if not (sales or banks or destroys or listings or free_to_go):
             out.append(m)
             continue
         out.append(
@@ -348,6 +369,7 @@ def attach(members, seat_plan, bankers, cap, bank=True, auctioneers=()) -> list:
                 plan_sales=tuple(sales),
                 plan_bank=tuple(banks),
                 plan_destroy=tuple(destroys),
+                plan_lets_go=frozenset(free_to_go),
                 banker=nearest_banker(m, bankers, cap) if banks else None,
                 plan_auctions=tuple(listings),
                 auctioneer=nearest_auctioneer(m, auctioneers, cap)
@@ -377,6 +399,7 @@ class Memo:
                 seat_plan.banks.get(name, ()),
                 seat_plan.destroys.get(name, ()),
                 seat_plan.auctions.get(name, ()),
+                seat_plan.lets_go.get(name, frozenset()),
             )
 
     def merged(self, names, seat_plan) -> SeatPlan:
@@ -384,12 +407,14 @@ class Memo:
         banks = dict(seat_plan.banks)
         destroys = dict(seat_plan.destroys)
         listings = dict(seat_plan.auctions)
+        free_to_go = dict(seat_plan.lets_go)
         for name in names:
             if name in sales or name in banks or name in destroys or name in listings:
                 continue
             old = self._plan.get(name)
             if old is None:
                 continue
+            free_to_go.setdefault(name, old[4])
             if old[0]:
                 sales[name] = old[0]
             if old[1]:
@@ -398,7 +423,7 @@ class Memo:
                 destroys[name] = old[2]
             if old[3]:
                 listings[name] = old[3]
-        return SeatPlan(sales, banks, destroys, seat_plan.lines, listings)
+        return SeatPlan(sales, banks, destroys, seat_plan.lines, listings, free_to_go)
 
 
 def relieve(

@@ -120,6 +120,7 @@ from typing import Any
 import attunestep
 import flightseat
 import boatqueue
+import boundgear
 import campaignplan
 import classask
 import classic
@@ -786,6 +787,9 @@ class Member:
     # bags to be put back or banked after the run: no sale rule lets them go.
     swapped_out: frozenset = frozenset()
     plan_bank: tuple = ()  # Carried
+    # Guids the item plan's first choice does not keep (seatbags.lets_go, #1592).
+    # Empty while the plan is unread, so no bound piece is offered on a guess.
+    plan_lets_go: frozenset = frozenset()
     banker: object = None  # a Spot
     # What the item plan routes to the auction house (auction.Sale) and the
     # auctioneer the seat walks to for it (a Spot), set by seatbags (#2611).
@@ -3417,7 +3421,10 @@ def sale_candidates(member) -> tuple:
     the plan lists them: priced gray and common stacks the member carries, and
     every stack its raid seat's item plan sells (lootpolicy.decide files each
     uncommon or better item under another route, so only the plan's own sales
-    can name one). Empty for a member whose bags are not tight."""
+    can name one), and the member's own bound green and blue gear its item plan
+    does not keep: since #4204 the policy sells a bound piece its holder will
+    never use, and boundgear.kept holds what the policy cannot judge. Empty
+    for a member whose bags are not tight."""
     free = member.free_slots
     if free is None or not (
         loot_room_short(member) or int(free) <= SALE_POLICY_FREE_SLOTS
@@ -3428,6 +3435,11 @@ def sale_candidates(member) -> tuple:
         for c in (member.carried or ())
         if int(c.quality) <= lootpolicy.COMMON and int(c.sell_price) > 0
     ]
+    own += [
+        c
+        for c in (member.carried or ())
+        if bound_gear(c) and int(c.guid) in member.plan_lets_go
+    ]
     have = {int(c.guid) for c in own}
     own += [
         c
@@ -3437,11 +3449,20 @@ def sale_candidates(member) -> tuple:
     return tuple(own)
 
 
+def bound_gear(stack) -> bool:
+    """A bound green or blue piece, sold only when the read names it (#1592)."""
+    return boundgear.candidate(
+        stack.bound, stack.item_class, stack.quality, stack.sell_price
+    )
+
+
 def policy_allows(member, stack) -> bool:
     """Whether the policy's read of this pass lets a sell row go for `stack`.
-    True for a member the read does not name."""
+    For a member the read does not name, every stack but bound gear."""
     allowed = _SALE_POLICY.get(member.name)
-    return allowed is None or int(stack.guid) in allowed
+    if allowed is None:
+        return not bound_gear(stack)
+    return int(stack.guid) in allowed
 
 
 def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
@@ -3460,7 +3481,7 @@ def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     and wrote 4 sell rows. When the pass holds the policy's read of this
     member (`sale_policy`), a stack it does not list is left out before the
     cut, for every caller that passes no `allow` of its own."""
-    if allow is None and member.name in _SALE_POLICY:
+    if allow is None:
         allow = functools.partial(policy_allows, member)
     judge = vendor_judge(member, protected)
     second_best = vendorsale.redundant_upgrades(member.carried, judge)

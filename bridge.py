@@ -14,6 +14,7 @@ nothing in this file may call the database directly from an async handler.
 from __future__ import annotations
 
 import asyncio
+import collections
 import concurrent.futures
 import contextvars
 import dataclasses
@@ -85,6 +86,7 @@ import dungeonquests
 import hydraxian
 import boatqueue
 import bonds
+import boundgear
 import campaignhandoff
 import campaignplan
 import campaignqueue
@@ -44637,6 +44639,8 @@ _EPIC_FACTS_SQL = (
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
+    # What the policy cannot judge about a bound piece (boundgear.py, #1592).
+    "it.fire_res AS fire_res, it.itemset AS itemset, "
     "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
     # A quest in the holder's log names the item: never sold, destroyed or
     # disenchanted, whatever its class (lootpolicy.decide).
@@ -45223,6 +45227,66 @@ _SALE_POLICY_CHUNK = 500
 _SALE_POLICY_READ: dict = {}
 
 
+def _sale_wearers(names) -> dict:
+    """name -> equipscore.Wearer for the members whose bound gear is judged."""
+    found = (equipscore.wearer_from_row(row) for row in _fetch_wearers(names))
+    return {w.name: w for w in found if w is not None}
+
+
+def _bound_gear_kept(wanted, rows) -> dict:
+    """item guid -> why a bound piece both sale rules let go stays (boundgear,
+    #1592). `wanted` is guid -> holder for the bound pieces asked about; `rows`
+    are the loot policy's facts. A failed read keeps every one of them."""
+    try:
+        return _bound_gear_judged(wanted, rows)
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("guild jobs: bound gear could not be judged, so none is sold")
+        return dict.fromkeys(wanted, "the holder's gear could not be read")
+
+
+def _bound_gear_judged(wanted, rows) -> dict:
+    """`_bound_gear_kept` with the reads: one for the wearers, one for the gear."""
+    names = sorted({wanted[g] for g in wanted if g in rows})
+    if not names:
+        return {}
+    wearers, book = _sale_wearers(names), _jev_item_book()
+    gear: dict = {}
+    for row in _fetch_scored_gear(names):
+        gear.setdefault(str(row.get("holder") or ""), []).append(row)
+    out: dict = {}
+    for name in names:
+        facts = [rows[g] for g, holder in wanted.items() if holder == name and g in rows]
+        out.update(boundgear.kept(facts, wearers.get(name), gear.get(name, ()), book))
+    return out
+
+
+def _judge_sales(stale, wanted, bound, now) -> None:
+    """Put the policy's answer for each `stale` guid into _SALE_POLICY_READ.
+    `bound` is the part of `wanted` that is bound gear of the member's own."""
+    classes = _guild_classes()
+    kept_why: collections.Counter = collections.Counter()
+    let_go = 0
+    for at in range(0, len(stale), _SALE_POLICY_CHUNK):
+        chunk = stale[at:at + _SALE_POLICY_CHUNK]
+        found = {int(r["item_guid"]): r for r in _fetch_epic_facts(chunk)}
+        kept = _bound_gear_kept({g: bound[g] for g in chunk if g in bound}, found)
+        for guid in chunk:
+            row = found.get(guid)
+            holder = wanted[guid]
+            ok = row is not None and guid not in kept and _policy_refusal(
+                holder, row, classes, "sell") is None
+            _SALE_POLICY_READ[guid] = (holder, now, ok)
+            if guid in bound:
+                let_go += ok
+                kept_why[kept.get(guid, "the loot policy keeps it")] += not ok
+    asked = sum(1 for guid in stale if guid in bound)
+    if asked:
+        log.info("guild jobs: bound gear: %d piece(s) asked about, %d may be sold; "
+                 "kept: %s", asked, let_go,
+                 "; ".join("%d %s" % (n, why) for why, n in kept_why.most_common() if n)
+                 or "none")
+
+
 def _guild_sale_policy(members, now=None) -> dict:
     """holder name -> the guids of its carried stacks a `sell` row may be
     written for (#1592), read for the guild sale plan.
@@ -45239,9 +45303,13 @@ def _guild_sale_policy(members, now=None) -> dict:
     for _SALE_POLICY_SECONDS. A failed read raises."""
     now = time.monotonic() if now is None else now
     wanted: dict = {}
+    bound: dict = {}
     for m in members:
+        planned = {int(c.guid) for c in m.plan_sales or ()}
         for c in guildjobs.sale_candidates(m):
             wanted[int(c.guid)] = m.name
+            if guildjobs.bound_gear(c) and int(c.guid) not in planned:
+                bound[int(c.guid)] = m.name
     stale = [
         guid
         for guid, holder in wanted.items()
@@ -45249,16 +45317,10 @@ def _guild_sale_policy(members, now=None) -> dict:
         or now - _SALE_POLICY_READ[guid][1] >= _SALE_POLICY_SECONDS
     ]
     if stale:
-        classes = _guild_classes()
-        for at in range(0, len(stale), _SALE_POLICY_CHUNK):
-            chunk = stale[at:at + _SALE_POLICY_CHUNK]
-            found = {int(r["item_guid"]): r for r in _fetch_epic_facts(chunk)}
-            for guid in chunk:
-                row = found.get(guid)
-                holder = wanted[guid]
-                ok = row is not None and _policy_refusal(
-                    holder, row, classes, "sell") is None
-                _SALE_POLICY_READ[guid] = (holder, now, ok)
+        # ONE BOX FOR THE PASS: the upgrade judge asks for the holder's scored
+        # gear per stack, and the box answers it from the read made here.
+        with _PlanReads():
+            _judge_sales(stale, wanted, bound, now)
     by_holder: dict = {m.name: set() for m in members if guildjobs.sale_candidates(m)}
     for guid, holder in wanted.items():
         if _SALE_POLICY_READ[guid][2]:
