@@ -92,6 +92,7 @@ import classask
 import deathask
 import deathparty
 import craftpug
+import raidferry
 import flasktrip
 import classtrain
 import healerrespec
@@ -12248,6 +12249,7 @@ PASSES = (
     _Pass("_craft_rhythm_loop"),
     _Pass("_prof_loop_loop"),
     _Pass("_craft_trip_loop"),
+    _Pass("_raid_ferry_loop"),
     _Pass("_farm_loop"),
     _Pass("_forge_loop"),
     _Pass("_auction_loop"),
@@ -16604,6 +16606,194 @@ class Bridge(discord.Client):
         if row_id:
             log.info("craft trip: %s: cast row %d for %s (spell %d) by %s",
                      key, row_id, trip.name, trip.spell, leader)
+
+    # --- the raid ferry (raidferry, #4748) ------------------------------------
+    # One guild mage walks raid seats to the inn on Kalimdor and opens
+    # Portal: Undercity. The portal closes when its mage leaves the map, and
+    # the worldserver's quest-party poll treats a character who is crossing
+    # as gone, so after the leader is through the party is read again and,
+    # when it is down, formed once more under the next passenger.
+
+    async def _raid_ferry_loop(self) -> None:
+        """Carry Horde raid seats by portal, one guild at a time (#4748)."""
+        await self.wait_until_ready()
+        await asyncio.sleep(raidferry.CYCLE_SECONDS)
+        while not self.is_closed():
+            try:
+                await self._raid_ferry_once()
+            except Exception:
+                log.exception("raid ferry runner failed for the pass")
+            await asyncio.sleep(raidferry.CYCLE_SECONDS)
+
+    async def _raid_ferry_once(self) -> None:
+        """Plan each guild's next ferry and start the ones that can leave.
+
+        The switch is read here, so a loop that is already up stands down
+        on the next pass when RAID_PORTAL_FERRY is turned off. A guild whose
+        ferry is already in the book is left to that run.
+        """
+        if not raidferry.enabled():
+            return
+        try:
+            found = await asyncio.to_thread(self._raid_ferry_facts)
+        except Exception:
+            log.exception("raid ferry runner failed for the read")
+            return
+        live = self.__dict__.setdefault("_raid_ferry_live", {})
+        for facts in found or ():
+            guild = getattr(facts, "guild", "")
+            if not guild or guild in live:
+                continue
+            action = raidferry.plan(facts)
+            if action.word == raidferry.NONE:
+                continue
+            self._raid_ferry_hold(action.hold)
+            live[guild] = True
+            if not self._start_raid_ferry(action):
+                self._raid_ferry_free(action.hold)
+                live.pop(guild, None)
+
+    def _raid_ferry_facts(self):
+        """One Facts per Horde guild this pass, or () when a read failed."""
+        return _raid_ferry_load(self)
+
+    async def _run_raid_ferry(self, action) -> None:
+        """Walk, invite, cast and click one planned ferry, then let go.
+
+        However it ends, the party is disbanded when the plan was a portal
+        party, every held name is free again, and one warning line says who
+        crossed. A teleport has no party to disband.
+        """
+        names = tuple(getattr(action, "hold", ()) or ())
+        self._raid_ferry_hold(names)
+        run = None
+        try:
+            run = raidferry.begin(action)
+            while not run.done:
+                nxt = raidferry.next_row(run)
+                if nxt is None:
+                    run = raidferry.abort(run, "the ferry had no row to write")
+                    break
+                run = await self._raid_ferry_step(run, nxt)
+        except asyncio.CancelledError:
+            if run is not None:
+                run = raidferry.abort(run, "the ferry was cancelled")
+            raise
+        except Exception:
+            log.exception("raid ferry runner failed for %s",
+                          getattr(action, "guild", ""))
+            if run is not None:
+                run = raidferry.abort(run, "the runner failed")
+        finally:
+            ending = None if run is None else run.ending
+            try:
+                if ending is not None and ending.disband and ending.leader:
+                    await self._raid_ferry_disband(ending.leader)
+            except Exception:
+                log.exception("raid ferry runner failed for %s",
+                              getattr(action, "guild", ""))
+            finally:
+                live = getattr(self, "_raid_ferry_live", None)
+                if isinstance(live, dict):
+                    live.pop(getattr(action, "guild", ""), None)
+                self._raid_ferry_free(names)
+                self._raid_ferry_remember(
+                    getattr(action, "guild", ""),
+                    bool(ending is not None and ending.failed))
+                if ending is not None and ending.log:
+                    log.warning("%s", ending.log)
+
+    async def _raid_ferry_step(self, run, row):
+        """Write the next row and, after a click, read the party once."""
+        target, kind, command = row
+        if kind == "job":
+            updated = await _raid_ferry_walk(self, run, target, str(command))
+        else:
+            updated = await _raid_ferry_order(
+                self, run, target, kind, str(command))
+        if not updated.awaiting_party:
+            return updated
+        members = raidferry.party_watch(updated)
+        rows = await asyncio.to_thread(self._raid_ferry_party_rows, members)
+        standing = raidferry.party_stands(
+            rows, updated.party_leader, members, raidferry.MEETING_MAP)
+        return raidferry.note_party(updated, standing)
+
+    async def _raid_ferry_disband(self, leader: str) -> None:
+        """Write party-disband for whoever leads now. No party is unchanged."""
+        if not leader:
+            return
+        row = guildcorps.Row(
+            "guild", classparty.DISBAND, "", raidferry.SOURCE)
+        row_id = await asyncio.to_thread(_insert_corps_row, leader, row)
+        if not row_id:
+            return
+        await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS)
+
+    def _raid_ferry_hold(self, names) -> None:
+        """Keep these names off every other errand until the ferry ends.
+
+        The guild-run pass rebuilds `_guild_run_names` each cycle, so the
+        durable set is what that rebuild folds back in. Both are updated
+        now, so a pass that reads the busy set before the next rebuild
+        still sees them.
+        """
+        held = self.__dict__.setdefault("_raid_ferry_names", set())
+        busy = self.__dict__.setdefault("_guild_run_names", set())
+        for name in names or ():
+            if not name:
+                continue
+            held.add(name)
+            if isinstance(busy, set):
+                busy.add(name)
+
+    def _raid_ferry_free(self, names) -> None:
+        """Drop the ferry's names from both hold sets."""
+        gone = {name for name in (names or ()) if name}
+        held = getattr(self, "_raid_ferry_names", None)
+        busy = getattr(self, "_guild_run_names", None)
+        if isinstance(held, set):
+            held.difference_update(gone)
+        if isinstance(busy, set):
+            busy.difference_update(gone)
+
+    def _raid_ferry_remember(self, guild: str, failed: bool) -> None:
+        """A failed ferry waits. A ferry that landed clears that wait."""
+        if not guild:
+            return
+        book = self.__dict__.setdefault("_raid_ferry_failed", {})
+        if failed:
+            book[guild] = time.monotonic()
+        else:
+            book.pop(guild, None)
+
+    def _start_raid_ferry(self, action) -> bool:
+        """Schedule the runner. False when this object has no loop, so the
+        caller can free the names it just held."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        asyncio.ensure_future(self._run_raid_ferry(action))
+        return True
+
+    def _raid_ferry_party_rows(self, names) -> list:
+        """Fresh snapshot rows for the people the party read must see."""
+        wanted = [str(name) for name in names or () if name]
+        if not wanted:
+            return []
+        marks = ", ".join(["%s"] * len(wanted))
+        sql = (
+            "SELECT name, guid, map_id, group_leader FROM overseer_snapshot "
+            "WHERE updated_at > NOW() - INTERVAL 60 SECOND AND name IN ("
+            + marks + ")")
+        try:
+            with _connect() as conn, conn.cursor() as cur:
+                cur.execute(sql, wanted)
+                return list(cur.fetchall())
+        except Exception:
+            log.exception("raid ferry runner failed for the party read")
+            return []
 
     async def _set_family_job(self, cohort, mode: str, source: str) -> int:
         """Write another family's job on every member, and say so (#215).
@@ -31378,7 +31568,8 @@ class Bridge(discord.Client):
                 active = await asyncio.to_thread(_active_guild_run_names)
                 self._guild_run_names = (
                     set(active) | set(getattr(self, "_guild_social_names", ()))
-                    | _class_party_names(self) | _death_party_names(self))
+                    | _class_party_names(self) | _death_party_names(self)
+                    | _raid_ferry_names(self))
                 try:
                     await self._run_wipe_escape(ended_members)
                 except pymysql.err.MySQLError:
@@ -31462,7 +31653,8 @@ class Bridge(discord.Client):
         # social pass): a member on a class quest, or in a class quest party
         # that is up, is not picked, so it counts as busy.
         facts["busy"] = (set(facts["busy"]) | set(getattr(self, "_classquest_held", ()))
-                         | _class_party_names(self) | _death_party_names(self))
+                         | _class_party_names(self) | _death_party_names(self)
+                         | _raid_ferry_names(self))
         if swap:
             log.info("guild runs: the last run was refused over %s; forming again "
                      "without %s", guildrun.refused_member(gate["latest"][0].get("why")),
@@ -31787,7 +31979,8 @@ class Bridge(discord.Client):
         # Members held by another party that is up are not free to this
         # one; this start's own members are held by this very party, so
         # they stay in.
-        others = (_class_party_names(self) | _death_party_names(self)) - set(
+        others = (_class_party_names(self) | _death_party_names(self)
+                  | _raid_ferry_names(self)) - set(
             start.names())
         return deathparty.start_still_valid(start, loops, set(free) - others)
 
@@ -40920,6 +41113,377 @@ def _death_party_names(owner) -> set:
     if book is None:
         return set()
     return {name for start in book.seated() for name in start.names()}
+
+
+def _raid_ferry_names(owner) -> set:
+    """Names a raid ferry is carrying. A bridge with no set holds nobody.
+
+    The guild-run pass replaces `_guild_run_names` every cycle, so this set
+    is the one that pass folds back in. The attribute and this function share
+    a name; the function is the module-level reader.
+    """
+    found = getattr(owner, "_raid_ferry_names", None)
+    return set(found) if isinstance(found, set) else set()
+
+
+_RAID_FERRY_ROLES = frozenset({
+    raidroles.SEAT_TANK, raidroles.SEAT_HEALER, raidroles.SEAT_DAMAGE,
+})
+
+
+def _raid_ferry_int(value, default=0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _raid_ferry_missing(exc) -> bool:
+    return bool(exc.args and exc.args[0] in (1054, 1146))
+
+
+def _raid_ferry_outcome(result) -> str:
+    """The cast result's outcome word, or "" when the body is not JSON."""
+    if isinstance(result, dict):
+        body = result
+    else:
+        try:
+            body = json.loads(result or "{}")
+        except (TypeError, ValueError):
+            return ""
+    if not isinstance(body, dict):
+        return ""
+    return str(body.get("outcome") or "")
+
+
+def _raid_ferry_meeting(cur):
+    """The innkeeper spawn the ferry walks to, or None when it was not read."""
+    try:
+        cur.execute(
+            "SELECT c.guid AS guid, c.map AS map, c.position_x AS x, "
+            "c.position_y AS y FROM acore_world.creature c "
+            "WHERE c.id = %s AND c.map = %s ORDER BY c.guid LIMIT 1",
+            (raidferry.MEETING_ENTRY, raidferry.MEETING_MAP))
+        return cur.fetchone()
+    except Exception:
+        log.exception("raid ferry runner failed for the meeting place")
+        return None
+
+
+def _raid_ferry_members(cur):
+    """Horde bots with a fresh snapshot. None when that read failed."""
+    races = ", ".join(str(int(race)) for race in sorted(core._HORDE_RACES))
+    sql = (
+        "SELECT s.name, g.name AS guild, s.race, s.class AS class_id, "
+        "s.level, s.map_id, s.pos_x AS x, s.pos_y AS y, s.in_combat, "
+        "s.health, s.group_leader, s.guid "
+        "FROM overseer_snapshot s JOIN guild g ON g.guildid = s.guild_id "
+        "WHERE s.is_bot = 1 AND s.updated_at > NOW() - INTERVAL 60 SECOND "
+        "AND s.race IN (" + races + ")")
+    try:
+        cur.execute(sql)
+        return list(cur.fetchall())
+    except Exception:
+        log.exception("raid ferry runner failed for the member read")
+        return None
+
+
+def _raid_ferry_spells(cur, guids):
+    """guid -> {spell id} for the portal and the teleport. Empty on a miss."""
+    found = {}
+    if not guids:
+        return found
+    marks = ", ".join(["%s"] * len(guids))
+    sql = (
+        "SELECT sp.guid AS guid, sp.spell AS spell FROM character_spell sp "
+        "WHERE sp.guid IN (" + marks + ") AND sp.spell IN (%s, %s)")
+    try:
+        cur.execute(
+            sql, list(guids) + [raidferry.PORTAL_SPELL, raidferry.TELEPORT_SPELL])
+    except pymysql.err.MySQLError as exc:
+        if not _raid_ferry_missing(exc):
+            log.exception("raid ferry runner failed for the spell read")
+        return {}
+    for row in cur.fetchall():
+        guid = _raid_ferry_int(row.get("guid"))
+        spell = _raid_ferry_int(row.get("spell"))
+        if guid and spell:
+            found.setdefault(guid, set()).add(spell)
+    return found
+
+
+def _raid_ferry_bags(cur, guids):
+    """guid -> {item entry: count} for the two runes. Empty on a miss."""
+    found = {}
+    if not guids:
+        return found
+    marks = ", ".join(["%s"] * len(guids))
+    sql = (
+        "SELECT ci.guid AS guid, ii.itemEntry AS entry, SUM(ii.count) AS n "
+        "FROM character_inventory ci "
+        "JOIN item_instance ii ON ii.guid = ci.item "
+        "WHERE ci.guid IN (" + marks + ") AND ii.itemEntry IN (%s, %s) "
+        "AND ((ci.bag = 0 AND ci.slot BETWEEN 19 AND 38) "
+        "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+        "WHERE bag.guid = ci.guid AND bag.bag = 0 "
+        "AND bag.slot BETWEEN 19 AND 22)) "
+        "GROUP BY ci.guid, ii.itemEntry")
+    try:
+        cur.execute(
+            sql, list(guids) + [raidferry.RUNE_TELEPORT, raidferry.RUNE_PORTALS])
+    except pymysql.err.MySQLError as exc:
+        if not _raid_ferry_missing(exc):
+            log.exception("raid ferry runner failed for the rune read")
+        return {}
+    for row in cur.fetchall():
+        guid = _raid_ferry_int(row.get("guid"))
+        entry = _raid_ferry_int(row.get("entry"))
+        if guid and entry:
+            found.setdefault(guid, {})[entry] = _raid_ferry_int(row.get("n"))
+    return found
+
+
+def _raid_ferry_roster(cur):
+    """Roster rows alone. A missing table is nobody on a roster."""
+    try:
+        cur.execute(
+            "SELECT name, family, job FROM overseer_roster WHERE enabled = 1")
+        return list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        if not _raid_ferry_missing(exc):
+            log.exception("raid ferry runner failed for the roster read")
+        return []
+
+
+def _raid_ferry_live_seats(cur):
+    """(names, roles) from overseer_raid_seat. A missing table is no overlay."""
+    try:
+        cur.execute("SELECT name, role FROM overseer_raid_seat")
+        rows = list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        if not _raid_ferry_missing(exc):
+            log.exception("raid ferry runner failed for the seat read")
+        return set(), {}
+    names = set()
+    roles = {}
+    for row in rows:
+        name = str(row.get("name") or "")
+        if not name:
+            continue
+        names.add(name)
+        role = str(row.get("role") or "").strip().lower()
+        if role in _RAID_FERRY_ROLES:
+            roles[name] = role
+    return names, roles
+
+
+def _raid_ferry_lineup(guild):
+    """(names, roles) of every group in the guild's approved lineup."""
+    names = set()
+    roles = {}
+    for group in raidteams.GROUPS.get(guild, ()):
+        for seat in group:
+            for name in (seat.name, seat.was):
+                if not name:
+                    continue
+                names.add(name)
+                roles.setdefault(name, seat.seat)
+    return names, roles
+
+
+def _raid_ferry_load(owner):
+    """The Facts for every Horde guild this pass, or () when the read failed.
+
+    Spells, runes, the roster and the live seat roles degrade to empty when
+    their own read fails, so a ferry is not started on a guess. The snapshot
+    and the clear read do not: without them there is nothing to plan.
+    """
+    try:
+        cleared = _guilds_cleared(raidrun.MOLTEN_CORE)
+    except Exception:
+        log.exception("raid ferry runner failed for the clear read")
+        return ()
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            meeting = _raid_ferry_meeting(cur)
+            members = _raid_ferry_members(cur)
+            if members is None:
+                return ()
+            guids = sorted({
+                _raid_ferry_int(row.get("guid")) for row in members
+                if _raid_ferry_int(row.get("guid")) > 0})
+            spells = _raid_ferry_spells(cur, guids)
+            bags = _raid_ferry_bags(cur, guids)
+            roster = _raid_ferry_roster(cur)
+            live_names, live_roles = _raid_ferry_live_seats(cur)
+    except Exception:
+        log.exception("raid ferry runner failed for the member read")
+        return ()
+    return _raid_ferry_assemble(
+        owner, cleared, meeting, members, spells, bags, roster,
+        live_names, live_roles)
+
+
+def _raid_ferry_assemble(owner, cleared, meeting, members, spells, bags,
+                         roster, live_names, live_roles):
+    """Turn the reads into one Facts per guild. Names are matched here."""
+    meet_guid = None
+    meet_x = 0.0
+    meet_y = 0.0
+    if meeting:
+        meet_guid = _raid_ferry_int(meeting.get("guid")) or None
+        meet_x = float(meeting.get("x") or 0)
+        meet_y = float(meeting.get("y") or 0)
+    roster_names = set()
+    family_of = {}
+    jobs_by_family = {}
+    for row in roster or ():
+        name = str(row.get("name") or "")
+        if not name:
+            continue
+        roster_names.add(name)
+        family = str(row.get("family") or "").strip()
+        if not family:
+            continue
+        family_of[name] = family
+        jobs_by_family.setdefault(family, []).append(row.get("job"))
+    armed = {
+        family for family, job_list in jobs_by_family.items()
+        if any(raidferry.campaign_armed(job) for job in job_list)}
+    busy = set(_raid_ferry_names(owner))
+    running_names = getattr(owner, "_guild_run_names", None)
+    if isinstance(running_names, (set, frozenset, list, tuple)):
+        busy.update(str(name) for name in running_names if name)
+    live = getattr(owner, "_raid_ferry_live", None)
+    failed = getattr(owner, "_raid_ferry_failed", None)
+    if not isinstance(live, dict):
+        live = {}
+    if not isinstance(failed, dict):
+        failed = {}
+    now = time.monotonic()
+    cap = float(owner._guild_walk_cap())
+    by_guild = {}
+    for row in members or ():
+        guild = str(row.get("guild") or "").strip()
+        if not guild or not str(row.get("name") or ""):
+            continue
+        by_guild.setdefault(guild, []).append(row)
+    found = []
+    for guild in sorted(by_guild):
+        lineup_names, lineup_roles = _raid_ferry_lineup(guild)
+        seats = []
+        for row in by_guild[guild]:
+            seats.append(_raid_ferry_seat(
+                row, guild, meet_guid, meet_x, meet_y, cleared,
+                lineup_names, lineup_roles, live_names, live_roles,
+                roster_names, family_of, armed, busy, spells, bags))
+        found.append(raidferry.Facts(
+            guild=guild,
+            faction=raidferry.HORDE,
+            now=now,
+            seats=tuple(seats),
+            meeting_guid=meet_guid,
+            walk_cap=cap,
+            running=guild in live,
+            failed_at=failed.get(guild),
+            taken=tuple(sorted(busy))))
+    return tuple(found)
+
+
+def _raid_ferry_seat(row, guild, meet_guid, meet_x, meet_y, cleared,
+                     lineup_names, lineup_roles, live_names, live_roles,
+                     roster_names, family_of, armed, busy, spells, bags):
+    """One member as the planner's Seat. The raid continent is the east."""
+    name = str(row.get("name") or "")
+    guid = _raid_ferry_int(row.get("guid"))
+    level = _raid_ferry_int(row.get("level"))
+    map_id = _raid_ferry_int(row.get("map_id"))
+    leader = _raid_ferry_int(row.get("group_leader"))
+    raid_map = None
+    if (level >= raidferry.LEVEL_CAP and guild not in cleared
+            and (name in lineup_names or name in live_names)):
+        raid_map = raidferry.DEST_MAP
+    role = live_roles.get(name) or lineup_roles.get(name) or ""
+    yards = None
+    if meet_guid is not None and map_id == raidferry.MEETING_MAP:
+        yards = math.hypot(
+            float(row.get("x") or 0) - meet_x, float(row.get("y") or 0) - meet_y)
+    counts = bags.get(guid, {})
+    family = family_of.get(name, "")
+    return raidferry.Seat(
+        name=name,
+        guild=guild,
+        faction=raidferry.HORDE,
+        race=_raid_ferry_int(row.get("race")),
+        class_id=_raid_ferry_int(row.get("class_id")),
+        level=level,
+        map_id=map_id,
+        x=float(row.get("x") or 0),
+        y=float(row.get("y") or 0),
+        raid_map=raid_map,
+        online=True,
+        alive=_raid_ferry_int(row.get("health")) > 0,
+        in_combat=bool(_raid_ferry_int(row.get("in_combat"))),
+        grouped=leader != 0,
+        follows=leader not in (0, guid),
+        on_roster=name in roster_names,
+        family_campaign=bool(family) and family in armed,
+        spells=tuple(sorted(spells.get(guid, ()))),
+        portal_runes=_raid_ferry_int(counts.get(raidferry.RUNE_PORTALS)),
+        teleport_runes=_raid_ferry_int(counts.get(raidferry.RUNE_TELEPORT)),
+        role=role,
+        yards_from_meeting=yards,
+        busy=name in busy)
+
+
+async def _raid_ferry_walk(owner, run, target, command):
+    """Write one meeting walk and feed whether it arrived."""
+    row = guildcorps.Row("job", command, "", raidferry.SOURCE)
+
+    def insert():
+        return _insert_corps_row(target, row)
+
+    row_id = await asyncio.to_thread(insert)
+    if not row_id:
+        return raidferry.feed(
+            run, {"written": False, "why": "the row was not written"})
+    answer, _row_id = await owner._follow_guild_walk(
+        "portal ferry", target, row_id, owner._guild_walk_cap(), insert,
+        "the inn")
+    return raidferry.feed(run, {
+        "arrived": getattr(answer, "state", "") == guildroute.ARRIVED,
+        "why": getattr(answer, "said", "") or "",
+    })
+
+
+async def _raid_ferry_order(owner, run, target, kind, command):
+    """Write one party, cast or click row and feed its answer."""
+    row = guildcorps.Row(kind, command, "", raidferry.SOURCE)
+
+    def insert():
+        return _insert_corps_row(target, row)
+
+    row_id = await asyncio.to_thread(insert)
+    if not row_id:
+        return raidferry.feed(
+            run, {"written": False, "why": "the row was not written"})
+    party = command == classparty.UP or command.startswith(classparty.UP + " ")
+    seconds = classparty.UP_FOLLOW_SECONDS if party else CORPS_ROW_FOLLOW_SECONDS
+    answer = await owner._await_corps_answer(row_id, seconds) or {}
+    status = answer.get("status")
+    detail = answer.get("detail") or ""
+    result = answer.get("result")
+    payload = {
+        "status": status,
+        "detail": detail,
+        "why": detail,
+        "outcome": _raid_ferry_outcome(result),
+    }
+    if party:
+        verdict = classparty.judge_up(target, status, detail, result)
+        payload["formed"] = verdict.state == classparty.FORMED
+        payload["why"] = verdict.why or verdict.said or detail
+    return raidferry.feed(run, payload)
 
 
 def _with_class_asks(social, quest_pass):
