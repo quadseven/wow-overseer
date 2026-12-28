@@ -113,11 +113,11 @@ def _overseas_line(away: list, have: tuple, quorum: tuple) -> str:
         return ""
     seats, *roles = _counts(away)
     said = ["%d seats" % seats]
-    for count, got, want, name in zip(
+    for left_out, still_here, want, name in zip(
         roles, have[1:], quorum[1:], ("tanks", "healers"), strict=True
     ):
-        if got < want:
-            said.append("%d %s" % (count, name))
+        if still_here < want:
+            said.append("%d %s" % (left_out, name))
     return "; on another continent than the door: " + ", ".join(said)
 
 

@@ -319,6 +319,20 @@ class TheDoorsContinent(unittest.TestCase):
             "on another continent than the door: 2 seats, 1 tanks, 1 healers", got.line
         )
 
+    def test_a_role_is_named_when_as_many_as_it_needs_are_overseas(self):
+        # The case that starves a raid most plainly: every tank is away, and
+        # they alone would meet the quorum's tanks.
+        tanks = of_role("tank")
+        line = mcorder.gate(
+            _lineup(),
+            ready(maps=dict.fromkeys(tanks, KALIMDOR)),
+            (1, len(tanks), 1),
+        )
+        self.assertIn("short by %d tanks" % len(tanks), line)
+        self.assertTrue(
+            line.endswith("%d seats, %d tanks" % (len(tanks), len(tanks))), line
+        )
+
     def test_only_a_short_role_is_named_overseas(self):
         # Every tank but one is away, and one healer: tanks are short, healers
         # and seats are not.
