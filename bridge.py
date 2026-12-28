@@ -22196,7 +22196,8 @@ class Bridge(discord.Client):
         hearthed, once an hour at most, only where its own bind lands on the
         leader's map and not much farther from the leader than it stands, or on
         the other continent once the split has lasted for hours
-        (strandhearth.ACROSS_SECONDS). The stone is the member's own item;
+        (strandhearth.ACROSS_SECONDS) or the member has not moved a step for
+        strandhearth.STILL_SECONDS. The stone is the member's own item;
         nothing is granted.
         """
         intents = await asyncio.to_thread(_fetch_family_intents)
@@ -22230,6 +22231,7 @@ class Bridge(discord.Client):
         maps = {n: int(r["map_id"]) for n, r in where.items()
                 if r.get("map_id") is not None}
         for leader, states in live.items():
+            strandhearth.observe_still(watch, leader, states, where, now)
             leader_map = maps.get(leader)
             members = {n: s for n, s in states.items() if n not in leads}
             # THE LEADER LEFT INSIDE AFTER ITS RUN (#4500): the run is read
@@ -22302,8 +22304,9 @@ class Bridge(discord.Client):
             # gap restarts the not-closing clock, never this one.
             stranded = strandhearth.apart_seconds(
                 watch, leader, member.name, now)
+            still = strandhearth.still_seconds(watch, leader, member.name, now)
             why = strandhearth.why_not(
-                member, positions.get(leader), yards, stranded)
+                member, positions.get(leader), yards, stranded, still)
             if why:
                 log.info("strand hearth: %s is %d yards from %s and not closing, "
                          "but its stone is no way back (%s)", member.name,
