@@ -454,6 +454,13 @@ SEAT_SPAWN_SQL = (
 )
 
 
+# The guilds that have cleared the raid: their seats are not held on its
+# continent any more (guildjobs.raid_walls).
+CLEARED_SQL = (
+    "SELECT guild_name FROM overseer_raid_first_clear_evidence WHERE raid_keyword = %s"
+)
+
+
 @dataclass(frozen=True)
 class Seats:
     moves: dict  # name -> the quest row to write at Lothos

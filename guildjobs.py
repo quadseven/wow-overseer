@@ -799,6 +799,9 @@ class Member:
     # The raid seat's Molten Core attunement at Lothos Riftwaker (Attune, set
     # by with_attunement from attunestep.seat_moves, #4091), None for nothing.
     attune: object = None
+    # The continent an approved raid seat at the level cap keeps to until its
+    # guild has cleared the raid (with_attunement), None for any other member.
+    raid_map: int | None = None
     # Its walk to learn Thorium Point (FlightpointWalk, #765), None for nothing.
     flightpoint: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
@@ -2357,20 +2360,63 @@ def _attune_of(said, spot):
     return Attune(str(said), int(quest), spot)
 
 
-def with_attunement(members, moves, spot) -> list:
+def with_attunement(members, moves, spot, mustered=()) -> list:
     """The members, each named in `moves` (name -> quest row) given its
-    Attune toward `spot`, every other one given none. No spot, nobody."""
+    Attune toward `spot`, every other one given none, and each named in
+    `mustered` kept to the continent of `spot` (raid_map). No spot, nobody."""
     moves = moves if spot is not None else {}
+    mustered = mustered if spot is not None else ()
     return [
-        replace(m, attune=_attune_of((moves or {}).get(m.name), spot)) for m in members
+        replace(
+            m,
+            attune=_attune_of((moves or {}).get(m.name), spot),
+            raid_map=int(spot.map_id) if m.name in mustered else None,
+        )
+        for m in members
     ]
+
+
+# A RAID SEAT AT THE CAP STANDS ON ITS RAID'S CONTINENT. The module fetches no
+# raid seat over the sea, so a seat on the other continent misses the raid. Most
+# seats that landed did not stay: their hearthstone was still bound on the
+# continent they left, and the next hearth out of a zone that killed them took
+# them back. So such a seat (raid_map), until its guild has cleared the raid:
+#   * crosses before any lower errand (_raid_boat), with the raid's one reserved
+#     crossing (_raid_flight_due), not one more;
+#   * is asked no crossing off that continent (raid_walls);
+#   * uses no hearthstone that would take it off (hearth_leaves_raid), and binds
+#     at the next friendly inn there (inn_step).
+RAID_KEEPS = "it keeps to its raid's continent until its guild has cleared the raid"
+
+
+def raid_walls(m) -> dict:
+    """map id -> RAID_KEEPS, for each map a raid seat (raid_map) on one of the
+    classic continents is not crossed to: any but its raid's and its own."""
+    # A roster family's member (weaponskill.py) is no Member and holds no seat.
+    raid_map = getattr(m, "raid_map", None)
+    if raid_map is None or m.map_id is None:
+        return {}
+    if int(m.map_id) not in classquest.CONTINENTS:
+        return {}
+    keeps = (int(m.map_id), int(raid_map))
+    return {there: RAID_KEEPS for there in classquest.MAP_WORDS if there not in keeps}
+
+
+def hearth_leaves_raid(m) -> bool:
+    """Whether a raid seat stands on its raid's continent with its hearthstone
+    bound off it. An unread home is False."""
+    if m.raid_map is None or m.map_id is None or m.home_map is None:
+        return False
+    return int(m.map_id) == int(m.raid_map) != int(m.home_map)
 
 
 def _attune_free(m) -> bool:
     """A seat with an attunement row, in the world and free to go alone. A
     seat still levelling goes too: its row means the quest admits it (#4211)."""
-    if m.attune is None:
-        return False
+    return m.attune is not None and _free_alone(m)
+
+
+def _free_alone(m) -> bool:
     return m.online and m.alive and not m.in_combat and not m.follows
 
 
@@ -2418,9 +2464,27 @@ def attune_cross_step(m, recent):
     classic continent from Lothos, or None: one `cross-to-map map:<id>` row,
     no walk. None while its last crossing is young, or once the module
     refused it that map for good."""
-    if not _attune_free(m) or m.map_id is None:
+    if not _attune_free(m):
         return None
-    here, there = int(m.map_id), int(m.attune.spot.map_id)
+    why = "Attunement to the Core at Lothos Riftwaker"
+    return _seat_crossing(m, int(m.attune.spot.map_id), m.attune.quest, why, recent)
+
+
+def raid_cross_step(m, recent):
+    """The crossing of a raid seat (raid_map) to its raid's continent, or None:
+    the same row on the same clock as attune_cross_step's, for a seat with no
+    walk to Lothos to make too. A seat in a group is left to it."""
+    if m.raid_map is None or m.grouped or not _free_alone(m):
+        return None
+    return _seat_crossing(m, int(m.raid_map), 0, "its raid", recent)
+
+
+def _seat_crossing(m, there, key, why, recent):
+    """One `cross-to-map map:<there>` row of a seat that is free to go
+    (attune_cross_step has the holds)."""
+    if m.map_id is None:
+        return None
+    here = int(m.map_id)
     if here == there or here not in classquest.CONTINENTS:
         return None
     if there not in classquest.CONTINENTS or there in class_walls(m.name, recent):
@@ -2430,9 +2494,9 @@ def attune_cross_step(m, recent):
     return guildcorps.Step(
         m.name,
         ATTUNE_ACTION,
-        m.attune.quest,
-        "%s crosses to %s by its faction's boat or zeppelin for Attunement to the "
-        "Core at Lothos Riftwaker" % (m.name, classquest.CONTINENTS[there]),
+        key,
+        "%s crosses to %s by its faction's boat or zeppelin for %s"
+        % (m.name, classquest.CONTINENTS[there], why),
         rows=(
             guildcorps.Row(
                 "job",
@@ -4071,7 +4135,7 @@ def weapon_cross_step(m, offer, recent):
     (class_walls) is named and not asked."""
     need, to_map = offer.need, int(offer.map_id)
     where = classquest.CONTINENTS.get(to_map, "map %d" % to_map)
-    wall = class_walls(m.name, recent).get(to_map)
+    wall = crossing_walls(m, recent).get(to_map)
     if wall:
         return None, (
             "%s carries %s (%s) and has no skill %d for it; %s teaches it on %s, "
@@ -6230,6 +6294,8 @@ def _plan_roster_member(member, inputs, state):
     """Choose, report, and commit one member's ordinary job."""
     master = str(inputs.masters.get(member.guild) or "")
     step, doing, note, gear_why = _roster_member_step(member, inputs, state)
+    if _raid_boat(member, step, inputs, state):
+        return
     asked, yielded = class_asking(
         member, inputs.classes, inputs.hunts, inputs.now, inputs.recent, inputs.asks
     )
@@ -7248,7 +7314,7 @@ def _cross_first(m, step, loop=None) -> bool:
     if _loop_escape(m, step, loop) or off_mainland(m.map_id, m.x, m.y):
         return True
     if step.action == ATTUNE_ACTION:
-        return m.attune.command.startswith(attunestep.TURN_IN)
+        return bool(m.attune) and m.attune.command.startswith(attunestep.TURN_IN)
     return _hands_in(m, step)
 
 
@@ -7332,7 +7398,8 @@ def cross_turns(asks, recent, loops=None) -> list:
 
 
 def _raid_flight_under_way(recent) -> bool:
-    """Whether a raid seat's flight-point crossing still holds a slot (#765).
+    """Whether a raid seat's crossing, for the flight point (#765) or to its
+    raid's continent, still holds a slot.
 
     The free count is only a number, so it cannot say who holds the other
     slot. `recent` can: its action is the command source's action word, and a
@@ -7341,7 +7408,7 @@ def _raid_flight_under_way(recent) -> bool:
     signal. An unfinished row the free count has dropped, past the same
     CROSS_OPEN_SECONDS window the count uses, holds no slot here either."""
     return any(
-        r.action == FLIGHTPOINT_CROSS_ACTION
+        r.action in (FLIGHTPOINT_CROSS_ACTION, ATTUNE_CROSS_ACTION)
         and r.status in IN_FLIGHT_STATUSES
         and int(r.age_minutes) * 60 < classquest.CROSS_OPEN_SECONDS
         for r in recent or ()
@@ -7349,18 +7416,19 @@ def _raid_flight_under_way(recent) -> bool:
 
 
 def _raid_flight_due(ordered, recent):
-    """The first raid seat in `ordered` that is crossing for Thorium Point and
-    has not had a crossing turn inside CROSS_TURN_MINUTES, or None. A cap
-    refusal is not a turn. One seat only (#765): the rest keep cross_turns'
-    order, and the cap stays classquest.CROSSINGS_AT_ONCE. No seat is reserved
-    while another raid flight-point crossing is still under way."""
+    """The first raid seat in `ordered` that is crossing for Thorium Point or to
+    its raid's continent (raid_map) and has not had a crossing turn inside
+    CROSS_TURN_MINUTES, or None. A cap refusal is not a turn. One seat only
+    (#765): the rest keep cross_turns' order, and the cap stays
+    classquest.CROSSINGS_AT_ONCE. No seat is reserved while another raid
+    crossing is still under way."""
     turned = crossed_recently(recent)
     for item in ordered:
         name, _first, ask = item
-        step = ask[1]
+        member, step, _roster = ask
         if (
             name not in turned
-            and step.action == FLIGHTPOINT_ACTION
+            and (step.action == FLIGHTPOINT_ACTION or member.raid_map is not None)
             and _rides_across(step)
         ):
             return item
@@ -7372,9 +7440,9 @@ def _grant_crossings(inputs, state) -> None:
     gets none is refused as any step is, so its fallbacks still run, and stands
     by for the slot when they give it nothing.
 
-    When the free count is a positive number, and no raid flight-point
-    crossing is still under way, the first such slot goes to a raid seat
-    waiting to cross for Thorium Point that has not had a turn lately (#765).
+    When the free count is a positive number, and no raid crossing is still
+    under way, the first such slot goes to a raid seat waiting to cross
+    (_raid_flight_due) that has not had a turn lately (#765).
     The other slots stay in cross_turns' order. An unread count, a count of
     zero, and a raid crossing already out reserve nothing."""
     queue = []
@@ -7657,6 +7725,48 @@ def _attune_boat(m, refused, inputs, state) -> bool:
     return True
 
 
+def _raid_boat(m, step, inputs, state) -> bool:
+    """Queue a raid seat for the boat to its raid's continent (raid_cross_step)
+    ahead of `step`, the job this pass chose for it; whether it did.
+
+    A crossing of its own, a hearth, a death loop's way out and a class quest
+    under way here come first. With no boat free it waits for one left over
+    (_Boats.ask) and goes on with `step`."""
+    boats = state.boats
+    crossing = raid_cross_step(m, inputs.recent)
+    if crossing is None or not boats.slots.rations(crossing):
+        return False
+    if step is not None and (step.action == "hearth" or _rides_across(step)):
+        return False
+    if any(_offer_for(found, m.name) for found in (inputs.loops, inputs.risks)):
+        return False
+    if _class_quest_under_way(m, step, inputs):
+        return False
+    if _boat_refusal(m, crossing, inputs.recent, state.busy, boats):
+        return False
+    if not boats.ask(m, crossing, state.busy, roster=True):
+        return False
+    state.lines[m.name] = crossing.said
+    return True
+
+
+def _class_quest_under_way(m, step, inputs) -> bool:
+    """Whether the member's next class quest move is for a quest it has taken
+    and needs no crossing. A walk to it that just failed and waits for hours
+    (_failed_road_note) is not under way."""
+    recent = inputs.recent
+    if inputs.classes is None:
+        return False
+    if step is not None and step.action == classquest.ACTION:
+        if _failed_road_note(m, step, _step_walks(step), recent):
+            return False
+    taken = with_recent_takes(m, recent)
+    move, _blocked = _class_move(taken, inputs.classes, recent, None, inputs.now)
+    if move is None or move.kind in (classquest.CROSS, classquest.ISLE_ORB):
+        return False
+    return bool((m.quest_log or {}).get(int(move.quest)))
+
+
 # A CLASS STEP THAT WAITS DOES NOT KEEP A MEMBER STANDING (#4431). The class
 # quest is a member's first rung, so while it has a step to make no rung below
 # it is asked. When the pass then held that step (the guild's class quest
@@ -7676,12 +7786,18 @@ def below_class_instead(m, refused, inputs, state):
     of a member that has stood still for standstill.STILL_MINUTES is kept for
     _start_standing_steps, and any other member waits. A crossing is never
     started here: the realm's crossing limit refuses many of them, and the
-    class step may be held for that very refusal."""
-    if refused.action != classquest.ACTION:
+    class step may be held for that very refusal.
+
+    A raid seat whose boat was given to another member (_raid_boat) goes on with
+    the job it had, its class quest among them."""
+    raid = refused.action == ATTUNE_ACTION and _rides_across(refused)
+    if refused.action != classquest.ACTION and not raid:
         return None
     if m.name in state.busy or not (m.online and m.alive) or m.in_combat:
         return None
-    step, _doing, _note, _gear = _roster_member_step(m, inputs, state, class_waits=True)
+    step, _doing, _note, _gear = _roster_member_step(
+        m, inputs, state, class_waits=not raid
+    )
     if step is not None:
         started, allowance = _allowance(
             step, state.counters, inputs.per_guild, inputs.loops
@@ -7696,14 +7812,19 @@ def below_class_instead(m, refused, inputs, state):
             ):
                 state.standing.append((m, step, refused))
     _release_slots(m.name, state.far, inputs.hunts)
+    if raid and step is not None and step.action == classquest.ACTION:
+        return below_class_instead(m, step, inputs, state)
     return None
 
 
 def _instead_line(m, step, refused) -> str:
-    """The log line for a member given `step` in place of its held class step."""
-    return "%s takes its next job (%s) while its class quest step waits: %s" % (
+    """The log line for a member given `step` in place of its held class step
+    or, for a raid seat, its boat."""
+    held = "class quest step" if refused.action == classquest.ACTION else "raid's boat"
+    return "%s takes its next job (%s) while its %s waits: %s" % (
         m.name,
         step.action,
+        held,
         refused.said,
     )
 
@@ -9214,6 +9335,8 @@ def _death_loop_reason(
         )
     if hearth_lands_where_it_stands(m):
         return "hearthstone bound where it stands"
+    if hearth_leaves_raid(m):
+        return "hearthstone bound off its raid's continent"
     if _cooling(m, guildlevel.ACTION, recent):
         return "level walk cooling"
     if m.in_combat:
@@ -9488,12 +9611,15 @@ def inn_step(m, world, recent, cap, loop=None, avoided_zones=()):
     fits a member's level is often the zone that kills it, so the deaths come
     after the bind, and every escape then refuses to land it back there. Such
     a member binds at the next friendly hub it stands in, and never on other
-    ground it keeps dying on."""
+    ground it keeps dying on.
+
+    SO IS A RAID SEAT'S, ONTO ITS RAID'S CONTINENT (hearth_leaves_raid)."""
     if world is None or not (m.online and m.alive and not m.in_combat):
         return None
     if _on_death_ground(m, loop, avoided_zones):
         return None
-    leaves = home_in_loop_zone(m, loop, avoided_zones)
+    across = hearth_leaves_raid(m)
+    leaves = across or home_in_loop_zone(m, loop, avoided_zones)
     if m.name in getattr(world, "roster", ()):
         return None
     if _cooling(m, guildlevel.INN_ACTION, recent):
@@ -9540,7 +9666,9 @@ def inn_step(m, world, recent, cap, loop=None, avoided_zones=()):
         m.name,
         guildlevel.INN_ACTION,
         int(inn.spawn),
-        guildlevel.bind_said(m.name, m.level, inn, hub, home, leaves=leaves),
+        guildlevel.bind_said(
+            m.name, m.level, inn, hub, home, leaves=leaves, across=across
+        ),
         rows=(guildcorps.Row("bind", "here", "", source),),
         walk=guildcorps.Row(
             "job",
@@ -9630,7 +9758,7 @@ def level_cross_step(m, choice, why, recent):
         to_map = int(choice.cross_to)
         command = classquest.cross_command(to_map)
         goal = classquest.CONTINENTS.get(to_map, "")
-    wall = class_walls(m.name, recent).get(to_map)
+    wall = crossing_walls(m, recent).get(to_map)
     if wall:
         return None, "", guildlevel.walled_note(m.name, m.level, why, choice, wall)
     said = guildlevel.crossing_said(m.name, m.level, why, choice)
@@ -10950,9 +11078,15 @@ def class_walls(name, recent) -> dict:
     }
 
 
+def crossing_walls(m, recent) -> dict:
+    """map id -> why `m` is not crossed there: the module refused it for good
+    (class_walls), or it is off a raid seat's continent (raid_walls)."""
+    return {**raid_walls(m), **class_walls(m.name, recent)}
+
+
 def with_walls(m, recent):
-    """The member with the crossings the module refused for good (class_walls)."""
-    walls = class_walls(m.name, recent)
+    """The member with the crossings it is not asked for (crossing_walls)."""
+    walls = crossing_walls(m, recent)
     return replace(m, no_crossing=walls) if walls else m
 
 
@@ -12927,8 +13061,9 @@ def hearth_lands_where_it_stands(m) -> bool:
 def stone_step(m, said, onward=()):
     """The step in which a member uses its own hearthstone, then makes the
     `onward` walk rows, or None when it is bound where it stands
-    (hearth_lands_where_it_stands)."""
-    if hearth_lands_where_it_stands(m):
+    (hearth_lands_where_it_stands) or off its raid's continent
+    (hearth_leaves_raid)."""
+    if hearth_lands_where_it_stands(m) or hearth_leaves_raid(m):
         return None
     row = guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
     return guildcorps.Step(m.name, "hearth", 0, said, rows=(row, *onward))

@@ -42010,7 +42010,25 @@ def _seat_attunement_plan(members, seats):
             kind="creature", spawn=int(r["guid"]), map_id=int(r["map"]),
             x=float(r["position_x"]), y=float(r["position_y"]),
             name="Lothos Riftwaker", near=int(attunestep.REACH_YARDS))
-    return guildjobs.with_attunement(members, moves, spot), tuple(lines)
+    # A seat at the cap keeps to the raid's continent until its guild has
+    # cleared the raid.
+    cleared = _guilds_cleared(raidrun.MOLTEN_CORE)
+    mustered = {m.name for m in seats
+                if int(m.level) >= guildlevel.LEVEL_CAP and m.guild not in cleared}
+    return guildjobs.with_attunement(members, moves, spot, mustered), tuple(lines)
+
+
+def _guilds_cleared(keyword) -> frozenset:
+    """The guilds with first clear evidence for the raid. A realm without the
+    table has recorded none; any other failure is the caller's."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(attunestep.CLEARED_SQL, (keyword,))
+            return frozenset(str(r["guild_name"]) for r in cur.fetchall())
+    except pymysql.err.ProgrammingError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return frozenset()
+        raise
 
 
 def _say_flightpoint_failures(cur, walks) -> None:

@@ -1186,17 +1186,18 @@ def _yards_to(x, y, spawn) -> float:
     return math.hypot(float(x) - spawn.x, float(y) - spawn.y)
 
 
-def bind_said(name, level, inn, hub, home_zone, *, leaves=False) -> str:
-    """The sentence the pass logs for a walk to bind at a zone's inn."""
+def bind_said(name, level, inn, hub, home_zone, *, leaves=False, across=False) -> str:
+    """The sentence the pass logs for a walk to bind at a zone's inn. `across`:
+    a raid seat's hearthstone is bound off its raid's continent."""
     if leaves:
-        return (
-            "%s sets its hearth at %s in %s: it keeps dying in %s, where it is bound"
-            % (
-                name,
-                inn.name or "the innkeeper",
-                "%s, %s" % (hub.name, hub.zone),
-                levelroute.zone_name(home_zone),
-            )
+        why = "it keeps dying in %s, where it is bound"
+        if across:
+            why = "its raid is on this continent and its hearthstone is bound in %s"
+        return ("%s sets its hearth at %s in %s: " + why) % (
+            name,
+            inn.name or "the innkeeper",
+            "%s, %s" % (hub.name, hub.zone),
+            levelroute.zone_name(home_zone),
         )
     return (
         "%s sets its hearth at %s in %s, the zone it levels in at %d: its "
