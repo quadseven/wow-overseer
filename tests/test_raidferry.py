@@ -337,6 +337,21 @@ class ALoneMageTeleportsWhenNobodyCanRide(unittest.TestCase):
         self.assertTrue(run.ending.failed)
         self.assertIn(why, run.ending.log)
 
+    def test_a_teleport_refused_for_the_moment_is_asked_again_and_bounded(self):
+        moving = {"Mageo": {"status": "error", "detail": "character is moving"}}
+        run = raidferry.begin(raidferry.plan(facts([mage(level=60, raid_map=0)])))
+        for _ in range(raidferry.MAX_CASTS - 1):
+            run = raidferry.feed(run, moving)
+            self.assertFalse(run.done)
+            self.assertEqual(run.pause, raidferry.RETRY_SECONDS)
+            self.assertEqual(
+                raidferry.next_rows(run),
+                (("Mageo", "cast", str(raidferry.TELEPORT_SPELL)),),
+            )
+        run = raidferry.feed(run, moving)
+        self.assertTrue(run.ending.failed)
+        self.assertIn("character is moving", run.ending.log)
+
     def test_a_portal_mage_stays_for_a_seat_that_is_busy_this_minute(self):
         seats = [mage(level=60, raid_map=0), person("Pax", busy=True)]
         self.assertEqual(raidferry.plan(facts(seats)).word, raidferry.NONE)

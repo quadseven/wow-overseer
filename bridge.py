@@ -41449,7 +41449,9 @@ async def _raid_ferry_walk(owner, action, name, command) -> str:
         why = why or await _raid_ferry_go(owner, name, command)
         if not raidferry.passes(why) or time.monotonic() >= until:
             return why
-        await asyncio.sleep(raidferry.BUSY_SECONDS)
+        # The worldserver holds a caster it refused still for less than a minute,
+        # so the teleport is asked again while the mage stands.
+        await asyncio.sleep(raidferry.RETRY_SECONDS if hop else raidferry.BUSY_SECONDS)
 
 
 async def _raid_ferry_hop(owner, name) -> str:
