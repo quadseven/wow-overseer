@@ -90,6 +90,18 @@ FETCH_FIRST_SECONDS = 2 * LONG_STRAND_SECONDS
 # so the far landing is a detour and not a loss. It is read on the split clock,
 # and only after the leader's own fetch has had its turn (FETCH_FIRST_SECONDS).
 ACROSS_SECONDS = 2 * FETCH_FIRST_SECONDS
+# A MEMBER THAT WALKS BACK AND NEVER MOVES CANNOT WALK (#4431). Set down where the
+# server has no walking mesh, every walk it starts ends on the spot it began, and
+# the game's own way out there takes a stone only to the member's own continent.
+# Nothing is gained by the hours above: no fetch frees its feet. So a member read
+# "walking back to the leader" that still stands within STILL_YARDS of the same
+# spot this long after may use a stone bound across the sea. Only WALKING_BACK
+# starts the clock: a member told to stand still is not one that cannot walk.
+# Longer than the module's longest hold for a walk back (1200 seconds), so one
+# walk that ended early is not enough.
+STILL = "still"
+STILL_SECONDS = 1800.0
+STILL_YARDS = 5.0
 # The two maps that boats and zeppelins join for every member.
 SAILED_MAPS = frozenset({0, 1})
 
@@ -168,8 +180,43 @@ def apart_seconds(watch: dict, leader: str, name: str, now: float) -> float:
     return max(split, stranded_seconds(watch, leader, name, now))
 
 
+def observe_still(
+    watch: dict, leader: str, states: dict, places: dict, now: float
+) -> None:
+    """Update how long each member has stood on one spot while told to walk back.
+
+    `places` is name -> its position row; a member not read this pass keeps its
+    clock. `watch` maps (STILL, leader, name) -> (map, x, y, since)."""
+    for name, (state, _yards) in states.items():
+        key = (STILL, leader, name)
+        at = places.get(name) or {}
+        if None in (at.get("map_id"), at.get("pos_x"), at.get("pos_y")):
+            continue
+        spot = (int(at["map_id"]), float(at["pos_x"]), float(at["pos_y"]))
+        seen = watch.get(key)
+        if seen and (
+            seen[0] != spot[0]
+            or math.hypot(seen[1] - spot[1], seen[2] - spot[2]) > STILL_YARDS
+        ):
+            watch.pop(key, None)
+            seen = None
+        if seen is None and state == WALKING_BACK:
+            watch[key] = (*spot, now)
+    for key in [
+        k for k in watch if k[0] == STILL and k[1] == leader and k[2] not in states
+    ]:
+        watch.pop(key, None)
+
+
+def still_seconds(watch: dict, leader: str, name: str, now: float) -> float:
+    """How long observe_still() has seen this member not move from one spot."""
+    seen = watch.get((STILL, leader, name))
+    return max(0.0, now - seen[3]) if seen else 0.0
+
+
 def forget(watch: dict, leader: str, name: str) -> None:
     """A member that used its stone starts a new watch and a new split."""
+    watch.pop((STILL, leader, name), None)
     watch.pop((leader, name), None)
     watch.pop((SPLIT, leader, name), None)
 
@@ -203,23 +250,28 @@ def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
     return max(0.0, now - seen[1])
 
 
-def _across(bind, leader_map, apart: float) -> bool:
+def _across(bind, leader_map, apart: float, still: float) -> bool:
     """Whether a stone bound on the other continent may be used for this split."""
     return (
-        apart >= ACROSS_SECONDS
+        (apart >= ACROSS_SECONDS or still >= STILL_SECONDS)
         and bind.map != leader_map
         and {bind.map, leader_map} <= SAILED_MAPS
     )
 
 
 def why_not(
-    member: hearthcast.Member, leader_at: dict, yards: float, stranded: float = 0.0
+    member: hearthcast.Member,
+    leader_at: dict,
+    yards: float,
+    stranded: float = 0.0,
+    still: float = 0.0,
 ) -> str:
     """Why this member's stone is no way back to the leader, or "".
 
     `stranded` is how long the split has lasted (apart_seconds). A bind on the
-    other continent is refused until ACROSS_SECONDS of it (_across), and has no
-    distance to the leader to compare. A bind on the leader's map that
+    other continent is refused until ACROSS_SECONDS of it, or until the member has
+    not moved for STILL_SECONDS (`still`, still_seconds()), and has no distance to
+    the leader to compare. A bind on the leader's map that
     lands farther from the leader than the member stands refuses at every age:
     the stone would make the split worse, and read live on 2026-12-12 the
     catch-up it was trusted to hand the member to refused the walk back ("past
@@ -230,7 +282,7 @@ def why_not(
     leader_map = (leader_at or {}).get("map_id")
     if bind is None:
         return hearthcast.BOUND_ELSEWHERE
-    across = _across(bind, leader_map, stranded)
+    across = _across(bind, leader_map, stranded, still)
     if bind.map != leader_map and not across:
         return hearthcast.BOUND_ELSEWHERE
     if member.alive is False:
