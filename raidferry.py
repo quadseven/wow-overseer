@@ -106,6 +106,17 @@ MAX_LEADS = 3
 MAX_RESTS = 4
 # A moment for a fight to end before the same thing is asked again.
 RETRY_SECONDS = 10.0
+# How often a member that is busy for the moment is asked again to come to the
+# inn. It is asked for no longer than the first to arrive wait: GATHER_SECONDS.
+BUSY_SECONDS = 30.0
+# The refusals that end by themselves, in the worldserver's own words. Nothing
+# the bridge can read says that a character is on a flight.
+PASSING = (
+    "on a flight path",
+    "in flight",
+    "in combat",
+    "held by another verb",
+)
 
 # The words. FERRY is a portal party. TELEPORT is a mage crossing alone.
 # NONE is the honest no-op.
@@ -322,6 +333,12 @@ def next_rows(run: Run) -> tuple:
     if run.phase == MAGE:
         return ((mage, "quest", USE_PORTAL),)
     return ()
+
+
+def passes(why) -> bool:
+    """Whether a refused walk or teleport is worth asking again in a moment."""
+    text = str(why or "")
+    return any(words in text for words in PASSING)
 
 
 def may_leave(action: Action, arrived) -> bool:
@@ -750,7 +767,7 @@ def _log_line(guild, crossed, missed, why) -> str:
     line = "raid ferry: %s: crossed %s" % (guild, who)
     if missed:
         line += "; did not cross %s" % ", ".join("%s (%s)" % one for one in missed)
-    elif why:
+    if why and all(why != said for _name, said in missed):
         line += " (%s)" % why
     return line
 

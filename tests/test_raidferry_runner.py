@@ -196,6 +196,7 @@ def _drive(this, action):
         _patch(this),
         _Logs() as logs,
         mock.patch.object(raidferry, "RETRY_SECONDS", 0),
+        mock.patch.object(raidferry, "BUSY_SECONDS", 0, create=True),
     ):
         asyncio.run(this._run_raid_ferry(action))
     return [text for level, text in logs.rows if level == "WARNING"]
@@ -249,6 +250,43 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
         said = _drive(this, _plan())
         self.assertEqual(this.turns, [("Pax", 1), ("Pax", 1)])
         self.assertIn("crossed Bev, Cal, Pax", said[-1])
+
+    def test_a_mage_on_a_flight_is_asked_again_and_the_ferry_goes(self):
+        flying = "character is on a flight path"
+        this, action = _Bridge(walks={"Mageo": [flying, flying]}), _plan()
+        said = _drive(this, action)
+        self._ended(this, action)
+        self.assertEqual(_verbs(this, "Mageo"), [*["walk-to-spawn"] * 3, "11418"])
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+
+    def test_a_busy_mage_is_not_asked_past_the_gathering(self):
+        flying = "character is on a flight path"
+        this, action = _Bridge(walks={"Mageo": [flying] * 9}), _plan()
+        with mock.patch.object(raidferry, "GATHER_SECONDS", 0):
+            said = _drive(this, action)
+        self.assertEqual(_verbs(this, "Mageo"), ["walk-to-spawn"])
+        self.assertIn("(Mageo: %s)" % flying, said[-1])
+
+    def test_the_line_names_the_mage_that_never_came(self):
+        riders = {name: ["never"] for name in ("Pax", "Bev", "Cal")}
+        this = _Bridge(walks={"Mageo": ["character is dead"], **riders})
+        said = _drive(this, _plan())
+        self.assertIn("Pax (still on the way)", said[-1])
+        self.assertTrue(said[-1].endswith("(Mageo: character is dead)"), said[-1])
+
+    def test_a_far_mage_in_a_fight_is_asked_for_its_teleport_again(self):
+        fight = {
+            "status": "error",
+            "detail": "the character is in combat",
+            "result": "{}",
+        }
+        this = _Bridge(answers={"3567": [fight]})
+        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
+        _drive(this, _plan(**far))
+        self.assertEqual(
+            _verbs(this, "Mageo"), ["3567", "3567", "walk-to-spawn", "11418"]
+        )
 
     def test_a_far_mage_teleports_to_the_city_before_it_walks(self):
         this = _Bridge()

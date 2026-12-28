@@ -22275,7 +22275,8 @@ class Bridge(discord.Client):
         hearthed, once an hour at most, only where its own bind lands on the
         leader's map and not much farther from the leader than it stands, or on
         the other continent once the split has lasted for hours
-        (strandhearth.ACROSS_SECONDS). The stone is the member's own item;
+        (strandhearth.ACROSS_SECONDS) or the member has not moved a step for
+        strandhearth.STILL_SECONDS. The stone is the member's own item;
         nothing is granted.
         """
         intents = await asyncio.to_thread(_fetch_family_intents)
@@ -22309,6 +22310,7 @@ class Bridge(discord.Client):
         maps = {n: int(r["map_id"]) for n, r in where.items()
                 if r.get("map_id") is not None}
         for leader, states in live.items():
+            strandhearth.observe_still(watch, leader, states, where, now)
             leader_map = maps.get(leader)
             members = {n: s for n, s in states.items() if n not in leads}
             # THE LEADER LEFT INSIDE AFTER ITS RUN (#4500): the run is read
@@ -22381,8 +22383,9 @@ class Bridge(discord.Client):
             # gap restarts the not-closing clock, never this one.
             stranded = strandhearth.apart_seconds(
                 watch, leader, member.name, now)
+            still = strandhearth.still_seconds(watch, leader, member.name, now)
             why = strandhearth.why_not(
-                member, positions.get(leader), yards, stranded)
+                member, positions.get(leader), yards, stranded, still)
             if why:
                 log.info("strand hearth: %s is %d yards from %s and not closing, "
                          "but its stone is no way back (%s)", member.name,
@@ -41515,12 +41518,30 @@ async def _raid_ferry_gather(owner, action):
 async def _raid_ferry_walk(owner, action, name, command) -> str:
     """Bring one member to the inn: "" when it stands there, else why not.
 
-    A mage far away teleports to the city first when it can. A walk the realm
-    has no far walk slot for waits its turn in the guild's one line."""
-    if name == action.mage and action.hop:
-        answer = await _raid_ferry_order(owner, name, "cast", str(raidferry.HOP_SPELL))
-        if answer["outcome"] != "moved":
-            return answer["why"] or "the teleport to the meeting city was not answered"
+    A member that is busy for the moment, on a flight for one, is asked again
+    until the gathering is over (raidferry.passes)."""
+    until = time.monotonic() + raidferry.GATHER_SECONDS
+    hop = name == action.mage and action.hop
+    while True:
+        why = await _raid_ferry_hop(owner, name) if hop else ""
+        hop = hop and bool(why)
+        why = why or await _raid_ferry_go(owner, name, command)
+        if not raidferry.passes(why) or time.monotonic() >= until:
+            return why
+        await asyncio.sleep(raidferry.BUSY_SECONDS)
+
+
+async def _raid_ferry_hop(owner, name) -> str:
+    """A mage far away teleports to the meeting city first: "" when it did."""
+    answer = await _raid_ferry_order(owner, name, "cast", str(raidferry.HOP_SPELL))
+    if answer["outcome"] == "moved":
+        return ""
+    return answer["why"] or "the teleport to the meeting city was not answered"
+
+
+async def _raid_ferry_go(owner, name, command) -> str:
+    """One walk to the inn: "" on arrival, else why not. A walk the realm has
+    no far walk slot for waits its turn in the guild's one line."""
     row = guildcorps.Row("job", command, "", raidferry.SOURCE)
     cap = guildroute.walk_max(command) or guildroute.TRAINER_WALK_YARDS
     waiter = SimpleNamespace(holder=name, action=raidferry.SOURCE)
