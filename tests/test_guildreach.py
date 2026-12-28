@@ -175,6 +175,7 @@ class ThePolicyAsksTheRuleTest(unittest.TestCase):
         with (
             mock.patch.object(bridge, "_fetch_guild_members", return_value=guilds),
             mock.patch.object(bridge, "_fetch_wearers", return_value=facts_only),
+            mock.patch.object(bridge, "_fetch_enabled_roster_names", return_value=[]),
             mock.patch.object(
                 bridge,
                 "_fetch_scored_gear",
