@@ -160,6 +160,26 @@ class TheDoorYields(unittest.TestCase):
                 self.assertEqual(got, taken)
                 self.assertEqual(world.writes, [("Tug", aim)] if taken else [])
 
+    def test_the_module_holding_the_leader_reaches_the_slot(self):
+        """Only a fresh regroup hold pauses the clock of the walk to Lothos."""
+        aim = "at:0:-5603.6,-513.8,401.6"
+        for claimant, intent, held in (
+            ("attunement", ("regroup", True), True),
+            ("attunement", ("regroup", False), False),
+            ("attunement", ("errand", True), False),
+            ("mail", ("regroup", True), False),
+        ):
+            with self.subTest(claimant=claimant, intent=intent):
+                _world, ns, adapter = self.world({}, 1000.0)
+                ns["_walk_intent_signal"] = lambda _leader, _said=intent: _said
+                want = adapter._claims.want_column
+                asked = []
+                adapter._claims.want_column = lambda *a, _w=want, _n=asked, **k: (
+                    _n.append(k["walk_held"]) or _w(*a, **k)
+                )
+                self.ask(ns, adapter, aim, claimant, closing_yards=240.0)
+                self.assertEqual(asked, [held])
+
     def test_the_errand_is_taken_once_the_family_is_together(self):
         watch, _ = replay(1267)
         sh.observe(watch, "Tug", {"Trog": ("following", 12.0)}, 1300.0)
