@@ -7353,8 +7353,9 @@ def crossed_recently(recent, loops=None) -> set:
     place (classquest.cross_turn_taken) spends the turn the first time.
     `loops` is the pass's death loops or those names. The command rows are
     this count after a restart: the waiting list is empty, and the rows are
-    still there. A crossing that set out still spends the turn. Callers that
-    pass no loops keep the old rule, which a raid flight still uses.
+    still there. A crossing that set out still spends the turn. A caller may
+    pass other names that get the same rule (_raid_flight_due its raid seats);
+    one that passes none keeps the old rule for all.
     """
     names = _loop_names(loops)
     empties: dict[str, int] = {}
@@ -7423,8 +7424,14 @@ def _raid_flight_due(ordered, recent):
     CROSS_TURN_MINUTES, or None. A cap refusal is not a turn. One seat only
     (#765): the rest keep cross_turns' order, and the cap stays
     classquest.CROSSINGS_AT_ONCE. No seat is reserved while another raid
-    crossing is still under way."""
-    turned = crossed_recently(recent)
+    crossing is still under way.
+
+    A refusal at once (in flight, in a fight, on a walk) took no place, so it
+    is no turn for a seat until the third in that window, as for a loop
+    (crossed_recently). It was one from the first, and a seat that happened to
+    be in the air when it was asked waited three hours for its next try. The
+    ten minutes after a refusal (crossing_cooling) stay."""
+    turned = crossed_recently(recent, {name for name, _first, _ask in ordered})
     for item in ordered:
         name, _first, ask = item
         member, step, _roster = ask

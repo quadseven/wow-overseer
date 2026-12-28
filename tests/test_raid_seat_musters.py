@@ -128,6 +128,39 @@ class TheRaidsOneBoat(unittest.TestCase):
         members = [crosser("Zz", **HAND_IN), seat()]
         self.assertEqual(boats(plan(members, 1, (out,))), ["Zz"])
 
+    def turned_down(self, why, *ages):
+        """Who gets the one boat after the seat was refused `why` at `ages`."""
+        rows = tuple(
+            row("Brug", age, refusal=why, action=guildjobs.ATTUNE_CROSS_ACTION)
+            for age in ages
+        )
+        return boats(plan([crosser("Zz", **HAND_IN), seat()], 1, rows))
+
+    def test_a_refusal_at_once_leaves_the_seat_its_turn(self):
+        for why in (
+            "the character is in flight",
+            "the character is in combat",
+            "the character is on a walk or held by another job",
+        ):
+            self.assertEqual(self.turned_down(why, 20), ["Brug"], why)
+            self.assertEqual(self.turned_down(why, 20, 40), ["Brug"], why)
+
+    def test_the_third_one_spends_it(self):
+        self.assertEqual(
+            self.turned_down("the character is in flight", 20, 40, 60), ["Zz"]
+        )
+
+    def test_so_does_a_crossing_that_took_its_place(self):
+        for why in (
+            "the character died on the way",
+            classquest.CROSS_GROUND_GAVE_UP,
+            "",
+        ):
+            self.assertEqual(self.turned_down(why, 40), ["Zz"], why)
+
+    def test_a_seat_refused_a_moment_ago_is_not_asked_again_yet(self):
+        self.assertEqual(self.turned_down("the character is in flight", 3), ["Zz"])
+
 
 class ItStaysThere(unittest.TestCase):
     def test_no_class_quest_takes_it_back(self):
