@@ -783,7 +783,14 @@ class ProfLoopBridgeWiring(unittest.TestCase):
                 bridge_obj, ns = self._make_bridge(set(), writes)
                 ns["_ATTUNE_DUE"] = due
                 ns["_jobs_of"] = lambda names: {n: "craft" for n in names}
-                ns["_PROF_LOOPS"]["grug"] = at(profloop.GATHER, since=time.monotonic())
+                # The clock starts with the machine, so a young one is under
+                # REASSERT_SECONDS and a last write at 0 would still count.
+                now = time.monotonic()
+                ns["_PROF_LOOPS"]["grug"] = at(
+                    profloop.GATHER,
+                    since=now,
+                    asserted=now - profloop.REASSERT_SECONDS,
+                )
                 asyncio.run(bridge_obj._prof_loop_for("grug", ["Grug", "Og"]))
                 self.assertEqual({mode for _n, mode, _s in writes}, {expected})
 
