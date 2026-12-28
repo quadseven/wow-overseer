@@ -29,11 +29,12 @@ it could carry.
 ONE FERRY PER GUILD. A ferry that carried nobody waits half an hour. No row
 this module returns is a boat or a zeppelin.
 
-HORDE, KALIMDOR TO THE EASTERN KINGDOMS. Portal: Undercity leaves from
-Kalimdor and arrives in the Eastern Kingdoms, so a seat whose raid is on
-Kalimdor, or who is not standing on Kalimdor, is not this ferry's to carry.
-The meeting place is the innkeeper of that city (creature entry 6929 on map
-1); the caller reads the spawn guid and passes it in. This module never
+KALIMDOR TO THE EASTERN KINGDOMS, ONE ROUTE A FACTION. The Horde meets at the
+innkeeper of Orgrimmar and takes Portal: Undercity. The Alliance has no city
+its members can all walk to on Kalimdor, so it meets at the innkeeper of
+Gadgetzan, a neutral town, and takes Portal: Stormwind. A seat whose raid is
+on Kalimdor, or who is not standing there, is not this ferry's to carry. The
+caller reads the innkeeper's spawn and passes its guid in; this module never
 invents one.
 
 PURE. Facts in, one action out, then a run the caller feeds with the answers
@@ -58,24 +59,46 @@ import raidroles
 SOURCE = "raidferry"
 ENV_SWITCH = "RAID_PORTAL_FERRY"
 
-# Portal: Undercity and Teleport: Undercity. The levels are the trainer's:
-# portal is taught at 40, teleport at 20. A portal eats a rune of portals
-# (item 17032); a teleport eats a rune of teleportation (item 17031).
-PORTAL_SPELL = 11418
-TELEPORT_SPELL = 3563
-# Teleport: Orgrimmar, the city the portal party meets in.
-HOP_SPELL = 3567
+
+@dataclass(frozen=True)
+class Route:
+    """One faction's way across: the portal, the same city's teleport, the
+    teleport to the city they meet in (0 for none), and the innkeeper (creature
+    entry on MEETING_MAP) they meet at."""
+
+    portal: int
+    teleport: int
+    hop: int
+    meeting_entry: int
+    city: str
+
+
+# The levels are the trainer's: a portal is taught at 40, a teleport at 20. A
+# portal eats a rune of portals (item 17032); a teleport a rune of
+# teleportation (item 17031).
+HORDE = bonkers.HORDE
+ALLIANCE = "alliance"
+ROUTES = {
+    HORDE: Route(11418, 3563, 3567, 6929, "Undercity"),
+    ALLIANCE: Route(10059, 3561, 0, 7733, "Stormwind"),
+}
+SPELLS = tuple(
+    sorted(
+        {
+            spell
+            for route in ROUTES.values()
+            for spell in (route.portal, route.teleport, route.hop)
+            if spell
+        }
+    )
+)
 RUNE_PORTALS = 17032
 RUNE_TELEPORT = 17031
 PORTAL_LEVEL = 40
 TELEPORT_LEVEL = 20
 MAGE_CLASS = 8
 
-# Kalimdor, and the Eastern Kingdoms the portal opens onto. The meeting
-# creature is Innkeeper Gryshka; the caller looks the spawn up by entry and
-# map and passes the guid.
-HORDE = bonkers.HORDE
-MEETING_ENTRY = 6929
+# Kalimdor, and the Eastern Kingdoms the portals open onto.
 MEETING_MAP = 1
 DEST_MAP = 0
 LEVEL_CAP = classic.MAX_LEVEL
@@ -221,6 +244,7 @@ class Action:
     hold: tuple = ()
     roster: tuple = ()
     runes: int = 0
+    route: Route | None = None
 
 
 @dataclass(frozen=True)
@@ -276,33 +300,34 @@ class Run:
 
 def plan(facts: Facts) -> Action:
     """The next ferry for one guild, or NONE and the reason."""
-    if str(facts.faction or "").strip().lower() != HORDE:
-        return _none(facts, "this ferry is Horde only")
+    route = _route(facts)
+    if route is None:
+        return _none(facts, "no portal route is known for this faction")
     if facts.running:
         return _none(facts, "a ferry already runs for this guild")
     if _cooling(facts):
         return _none(facts, "the last ferry failed and the wait has not passed")
     taken = frozenset(facts.taken or ())
     seats = _seats(facts)
-    mages = [seat for seat in seats if not _portal_fault(seat, taken)]
-    mages.sort(key=_mage_key)
+    mages = [seat for seat in seats if not _portal_fault(seat, taken, route)]
+    mages.sort(key=lambda seat: _mage_key(seat, route))
     mage = mages[0] if mages else None
     riders = []
     if mage is not None:
         riders = [
             seat
             for seat in seats
-            if seat.name != mage.name and not _rider_fault(seat, taken)
+            if seat.name != mage.name and not _rider_fault(seat, taken, route)
         ]
         riders.sort(key=_rider_key)
     leaders = [seat for seat in riders if not seat.on_roster]
     if mage is not None and leaders and facts.meeting_guid:
-        if len(riders[:MAX_RIDERS]) + _holds_seat(mage) >= MIN_CROSSING:
+        if len(riders[:MAX_RIDERS]) + _holds_seat(mage, route) >= MIN_CROSSING:
             return _ferry(facts, mage, leaders[0], riders)
     teleports = [
         seat
         for seat in seats
-        if not _teleport_fault(seat, taken) and not _needed(seat, seats)
+        if not _teleport_fault(seat, taken, route) and not _needed(seat, seats, route)
     ]
     teleports.sort(key=_teleport_key)
     if teleports:
@@ -326,9 +351,9 @@ def next_rows(run: Run) -> tuple:
         helpers = tuple(others[: classparty.MAX_HELPERS - 1]) + (mage,)
         return ((run.leader, "guild", classparty.up_command(helpers)),)
     if run.phase == CAST:
-        return ((mage, "cast", str(PORTAL_SPELL)),)
+        return ((mage, "cast", str(run.action.route.portal)),)
     if run.phase == SOLO:
-        return ((mage, "cast", str(TELEPORT_SPELL)),)
+        return ((mage, "cast", str(run.action.route.teleport)),)
     if run.phase == LEAD:
         return ((run.leader, "quest", USE_PORTAL),)
     if run.phase == REST:
@@ -389,6 +414,10 @@ def abort(run: Run, why: str) -> Run:
     return run if run.done else _finish(run, why)
 
 
+def _route(facts: Facts) -> Route | None:
+    return ROUTES.get(str(facts.faction or "").strip().lower())
+
+
 def _none(facts: Facts, why: str) -> Action:
     return Action(word=NONE, guild=facts.guild, why=why)
 
@@ -433,16 +462,16 @@ def _free_fault(seat: Seat, taken: frozenset) -> str:
     return ""
 
 
-def _portal_fault(seat: Seat, taken: frozenset) -> str:
+def _portal_fault(seat: Seat, taken: frozenset, route: Route) -> str:
     """Why `seat` cannot open the portal, or "" when they can."""
     if _as_int(seat.class_id) != MAGE_CLASS:
         return "not a mage"
-    if not racespells.fits(PORTAL_SPELL, seat.race, seat.class_id):
-        return "the mage's race cannot learn Portal: Undercity"
+    if not racespells.fits(route.portal, seat.race, seat.class_id):
+        return "the mage's race cannot learn Portal: %s" % route.city
     if _as_int(seat.level) < PORTAL_LEVEL:
-        return "the mage is below the level Portal: Undercity is taught"
-    if PORTAL_SPELL not in _known(seat):
-        return "the mage has not learned Portal: Undercity"
+        return "the mage is below the level Portal: %s is taught" % route.city
+    if route.portal not in _known(seat):
+        return "the mage has not learned Portal: %s" % route.city
     if _as_int(seat.portal_runes) < 1:
         return "the mage has no rune of portals"
     fault = _free_fault(seat, taken)
@@ -453,14 +482,17 @@ def _portal_fault(seat: Seat, taken: frozenset) -> str:
     return ""
 
 
-def _rider_fault(seat: Seat, taken: frozenset) -> str:
+def _rider_fault(seat: Seat, taken: frozenset, route: Route) -> str:
     """Why `seat` is not a passenger, or "" when they are."""
     if _as_int(seat.level) < LEVEL_CAP:
         return "a member below the cap is not a raid seat"
     if seat.raid_map is None:
         return "a member with no raid continent is not a raid seat"
     if _as_int(seat.raid_map) != DEST_MAP:
-        return "a seat whose raid is on Kalimdor cannot be helped by Portal: Undercity"
+        return (
+            "a seat whose raid is on Kalimdor cannot be helped by Portal: %s"
+            % route.city
+        )
     if _as_int(seat.map_id) == _as_int(seat.raid_map):
         return "a seat already stands on the raid's continent"
     if _as_int(seat.map_id) != MEETING_MAP:
@@ -468,31 +500,31 @@ def _rider_fault(seat: Seat, taken: frozenset) -> str:
     return _free_fault(seat, taken)
 
 
-def _holds_seat(seat: Seat) -> bool:
+def _holds_seat(seat: Seat, route: Route) -> bool:
     """A cap seat on Kalimdor whose raid is in the Eastern Kingdoms."""
-    return not _rider_fault(seat, frozenset())
+    return not _rider_fault(seat, frozenset(), route)
 
 
-def _teleport_fault(seat: Seat, taken: frozenset) -> str:
+def _teleport_fault(seat: Seat, taken: frozenset, route: Route) -> str:
     if _as_int(seat.class_id) != MAGE_CLASS:
         return "not a mage"
-    fault = _rider_fault(seat, taken)
+    fault = _rider_fault(seat, taken, route)
     if fault:
         return fault
-    if not racespells.fits(TELEPORT_SPELL, seat.race, seat.class_id):
-        return "the mage's race cannot learn Teleport: Undercity"
+    if not racespells.fits(route.teleport, seat.race, seat.class_id):
+        return "the mage's race cannot learn Teleport: %s" % route.city
     if _as_int(seat.level) < TELEPORT_LEVEL:
-        return "the mage is below the level Teleport: Undercity is taught"
-    if TELEPORT_SPELL not in _known(seat):
-        return "the mage has not learned Teleport: Undercity"
+        return "the mage is below the level Teleport: %s is taught" % route.city
+    if route.teleport not in _known(seat):
+        return "the mage has not learned Teleport: %s" % route.city
     if _as_int(seat.teleport_runes) < 1:
         return "the mage has no rune of teleportation"
     return ""
 
 
-def _mage_yards(seat: Seat) -> float:
+def _mage_yards(seat: Seat, route: Route) -> float:
     """How far the mage is from the inn, a mage that teleports there being near."""
-    return min(_yards(seat), SHORT_WALK_YARDS) if _hops(seat) else _yards(seat)
+    return min(_yards(seat), SHORT_WALK_YARDS) if _hops(seat, route) else _yards(seat)
 
 
 def _yards(seat: Seat) -> float:
@@ -509,11 +541,11 @@ def _priority_role(seat: Seat) -> bool:
     return str(seat.role or "") in (raidroles.SEAT_TANK, raidroles.SEAT_HEALER)
 
 
-def _mage_key(seat: Seat):
+def _mage_key(seat: Seat, route: Route):
     """Near and holding a seat weigh the same; closer wins; then the seat."""
-    bonus = _near(seat) or _holds_seat(seat)
-    seated = 0 if _holds_seat(seat) else 1
-    return (0 if bonus else 1, _mage_yards(seat), seated, seat.name)
+    bonus = _near(seat) or _holds_seat(seat, route)
+    seated = 0 if _holds_seat(seat, route) else 1
+    return (0 if bonus else 1, _mage_yards(seat, route), seated, seat.name)
 
 
 def _rider_key(seat: Seat):
@@ -531,11 +563,11 @@ def _teleport_key(seat: Seat):
     return (_yards(seat), seat.name)
 
 
-def _needed(seat: Seat, seats: tuple) -> bool:
+def _needed(seat: Seat, seats: tuple, route: Route) -> bool:
     """A mage that can open the portal stays while another seat still stands on
     this continent, also one that is busy this minute: it can ride later."""
     return (
-        PORTAL_SPELL in _known(seat)
+        route.portal in _known(seat)
         and _as_int(seat.portal_runes) > 0
         and any(
             other.name != seat.name
@@ -546,13 +578,14 @@ def _needed(seat: Seat, seats: tuple) -> bool:
     )
 
 
-def _hops(seat: Seat) -> bool:
+def _hops(seat: Seat, route: Route) -> bool:
     """The mage stands far from the inn and can teleport to its city. One rune
     is kept for a mage that may have to cross by its own teleport."""
     return (
-        _yards(seat) > SHORT_WALK_YARDS
-        and HOP_SPELL in _known(seat)
-        and racespells.fits(HOP_SPELL, seat.race, seat.class_id)
+        route.hop > 0
+        and _yards(seat) > SHORT_WALK_YARDS
+        and route.hop in _known(seat)
+        and racespells.fits(route.hop, seat.race, seat.class_id)
         and _as_int(seat.teleport_runes) >= 2
     )
 
@@ -567,10 +600,11 @@ def _walk_command(seat: Seat, facts: Facts, hops: bool) -> str:
 
 
 def _ferry(facts: Facts, mage: Seat, leader: Seat, riders: list) -> Action:
+    route = _route(facts)
     others = [seat for seat in riders if seat.name != leader.name][: MAX_RIDERS - 1]
     seats = (leader, *others)
     names = tuple(seat.name for seat in seats)
-    hops = _hops(mage)
+    hops = _hops(mage, route)
     walks = [(seat.name, _walk_command(seat, facts, False)) for seat in seats]
     walks.append((mage.name, _walk_command(mage, facts, hops)))
     return Action(
@@ -580,11 +614,12 @@ def _ferry(facts: Facts, mage: Seat, leader: Seat, riders: list) -> Action:
         passengers=names,
         walks=tuple(walks),
         hop=hops,
-        mage_crosses=_holds_seat(mage),
+        mage_crosses=_holds_seat(mage, route),
         why="%s opens the portal for %s" % (mage.name, ", ".join(names)),
         hold=(*names, mage.name),
         roster=tuple(seat.name for seat in seats if seat.on_roster),
         runes=_as_int(mage.portal_runes),
+        route=route,
     )
 
 
@@ -596,10 +631,12 @@ def _teleport(facts: Facts, mage: Seat) -> Action:
         mage_crosses=True,
         why="%s teleports alone: no party can form" % mage.name,
         hold=(mage.name,),
+        route=_route(facts),
     )
 
 
 def _idle_why(facts, seats, taken, mage, riders, leaders) -> str:
+    route = _route(facts)
     if mage is not None and leaders and not facts.meeting_guid:
         return "the meeting place was not read"
     if mage is not None and riders and not leaders:
@@ -611,14 +648,14 @@ def _idle_why(facts, seats, taken, mage, riders, leaders) -> str:
         if not others:
             return "no raid seat stands on Kalimdor off the raid's continent"
         others.sort(key=lambda seat: seat.name)
-        return _rider_fault(others[0], taken) or (
+        return _rider_fault(others[0], taken, route) or (
             "no raid seat stands on Kalimdor off the raid's continent"
         )
     mages = [seat for seat in seats if _as_int(seat.class_id) == MAGE_CLASS]
     if not mages:
         return "no mage stands with this guild"
     mages.sort(key=lambda seat: seat.name)
-    return _portal_fault(mages[0], taken) or "no mage can open the portal"
+    return _portal_fault(mages[0], taken, route) or "no mage can open the portal"
 
 
 def _onward(run: Run) -> Run:
