@@ -3866,7 +3866,7 @@ def _seller(member, carried, worn) -> guildjobs.Member:
     )
 
 
-def _selling_lately(name, recent) -> bool:
+def selling_lately(name, recent) -> bool:
     """A sale row of this quester's younger than SELL_COOLDOWN_MINUTES."""
     return any(
         r.name == name
@@ -3925,7 +3925,16 @@ def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
 
 
 def sell_step(
-    member, carried, worn, kept, cat: Catalogue, recent, cap, tried=(), guard=None
+    member,
+    carried,
+    worn,
+    kept,
+    cat: Catalogue,
+    recent,
+    cap,
+    tried=(),
+    guard=None,
+    relief=frozenset(),
 ):
     """The guildcorps.Step that sends a quester with full bags to a vendor, or
     None: its bags have room or are unread, it is offline, dead or unplaced,
@@ -3945,22 +3954,30 @@ def sell_step(
     the first row it refuses ends the step. The sale used to plan the
     priciest stacks first, an uncommon gem or a green piece the policy keeps,
     so from 2026-11-16 every walk arrived and sold nothing while the white
-    goods behind them stayed. A stack above common quality is never planned
-    (`policy_may_sell`), and `guard(stack)`, the bridge's read of the same
-    policy for a `sell` row, drops the rest it refuses before the MAX_SALES
-    cut. Unset, nothing more is dropped here; the row writer asks again."""
+    goods behind them stayed. A stack above common quality is planned only when
+    `relief` names it (`policy_may_sell`): the guids of the gear the families'
+    bag floor relief lets a full member sell (bridge._quester_floor_relief).
+    `guard(stack)`, the bridge's read of the same policy for a `sell` row, drops
+    what it refuses before the MAX_SALES cut, a relief piece too. Unset, nothing
+    more is dropped here; the row writer asks again."""
     if not needs_sale(member, tried) or kept is None:
         return None
     if not member.online or not member.alive or not member.placed:
         return None
-    if _selling_lately(member.name, recent):
+    if selling_lately(member.name, recent):
         return None
-    seller = _seller(member, carried, worn)
+    seller = replace(
+        _seller(member, carried, worn),
+        plan_sales=tuple(c for c in carried or () if int(c.guid) in relief),
+    )
     stacks = guildjobs.vendor_stacks(
         seller,
         kept,
         guildjobs._protected_entries(None) | _sale_quest_entries(cat, member, tried),
-        allow=lambda c: policy_may_sell(c) and (guard is None or guard(c)),
+        allow=lambda c: (
+            (policy_may_sell(c) or int(c.guid) in relief)
+            and (guard is None or guard(c))
+        ),
     )
     if not stacks:
         return None

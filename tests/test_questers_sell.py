@@ -269,15 +269,18 @@ def item_facts(c, quest_needed=None, **kw):
     return row
 
 
-def run_pass(member, carried, facts=None, retry_rows=()):
+def run_pass(member, carried, facts=None, retry_rows=(), relief=None):
     """The bridge's quester pass over one quester, its bags read as `carried`,
     with the REAL loot-policy guard over `facts` (item guid -> facts row;
     unset, each stack's own `item_facts`). `retry_rows` are its sale walk's
-    newest rows, as the shared retry gate reads them."""
+    newest rows, as the shared retry gate reads them, and `relief` stands for
+    bridge._quester_floor_relief."""
     from test_questers_bridge import Pass, bridge
 
     run = Pass([member])
     run.retry_rows = list(retry_rows)
+    if relief is not None:
+        run.relief = relief
     asked = []
     by_guid = facts if facts is not None else {c.guid: item_facts(c) for c in carried}
 

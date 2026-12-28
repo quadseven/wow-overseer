@@ -5508,6 +5508,47 @@ def _bag_floor_relief_sales(
     return sales
 
 
+def _quester_floor_relief(member, carried) -> frozenset:
+    """The guids of the gear a full quester may sell under the families' bag
+    floor relief (#3731, #1813), or none when a fact cannot be read.
+
+    THE SAME RELIEF, ONE QUESTER AT A TIME. `_bag_floor_relief_sales` picks and
+    grants as it does for a family; a quester belongs to none, so it is judged
+    alone and a guildmate's upgrade keeps its place through the loot policy. A
+    bound piece with a second use (`_bound_gear_kept`: fire, a set, another
+    spec) takes no place. Recipes are left out: "no family member can learn it"
+    says nothing about a quester's guild. Blocking."""
+    name = str(member.name)
+    if member.free_slots is None:
+        return frozenset()
+    try:
+        gear_rows = _fetch_surplus_gear([name])
+        worn = _fetch_family_equipped([name])
+        guids = [int(r["item_guid"]) for r in gear_rows]
+        facts = {int(r["item_guid"]): r for r in _fetch_epic_facts(guids)}
+        bound = {int(r["item_guid"]): name for r in gear_rows
+                 if int(r.get("instance_flags") or 0) & 1}
+        keeps = {**_bank_policy([name], True), **_bound_gear_kept(bound, facts)}
+        sales = _bag_floor_relief_sales(
+            [name], {name: int(member.free_slots)}, gear_rows,
+            bag_pressure.family_fits(gear_rows, worn, [name]), {}, keeps,
+            rows=_fetch_vendor_items([name]),
+            equip_rows=_fetch_equip_candidate_gear([name]), worn=worn)
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("questers: the bag floor of %s could not be judged, so it "
+                      "sells no gear for it this pass", name)
+        _drop_floor_relief([name])
+        return frozenset()
+    gear = {int(c.guid) for c in carried
+            if int(c.item_class) in (vendorsale.WEAPON, vendorsale.ARMOR)}
+    picks = frozenset(int(c.item_guid) for c in sales) & gear
+    with _FLOOR_RELIEF_LOCK:
+        for key in [k for k in _FLOOR_RELIEF_SALES
+                    if k[0] == name and k[1] not in picks]:
+            del _FLOOR_RELIEF_SALES[key]
+    return picks
+
+
 def _bag_hold_read(names, claim_store) -> tuple:
     """Read the bags of a family whose campaign a Jev interlude holds, so an
     interlude does not end its bag hold (#872).
@@ -24790,9 +24831,15 @@ class Bridge(discord.Client):
             if sale is None and m.name in full and await self._quester_may_sell(
                     m.name, mono):
                 guard = _quester_sale_guard(m.name)
+                # A sale on its way keeps the grants it was planned with.
+                relief = (await asyncio.to_thread(
+                              _quester_floor_relief, m, carried.get(m.name, ()))
+                          if m.name not in self._job_steps
+                          and not questers.selling_lately(m.name, sold)
+                          else frozenset())
                 sale = await asyncio.to_thread(
                     questers.sell_step, m, carried.get(m.name, ()),
-                    worn.get(m.name), kept, cat, sold, cap, tried, guard)
+                    worn.get(m.name), kept, cat, sold, cap, tried, guard, relief)
                 if sale is None and guard.refused:
                     # Nothing the loot policy lets go: judged again after the
                     # sale's cooldown, not every pass (#1813).
