@@ -202,7 +202,9 @@ class LineupByOneStoneDecree(unittest.TestCase):
             for entry in self.doc["cast"]
             if entry["set"]["at"] == {"captured": "brm-meeting-stone"}
         }
-        self.summons = [step for step in self.doc["act"] if "command" in step]
+        orders = [step for step in self.doc["act"] if "command" in step]
+        self.summons = [s for s in orders if s["command"]["kind"] == "summon"]
+        self.stays = [s["command"] for s in orders if s["command"]["kind"] == "job"]
 
     def test_every_member_of_the_cast_has_one_seat(self):
         cast = [entry["who"] for entry in self.doc["cast"]]
@@ -225,9 +227,19 @@ class LineupByOneStoneDecree(unittest.TestCase):
         far = {entry["who"] for entry in self.doc["cast"]} - self.at_stone
         self.assertEqual(texts[0], "use Zug")
         self.assertEqual(sorted(texts), sorted("use %s" % name for name in far))
-        self.assertEqual({step["command"]["kind"] for step in self.summons}, {"summon"})
+        self.assertEqual(len(self.summons) + len(self.stays), 36)
         self.assertEqual(len({step["command"]["who"] for step in self.summons}), 1)
         self.assertIn(self.summons[0]["command"]["who"], self.at_stone)
+
+    def test_both_clickers_are_told_to_stay_at_the_stone(self):
+        self.assertEqual({order["who"] for order in self.stays}, self.at_stone)
+        for order in self.stays:
+            self.assertIn("gameobject:427", order["text"])
+            self.assertIn("stay:2400", order["text"])
+
+    def test_no_summon_before_the_bag_wait_is_over(self):
+        # The order waits 300 seconds for seats with full bags, then forms.
+        self.assertGreater(int(self.summons[0]["at"].rstrip("s")), 300)
 
     def test_a_summon_ends_before_the_next_one(self):
         times = [int(step["at"].rstrip("s")) for step in self.summons]
