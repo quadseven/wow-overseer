@@ -143,6 +143,9 @@ COLLATIONS = {
     # Module-owned (mod-overseer#634, 2026_09_23_01_overseer_raid_seat.sql),
     # named in its own CREATE TABLE the same way. The bridge only writes it.
     "overseer_raid_seat": "utf8mb4_unicode_ci",
+    # Module-owned (2026_12_28_00_overseer_outfit_hold.sql), named in its own
+    # CREATE TABLE the same way. The bridge only reads it.
+    "overseer_outfit_hold": "utf8mb4_unicode_ci",
     # Module-owned (2026_09_25_10_overseer_raid_spec.sql), named in its own
     # CREATE TABLE the same way. The bridge only writes it.
     "overseer_raid_spec": "utf8mb4_unicode_ci",
@@ -389,6 +392,8 @@ STRING_COLUMNS = {
     # And 2026_09_24_03's `duty`.
     "overseer_raid_first_clear_evidence": frozenset({"guild_name", "raid_keyword"}),
     "overseer_raid_seat": frozenset({"duty", "family", "keyword", "name", "role"}),
+    # From its own DDL (mod-overseer's 2026_12_28_00): every VARCHAR column.
+    "overseer_outfit_hold": frozenset({"family", "former", "name", "pieces"}),
     # From its own DDL (mod-overseer's 2026_09_25_10): every VARCHAR column.
     "overseer_raid_spec": frozenset({"duty", "guild", "name", "tree"}),
     # From its own DDL (mod-overseer's 2026_09_24_06): every VARCHAR column.
