@@ -8,12 +8,16 @@ item is skipped with a reason; vendored reagents are bought at a nearby
 friendly vendor up to TARGET_STOCK units per entry, spending only above the
 class spell, riding and food reserves in purse.ORDER.
 
+THE FAMILY'S SHARE. The guild jobs above leave the roster family out, so no
+family member was ever ordered a reagent. Its town errand buys them instead, at
+one stop near the hub (`errand_stop`).
+
 PURE MODULE: facts and DBC bytes in, buys out. No MySQL, no clock.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -26,6 +30,12 @@ ACTION = "classreagents"
 COOLDOWN_MINUTES = 60
 STEPS_PER_GUILD = 6
 TARGET_STOCK = 5
+# RUNES BEFORE THE REST. With one free slot, or gold for one kind, the lowest
+# item number was bought, and that is a mage's Arcane Powder: the rune its
+# portal needs never came. Only the order is written here; what a spell uses is
+# still read from the realm.
+RUNE_OF_PORTALS, RUNE_OF_TELEPORTATION = 17032, 17031
+BOUGHT_FIRST = (RUNE_OF_PORTALS, RUNE_OF_TELEPORTATION)
 
 # 3.3.5a Spell.dbc field indices (tools/craftbook_from_dbc.py).
 F_ID = 0
@@ -333,6 +343,12 @@ def _friendly_rows(member, rows, wanted_entries):
     ]
 
 
+def _buying_order(entry) -> tuple:
+    """Sort key: BOUGHT_FIRST as written, then by item number."""
+    first = BOUGHT_FIRST.index(entry) if entry in BOUGHT_FIRST else len(BOUGHT_FIRST)
+    return first, entry
+
+
 def _pick_at_vendor(member, stock_rows, vendored, room):
     by_entry = {}
     for row in stock_rows:
@@ -344,7 +360,7 @@ def _pick_at_vendor(member, stock_rows, vendored, room):
     copper = max(0, _int(member.money))
     slots_left = None if room is None else max(0, _int(room))
     buys = []
-    for entry in sorted(by_entry):
+    for entry in sorted(by_entry, key=_buying_order):
         needs_new_slot = member.count(entry) == 0
         if slots_left is not None and needs_new_slot and slots_left <= 0:
             continue
@@ -456,6 +472,59 @@ def plan(
             ),
         )
     return buys, skip_reason
+
+
+@dataclass(frozen=True)
+class Buyer:
+    """One family member as `plan` reads a member: `money` is what it may spend
+    on reagents, `carried` item entry -> units in its bags."""
+
+    name: str
+    race: int
+    money: int
+    known: frozenset
+    carried: dict
+
+    def count(self, entry) -> int:
+        return _int(self.carried.get(_int(entry)))
+
+
+@dataclass(frozen=True)
+class Stop:
+    """The seller a town errand walks to for reagents; vendor 0 for none."""
+
+    vendor: int = 0
+    name: str = ""
+    buys: dict = field(default_factory=dict)  # member name -> tuple of Buy
+
+
+def errand_stop(members, spell_reagents, rows, *, rooms, craft=frozenset()) -> Stop:
+    """The seller that serves the most members, the nearer of two that serve
+    as many. `rows` is vendor stock around the hub (`plan`'s vendor_rows),
+    `rooms` name -> slots its purchases may fill; no reading buys nothing."""
+    stock: dict[int, list] = {}
+    for row in rows or ():
+        stock.setdefault(_int(row.get("vendor")), []).append(row)
+    best, stop = None, Stop()
+    for vendor, offered in stock.items():
+        buys = {}
+        for member in members:
+            bought, _why = plan(
+                member,
+                spell_reagents,
+                offered,
+                room=rooms.get(member.name, 0),
+                craft=craft,
+            )
+            if bought:
+                buys[member.name] = bought
+        if not buys:
+            continue
+        key = (-len(buys), min(float(r.get("yards") or 0.0) for r in offered), vendor)
+        if best is None or key < best:
+            best = key
+            stop = Stop(vendor, str(offered[0].get("vendor_name") or ""), buys)
+    return stop
 
 
 def said(member, buys) -> str:

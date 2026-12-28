@@ -29997,7 +29997,7 @@ class Bridge(discord.Client):
                 await self._vendor_once(cohort)
             return ran_for >= townerrand.STEP_SECONDS[townerrand.AUCTION] - 60.0
         if step == townerrand.VENDOR:
-            return await self._town_errand_vendor(
+            return await self._town_errand_vendor_step(
                 state, names, leader, positions, cohort, now, marks)
         if step == townerrand.BANK:
             at_vault = state.route == townerrand.ROUTE_VAULT
@@ -30144,6 +30144,84 @@ class Bridge(discord.Client):
                  len(plan.takes), len(letters), ", ".join(away) or "none",
                  _family_label(cohort))
         return not plan.takes
+
+    async def _town_errand_vendor_step(self, state, names, leader, positions,
+                                       cohort, now, marks) -> bool:
+        """The gear vendors and the sales, then one stop for class reagents."""
+        if "reagent stop" not in marks and not await self._town_errand_vendor(
+                state, names, leader, positions, cohort, now, marks):
+            return False
+        return await self._town_errand_reagents(
+            state, names, leader, positions, cohort, now, marks)
+
+    async def _town_errand_reagents(self, state, names, leader, positions,
+                                    cohort, now, marks) -> bool:
+        """Buy the class reagents members lack at one seller near the hub.
+
+        The guild jobs buy them for every guild member but the family (#2622).
+        No errand starts for them: this is one more stop of one that runs
+        (classreagents.errand_stop), inside the vendor step's window. A counter
+        serves TOWN_COUNTER_YARDS around it and gear vendors sell no reagents,
+        so without the walk nothing would ever be bought. Each member buys once,
+        with its own gold, when it is read standing at that seller.
+        """
+        if "reagent stop" not in marks:
+            stop = await self._town_errand_reagent_stop(state, names, leader)
+            marks["reagent stop"], marks["reagent buyers"] = stop, set()
+            if stop.vendor:
+                log.info("town errand vendor: %s sells class reagents for %s%s",
+                         stop.name, ", ".join(sorted(stop.buys)),
+                         _family_label(cohort))
+        stop, served = marks["reagent stop"], marks["reagent buyers"]
+        if not stop.vendor:
+            return True
+        await self._town_errand_aim(leader, travel.resolve(str(stop.vendor)), cohort)
+        wanted = {buy.entry for buys in stop.buys.values() for buy in buys}
+        at = await asyncio.to_thread(_fetch_town, leader)
+        if leader not in positions or not wanted & at.stocks:
+            return False
+        marks.setdefault("reagent settle", now)
+        seen = await asyncio.to_thread(_recent_town_keys, GIVE_RETRY_MINUTES)
+        for name, buys in stop.buys.items():
+            if name in served or name not in positions:
+                continue
+            town = await asyncio.to_thread(_fetch_town, name)
+            if not {buy.entry for buy in buys} <= town.stocks:
+                continue
+            served.add(name)
+            marks["reagent settle"] = now
+            for buy in buys:
+                if (name, buy.command) in seen:
+                    continue
+                await asyncio.to_thread(_insert_town_errand, towntrip.Errand(
+                    name, towntrip.BUY_KIND, buy.command,
+                    "a class reagent it is short of", buy.ceiling))
+                log.info("town errand vendor: %s buys %d of %s for up to %d "
+                         "copper%s", name, buy.units, buy.name, buy.ceiling,
+                         _family_label(cohort))
+        # The rows are served where the member stands, so the errand waits
+        # before it walks on, and as long for a follower still on its way.
+        return now - marks["reagent settle"] >= TOWN_ERRAND_SETTLE_SECONDS
+
+    async def _town_errand_reagent_stop(self, state, names, leader):
+        """classreagents.errand_stop measured from the hub. A purchase leaves
+        each member the free slots a run needs (guildrun.BAG_ROOM_FREE_SLOTS)."""
+        members, spell_reagents = await asyncio.to_thread(
+            _fetch_family_reagent_buyers, names)
+        short = {entry for member in members for entry in classreagents.wanted(
+            member, spell_reagents, guildjobs.CRAFT_SPELLS)}
+        if not short:
+            return classreagents.Stop()
+        hub = state.hub
+        here = bag_pressure.Standing(name=leader, map_id=int(hub["map_id"]),
+                                     x=float(hub["x"]), y=float(hub["y"]))
+        rows = await asyncio.to_thread(_fetch_class_reagent_vendors, here, short,
+                                       TOWN_ERRAND_VENDOR_YARDS)
+        free = await asyncio.to_thread(_fetch_free_slots, names)
+        return classreagents.errand_stop(
+            members, spell_reagents, rows, craft=guildjobs.CRAFT_SPELLS,
+            rooms={name: max(0, slots - guildrun.BAG_ROOM_FREE_SLOTS)
+                   for name, slots in free.items()})
 
     async def _town_errand_vendor(self, state, names, leader, positions,
                                   cohort, now, marks) -> bool:
@@ -50574,6 +50652,72 @@ def _fetch_sold_reagent_entries(entries) -> frozenset | None:
                 return None
             raise
         return frozenset(int(row["entry"]) for row in cur.fetchall())
+
+
+_FAMILY_REAGENT_BUYERS_SQL = (
+    "SELECT c.name, c.guid, c.race, c.level, c.money, "
+    "COALESCE((SELECT cs.max FROM character_skills cs WHERE cs.guid = c.guid "
+    "AND cs.skill = %s), 0) AS riding_max "
+    "FROM characters c WHERE c.name IN ({names})"
+)
+
+
+# In the backpack and the worn bags, never the bank, as _JOB_ITEMS_SQL reads.
+_FAMILY_REAGENT_UNITS_SQL = (
+    "SELECT ci.guid AS owner, ii.itemEntry AS entry, SUM(ii.count) AS units "
+    "FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item "
+    "WHERE ci.guid IN ({guids}) AND ii.itemEntry IN ({entries}) "
+    "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+    "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22)) "
+    "GROUP BY ci.guid, ii.itemEntry"
+)
+
+
+def _fetch_family_reagent_buyers(names) -> tuple:
+    """(classreagents.Buyer per family member, spell -> its reagents).
+
+    `money` is what the purchase order leaves for reagents (purse.py) above the
+    share the town trip keeps for repairs (towntrip.FLOOR). ([], {}) on a schema
+    that cannot answer, which buys nothing."""
+    names = [str(n) for n in names or ()]
+    if not names:
+        return [], {}
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            table = _fetch_spell_reagents(cur)
+            cur.execute(_FAMILY_REAGENT_BUYERS_SQL.format(
+                names=",".join(["%s"] * len(names))), (purse.RIDING_SKILL, *names))
+            people = [dict(row) for row in cur.fetchall()]
+            spells = classreagents.relevant_spells(table, guildjobs.CRAFT_SPELLS)
+            entries = classreagents.all_reagent_entries(table, guildjobs.CRAFT_SPELLS)
+            if not people or not spells or not entries:
+                return [], {}
+            ids = lambda values: ",".join(str(int(v)) for v in sorted(values))  # noqa: E731
+            guids = ids(p["guid"] for p in people)
+            cur.execute(_JOB_SPELLS_SQL.format(guids=guids, spells=ids(spells)))
+            known: dict = {}
+            for row in cur.fetchall():
+                known.setdefault(int(row["guid"]), set()).add(int(row["spell"]))
+            cur.execute(_FAMILY_REAGENT_UNITS_SQL.format(
+                guids=guids, entries=ids(entries)))
+            carried: dict = {}
+            for row in cur.fetchall():
+                carried.setdefault(int(row["owner"]), {})[int(row["entry"])] = int(
+                    row["units"] or 0)
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return [], {}
+            raise
+    buyers = []
+    for p in people:
+        guid, money = int(p["guid"]), int(p["money"] or 0)
+        order = purse.order(p["name"], p["level"], money, riding_max=p["riding_max"])
+        buyers.append(classreagents.Buyer(
+            str(p["name"]), int(p["race"]),
+            min(order.spendable(purse.REAGENTS), int(money * (1 - towntrip.FLOOR))),
+            frozenset(known.get(guid, ())), carried.get(guid, {})))
+    return buyers, table
 
 
 def _fetch_class_reagent_vendors(here, entries, cap_yards) -> list:
