@@ -4,6 +4,7 @@ Names here are invented.
 """
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -146,6 +147,9 @@ class _Bridge:
         self._raid_ferry_names = set()
         self._guild_run_names = set()
 
+    def rows_of(self, holder):
+        return [row for row in self.rows if row[0] == holder]
+
     async def _await_corps_answer(self, row_id, seconds):
         command = self.commands[row_id]
         verb = command.split(" ", 1)[0]
@@ -234,6 +238,85 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "crossed Bev, Cal; did not cross Pax (character is dead)", said[-1]
         )
 
+    def _stalled(self, action, start=2442, now=2438, home=1, broken=False):
+        """Drive one ferry whose Pax stalls; who was sent home, and the line."""
+        stall = "stopped getting nearer the spawn"
+        this = _Bridge(walks={"Pax": [stall]})
+        result = {"outcome": "stalled", "start_yards": start, "yards_now": now}
+        conn = mock.MagicMock()
+        cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchone.return_value = {"home_map": home}
+        sent = []
+        answer = mock.Mock(return_value={"result": json.dumps(result)})
+        if broken:
+            answer.side_effect = RuntimeError("the read failed")
+        with (
+            mock.patch.object(bridge, "_command_answer", answer),
+            mock.patch.object(bridge, "_connect", return_value=conn),
+            mock.patch.object(
+                bridge, "_insert_hearth", lambda *asked: sent.append(asked) or 7
+            ),
+        ):
+            said = _drive(this, action)
+        self._ended(this, action)
+        self.assertIn("crossed Bev, Cal; did not cross Pax (%s)" % stall, said[-1])
+        return sent
+
+    def test_a_member_that_cannot_leave_its_spot_uses_its_own_stone(self):
+        self.assertEqual(self._stalled(_plan()), [("Pax", "raidferry")])
+
+    def _asked_to_fly(self, book=None, roster=(), broken=False):
+        """Drive one ferry with Pax far away; the strategy orders it wrote."""
+        riders = [_person("Pax", yards_from_meeting=8000.0)]
+        riders += [_person(name) for name in ("Bev", "Cal")]
+        action = raidferry.plan(_facts([_mage(), *riders]))
+        action = dataclasses.replace(action, roster=roster)
+        this, sent = _Bridge(), []
+
+        def insert(cmd):
+            if broken:
+                raise RuntimeError("the write failed")
+            self.assertEqual(this.rows_of("Pax"), [])
+            sent.append((cmd.target_name, cmd.command, cmd.source))
+            this.commands[7] = cmd.command
+            return 7
+
+        with (
+            mock.patch.object(bridge, "_insert_command", insert),
+            mock.patch.object(bridge, "_memo_read", return_value={}),
+            mock.patch.object(bridge.strategybook, "book", return_value=book or {}),
+        ):
+            said = _drive(this, action)
+        self._ended(this, action)
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+        return sent
+
+    def test_a_far_member_may_fly_before_its_walk_begins(self):
+        self.assertEqual(self._asked_to_fly(), [("Pax", "nc +new rpg", "raidferry")])
+
+    def test_a_member_told_to_stand_keeps_its_orders(self):
+        page = {bridge.strategybook.canonical("Pax"): {"nc": {"new rpg": "-"}}}
+        self.assertEqual(self._asked_to_fly(book=page), [])
+
+    def test_a_family_member_s_strategies_are_not_touched(self):
+        self.assertEqual(self._asked_to_fly(roster=("Pax",)), [])
+
+    def test_a_failed_strategy_order_does_not_end_the_ferry(self):
+        self.assertEqual(self._asked_to_fly(broken=True), [])
+
+    def test_a_member_that_came_nearer_keeps_its_stone(self):
+        self.assertEqual(self._stalled(_plan(), now=900), [])
+
+    def test_a_home_on_another_continent_is_no_help(self):
+        self.assertEqual(self._stalled(_plan(), home=571), [])
+
+    def test_a_family_member_is_left_to_its_own_pass(self):
+        action = dataclasses.replace(_plan(), roster=("Pax",))
+        self.assertEqual(self._stalled(action), [])
+
+    def test_a_failed_read_does_not_end_the_ferry(self):
+        self.assertEqual(self._stalled(_plan(), broken=True), [])
+
     def test_a_member_still_walking_is_not_waited_for_past_the_gathering(self):
         this, action = _Bridge(walks={"Pax": ["never"]}), _plan()
         with (
@@ -259,6 +342,13 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
         self.assertEqual(_verbs(this, "Mageo"), [*["walk-to-spawn"] * 3, "11418"])
         self.assertIn("crossed Bev, Cal, Pax", said[-1])
 
+    def test_a_passenger_whose_old_walk_still_runs_is_asked_again(self):
+        walking = "a walk is already under way for this character"
+        this, action = _Bridge(walks={"Pax": [walking]}), _plan()
+        said = _drive(this, action)
+        self.assertEqual(_verbs(this, "Pax")[:2], ["walk-to-spawn"] * 2)
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+
     def test_a_busy_mage_is_not_asked_past_the_gathering(self):
         flying = "character is on a flight path"
         this, action = _Bridge(walks={"Mageo": [flying] * 9}), _plan()
@@ -274,7 +364,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "result": "{}",
         }
         this = _Bridge(answers={"3567": [moving, moving]})
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         waits = []
         sleep = asyncio.sleep
@@ -304,7 +394,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "result": "{}",
         }
         this = _Bridge(answers={"3567": [fight]})
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         _drive(this, _plan(**far))
         self.assertEqual(
@@ -313,7 +403,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
 
     def test_a_far_mage_teleports_to_the_city_before_it_walks(self):
         this = _Bridge()
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         _drive(this, _plan(**far))
         self.assertEqual(_verbs(this, "Mageo"), ["3567", "walk-to-spawn", "11418"])
@@ -422,17 +512,20 @@ class TheRunnerStandsDownWhenItShouldNotStart(unittest.TestCase):
 
 
 class TheReadBecomesSeats(unittest.TestCase):
-    MEETING = {"guid": 424242, "map": 1, "x": 100.0, "y": 0.0}
+    MEETINGS = {
+        raidferry.HORDE: {"guid": 424242, "entry": 6929, "x": 100.0, "y": 0.0},
+        raidferry.ALLIANCE: {"guid": 515151, "entry": 7733, "x": 160.0, "y": 0.0},
+    }
 
     def _facts(self, members, live_names, cleared=(), roster=()):
         this = _Bridge()
         this._guild_walk_cap = lambda: 20_000.0
-        spells = {1: {raidferry.PORTAL_SPELL}}
-        bags = {1: {raidferry.RUNE_PORTALS: 3}}
+        spells = {1: {11418}, 5: {10059}}
+        bags = {1: {raidferry.RUNE_PORTALS: 3}, 5: {raidferry.RUNE_PORTALS: 3}}
         return bridge._raid_ferry_assemble(
             this,
             set(cleared),
-            self.MEETING,
+            self.MEETINGS,
             members,
             spells,
             bags,
@@ -473,6 +566,19 @@ class TheReadBecomesSeats(unittest.TestCase):
         self.assertEqual((action.mage, action.passengers), ("Mageo", ("Bev", "Pax")))
         self.assertEqual(action.runes, 3)
         self.assertEqual({s.yards_from_meeting for s in found.seats}, {50.0})
+
+    def test_an_alliance_guild_meets_at_the_neutral_inn(self):
+        members = [
+            self._row(5, "Lumo", class_id=8, race=1, guild="Blueguild"),
+            self._row(6, "Tib", race=3, guild="Blueguild"),
+            self._row(7, "Wen", race=4, guild="Blueguild"),
+        ]
+        (found,) = self._facts(members, {"Tib", "Wen"})
+        self.assertEqual(found.faction, raidferry.ALLIANCE)
+        self.assertEqual(found.meeting_guid, 515151)
+        action = raidferry.plan(found)
+        self.assertEqual((action.mage, action.passengers), ("Lumo", ("Tib", "Wen")))
+        self.assertEqual(action.route.portal, 10059)
 
     def test_a_guild_that_cleared_the_raid_needs_no_ferry(self):
         (found,) = self._facts(self._members(), {"Pax", "Bev"}, cleared=[GUILD])
