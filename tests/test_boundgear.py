@@ -310,12 +310,16 @@ class TheBridgeAsksBothRules(unittest.TestCase):
         self.facts["quest_needed"] = 1
         self.assertEqual(self.read(), {"Bonk": frozenset()})
 
-    def test_a_piece_the_policy_gives_to_the_enchanter_is_not_sold(self):
+    def test_only_an_enchanter_who_holds_the_piece_keeps_it_from_the_sale(self):
+        # A bound piece cannot be handed to another member's enchanter.
         self.facts.update(disenchant_id=1, disenchant_skill=200)
-        with mock.patch.object(
-            self.bridge, "_family_enchanters", lambda holder: {"Og": 300}
-        ):
-            self.assertEqual(self.read(), {"Bonk": frozenset()})
+        for enchanters, sold in (({"Og": 300}, {40}), ({"Bonk": 300}, set())):
+            with self.subTest(enchanters):
+                self.bridge._SALE_POLICY_READ.clear()
+                with mock.patch.object(
+                    self.bridge, "_family_enchanters", return_value=enchanters
+                ):
+                    self.assertEqual(self.read(), {"Bonk": frozenset(sold)})
 
     def test_the_facts_read_names_both_new_columns(self):
         for column in ("it.fire_res AS fire_res", "it.itemset AS itemset"):
@@ -416,13 +420,12 @@ class TheSampleFromTheRealm(unittest.TestCase):
         self.assertEqual(
             dict(total),
             {
-                "may go": 53,
+                "may go": 59,
                 "counter rule keeps it": 10,
-                "policy: DISENCHANT": 9,
                 "policy: UPGRADE": 5,
-                "kept: the best for its holder": 8,
+                "kept: the best for its holder": 9,
                 "kept: a blue piece not below the worn one": 4,
-                "kept: it is a set piece": 2,
+                "kept: it is a set piece": 4,
             },
         )
 
