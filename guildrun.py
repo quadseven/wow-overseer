@@ -522,6 +522,10 @@ def keys_of(text) -> frozenset:
 # why_not's word for a member already in a party. A class quest party's own
 # members read it too (classparty.py) and stay free to their ask.
 GROUPED = "already in a group"
+# why_not's word for a member of a run that is queued or inside.
+IN_A_RUN = "in a guild run"
+# why_not's word for a member inside its cooldown; seatlift ends it early.
+RESTING = "resting after a run"
 # why_not's word for a member that owes a class quest (classquest.owed).
 OWES_CLASS_QUEST = "owes a class quest"
 # why_not's word for a family member; familyseat.release lends one of an idle
@@ -719,9 +723,9 @@ def why_not(
     if not member.online:
         return "offline"
     if member.name in busy:
-        return "in a guild run"
+        return IN_A_RUN
     if member.name in resting:
-        return "resting after a run"
+        return RESTING
     if member.name in benched:
         return "refused a run just now"
     if member.name in owed:
@@ -3055,6 +3059,8 @@ def _minutes(seconds) -> str:
 # A run formed from a guild-chat ask (guildsocial) records who chose instead
 # of a Jev judgment: the proposer chose the dungeon, the yeses the group.
 ASKED, ANSWERED = "ask", "answers"
+# A run formed for the raid seats below 60 (seatlift) records this for both.
+LIFTED = "seatlift"
 
 
 def _asked_lines(view: dict) -> list:
@@ -3137,6 +3143,14 @@ def _prior_cleared(view: dict) -> int:
 def _run_lines(view: dict) -> list:
     if view["dungeon"]["by"] == ASKED:
         return _asked_lines(view) + _prior_lines(view) + _outcome_lines(view)
+    if view["dungeon"]["by"] == LIFTED:
+        return [
+            "dungeon: the most experience for its raid seats below level %d"
+            % SEAT_LEVEL_TARGET,
+            "group: %s" % composition_words(view["composition"]),
+            *_prior_lines(view),
+            *_outcome_lines(view),
+        ]
     lines = [
         _choice_line(
             "dungeon",
