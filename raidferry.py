@@ -142,7 +142,11 @@ PASSING = (
     "is moving",
     "already casting",
     "on a transport",
+    "a walk is already under way",
 )
+# A far walk that came less than this nearer in all its time stands where no
+# road leads out, a ledge or a mountain top.
+STRANDED_YARDS = 50.0
 
 # The words. FERRY is a portal party. TELEPORT is a mage crossing alone.
 # NONE is the honest no-op.
@@ -369,6 +373,20 @@ def passes(why) -> bool:
     return any(words in text for words in PASSING)
 
 
+def stranded(answer) -> bool:
+    """Whether the worldserver's answer to a walk says that the member could not
+    leave the spot it stood on, far from the inn. An answer without both
+    distances says nothing."""
+    if not isinstance(answer, dict) or answer.get("outcome") != "stalled":
+        return False
+    try:
+        start = float(answer["start_yards"])
+        now = float(answer["yards_now"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return start > SHORT_WALK_YARDS and start - now < STRANDED_YARDS
+
+
 def may_leave(action: Action, arrived) -> bool:
     """Whether those who stand at the inn are a party worth a portal: the mage,
     somebody who may lead, and MIN_CROSSING who cross."""
@@ -482,6 +500,11 @@ def _portal_fault(seat: Seat, taken: frozenset, route: Route) -> str:
     return ""
 
 
+def _opens(seat: Seat, route: Route) -> bool:
+    """The mage knows the portal and has a rune for it, wherever it stands."""
+    return route.portal in _known(seat) and _as_int(seat.portal_runes) > 0
+
+
 def _rider_fault(seat: Seat, taken: frozenset, route: Route) -> str:
     """Why `seat` is not a passenger, or "" when they are."""
     if _as_int(seat.level) < LEVEL_CAP:
@@ -566,15 +589,11 @@ def _teleport_key(seat: Seat):
 def _needed(seat: Seat, seats: tuple, route: Route) -> bool:
     """A mage that can open the portal stays while another seat still stands on
     this continent, also one that is busy this minute: it can ride later."""
-    return (
-        route.portal in _known(seat)
-        and _as_int(seat.portal_runes) > 0
-        and any(
-            other.name != seat.name
-            and other.raid_map == DEST_MAP
-            and _as_int(other.map_id) == MEETING_MAP
-            for other in seats
-        )
+    return _opens(seat, route) and any(
+        other.name != seat.name
+        and other.raid_map == DEST_MAP
+        and _as_int(other.map_id) == MEETING_MAP
+        for other in seats
     )
 
 
@@ -654,8 +673,11 @@ def _idle_why(facts, seats, taken, mage, riders, leaders) -> str:
     mages = [seat for seat in seats if _as_int(seat.class_id) == MAGE_CLASS]
     if not mages:
         return "no mage stands with this guild"
-    mages.sort(key=lambda seat: seat.name)
-    return _portal_fault(mages[0], taken, route) or "no mage can open the portal"
+    # Of several mages, one that could open the portal but for what holds it now
+    # says more than one that never learned it or has no rune.
+    mages.sort(key=lambda seat: (not _opens(seat, route), seat.name))
+    fault = _portal_fault(mages[0], taken, route)
+    return "%s: %s" % (mages[0].name, fault) if fault else "no mage can open the portal"
 
 
 def _onward(run: Run) -> Run:
