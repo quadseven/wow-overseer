@@ -156,9 +156,9 @@ A quester at SELL_FLOOR free general bag slots or fewer walks to any vendor
 that buys (`walk-to-vendor any`) and sells what it has no use for, the guild
 members' own sale (guildjobs.vendor_stacks, vendorsale.py): grey, junk,
 outgrown gear and gear that is no upgrade over what it wears, and trade goods
-no quest of the catalogue asks for (a quester has no guild bank to keep them
-for). Kept: every item a catalogue quest needs, hands over or uses, quest
-items, an upgrade, a piece judged while its worn gear is unread, and a stack
+no quest of its own asks for (a quester has no guild bank to keep them for).
+Kept: every item a quest in its log, or one it may still take, needs, hands
+over or uses (`_sale_quest_entries`), quest items, an upgrade, a piece judged while its worn gear is unread, and a stack
 reserved in overseer_keep (keep.py; unread reservations sell nothing). The
 sale is asked at most once in SELL_COOLDOWN_MINUTES, and before the move.
 
@@ -3893,6 +3893,37 @@ def policy_may_sell(stack) -> bool:
     return int(stack.quality) <= lootpolicy.COMMON
 
 
+def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
+    """Every item entry a sale leaves in the bags for a quest: one a catalogue
+    quest in the quester's log names, or one it may still take.
+
+    A QUEST'S NAME ON AN ITEM IS NOT A USE FOR IT (#1813). The sale used to keep
+    every item any catalogue quest names. Read live on 2026-12-28: of 79 gray
+    and white stacks thirteen full questers kept for a quest's name, 18 were
+    for a quest in the quester's own log. A quest it has handed in holds
+    nothing, nor does one `open_to` never lets it take for being too low
+    (`under_worth`, elite quests excepted)."""
+    seen = settled(member, tried)
+    out = set()
+    for qid, q in cat.book.quests.items():
+        if qid in seen.quests_done:
+            continue
+        facts = cat.facts.get(qid)
+        if (
+            qid not in seen.quest_log
+            and facts is not None
+            and under_worth(seen, facts)
+            and not classquest.elite_only(q)
+        ):
+            continue
+        out.update(i for i, _n in q.items)
+        out.update(q.provided)
+        out.update(q.sources)
+        out.update(i for i, _from in q.item_from)
+        out.update(u.item for u in q.uses if u.item)
+    return frozenset(out)
+
+
 def sell_step(
     member, carried, worn, kept, cat: Catalogue, recent, cap, tried=(), guard=None
 ):
@@ -3905,7 +3936,8 @@ def sell_step(
     (None unread: no weapon or armor short of outgrown is sold), `kept` the
     keep.py reservations, `recent` guildjobs.Recent rows of the questers' own
     sources. What it sells is guildjobs.vendor_stacks with every item a quest
-    of the catalogue needs, hands over or uses protected. `tried` is its
+    in its log, or one it may still take, needs, hands over or uses protected
+    (`_sale_quest_entries`). `tried` is its
     Attempt rows: a take refused for bag room sends it too (#1992).
 
     ONLY WHAT THE LOOT POLICY LETS GO (#1813). Every sell row passes the guild
@@ -3927,7 +3959,7 @@ def sell_step(
     stacks = guildjobs.vendor_stacks(
         seller,
         kept,
-        guildjobs._protected_entries(cat.book),
+        guildjobs._protected_entries(None) | _sale_quest_entries(cat, member, tried),
         allow=lambda c: policy_may_sell(c) and (guard is None or guard(c)),
     )
     if not stacks:
