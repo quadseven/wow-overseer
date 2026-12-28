@@ -21,6 +21,9 @@ WAY = attunestep.WAY_AIM
 LEASE = 781.0
 VAULT = "at:0:-8902.2,621.3,100.9"
 CLOSING = ((0.0, 2300.0), (240.0, 963.0), (480.0, 542.0), (720.0, 131.0))
+# A town trip flies the leader back from 1,461 yards out, and it starts again.
+SET_BACK = ((0.0, 3300.0), (120.0, 1461.0), (240.0, 3109.0), (420.0, 9507.0))
+COMING_BACK = SET_BACK + ((600.0, 9328.0), (720.0, 7652.0))
 STANDING = ((0.0, 2300.0), (240.0, 963.0), (480.0, 963.0), (720.0, 962.0))
 
 
@@ -86,6 +89,22 @@ class WhileItCloses(unittest.TestCase):
         self.assertTrue(slot.walk_kept(WAY, 730.0))
         self.assertTrue(slot.walk_kept(WAY, 800.0))
         self.assertFalse(slot.walk_kept(VAULT, 730.0))
+
+
+class AfterItWasCarriedOff(unittest.TestCase):
+    def test_a_walk_that_closes_again_keeps_the_column(self):
+        got = ask(walking(COMING_BACK), "guild bank", VAULT, WAY, 800.0)
+        self.assertEqual(got.verdict, townslot.SLOT_WAIT, got.reason)
+        self.assertIn("still closing", got.reason)
+
+    def test_going_away_is_no_ground_gained(self):
+        got = ask(walking(SET_BACK), "guild bank", VAULT, WAY, 800.0)
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+    def test_a_short_step_back_does_not_move_the_mark(self):
+        near = CLOSING[:2] + ((480.0, 1200.0), (720.0, 1000.0))
+        got = ask(walking(near), "guild bank", VAULT, WAY, 800.0)
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
 
 
 class WhenItsTurnComes(unittest.TestCase):

@@ -438,6 +438,11 @@ YIELDS_TO_BAG_ROOM = frozenset({"gather"})
 # included; once it stops closing the ordinary rules apply, and
 # attunestep.HOLD_LIMIT_SECONDS bounds the whole of it.
 KEEPS_WHILE_CLOSING = frozenset({"attunement"})
+# Carried off by this much, such a walk is measured again from where it is. Its
+# ground gained was read against the nearest it had ever been, so a leader a
+# town trip had flown back from 1,461 yards out was closing again from 9,300
+# and read as standing still, and the next errand took the column.
+SET_BACK_YARDS = 500.0
 
 
 def is_town_stop(claimant: str, distance: float | None) -> bool:
@@ -2298,6 +2303,12 @@ class Slot:
         best = self._closing.get(key)
         if decision.writes or best is None or yards <= best[0] - PROGRESS_YARDS:
             self._closing[key] = (yards, now)
+        elif (
+            decision.claimant in KEEPS_WHILE_CLOSING
+            and yards >= best[0] + SET_BACK_YARDS
+        ):
+            # The mark moves, its clock does not: going away gains no ground.
+            self._closing[key] = (yards, best[1])
 
     def _closing_holds(self, claimant: str, now: float) -> bool:
         """Whether the holder's walk still keeps the column from `claimant`:
