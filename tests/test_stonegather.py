@@ -103,14 +103,21 @@ class TheSummon(unittest.TestCase):
         tank = seat("Moe", map_id=1, role="tank")
         healer = seat("Lil", map_id=1, role="healer")
         dps = seat("Cy", map_id=1, role="dps")
-        asked = {}
-        order = []
-        for _ in range(4):
-            step = self.next(dps, healer, tank, head, asked=asked)
-            order.append(step.who)
-            asked[step.who] = Ask(1, 0.0)
-        self.assertEqual(order, ["Zed", "Moe", "Lil", "Cy"])
-        self.assertIsNone(self.next(dps, healer, tank, head, asked=asked))
+        spares = [seat("Spare%d" % n, 8 + n) for n in range(4)]
+        for at_stone, expected in (
+            (spares, ["Zed", "Moe", "Lil", "Cy"]),
+            (spares[:3], ["Moe", "Lil", "Cy", "Zed"]),
+        ):
+            with self.subTest(standing=2 + len(at_stone)):
+                seats = (dps, healer, tank, head, *at_stone)
+                asked = {}
+                order = []
+                for _ in range(4):
+                    step = self.next(*seats, asked=asked)
+                    order.append(step.who)
+                    asked[step.who] = Ask(1, 0.0)
+                self.assertEqual(order, expected)
+                self.assertIsNone(self.next(*seats, asked=asked))
 
     def test_the_two_at_the_stone_click(self):
         step = self.next(seat("Cy", map_id=1))

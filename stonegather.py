@@ -50,6 +50,10 @@ PAIR_WAIT_SECONDS = 3600.0
 PAIR_WAITS = {raidrun.UPPER_SPIRE: 1200.0}
 # One seat is asked for again after this long.
 ASK_AGAIN_SECONDS = 60.0
+# So many stand at the stone before the leader is summoned, while others can still
+# come. A summon that ends lets both clickers go, and a raid whose leader is there
+# walks on, so with only two at the stone the first summon could be the last.
+STANDING_FOR_HEAD = 6
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
 # These refusals end by themselves, so they are asked again more often: the raid
@@ -223,14 +227,16 @@ def _far(seat: Seat, stone, inside_map: int) -> bool:
 def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
     """The next seat to summon, or None when there is nobody or no pair.
 
-    The leader comes first, since the raid ends its approach when the leader
-    stays away; then tanks, healers and the rest. A seat that could not come is
-    asked again after every other seat had its turn. `asked` is name -> Ask.
+    The leader comes as soon as STANDING_FOR_HEAD stand at the stone, since the
+    raid ends its approach when the leader stays away; else tanks, healers and
+    the rest come before. A seat that could not come is asked again after every
+    other seat had its turn. `asked` is name -> Ask.
     """
     pair_now = clickers(seats, stone)
     if len(pair_now) < 2:
         return None
     raid = {seat.name: seat.group for seat in seats}[pair_now[0]]
+    head_rank = 0 if len(pair_now) >= STANDING_FOR_HEAD else 4
     waiting = []
     for seat in seats:
         # The stone brings members of the clicker's raid and nobody else.
@@ -241,7 +247,7 @@ def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
             continue
         if not seat.alive or seat.in_combat or not _far(seat, stone, inside_map):
             continue
-        rank = 0 if seat.head else _ROLE_ORDER.get(seat.role, 3)
+        rank = head_rank if seat.head else _ROLE_ORDER.get(seat.role, 3)
         turns = ask.tries + ask.waits if ask else 0
         waiting.append((turns, rank, seat.name))
     if not waiting:

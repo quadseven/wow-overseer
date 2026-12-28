@@ -182,6 +182,12 @@ class TheRaidIsSummoned(_World):
             "Zed": stonegather.Seat("Zed", "tank", 1, head=True, group=9),
             "Lil": stonegather.Seat("Lil", "healer", 1, group=9),
         }
+        # Enough others stand at the stone for the leader to come first.
+        for n in range(stonegather.STANDING_FOR_HEAD - 2):
+            name = "Spare%d" % n
+            self.seats[name] = stonegather.Seat(
+                name, "dps", 0, 110.0 + n, 200.0, group=9
+            )
         bridge._RAID_STONE_HELD["Zed"] = {"Ana", "Bo"}
 
     def once(self, order=True):
