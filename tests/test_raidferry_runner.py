@@ -1,9 +1,6 @@
-"""The bridge runner that walks, invites, casts and clicks a raid ferry (#4748).
-
-A refused invite, a refused cast and a missed meeting each end the ferry:
-the party is disbanded, every member is free again, and the reason is on
-the one warning line. A mage with no rune writes nothing. The switch off
-writes nothing. Names here are invented.
+"""The bridge runner of a raid ferry (#4748): it follows the walks, writes the
+invites, casts and clicks raidferry asks for, and lets everybody go at the end.
+Names here are invented.
 """
 
 import asyncio
@@ -16,6 +13,7 @@ from unittest import mock
 from _stub_modules import PYMYSQL, stub_modules
 
 with stub_modules(pymysql=PYMYSQL):
+    import claims
     import guildroute
     import raidferry
 
@@ -81,12 +79,9 @@ def _facts(seats, **kw):
     return raidferry.Facts(seats=tuple(seats), **base)
 
 
-def _party():
-    return [
-        _mage(),
-        _person("Pax", role="healer", yards_from_meeting=30.0),
-        _person("Bev", yards_from_meeting=50.0),
-    ]
+def _plan(**mage):
+    riders = [_person(name) for name in ("Pax", "Bev", "Cal")]
+    return raidferry.plan(_facts([_mage(**mage), *riders]))
 
 
 FORMED = {
@@ -99,8 +94,22 @@ MADE = {
     "detail": "",
     "result": json.dumps({"outcome": "made"}),
 }
+MOVED = {
+    "status": "applied",
+    "detail": "",
+    "result": json.dumps({"outcome": "moved"}),
+}
 APPLIED = {"status": "applied", "detail": "", "result": "{}"}
-DISBAND = {"status": "unchanged", "detail": "", "result": "{}"}
+TOO_FAR = {
+    "status": "error",
+    "detail": "refused: see result",
+    "result": json.dumps({"why": "'Cal': a helper is too far away"}),
+}
+NO_REAGENT = {
+    "status": "error",
+    "detail": "the character is missing a reagent for that spell",
+    "result": "{}",
+}
 
 
 class _Logs(logging.Handler):
@@ -124,82 +133,44 @@ class _Logs(logging.Handler):
 
 
 class _Bridge:
-    """Bridge ferry methods, with the writes and the walk stubbed."""
+    """Bridge ferry methods, with the rows, the walks and the realm stubbed."""
 
-    def __init__(self, mode="ok", party_rows=None):
-        self.mode = mode
+    def __init__(self, walks=None, answers=None):
         self.rows = []
         self.commands = {}
-        self.miss = set()
+        self.walks = dict(walks or {})
+        self.answers = {key: list(value) for key, value in (answers or {}).items()}
+        self.turns = []
         self.held_during = set()
-        self.refused = False
+        self._claims = claims.Claims(None)
         self._raid_ferry_names = set()
         self._guild_run_names = set()
-        self._raid_ferry_live = {}
-        self._raid_ferry_failed = {}
-        self.party_rows = list(party_rows) if party_rows is not None else None
-        self._guild_walk_cap = lambda: 20_000.0
 
     async def _await_corps_answer(self, row_id, seconds):
-        command = self.commands.get(row_id, "")
-        if (
-            self.mode == "invite"
-            and command.startswith("party-up")
-            and not self.refused
-        ):
-            self.refused = True
-            return {
-                "status": "error",
-                "detail": "a helper is more than 100 yards from the leader",
-                "result": "{}",
-            }
-        if self.mode == "cast" and command == "11418" and not self.refused:
-            self.refused = True
-            return {
-                "status": "error",
-                "detail": "the character is missing a reagent for that spell",
-                "result": "{}",
-            }
-        if command.startswith("party-up"):
-            return dict(FORMED)
-        if command == "11418":
-            return dict(MADE)
-        if command == "use-portal":
-            return dict(APPLIED)
-        if command == "party-disband":
-            return dict(DISBAND)
-        return {"status": "error", "detail": "unscripted", "result": "{}"}
+        command = self.commands[row_id]
+        verb = command.split(" ", 1)[0]
+        if self.answers.get(verb):
+            return self.answers[verb].pop(0)
+        known = {"party-up": FORMED, "11418": MADE, "3567": MOVED}
+        return dict(known.get(verb, APPLIED))
 
     async def _follow_guild_walk(self, label, holder, row_id, cap, insert, goal):
         self.held_during = set(self._raid_ferry_names)
-        if self.mode == "miss" and holder == "Pax":
-            return guildroute.WalkAnswer(guildroute.ENDED, "stood too far"), row_id
-        return guildroute.WalkAnswer(guildroute.ARRIVED, "arrived"), row_id
+        said = self.walks.get(holder) or []
+        why = said.pop(0) if said else ""
+        if why == "never":
+            await asyncio.sleep(3600)
+        state = guildroute.ENDED if why else guildroute.ARRIVED
+        return guildroute.WalkAnswer(state, why or "arrived"), row_id
 
-    def _raid_ferry_party_rows(self, names):
-        if self.party_rows is not None:
-            return list(self.party_rows)
-        if self.mode == "reform":
-            return []
-        rows = []
-        for index, name in enumerate(names):
-            rows.append(
-                {
-                    "name": name,
-                    "guid": 1000 + index,
-                    "map_id": 1,
-                    "group_leader": 0 if index == 0 else 1000,
-                }
-            )
-        return rows
+    async def _wait_far_turn(self, step, deadline):
+        self.turns.append((step.holder, bridge._far_walk_kind(step)))
+        return True
 
 
 for _name in (
-    "_raid_ferry_loop",
     "_raid_ferry_once",
-    "_raid_ferry_facts",
     "_run_raid_ferry",
-    "_raid_ferry_step",
     "_raid_ferry_disband",
     "_raid_ferry_hold",
     "_raid_ferry_free",
@@ -220,121 +191,205 @@ def _patch(this):
 
 
 def _drive(this, action):
-    with _patch(this), _Logs() as logs:
+    with (
+        _patch(this),
+        _Logs() as logs,
+        mock.patch.object(raidferry, "RETRY_SECONDS", 0),
+    ):
         asyncio.run(this._run_raid_ferry(action))
-    return logs
-
-
-def _warnings(logs):
     return [text for level, text in logs.rows if level == "WARNING"]
 
 
-class TheRunnerEndsAFerryThatFails(unittest.TestCase):
-    def _action(self):
-        action = raidferry.plan(_facts(_party()))
-        self.assertEqual(action.word, raidferry.FERRY)
-        return action
+def _verbs(this, holder=None):
+    return [row[2].split(" ", 1)[0] for row in this.rows if holder in (None, row[0])]
 
-    def _free(self, this, action):
-        self.assertFalse(set(action.hold) & set(this._raid_ferry_names))
-        self.assertFalse(set(action.hold) & set(this._guild_run_names))
 
-    def test_a_refused_invite_disbands_and_frees_and_says_why(self):
-        this = _Bridge(mode="invite")
-        action = self._action()
-        logs = _drive(this, action)
-        self.assertTrue(any(row[2] == "party-disband" for row in this.rows))
+class TheRunnerCarriesAFerry(unittest.TestCase):
+    def _ended(self, this, action):
+        self.assertEqual(this.rows[-1][2], "party-disband")
         self.assertTrue(all(row[3] == "raidferry" for row in this.rows))
         self.assertTrue(set(action.hold) <= this.held_during)
-        self._free(this, action)
-        warning = _warnings(logs)
-        self.assertTrue(warning)
-        self.assertTrue(any("more than 100 yards" in line for line in warning))
-        self.assertTrue(any(line.startswith("raid ferry:") for line in warning))
-        self.assertIn(GUILD, this._raid_ferry_failed)
+        self.assertEqual(this._raid_ferry_names, set())
+        self.assertEqual(this._guild_run_names, set())
 
-    def test_a_refused_cast_disbands_and_frees_and_says_why(self):
-        this = _Bridge(mode="cast")
-        action = self._action()
-        logs = _drive(this, action)
-        self.assertTrue(any(row[2] == "party-disband" for row in this.rows))
-        self._free(this, action)
-        self.assertTrue(any("missing a reagent" in line for line in _warnings(logs)))
-        self.assertIn(GUILD, this._raid_ferry_failed)
-
-    def test_a_missed_meeting_disbands_and_frees_and_says_why(self):
-        this = _Bridge(mode="miss")
-        action = self._action()
-        logs = _drive(this, action)
-        self.assertTrue(any(row[2] == "party-disband" for row in this.rows))
-        self.assertTrue(set(action.hold) <= this.held_during)
-        self._free(this, action)
-        self.assertTrue(any("stood too far" in line for line in _warnings(logs)))
-        self.assertIn(GUILD, this._raid_ferry_failed)
-
-    def test_a_party_that_stays_up_clicks_in_order_and_does_not_wait(self):
-        this = _Bridge(mode="ok")
-        action = self._action()
-        logs = _drive(this, action)
-        clicks = [row[0] for row in this.rows if row[2] == "use-portal"]
-        self.assertEqual(clicks, ["Pax", "Bev"])
+    def test_everybody_walks_then_crosses(self):
+        this, action = _Bridge(), _plan()
+        said = _drive(this, action)
+        self._ended(this, action)
+        self.assertEqual(_verbs(this)[:4], ["walk-to-spawn"] * 4)
         self.assertEqual(
-            sum(1 for row in this.rows if str(row[2]).startswith("party-up")), 1
+            _verbs(this)[4:],
+            ["party-up", "11418", *["use-portal"] * 3, "party-disband"],
         )
-        self.assertTrue(any(row[2] == "party-disband" for row in this.rows))
-        self.assertFalse(
-            any(row[2].split()[0] in ("cross-to-map", "ride") for row in this.rows)
-        )
-        self._free(this, action)
-        self.assertNotIn(GUILD, this._raid_ferry_failed)
-        self.assertTrue(any("crossed Pax, Bev" in line for line in _warnings(logs)))
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+        self.assertEqual(this._raid_ferry_failed, {})
 
-    def test_a_party_that_ends_when_the_leader_crosses_is_reformed_once(self):
-        this = _Bridge(mode="reform")
-        action = self._action()
-        logs = _drive(this, action)
-        ups = [row for row in this.rows if str(row[2]).startswith("party-up")]
-        self.assertEqual(len(ups), 2)
-        self.assertEqual(ups[1][0], "Bev")
-        self.assertTrue(str(ups[1][2]).endswith("Mageo"))
-        clicks = [row[0] for row in this.rows if row[2] == "use-portal"]
-        self.assertEqual(clicks, ["Pax", "Bev"])
-        self._free(this, action)
-        self.assertNotIn(GUILD, this._raid_ferry_failed)
-        self.assertTrue(any(line.startswith("raid ferry:") for line in _warnings(logs)))
+    def test_who_misses_the_meeting_is_left_out(self):
+        this, action = _Bridge(walks={"Pax": ["character is dead"]}), _plan()
+        said = _drive(this, action)
+        self._ended(this, action)
+        self.assertIn(
+            "crossed Bev, Cal; did not cross Pax (character is dead)", said[-1]
+        )
+
+    def test_a_member_still_walking_is_not_waited_for_past_the_gathering(self):
+        this, action = _Bridge(walks={"Pax": ["never"]}), _plan()
+        with (
+            mock.patch.object(raidferry, "GATHER_SECONDS", 0),
+            mock.patch.object(bridge, "MAIL_WALK_POLL_SECONDS", 0.05),
+        ):
+            said = _drive(this, action)
+        self._ended(this, action)
+        self.assertIn("Pax (still on the way)", said[-1])
+
+    def test_a_walk_the_realm_has_no_room_for_waits_its_turn(self):
+        full = bridge.classquest.REALM_FULL_REASON
+        this = _Bridge(walks={"Pax": [full, full]})
+        said = _drive(this, _plan())
+        self.assertEqual(this.turns, [("Pax", 1), ("Pax", 1)])
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+
+    def test_a_far_mage_teleports_to_the_city_before_it_walks(self):
+        this = _Bridge()
+        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
+        _drive(this, _plan(**far))
+        self.assertEqual(_verbs(this, "Mageo"), ["3567", "walk-to-spawn", "11418"])
+
+    def test_a_helper_the_invite_names_is_left_out(self):
+        this, action = _Bridge(answers={"party-up": [TOO_FAR]}), _plan()
+        said = _drive(this, action)
+        self._ended(this, action)
+        self.assertIn("crossed Bev, Pax", said[-1])
+        self.assertIn("Cal", said[-1].split("did not cross")[1])
+
+    def test_a_cast_refused_to_the_end_carries_nobody_and_waits(self):
+        this = _Bridge(answers={"11418": [NO_REAGENT] * 9})
+        action = _plan(portal_runes=5)
+        said = _drive(this, action)
+        self._ended(this, action)
+        self.assertEqual(_verbs(this).count("11418"), raidferry.MAX_CASTS)
+        self.assertIn("missing a reagent", said[-1])
+        self.assertIn(GUILD, this._raid_ferry_failed)
+
+    def test_a_ferry_that_is_cancelled_lets_everybody_go(self):
+        this, action = _Bridge(walks={"Mageo": ["never"]}), _plan()
+
+        async def cancel():
+            task = asyncio.ensure_future(this._run_raid_ferry(action))
+            await asyncio.sleep(0.1)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        with _patch(this):
+            asyncio.run(cancel())
+        self.assertEqual(this._raid_ferry_names, set())
 
 
 class TheRunnerStandsDownWhenItShouldNotStart(unittest.TestCase):
-    def test_the_switch_off_reads_nothing_and_writes_nothing(self):
-        this = _Bridge()
-        this.facts_reads = 0
-
-        def facts():
-            this.facts_reads += 1
-            return ()
-
-        this._raid_ferry_facts = facts
-        with mock.patch.dict(os.environ, {"RAID_PORTAL_FERRY": "0"}), _patch(this):
+    def _once(self, this, found, switch="1"):
+        this._raid_ferry_facts = lambda: found
+        with mock.patch.dict(os.environ, {"RAID_PORTAL_FERRY": switch}), _patch(this):
             asyncio.run(this._raid_ferry_once())
-        self.assertEqual(this.facts_reads, 0)
+
+    def _found(self, **mage):
+        return (_facts([_mage(**mage), _person("Pax"), _person("Bev")]),)
+
+    def test_the_switch_off_reads_nothing(self):
+        this = _Bridge()
+        self._once(this, None, "0")
         self.assertEqual(this.rows, [])
+        self.assertFalse(hasattr(this, "_raid_ferry_live"))
 
     def test_a_mage_without_a_rune_writes_no_rows(self):
         this = _Bridge()
-        found = _facts(
-            [
-                _mage(portal_runes=0, teleport_runes=0),
-                _person("Pax"),
-            ]
-        )
-        this._raid_ferry_facts = lambda: (found,)
-        with mock.patch.dict(os.environ, {"RAID_PORTAL_FERRY": "1"}), _patch(this):
-            asyncio.run(this._raid_ferry_once())
-        self.assertEqual(this.rows, [])
+        self._once(this, self._found(portal_runes=0, teleport_runes=0))
+        self.assertEqual(this._raid_ferry_live, {})
 
-    def test_the_guild_run_rebuild_keeps_ferry_names(self):
-        text = open("bridge.py", encoding="utf-8").read()
-        self.assertGreaterEqual(text.count("_raid_ferry_names(self)"), 3)
+    def test_a_planned_ferry_holds_its_members_at_once(self):
+        this = _Bridge()
+        started = []
+        this._start_raid_ferry = lambda action: started.append(action) or True
+        self._once(this, self._found())
+        self.assertEqual(len(started), 1)
+        self.assertEqual(this._raid_ferry_names, {"Mageo", "Pax", "Bev"})
+        self.assertLessEqual({"Mageo", "Pax", "Bev"}, this._claims.guild_busy(this))
+        self.assertIn(GUILD, this._raid_ferry_live)
+
+    def test_a_member_another_pass_took_since_the_read_stops_it(self):
+        this = _Bridge()
+        this._job_steps = {"Pax": object()}
+        self._once(this, self._found())
+        self.assertEqual(this._raid_ferry_names, set())
+        self.assertEqual(this._raid_ferry_live, {})
+
+
+class TheReadBecomesSeats(unittest.TestCase):
+    MEETING = {"guid": 424242, "map": 1, "x": 100.0, "y": 0.0}
+
+    def _facts(self, members, live_names, cleared=(), roster=()):
+        this = _Bridge()
+        this._guild_walk_cap = lambda: 20_000.0
+        spells = {1: {raidferry.PORTAL_SPELL}}
+        bags = {1: {raidferry.RUNE_PORTALS: 3}}
+        return bridge._raid_ferry_assemble(
+            this,
+            set(cleared),
+            self.MEETING,
+            members,
+            spells,
+            bags,
+            roster,
+            live_names,
+            dict.fromkeys(live_names, "dps"),
+        )
+
+    def _row(self, guid, name, **kw):
+        base = dict(
+            guid=guid,
+            name=name,
+            guild=GUILD,
+            race=2,
+            class_id=1,
+            level=60,
+            map_id=1,
+            x=130.0,
+            y=40.0,
+            in_combat=0,
+            health=100,
+            group_leader=0,
+        )
+        return dict(base, **kw)
+
+    def _members(self):
+        return [
+            self._row(1, "Mageo", class_id=8),
+            self._row(2, "Pax"),
+            self._row(3, "Bev"),
+            self._row(4, "Ned", level=58),
+        ]
+
+    def test_a_read_guild_plans_a_ferry(self):
+        (found,) = self._facts(self._members(), {"Pax", "Bev", "Ned"})
+        action = raidferry.plan(found)
+        self.assertEqual(action.word, raidferry.FERRY)
+        self.assertEqual((action.mage, action.passengers), ("Mageo", ("Bev", "Pax")))
+        self.assertEqual(action.runes, 3)
+        self.assertEqual({s.yards_from_meeting for s in found.seats}, {50.0})
+
+    def test_a_guild_that_cleared_the_raid_needs_no_ferry(self):
+        (found,) = self._facts(self._members(), {"Pax", "Bev"}, cleared=[GUILD])
+        self.assertEqual(raidferry.plan(found).word, raidferry.NONE)
+
+    def test_a_family_on_a_dungeon_job_is_not_taken(self):
+        roster = [
+            {"name": "Pax", "family": "Red", "job": "dungeon"},
+            {"name": "Bev", "family": "Red", "job": "farm"},
+        ]
+        (found,) = self._facts(self._members(), {"Pax", "Bev"}, roster=roster)
+        self.assertEqual(
+            {s.name for s in found.seats if s.family_campaign}, {"Pax", "Bev"}
+        )
 
 
 if __name__ == "__main__":
