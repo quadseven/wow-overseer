@@ -363,8 +363,8 @@ class TheRest(unittest.TestCase):
     def setUp(self):
         self.cat = dead_giver_world()
 
-    def asks(self, n, qid=893):
-        return [a for m in range(n) for a in dead_ask(qid, age=5 * (m + 1))]
+    def asks(self, n, qid=893, name="Mirra"):
+        return [a for m in range(n) for a in dead_ask(qid, age=5 * (m + 1), name=name)]
 
     def test_the_worked_example_rests_after_six_asks(self):
         self.assertEqual(
@@ -381,11 +381,21 @@ class TheRest(unittest.TestCase):
             questers.giver_rests("Mirra", self.asks(9, qid=990), self.cat), frozenset()
         )
 
-    def test_asks_of_another_quester_never_rest_it(self):
+    def test_a_second_quest_rests_after_six_asks(self):
         self.assertEqual(
             questers.giver_rests("Mirra", self.asks(6, qid=650), self.cat),
             frozenset({650}),
         )
+
+    def test_asks_of_another_quester_never_rest_it(self):
+        """Kellan's dead-giver asks beside Mirra's own walks to the same spawn
+        never rest Mirra's quest: the asks count for one quester alone."""
+        rows = []
+        for m in range(6):
+            age = 5 * (m + 1)
+            rows.append(dead_ask(893, age=age, name="Kellan", walk=False)[0])
+            rows.append(arrived_walk(age=age + 2))
+        self.assertEqual(questers.giver_rests("Mirra", rows, self.cat), frozenset())
 
 
 class ThePass(unittest.TestCase):

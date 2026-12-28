@@ -1983,6 +1983,32 @@ def giver_refusals(name, tried) -> dict:
     return out
 
 
+def _dead_walk_ages(name, tried) -> dict:
+    """spawn guid -> the ages in minutes of this quester's arrived walks to a
+    creature spawn that stood inside the take's reach
+    (guildjobs.QUEST_ROW_REACH_YARDS): the walks a dead-giver ask may pair
+    with (giver_dead_asks). An arrival that says no yards is trusted."""
+    walks: dict = {}
+    for a in tried or ():
+        if a.name != name or not a.arrived or not a.spawn:
+            continue
+        if not a.command.startswith("walk-to-spawn creature:"):
+            continue
+        if a.walk_yards >= 0 and a.walk_yards > guildjobs.QUEST_ROW_REACH_YARDS:
+            continue
+        walks.setdefault(a.spawn, []).append(a.age_minutes)
+    return walks
+
+
+def _starter_guids(starts: dict, qid: int, quest) -> frozenset:
+    """The quest's starter spawn guids, looked up once per quest and kept in
+    `starts` (giver_dead_asks)."""
+    guids = starts.get(qid)
+    if guids is None:
+        guids = starts[qid] = frozenset(s.guid for s in quest.starters)
+    return guids
+
+
 def giver_dead_asks(name, tried, cat: Catalogue) -> dict:
     """quest id -> (dead-giver asks, the newest ask's age in minutes), for this
     quester's takes the world refused with GIVER_REACH_REFUSAL while the take's
@@ -2001,15 +2027,7 @@ def giver_dead_asks(name, tried, cat: Catalogue) -> dict:
     ask of it is a dead window."""
     out: dict = {}
     starts: dict = {}
-    walks: dict = {}
-    for a in tried or ():
-        if a.name != name or not a.arrived or not a.spawn:
-            continue
-        if not a.command.startswith("walk-to-spawn creature:"):
-            continue
-        if a.walk_yards >= 0 and a.walk_yards > guildjobs.QUEST_ROW_REACH_YARDS:
-            continue
-        walks.setdefault(a.spawn, []).append(a.age_minutes)
+    walks = _dead_walk_ages(name, tried)
     for a in tried or ():
         if a.name != name or not a.failed or a.reason != GIVER_REACH_REFUSAL:
             continue
@@ -2022,9 +2040,7 @@ def giver_dead_asks(name, tried, cat: Catalogue) -> dict:
         quest = cat.quest(qid)
         if quest is None:
             continue
-        guids = starts.get(qid)
-        if guids is None:
-            guids = starts[qid] = frozenset(s.guid for s in quest.starters)
+        guids = _starter_guids(starts, qid, quest)
         if not guids:
             continue
         age = a.age_minutes
