@@ -19666,6 +19666,11 @@ class Bridge(discord.Client):
                 aims, leader, ground=travel.is_ground_aim,
                 releasable=_is_economy_aim,
             )
+            # THE MODULE WALKS A STRAGGLER BACK ON THE SAME KIND OF AIM (#4736),
+            # so only one that has stood unchanged for long is a leftover.
+            seen = self.__dict__.setdefault("_stranded_aims_seen", {})
+            seen[leader], stranded = townslot.aims_that_stood(
+                seen.get(leader, {}), aims, stranded, time.monotonic())
         # A MEMBER OF AN INDIVIDUAL FAMILY WALKS TO A FAR BANKER ITSELF (#2406),
         # for longer than this sweep's cycle; the bank pass ends that walk.
         # Looked up: isolated tests load this alone.
