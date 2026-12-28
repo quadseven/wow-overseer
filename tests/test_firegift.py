@@ -114,6 +114,11 @@ class WhatDoesNotMove(unittest.TestCase):
         self.assertEqual({}, sent(plan(gear, keep_names=("Fire Hood",))))
         self.assertEqual({}, sent(plan(gear, handed=frozenset({77}))))
 
+    def test_a_barred_seat_is_passed_over(self):
+        gear = [fire("Fire Hood", HEAD, 10, holder="Zed", guid=77)]
+        self.assertEqual({"Fire Hood": "Ann"}, sent(plan(gear)))
+        self.assertEqual({"Fire Hood": "Bea"}, sent(plan(gear, barred={("Ann", 77)})))
+
     def test_a_seat_keeps_its_own_best_and_gives_its_second(self):
         gear = [
             fire("Best Hood", HEAD, 10, holder="Ann", guid=1),

@@ -160,6 +160,11 @@ class TheRoutingPass(unittest.TestCase):
         self.assertEqual(["Zed"], [r.wearer for r in report.routes])
 
 
+GIFT = firegift.Gifts(
+    routes=(types.SimpleNamespace(guid=5, holder="Zed", wearer="Ann"),)
+)
+
+
 class TheBankPlan(unittest.TestCase):
     def test_the_bank_read_takes_the_bank_slots_alone(self):
         self.assertIn("ci.slot BETWEEN 39 AND 66", gearroutingread.BANKED_FIRE)
@@ -183,6 +188,46 @@ class TheBankPlan(unittest.TestCase):
             left = bridge._without_fire_gifts(routed, ["Zed"])
         self.assertEqual([6], [m.guid for m in left.moves])
 
+    def test_a_banked_gift_is_taken_out_by_the_plan(self):
+        """The whole `_plan_bank`, its reads stood in for."""
+        taken = {}
+
+        def storage_from(*args, routed, **kwargs):
+            taken.update(routed)
+            raise LookupError("far enough")
+
+        with (
+            mock.patch.object(bridge, "_FIRE_GIFTS", {}),
+            mock.patch.object(bridge.bank, "storage_from", storage_from),
+            mock.patch.multiple(
+                bridge,
+                _bank_plan_leaves=lambda names: ({}, False, {}),
+                _crafter_plan=lambda names: types.SimpleNamespace(routed={}),
+                _bank_forecast=lambda names: types.SimpleNamespace(over_target={}),
+                **{
+                    name: lambda *a, **k: {}
+                    for name in (
+                        "_fetch_bank_items",
+                        "_fetch_trade_skills",
+                        "_worked_by",
+                        "_fetch_guild_bank_setup",
+                        "_bank_role_routes",
+                        "_tidy_routes",
+                        "_withdrawn_for_sale_routes",
+                        "_bank_policy",
+                        "_bank_spare",
+                        "_craft_plans_of",
+                        "_bank_dropped_second_sets",
+                        "_bank_plan_stays",
+                    )
+                },
+            ),
+        ):
+            bridge._note_fire_gifts(GIFT)
+            with self.assertRaises(LookupError):
+                bridge._plan_bank(["Zed"])
+        self.assertEqual({5: "Ann"}, taken)
+
     def test_an_old_plan_counts_no_more(self):
         with mock.patch.object(bridge, "_FIRE_GIFTS", {}):
             bridge._note_fire_gifts(
@@ -192,6 +237,22 @@ class TheBankPlan(unittest.TestCase):
             )
             bridge._FIRE_GIFTS["at"] -= bridge.FIRE_GIFT_SECONDS + 1
             self.assertEqual({}, bridge._fire_gift_routes(["Zed"]))
+
+
+class TheGuildJobPass(unittest.TestCase):
+    def test_the_relief_hands_each_member_its_banked_gift(self):
+        one = member(SEAT, role=guildjobs.RAIDER, free_slots=12, bag_slots=36)
+        gift = types.SimpleNamespace(guid=5, holder=SEAT, wearer="Ann")
+        with (
+            mock.patch.object(bridge, "_FIRE_GIFTS", {}),
+            mock.patch.object(bridge, "_fetch_banker_spots", lambda maps: [BANKER]),
+            mock.patch.object(
+                bridge.seatbags, "relieve", lambda members, *a, **k: (members, ())
+            ),
+        ):
+            bridge._note_fire_gifts(firegift.Gifts((gift,), from_bank={5: "Ann"}))
+            ((out,), _lines) = bridge._seat_bag_relief([one], 3000.0)
+        self.assertEqual((5,), out.banked_gifts)
 
 
 class AGuildMemberFetchesItsBankedGift(unittest.TestCase):
@@ -225,6 +286,9 @@ class AGuildMemberFetchesItsBankedGift(unittest.TestCase):
         self.assertIsNone(self.step(self.member(free_slots=1)))
         self.assertIsNone(self.step(self.member(map_id=429)))
         self.assertIsNone(self.step(self.member(in_combat=True)))
+
+    def test_the_family_is_left_to_its_own_bank_pass(self):
+        self.assertEqual((), self.member(guildjobs.FAMILY).banked_gifts)
 
     def test_it_is_not_asked_again_inside_the_cooldown(self):
         asked = guildjobs.Recent(SEAT, guildjobs.SEAT_BANK_ACTION, 5.0)
