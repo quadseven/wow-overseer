@@ -116,6 +116,9 @@ PASSING = (
     "in flight",
     "in combat",
     "held by another verb",
+    "is moving",
+    "already casting",
+    "on a transport",
 )
 
 # The words. FERRY is a portal party. TELEPORT is a mage crossing alone.
@@ -684,6 +687,9 @@ def _fed_cast(run: Run, answer) -> Run:
     if run.phase == SOLO:
         if _applied(answer) and outcome == "moved":
             return _finish(replace(run, crossed=(run.action.mage,)), "")
+        run = replace(run, casts=run.casts + 1)
+        if passes(why) and run.casts < MAX_CASTS:
+            return replace(run, said=why, pause=RETRY_SECONDS)
         return _finish(run, why)
     run = replace(run, casts=run.casts + 1)
     if _applied(answer) and outcome == "made":

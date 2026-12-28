@@ -191,12 +191,12 @@ def _patch(this):
     return mock.patch.object(bridge, "_insert_corps_row", insert)
 
 
-def _drive(this, action):
+def _drive(this, action, busy=0):
     with (
         _patch(this),
         _Logs() as logs,
         mock.patch.object(raidferry, "RETRY_SECONDS", 0),
-        mock.patch.object(raidferry, "BUSY_SECONDS", 0, create=True),
+        mock.patch.object(raidferry, "BUSY_SECONDS", busy),
     ):
         asyncio.run(this._run_raid_ferry(action))
     return [text for level, text in logs.rows if level == "WARNING"]
@@ -266,6 +266,29 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             said = _drive(this, action)
         self.assertEqual(_verbs(this, "Mageo"), ["walk-to-spawn"])
         self.assertIn("(Mageo: %s)" % flying, said[-1])
+
+    def test_a_far_mage_on_the_move_is_asked_for_its_teleport_again_soon(self):
+        moving = {
+            "status": "error",
+            "detail": "character is moving",
+            "result": "{}",
+        }
+        this = _Bridge(answers={"3567": [moving, moving]})
+        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
+        waits = []
+        sleep = asyncio.sleep
+
+        async def noted(seconds):
+            waits.append(seconds)
+            await sleep(0)
+
+        with mock.patch.object(bridge.asyncio, "sleep", noted):
+            _drive(this, _plan(**far), busy=30.0)
+        self.assertEqual(
+            _verbs(this, "Mageo"), ["3567", "3567", "3567", "walk-to-spawn", "11418"]
+        )
+        self.assertNotIn(30.0, waits)
 
     def test_the_line_names_the_mage_that_never_came(self):
         riders = {name: ["never"] for name in ("Pax", "Bev", "Cal")}
