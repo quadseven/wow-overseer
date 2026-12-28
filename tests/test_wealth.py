@@ -1334,6 +1334,14 @@ class TheGuildBankThereIsNot(unittest.TestCase):
         self.assertEqual(blocked["ticket"], wealth.GUILD_TICKET)
         self.assertEqual(blocked["after"], ".")
 
+    def test_the_guild_ticket_is_one_that_every_reader_of_the_page_can_open(self):
+        # The page is public, so its link names a ticket of a public repo.
+        ticket = wealth.GUILD_TICKET
+        self.assertEqual(ticket["label"], "mod-overseer#437")
+        self.assertEqual(
+            ticket["url"], "https://github.com/quadseven/mod-overseer/issues/437"
+        )
+
 
 class TheEmptyAuctionPanel(unittest.TestCase):
     def test_the_reason_it_is_empty_is_a_sentence_the_module_owns(self):
