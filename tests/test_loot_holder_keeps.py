@@ -16,6 +16,7 @@ import equipscore
 from _stub_modules import PYMYSQL, fresh_import
 from test_drive_verdict import ARCHAEDIC, BOOK, GRUG, NAGLERING, SEAL
 
+SEAL = dict(SEAL, fire_res=0, itemset=0)
 BETTER = dict(SEAL, item_guid=7, item_level=80, stat_value1=60)
 
 
@@ -59,6 +60,29 @@ class TheHolderIsJudgedByTheDrive(unittest.TestCase):
                 ),
             ):
                 self.assertEqual(self.wanted(SEAL, ["Grug"]), ("Grug",))
+
+    def test_a_piece_with_fire_resistance_stays_for_the_fire_set(self):
+        self.assertEqual(self.wanted(dict(SEAL, fire_res=10), ["Grug"]), ("Grug",))
+
+    def test_a_piece_with_an_unread_fact_stays(self):
+        self.assertEqual(self.wanted(dict(SEAL, itemset=None), ["Grug"]), ("Grug",))
+
+    def test_a_piece_of_an_item_set_stays(self):
+        self.assertEqual(self.wanted(dict(SEAL, itemset=189), ["Grug"]), ("Grug",))
+
+    def test_the_best_piece_for_another_role_stays(self):
+        """Settled against for the tank, but the same warrior's damage spec
+        would put it on."""
+        strong = dict(SEAL, item_guid=8, random_property_id=0, item_level=1)
+        strong.update(stat_type1=4, stat_value1=40)
+        with mock.patch.object(
+            self.bridge.equipscore,
+            "drive_verdict",
+            return_value=(equipscore.DRIVE_KEEP, ""),
+        ):
+            self.assertEqual(self.wanted(strong, ["Grug"]), ("Grug",))
+            weak = dict(strong, stat_type1=6, stat_value1=1)
+            self.assertEqual(self.wanted(weak, ["Grug"]), ())
 
     def test_a_holder_the_drive_cannot_judge_is_kept(self):
         self.assertEqual(

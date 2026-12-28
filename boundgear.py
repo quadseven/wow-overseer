@@ -66,7 +66,12 @@ def _fact_hold(fact: dict, row, book) -> str:
     fire, itemset = _int(fact.get("fire_res")), _int(fact.get("itemset"))
     if fire is None or itemset is None or row is None:
         return UNREAD % "its facts"
-    if fire > 0 or (_int(row.get("fire_res")) or 0) > 0:
+    return _kind_hold(max(fire, _int(row.get("fire_res")) or 0), itemset, row, book)
+
+
+def _kind_hold(fire: int, itemset: int, row: dict, book) -> str:
+    """Why a piece of this kind stays whatever its holder's own spec says."""
+    if fire > 0:
         return "it has fire resistance"
     if itemset:
         return "it is a set piece"
@@ -86,6 +91,31 @@ def other_specs(wearer) -> tuple:
         for spec in gearscore.spec_ids()
         if spec.startswith(prefix) and spec != wearer.spec
     )
+
+
+def second_use(row: dict, wearer, gear_rows, book=None) -> str:
+    """Why the holder still wants a piece its own spec does not (#2381): fire
+    resistance, an item set, or the best of what it carries for another spec of
+    its class. '' when nothing does. An unread fact holds the piece.
+
+    `row` is one of the holder's scored rows, `gear_rows` are all of them."""
+    fire, itemset = _int(row.get("fire_res")), _int(row.get("itemset"))
+    if fire is None or itemset is None:
+        return UNREAD % "its facts"
+    why = _kind_hold(fire, itemset, row, book)
+    if why:
+        return why
+    if wearer is None or not wearer.spec:
+        return UNREAD % "its holder's spec"
+    guid = _int(row.get("item_guid"))
+    worn = [r for r in gear_rows if r.get("equipment_slot") is not None]
+    carried = [r for r in gear_rows if r.get("equipment_slot") is None]
+    for spec in other_specs(wearer):
+        if any(
+            int(p.guid) == guid for p in equipscore.choose(spec, worn, carried, book)
+        ):
+            return "the best for its holder as %s" % spec.spec
+    return ""
 
 
 def _below(new: tuple, old: tuple) -> bool:

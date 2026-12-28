@@ -38576,7 +38576,7 @@ _SCORED_GEAR_SQL = (
     "it.RequiredReputationFaction AS required_reputation, "
     "it.MaxCount AS max_count, it.Flags AS item_flags, "
     "it.armor, it.block, it.fire_res, it.frost_res, it.nature_res, "
-    "it.shadow_res, it.arcane_res, it.dmg_min1, it.dmg_max1, it.delay, "
+    "it.shadow_res, it.arcane_res, it.itemset, it.dmg_min1, it.dmg_max1, it.delay, "
     + ", ".join("it.stat_type%d, it.stat_value%d" % (n, n) for n in range(1, 11))
     + ", "
     + ", ".join(f"it.spellid_{n}, it.spelltrigger_{n}" for n in range(1, 6))
@@ -44882,10 +44882,13 @@ def _rare_wanted_by(holder: str, row: dict):
                 result = equipscore.wanted_by(piece[0], wearers, worn, book)
                 # The holder's own equips are the gear drive's: a piece the
                 # drive has settled against is worn by nobody and was kept
-                # for ever (#2381).
+                # for ever (#2381). One with a second use stays.
                 if holder in result and equipscore.drive_keeps_worn(
                         piece[0], wearers, gear, book):
-                    result = tuple(n for n in result if n != holder)
+                    own = next((equipscore.wearer_from_row(w) for w in wearers
+                                if w.get("name") == holder), None)
+                    if not boundgear.second_use(piece[0], own, gear, book):
+                        result = tuple(n for n in result if n != holder)
     except Exception as exc:
         plan = _plan_cache()
         replay = (
