@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import sandbox_caps
 from eph_fakes import FakeCluster, make_cfg
 from ephemeral import dispatch, kube, kubelet
 
@@ -139,6 +140,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+@unittest.skipUnless(sandbox_caps.LOCALHOST, sandbox_caps.NO_LOCALHOST)
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl to make a certificate")
 class TrustTest(unittest.TestCase):
     """A real TLS server on this machine, with certificates made for the test."""
@@ -160,6 +162,7 @@ class TrustTest(unittest.TestCase):
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         server.seen, server.answer = [], answer
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(self.dir / f"{cert}.crt", self.dir / f"{cert}.key")
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.handle_error = lambda *a: None

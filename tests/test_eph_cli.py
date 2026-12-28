@@ -35,8 +35,8 @@ class CliTest(unittest.TestCase):
         seen = {}
 
         class FakeDispatcher:
-            def __init__(self, cfg, k, owner=None, on_tick=None):
-                pass
+            def __init__(self, cfg, k, owner=None, on_tick=None, kubelet=None):
+                seen.update(kubelet=kubelet)
 
             def run(self, interval=15, once=False, standby=False):
                 seen.update(interval=interval, once=once, standby=standby)
@@ -48,6 +48,7 @@ class CliTest(unittest.TestCase):
         with (
             mock.patch("ephemeral.__main__._runner", lambda a: (None, None, None)),
             mock.patch("ephemeral.dispatch.Dispatcher", FakeDispatcher),
+            mock.patch("ephemeral.kubelet.in_cluster", return_value="direct"),
             mock.patch("ephemeral.dispatchlock.acquire"),
             mock.patch("ephemeral.dispatchlock.release"),
             mock.patch("signal.signal") as sig,
@@ -56,7 +57,10 @@ class CliTest(unittest.TestCase):
                 "dispatch", "--standby", "--owner", "x", "--interval", "7"
             )
         self.assertEqual(code, 0)
-        self.assertEqual(seen, {"interval": 7, "once": False, "standby": True})
+        self.assertEqual(
+            seen,
+            {"kubelet": "direct", "interval": 7, "once": False, "standby": True},
+        )
         sig.assert_called_once_with(signal.SIGTERM, cli._stop_signal)
 
     def test_submit_passes_the_bridge_images_through(self):
