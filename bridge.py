@@ -28916,6 +28916,14 @@ class Bridge(discord.Client):
             crafting = globals().get("_craft_window_open_for")
             if crafting is not None and crafting(names):
                 return
+            # A WALK NOBODY CUTS SHORT KEEPS THE FAMILY TOO (#4714). The claim
+            # already refuses this errand the leader, but the start came first:
+            # it put the family on its town run and called the leader home by
+            # hearthstone. Looked up like the window above.
+            walking = globals().get("_errand_waits_for_walk")
+            if walking is not None and await asyncio.to_thread(
+                    walking, slot, leader, now, label):
+                return
             state = await self._town_errand_start(
                 state, names, leader, in_run, now, label)
             _TOWN_ERRANDS[key] = state
@@ -51565,6 +51573,22 @@ def _bag_errand_started(leader: str):
                 and state.why == townerrand.BAG_PRESSURE_WHY):
             return state.started
     return None
+
+
+def _errand_waits_for_walk(slot, leader: str, now: float, label: str) -> bool:
+    """Whether the leader is on a walk no pass may cut short
+    (townslot.Slot.walk_kept), so his family starts no town errand yet. Said
+    once per walk."""
+    aim = _current_travel_npc(leader)
+    said = (leader, "errand start")
+    if not aim or not slot.walk_kept(aim, now):
+        _ERRAND_HOLD_SAID.pop(said, None)
+        return False
+    if _ERRAND_HOLD_SAID.get(said) != aim:
+        _ERRAND_HOLD_SAID[said] = aim
+        log.info("town errand: none starts%s while %s walks to %s; that walk "
+                 "is finished first", label, leader, aim)
+    return True
 
 
 def _town_errand_underway(leader: str) -> bool:

@@ -13,6 +13,7 @@ import unittest
 
 import attunestep
 import claims
+import townerrand
 import townslot
 import travel
 
@@ -153,7 +154,7 @@ def bridge_method(name, **space):
     node = next(
         n
         for n in ast.walk(tree)
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == name
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
     )
     ns = {"asyncio": asyncio, "travel": travel, "log": logging.getLogger("t"), **space}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"), ns)  # noqa: S102 - bridge.py's own method
@@ -181,6 +182,50 @@ class TheBridge(unittest.TestCase):
 
     def test_the_vendor_pass_still_frees_one_that_stands(self):
         self.assertEqual(self.released(walking(STANDING), 800.0), [(LEADER, WAY)])
+
+    def errand_started(self, slot, now, column=WAY):
+        """Whether one tick of the town errand starts one for the family."""
+        started = []
+
+        async def start(state, *_rest):
+            started.append(now)
+            return state
+
+        async def no(*_a):
+            return False
+
+        waits, _ = bridge_method(
+            "_errand_waits_for_walk",
+            _current_travel_npc=lambda _leader: column,
+            _ERRAND_HOLD_SAID={},
+        )
+        once, _ = bridge_method(
+            "_town_errand_once",
+            time=types.SimpleNamespace(monotonic=lambda: now),
+            townerrand=townerrand,
+            _pass_completed=lambda _name: True,
+            _family_of=lambda _cohort: ([LEADER], LEADER),
+            _family_label=lambda _cohort: "",
+            _cohort_key=lambda _cohort: "key",
+            _TOWN_ERRANDS={},
+            _errand_waits_for_walk=waits,
+        )
+        me = types.SimpleNamespace(
+            _mid_run=no,
+            _cohort_town_slot=lambda _key: slot,
+            _town_errand_start=start,
+        )
+        asyncio.run(once(me))
+        return bool(started)
+
+    def test_no_town_errand_starts_under_a_walk_that_closes(self):
+        self.assertFalse(self.errand_started(walking(CLOSING), 800.0))
+
+    def test_a_town_errand_starts_once_the_walk_stands(self):
+        self.assertTrue(self.errand_started(walking(STANDING), 800.0))
+
+    def test_a_town_errand_starts_when_the_leader_walks_nowhere(self):
+        self.assertTrue(self.errand_started(walking(CLOSING), 800.0, column=""))
 
     def test_the_claim_says_how_far_the_walk_has_to_go(self):
         _, source = bridge_method("_attune_carry_out")
