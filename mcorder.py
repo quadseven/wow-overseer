@@ -13,6 +13,15 @@ same gate (standing): parked and, when started, put back to 'queued', never
 cancelled, so the family levels and runs dungeons meanwhile; it starts again
 once the gate passes.
 
+ONLY SEATS THAT CAN WALK TO THE DOOR. The module fetches no seat from another
+continent, so a seat there never joins the quorum at the door and does not
+count when an order is written or started. A started order is not held to it:
+a seat that wanders off does not put a raid under way back.
+
+IT ENDS LIKE THE UPPER SPIRE'S (ending). A started order of this module's own
+ends on a clear, after the failed door walks or at the night's ceiling
+(spirerun.ending), and the next one waits out the same rest (waiting).
+
 NO ATTUNEMENT IN THE GATE. On this realm acore_world.dungeon_access_template
 id 24 (map 409) asks only min_level 50, and dungeon_access_requirements has no
 row for it, so Molten Core needs neither Attunement to the Core nor a key.
@@ -32,6 +41,7 @@ from dataclasses import dataclass
 
 import campaignplan
 import campaignqueue
+import council
 import raidrun
 import spirerun
 
@@ -44,6 +54,7 @@ SHORT = "short"
 WAIT = "wait"
 
 LAST_SQL = spirerun.LAST_SQL
+STANDING_SQL = spirerun.STANDING_SQL
 ORDER_SQL = (
     "INSERT INTO overseer_dungeon_queue "
     "(family, position, keyword, runs_wanted, source, first_kill) "
@@ -60,26 +71,54 @@ FLOOR = campaignplan.LEVEL_CAP
 
 @dataclass(frozen=True)
 class Readiness:
-    """Each approved seat's level, by casefolded name."""
+    """Each approved seat's level and continent, by casefolded name."""
 
     levels: dict
+    # A seat inside a dungeon is on its entrance's continent. None when the map
+    # was not read or stands on no known continent.
+    continents: dict
 
     @classmethod
     def read(cls, level_rows: list) -> Readiness:
         """From raidrun.ELIGIBILITY_SQL rows."""
+        rows = {str(r.get("name") or "").casefold(): r for r in level_rows or []}
         return cls(
-            {
-                str(r.get("name") or "").casefold(): int(r.get("level") or 0)
-                for r in level_rows or []
-            }
+            {name: int(r.get("level") or 0) for name, r in rows.items()},
+            {name: council.continent_of(r.get("map")) for name, r in rows.items()},
         )
 
     def at_floor(self, name: str) -> bool:
         return self.levels.get(str(name).casefold(), 0) >= FLOOR
 
+    def overseas(self, name: str) -> bool:
+        """Whether the seat is known to be on another continent than the door."""
+        door = council.continent_of(raidrun.MOLTEN_CORE_MAP)
+        return self.continents.get(str(name).casefold()) not in (None, door)
+
 
 def _members(lineup: dict) -> list:
     return [m for g in lineup.get("groups") or [] for m in g.get("members") or []]
+
+
+def _counts(members: list) -> tuple:
+    """(seats, tanks, healers) of `members`, in the quorum's order."""
+    roles = [m.get("role") for m in members]
+    return len(roles), roles.count("tank"), roles.count("healer")
+
+
+def _overseas_line(away: list, have: tuple, quorum: tuple) -> str:
+    """The seats left out for being on another continent, with each role
+    `have` is short of, or "" when nobody is."""
+    if not away:
+        return ""
+    seats, *roles = _counts(away)
+    said = ["%d seats" % seats]
+    for count, got, want, name in zip(
+        roles, have[1:], quorum[1:], ("tanks", "healers"), strict=True
+    ):
+        if got < want:
+            said.append("%d %s" % (count, name))
+    return "; on another continent than the door: " + ", ".join(said)
 
 
 def _gaps(have: tuple, quorum: tuple) -> list:
@@ -92,25 +131,30 @@ def _gaps(have: tuple, quorum: tuple) -> list:
     ]
 
 
-def gate(lineup: dict, ready: Readiness, quorum: tuple) -> str:
+def gate(
+    lineup: dict, ready: Readiness, quorum: tuple, *, started: bool = False
+) -> str:
     """Why the raid cannot enter yet, or "" when it can.
 
-    A seat of `lineup` counts toward the quorum only at the level cap. The
-    line names how many approved seats `ready` read are there, then what
-    `lineup` lacks.
+    A seat of `lineup` counts toward the quorum only at the level cap and,
+    unless the order has `started`, on the door's continent (Readiness.overseas;
+    a seat whose map is unknown counts). The line names how many approved seats
+    `ready` read are at the cap, what `lineup` lacks, and who is overseas.
     """
     can = [m for m in _members(lineup) if ready.at_floor(m.get("name"))]
-    roles = [m.get("role") for m in can]
-    gaps = _gaps((len(can), roles.count("tank"), roles.count("healer")), quorum)
+    away = [m for m in can if not started and ready.overseas(m.get("name"))]
+    have = _counts([m for m in can if m not in away])
+    gaps = _gaps(have, quorum)
     if not gaps:
         return ""
     seats = list(ready.levels)
-    return "Molten Core waits: %d of %d at level %d; short by %s at level %d" % (
+    return "Molten Core waits: %d of %d at level %d; short by %s at level %d%s" % (
         len([n for n in seats if ready.at_floor(n)]),
         len(seats),
         FLOOR,
         ", ".join(gaps),
         FLOOR,
+        _overseas_line(away, have, quorum),
     )
 
 
@@ -214,15 +258,29 @@ def hold_gate(
 ) -> str:
     """The gate the hold reads for the family's own order in `rows`.
 
-    A started order is held on the approved `lineup`, so a raider logging off
-    does not put it back. A queued one is released only on the roster that
-    would form now, the same gate decide reads, so the queue never starts an
-    order its formed raid cannot take in.
+    A started order is held on the approved `lineup` wherever its seats are,
+    so a raider logging off or crossing the sea does not put it back. A queued
+    one is released only on the roster that would form now, the same gate
+    decide reads, so the queue never starts an order its formed raid cannot
+    take in.
     """
     order = own_order(rows)
     if order is not None and order.get("status") == campaignqueue.ACTIVE:
-        return gate(lineup, ready, quorum)
+        return gate(lineup, ready, quorum, started=True)
     return gate(roster.lineup, ready, quorum)
+
+
+def ending(rows: list, standing: dict) -> campaignqueue.Move | None:
+    """The move that ends this module's own started order, or None: the Upper
+    Spire's rule (spirerun.ending) over a STANDING_SQL row."""
+    return spirerun.ending(
+        rows,
+        bool(standing.get("cleared")),
+        float(standing.get("age") or 0),
+        int(standing.get("restages") or 0),
+        KEYWORD,
+        SOURCE,
+    )
 
 
 def held(row: dict, parked, judged: bool) -> bool:

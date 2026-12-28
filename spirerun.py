@@ -395,8 +395,18 @@ def withdrawal(rows: list, short: str, queued_age_seconds: float) -> int | None:
     return None
 
 
-def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
-    """The campaignqueue.Move that ends this module's standing entry, or None.
+def ending(
+    rows: list,
+    cleared: bool,
+    age_seconds: float,
+    restages: int = 0,
+    keyword: str = KEYWORD,
+    source: str = SOURCE,
+):
+    """The campaignqueue.Move that ends a raid's own standing entry, or None.
+
+    `keyword` and `source` name the raid and the self-order's writer: this
+    module's, or mcorder's for Molten Core.
 
     It ends on a clear, at the night's ceiling, or once the head has failed
     the door walk RESTAGES_TO_END times without arriving. An operator's own
@@ -404,10 +414,10 @@ def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
     entry, because the head row has moved on. Ended without a clear, the next
     order waits out AFTER_FAILURE_SECONDS.
     """
-    if not rows or str(rows[0].get("keyword")) != KEYWORD:
+    if not rows or str(rows[0].get("keyword")) != keyword:
         return None
     head = rows[0]
-    if head.get("status") != campaignqueue.ACTIVE or head.get("source") != SOURCE:
+    if head.get("status") != campaignqueue.ACTIVE or head.get("source") != source:
         return None
     if cleared:
         why = "cleared"
@@ -420,6 +430,6 @@ def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
     return campaignqueue.Move(
         finish=int(head["id"]),
         quest=True,
-        released_raid_job=jobs.raid_job(KEYWORD),
-        why="the Upper Spire run is over: %s" % why,
+        released_raid_job=jobs.raid_job(keyword),
+        why="the %s run is over: %s" % (raidrun.place(keyword), why),
     )

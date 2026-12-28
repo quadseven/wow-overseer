@@ -7531,6 +7531,26 @@ def _mc_hold_say(family: str, line: str) -> None:
         log.info("moltencore: %s: %s", campaignqueue._family(family), line)
 
 
+def _mc_end_family(family: str, fam: dict, rows: list) -> bool:
+    """End one family's own started Molten Core order once it is over
+    (mcorder.ending). True when it was over. A person's order is never read."""
+    order = mcorder.own_order(rows)
+    if order is None or order.get("status") != campaignqueue.ACTIVE:
+        return False
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(mcorder.STANDING_SQL, (order["id"],))
+        standing = cur.fetchone() or {}
+    move = mcorder.ending(rows, standing)
+    if move is None:
+        return False
+    said = _apply_queue_move(move, list(fam["names"]), family)
+    if not said.startswith("withheld:"):
+        # As when the queue step finishes a raid: no spent slice is kept.
+        _prof_loop_release_after_mc(family)
+    log.info("moltencore: %s: %s", campaignqueue._family(family), said)
+    return True
+
+
 def _mc_hold_family(family: str, fam: dict, rows: list) -> None:
     """One family's Molten Core hold (mcorder.standing). `rows` are its
     pending rows with any parked order included.
@@ -32660,7 +32680,8 @@ class Bridge(discord.Client):
         return moved
 
     async def _mc_hold(self, fams: dict, stood: set) -> dict:
-        """Each family's Molten Core hold (_mc_hold_family), then the pending
+        """Each family's Molten Core order ended when it is over
+        (_mc_end_family) or else held (_mc_hold_family), then the pending
         queue re-read without the parked orders. A failed read keeps that
         family's hold as it was. Runs whether or not the self-order is on:
         an order it wrote earlier still holds its family."""
@@ -32675,7 +32696,11 @@ class Bridge(discord.Client):
                 del _MC_PARKED[queue_id]
         for key, fam in fams.items():
             try:
-                await asyncio.to_thread(_mc_hold_family, key, fam, every.get(key, []))
+                # Ended before it is held: a hold that puts the order back
+                # clears its start, and the night's ceiling with it.
+                rows = every.get(key, [])
+                if not await asyncio.to_thread(_mc_end_family, key, fam, rows):
+                    await asyncio.to_thread(_mc_hold_family, key, fam, rows)
             except pymysql.err.MySQLError:
                 log.exception("moltencore: the hold for %s could not be read; "
                               "a queued order stays held", campaignqueue._family(key))

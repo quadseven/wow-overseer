@@ -11,6 +11,11 @@ What these pin:
   5. OFF SAYS SO (#3734). With the flag off the queue's own pass logs, once
      per change per family, that the switch is why no order is written and what
      mcorder.decide would answer with it on; it reads and never writes.
+  6. ONLY SEATS THAT CAN WALK THERE. A seat on another continent than the door
+     does not count when an order is written or started, and never puts a
+     started one back.
+  7. IT ENDS. A started self-order ends by the Upper Spire's rule, before the
+     hold reads it; a person's order does not.
 """
 
 import ast
@@ -66,13 +71,16 @@ def seat_names(lineup=None):
     return [m["name"] for g in lineup["groups"] for m in g["members"]]
 
 
-def ready(at_cap=None):
+def ready(at_cap=None, maps=None):
     """The approved seats' levels: `at_cap` names at 60 (all when None), the
-    rest at 59."""
+    rest at 59. `maps` is name -> the map the seat's row holds."""
     names = seat_names()
     capped = set(names if at_cap is None else at_cap)
     return mcorder.Readiness.read(
-        [{"name": n, "level": 60 if n in capped else 59} for n in names]
+        [
+            {"name": n, "level": 60 if n in capped else 59, "map": (maps or {}).get(n)}
+            for n in names
+        ]
     )
 
 
@@ -275,6 +283,201 @@ class TheHold(unittest.TestCase):
         typed = dict(own("active"), source=campaignqueue.SOURCE)
         got = mcorder.standing([typed], GAP)
         self.assertEqual((0, False, False), (got.row_id, got.put_back, got.parked))
+
+
+def of_role(role, names=None):
+    """The approved seats of `role`, in lineup order, among `names`."""
+    return [
+        m["name"]
+        for g in _lineup()["groups"]
+        for m in g["members"]
+        if m["role"] == role and (names is None or m["name"] in names)
+    ]
+
+
+# Map ids from Map.dbc: 1 is Kalimdor and 0 the Eastern Kingdoms, where the door
+# stands. Blackrock Depths (230) and Scholomance (289) open on 0, Dire Maul
+# (429) on 1.
+KALIMDOR = 1
+
+
+def one_tank_and_one_healer_overseas():
+    """The fourteen eligible seats are the quorum; two of them are away."""
+    fourteen = _fourteen(_lineup())
+    away = [of_role("tank", fourteen)[0], of_role("healer", fourteen)[0]]
+    return ready(maps={n: KALIMDOR for n in away})
+
+
+class TheDoorsContinent(unittest.TestCase):
+    def test_seats_overseas_leave_the_raid_short_and_are_counted_by_role(self):
+        got = mcorder.decide(
+            [], None, NOW, roster(), QUORUM, one_tank_and_one_healer_overseas()
+        )
+        self.assertEqual(mcorder.SHORT, got.action)
+        self.assertIn("short by 2 seats, 1 tanks, 1 healers at level 60", got.line)
+        self.assertIn(
+            "on another continent than the door: 2 seats, 1 tanks, 1 healers", got.line
+        )
+
+    def test_only_a_short_role_is_named_overseas(self):
+        # Every tank but one is away, and one healer: tanks are short, healers
+        # and seats are not.
+        tanks, healers = of_role("tank")[1:], of_role("healer")[:1]
+        line = mcorder.gate(
+            _lineup(), ready(maps=dict.fromkeys(tanks + healers, KALIMDOR)), QUORUM
+        )
+        self.assertIn("short by 1 tanks at level 60", line)
+        self.assertTrue(
+            line.endswith(
+                "than the door: %d seats, %d tanks" % (len(tanks) + 1, len(tanks))
+            ),
+            line,
+        )
+
+    def test_a_seat_in_a_dungeon_is_where_its_entrance_is(self):
+        seat = sorted(_fourteen(_lineup()))[0]
+        for map_id, counts in (
+            (0, True),
+            (230, True),
+            (289, True),
+            (409, True),
+            (429, False),
+            (KALIMDOR, False),
+            # Not read, or no known continent: counted as before.
+            (None, True),
+            (9999, True),
+        ):
+            with self.subTest(map_id=map_id):
+                line = mcorder.gate(roster().lineup, ready(maps={seat: map_id}), QUORUM)
+                self.assertEqual(counts, line == "", line)
+
+    def test_a_seat_that_wanders_off_never_puts_a_started_order_back(self):
+        args = (roster(), roster().lineup, one_tank_and_one_healer_overseas(), QUORUM)
+        self.assertIn("another continent", mcorder.hold_gate([own("queued")], *args))
+        self.assertEqual("", mcorder.hold_gate([own("active")], *args))
+
+    def test_the_bridge_parks_a_queued_order_and_leaves_a_started_one(self):
+        read = (roster(), roster().lineup, one_tank_and_one_healer_overseas())
+        for status, held_ids in (("queued", {263: "Grug"}), ("active", {})):
+            with self.subTest(status=status):
+                run, parked, sql, moves = load_hold(read)
+                run("Grug", {"names": ["Grug"]}, [own(status)])
+                self.assertEqual(([], [], held_ids), (sql, moves, parked))
+
+    def test_the_bridge_writes_no_order_while_the_quorum_is_overseas(self):
+        run, sql = load_pass(True, roster(), one_tank_and_one_healer_overseas())
+        self.assertFalse(run("Grug", {"names": ["Grug"]}, []))
+        self.assertEqual([], [t for t, _ in sql if t.startswith("INSERT")])
+
+
+# The Upper Spire's rule as docs/OPERATIONS.md states it: a clear, two failed
+# door walks, or four hours.
+FOUR_HOURS = 4 * 3600
+OVER = {
+    "cleared": {"cleared": 1, "age": 60, "restages": 0},
+    "door walk 2 times": {"cleared": 0, "age": 60, "restages": 2},
+    "ceiling": {"cleared": 0, "age": FOUR_HOURS, "restages": 0},
+}
+UNDER_WAY = {"cleared": 0, "age": FOUR_HOURS - 1, "restages": 1}
+
+
+def load_hold_pass(rows, standing, read):
+    """bridge._mc_hold over the real _mc_end_family and _mc_hold_family;
+    `standing` is the STANDING_SQL row. Returns what it ran."""
+    sql, moves, released = [], [], []
+
+    class Cursor:
+        rowcount = 1
+
+        def execute(self, text, args=()):
+            sql.append((text, args))
+
+        def fetchone(self):
+            return standing
+
+    class Conn:
+        def cursor(self):
+            return contextlib.nullcontext(Cursor())
+
+    class Log:
+        def info(self, *a, **k):
+            pass
+
+        warning = exception = info
+
+    namespace = {
+        "asyncio": asyncio,
+        "pymysql": types.SimpleNamespace(
+            err=types.SimpleNamespace(MySQLError=RuntimeError)
+        ),
+        "mcorder": mcorder,
+        "raidrun": AT_QUORUM,
+        "campaignqueue": campaignqueue,
+        "jobs": jobs,
+        "time": time,
+        "log": Log(),
+        "_MC_HOLD_SAID": {},
+        "_MC_HOLD_READ": [False],
+        "_MC_PARKED": {},
+        "_connect": lambda: contextlib.nullcontext(Conn()),
+        "_fetch_queue_rows": lambda parked=False: [
+            dict(r, family="Grug") for r in rows
+        ],
+        "_mc_roster": lambda family, names: read,
+        "_apply_queue_move": lambda move, names, family: moves.append(move) or move.why,
+        "_prof_loop_release_after_mc": released.append,
+    }
+    source = _bridge_source(
+        "_mc_hold_say", "_mc_end_family", "_mc_hold_family", "_mc_hold"
+    )
+    exec(compile(source, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
+    asyncio.run(namespace["_mc_hold"](None, {"Grug": {"names": ["Grug"]}}, set()))
+    return sql, moves, released
+
+
+class TheOrderEnds(unittest.TestCase):
+    def test_it_ends_by_the_upper_spires_rule_and_names_molten_core(self):
+        for said, standing in OVER.items():
+            with self.subTest(said=said):
+                move = mcorder.ending([own("active")], standing)
+                self.assertEqual((263, True), (move.finish, move.quest))
+                self.assertEqual("raid:moltencore", move.released_raid_job)
+                self.assertIn("the Molten Core run is over", move.why)
+                self.assertIn(said, move.why)
+        self.assertIsNone(mcorder.ending([own("active")], UNDER_WAY))
+
+    def test_only_its_own_started_order_ends(self):
+        typed = dict(own("active"), source=campaignqueue.SOURCE)
+        for standing in OVER.values():
+            self.assertIsNone(mcorder.ending([typed], standing))
+            self.assertIsNone(mcorder.ending([own("queued")], standing))
+            self.assertIsNotNone(mcorder.ending([own("active")], standing))
+
+    def test_the_bridge_ends_it_before_the_hold_can_put_it_back(self):
+        # Nobody is at 60, so the hold alone would put the order back, which
+        # clears started_at and with it the ceiling.
+        nobody = (roster(), _lineup(), ready(at_cap=[]))
+        for said, standing in OVER.items():
+            with self.subTest(said=said):
+                sql, moves, released = load_hold_pass([own("active")], standing, nobody)
+                self.assertEqual([(mcorder.STANDING_SQL, (263,))], sql)
+                self.assertEqual([263], [m.finish for m in moves])
+                self.assertEqual(["Grug"], released)
+
+    def test_the_bridge_holds_an_order_still_under_way(self):
+        nobody = (roster(), _lineup(), ready(at_cap=[]))
+        sql, moves, released = load_hold_pass([own("active")], UNDER_WAY, nobody)
+        self.assertEqual([mcorder.STANDING_SQL, mcorder.YIELD_SQL], [t for t, _ in sql])
+        self.assertEqual(([0], []), ([m.finish for m in moves], released))
+
+    def test_the_bridge_ends_the_self_order_and_never_a_typed_one(self):
+        ready_raid = (roster(), _lineup(), ALL)
+        typed = dict(own("active"), source=campaignqueue.SOURCE)
+        self.assertEqual(
+            ([], [], []), load_hold_pass([typed], OVER["ceiling"], ready_raid)
+        )
+        _, moves, _ = load_hold_pass([own("active")], OVER["ceiling"], ready_raid)
+        self.assertEqual([263], [m.finish for m in moves])
 
 
 def load_hold(read, parked=None):
