@@ -2224,6 +2224,13 @@ def unsourced_items(quest: Quest) -> tuple:
     )
 
 
+def unmet(quest: Quest) -> bool:
+    """`_unmet` by its public name: the questers free a quest the ledger holds
+    broken for no source when the world rows now supply everything it asks
+    for (#4624)."""
+    return _unmet(quest)
+
+
 def _unmet(quest: Quest) -> bool:
     """True when something the quest requires has no source at all: an item
     unsourced_items names, or a kill with no spawn that no item use credits. A

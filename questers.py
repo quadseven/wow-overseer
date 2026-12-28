@@ -787,6 +787,58 @@ def lifted_scripted_events(cat: Catalogue, name, reasons) -> frozenset:
     )
 
 
+# The unsourced verdicts a ledger row holds a quest broken for: today's kinds
+# (questledger.BrokenKind, #3767).
+UNSOURCED_HOLD_KINDS = frozenset(
+    {
+        questledger.BrokenKind.STALLED_UNSOURCED,
+        questledger.BrokenKind.STALLED_UNSOURCED_ITEM,
+        questledger.BrokenKind.UNSOURCED_ITEM,
+    }
+)
+# The verdict's older sentence, which named no spawned creature where today's
+# names no huntable source; the ledger still holds rows of that wording.
+UNSOURCED_STALL_OLD = (
+    questledger.STALLED + ", and no spawned creature is or drops what it asks for"
+)
+
+
+def _unsourced_hold(reason) -> bool:
+    """True for a ledger reason that holds a quest broken because the world
+    rows supplied nothing it asks for: an unsourced verdict, or the verdict's
+    older sentence (#4624)."""
+    return (
+        questledger.classify_reason(reason) in UNSOURCED_HOLD_KINDS
+        or str(reason) == UNSOURCED_STALL_OLD
+    )
+
+
+def lifted_unsourced(cat: Catalogue, name, reasons) -> frozenset:
+    """The quests the ledger holds broken for this quester because no source
+    in the world rows supplied what they ask for that the catalogue's world
+    rows now supply: a chest that stands, a creature that spawns, the take's
+    own hand (#4624). The verdict was a reading of the world rows, so the
+    quest is taken again; `reasons` is the ledger reason map keyed by
+    (name, quest)."""
+    return frozenset(
+        int(q)
+        for (who, q), reason in (reasons or {}).items()
+        if who == name
+        and int(q) in cat.facts
+        and _unsourced_hold(reason)
+        and _sourced_now(cat.quest(int(q)))
+    )
+
+
+def _sourced_now(quest) -> bool:
+    """True when nothing the quest requires lacks a source a quester can work:
+    the book finds nothing unmet (classquest.unmet), and the take's own gate
+    (`open_to`) no longer refuses it for want of a chest that stands."""
+    return not classquest.unmet(quest) and not (
+        (quest.kills or quest.items) and not quest.fields and not _chested(quest)
+    )
+
+
 BROKEN_SQL = (
     "INSERT INTO overseer_quest_ledger "
     "(quest, guid, character_name, state, first_taken, finished, reason) "
