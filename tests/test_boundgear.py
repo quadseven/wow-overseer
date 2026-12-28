@@ -269,6 +269,7 @@ class TheBridgeAsksBothRules(unittest.TestCase):
         from test_questers_bridge import bridge
 
         self.bridge = bridge
+        self.wanted_by = bridge._rare_wanted_by
         bridge._SALE_POLICY_READ.clear()
         self.addCleanup(bridge._SALE_POLICY_READ.clear)
         self.piece = TheMemberIsAskedAboutIt.BOUND
@@ -320,6 +321,43 @@ class TheBridgeAsksBothRules(unittest.TestCase):
                     self.bridge, "_family_enchanters", return_value=enchanters
                 ):
                     self.assertEqual(self.read(), {"Bonk": frozenset(sold)})
+
+    def test_better_armor_a_member_never_put_on_is_not_sold(self):
+        # A roster row without a tree gives the server no gear role, so it
+        # dresses the member in nothing new (#2381). The role here comes from
+        # the talents: a warrior in a leather chest keeps the better plate.
+        who = dict(
+            name="Bonk",
+            class_id=1,
+            level=60,
+            race=1,
+            talent_spells="12809",
+            target_tree="",
+            skills="43,44,54,55,160,172,413,293,433",
+        )
+        self.assertEqual(equipscore.wearer_from_row(who).spec, "warrior-protection")
+        leather = scored(1, slot=4, item_subclass=2, armor=150, item_level=45)
+        poor = dict(leather, item_guid=40, equipment_slot=None, armor=100)
+        plate = scored(40, ((STAMINA, 12),), armor=500, item_level=52)
+        self.facts.update(holder_class=1)
+        for piece, sold in ((plate, set()), (poor, {40})):
+            with self.subTest(armor=piece["armor"]):
+                self.bridge._SALE_POLICY_READ.clear()
+                with mock.patch.multiple(
+                    self.bridge,
+                    _rare_wanted_by=self.wanted_by,
+                    _carried_copies=lambda holder, row: None,
+                    _fetch_scored_gear=mock.Mock(return_value=[leather, piece]),
+                    _guild_wearers=mock.Mock(return_value=([who], [leather])),
+                    _sale_wearers=mock.Mock(
+                        return_value={"Bonk": equipscore.wearer_from_row(who)}
+                    ),
+                ):
+                    self.assertEqual(self.read(), {"Bonk": frozenset(sold)})
+                    route = self.bridge._loot_route("Bonk", 40)
+                self.assertEqual(
+                    route, lootpolicy.VENDOR if sold else lootpolicy.UPGRADE
+                )
 
     def test_the_facts_read_names_both_new_columns(self):
         for column in ("it.fire_res AS fire_res", "it.itemset AS itemset"):
