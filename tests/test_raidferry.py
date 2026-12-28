@@ -136,11 +136,25 @@ class ThePlannerRefusesAMageWhoCannotOpenThePortal(unittest.TestCase):
         self.assertEqual(action.word, raidferry.NONE)
         self.assertIn("race cannot learn", action.why)
 
-    def test_alliance_guilds_are_not_this_ferry(self):
-        action = raidferry.plan(facts(party(), faction="alliance"))
+    def test_a_faction_without_a_route_has_no_ferry(self):
+        action = raidferry.plan(facts(party(), faction="neutral"))
         self.assertEqual(action.word, raidferry.NONE)
-        self.assertEqual(action.walks, ())
-        self.assertIn("Horde only", action.why)
+        self.assertIn("no portal route", action.why)
+
+    def test_an_alliance_guild_casts_its_own_portal(self):
+        lumo = mage("Lumo", race=1, spells=(10059, 3561))
+        seats = [lumo, person("Tib", race=3), person("Wen", race=4)]
+        action = raidferry.plan(facts(seats, faction="alliance"))
+        self.assertEqual(action.word, raidferry.FERRY)
+        self.assertFalse(action.hop)
+        run = raidferry.gathered(raidferry.begin(action), set(action.hold), {})
+        run = raidferry.feed(run, {"Tib": {"formed": True}})
+        self.assertEqual(raidferry.next_rows(run), (("Lumo", "cast", "10059"),))
+
+    def test_an_alliance_mage_left_alone_teleports_to_stormwind(self):
+        lumo = mage("Lumo", race=1, level=60, raid_map=0, spells=(10059, 3561))
+        run = raidferry.begin(raidferry.plan(facts([lumo], faction="alliance")))
+        self.assertEqual(raidferry.next_rows(run), (("Lumo", "cast", "3561"),))
 
 
 class ThePlannerCarriesOnlyCapSeatsOffTheRaidContinent(unittest.TestCase):
@@ -346,7 +360,7 @@ class ALoneMageTeleportsWhenNobodyCanRide(unittest.TestCase):
             self.assertEqual(run.pause, raidferry.RETRY_SECONDS)
             self.assertEqual(
                 raidferry.next_rows(run),
-                (("Mageo", "cast", str(raidferry.TELEPORT_SPELL)),),
+                (("Mageo", "cast", str(3563)),),
             )
         run = raidferry.feed(run, moving)
         self.assertTrue(run.ending.failed)
