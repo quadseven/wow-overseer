@@ -147,6 +147,9 @@ class _Bridge:
         self._raid_ferry_names = set()
         self._guild_run_names = set()
 
+    def rows_of(self, holder):
+        return [row for row in self.rows if row[0] == holder]
+
     async def _await_corps_answer(self, row_id, seconds):
         command = self.commands[row_id]
         verb = command.split(" ", 1)[0]
@@ -261,6 +264,45 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
 
     def test_a_member_that_cannot_leave_its_spot_uses_its_own_stone(self):
         self.assertEqual(self._stalled(_plan()), [("Pax", "raidferry")])
+
+    def _asked_to_fly(self, book=None, roster=(), broken=False):
+        """Drive one ferry with Pax far away; the strategy orders it wrote."""
+        riders = [_person("Pax", yards_from_meeting=8000.0)]
+        riders += [_person(name) for name in ("Bev", "Cal")]
+        action = raidferry.plan(_facts([_mage(), *riders]))
+        action = dataclasses.replace(action, roster=roster)
+        this, sent = _Bridge(), []
+
+        def insert(cmd):
+            if broken:
+                raise RuntimeError("the write failed")
+            self.assertEqual(this.rows_of("Pax"), [])
+            sent.append((cmd.target_name, cmd.command, cmd.source))
+            this.commands[7] = cmd.command
+            return 7
+
+        with (
+            mock.patch.object(bridge, "_insert_command", insert),
+            mock.patch.object(bridge, "_memo_read", return_value={}),
+            mock.patch.object(bridge.strategybook, "book", return_value=book or {}),
+        ):
+            said = _drive(this, action)
+        self._ended(this, action)
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+        return sent
+
+    def test_a_far_member_may_fly_before_its_walk_begins(self):
+        self.assertEqual(self._asked_to_fly(), [("Pax", "nc +new rpg", "raidferry")])
+
+    def test_a_member_told_to_stand_keeps_its_orders(self):
+        page = {bridge.strategybook.canonical("Pax"): {"nc": {"new rpg": "-"}}}
+        self.assertEqual(self._asked_to_fly(book=page), [])
+
+    def test_a_family_member_s_strategies_are_not_touched(self):
+        self.assertEqual(self._asked_to_fly(roster=("Pax",)), [])
+
+    def test_a_failed_strategy_order_does_not_end_the_ferry(self):
+        self.assertEqual(self._asked_to_fly(broken=True), [])
 
     def test_a_member_that_came_nearer_keeps_its_stone(self):
         self.assertEqual(self._stalled(_plan(), now=900), [])

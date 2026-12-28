@@ -147,6 +147,10 @@ PASSING = (
 # A far walk that came less than this nearer in all its time stands where no
 # road leads out, a ledge or a mountain top.
 STRANDED_YARDS = 50.0
+# What a member must carry for the worldserver to offer its far walk a flight.
+FLY_COMMAND = "nc +new rpg"
+# The walk goes out after this long, also when that order has no answer yet.
+FLY_SECONDS = 30.0
 
 # The words. FERRY is a portal party. TELEPORT is a mage crossing alone.
 # NONE is the honest no-op.
@@ -371,6 +375,11 @@ def passes(why) -> bool:
     """Whether a refused walk or teleport is worth asking again in a moment."""
     text = str(why or "")
     return any(words in text for words in PASSING)
+
+
+def far(command) -> bool:
+    """Whether a walk to the inn is a far one, which may take a flight."""
+    return " max:" in str(command or "")
 
 
 def stranded(answer) -> bool:
