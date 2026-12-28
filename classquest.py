@@ -3238,6 +3238,8 @@ def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
     if _status(member, quest.id):
         return blocked
     here = int(member.map_id)
+    if here == getattr(member, "raid_map", None):
+        return blocked  # a raid seat keeps to its raid's continent
     if here == 0:
         orb = _nearest(
             member,
