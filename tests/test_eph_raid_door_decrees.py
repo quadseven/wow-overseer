@@ -195,7 +195,7 @@ class LineupByOneStoneDecree(unittest.TestCase):
     """Two seats at the stone bring a whole lineup, the head first (issue 3734)."""
 
     def setUp(self):
-        name = "raid-lineup-gathers-by-one-meeting-stone.yaml"
+        name = "raid-lineup-summoned-by-two-at-the-stone.yaml"
         self.doc = loads((DECREES / name).read_text(encoding="utf-8"))
         self.at_stone = {
             entry["who"]
