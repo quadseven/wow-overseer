@@ -30322,7 +30322,10 @@ class Bridge(discord.Client):
                 await self._vendor_once(cohort)
             return ran_for >= townerrand.STEP_SECONDS[townerrand.AUCTION] - 60.0
         if step == townerrand.VENDOR:
-            return await self._town_errand_vendor_step(
+            return await self._town_errand_vendor(
+                state, names, leader, positions, cohort, now, marks)
+        if step == townerrand.REAGENTS:
+            return await self._town_errand_reagents(
                 state, names, leader, positions, cohort, now, marks)
         if step == townerrand.BANK:
             at_vault = state.route == townerrand.ROUTE_VAULT
@@ -30470,25 +30473,18 @@ class Bridge(discord.Client):
                  _family_label(cohort))
         return not plan.takes
 
-    async def _town_errand_vendor_step(self, state, names, leader, positions,
-                                       cohort, now, marks) -> bool:
-        """The gear vendors and the sales, then one stop for class reagents."""
-        if "reagent stop" not in marks and not await self._town_errand_vendor(
-                state, names, leader, positions, cohort, now, marks):
-            return False
-        return await self._town_errand_reagents(
-            state, names, leader, positions, cohort, now, marks)
-
     async def _town_errand_reagents(self, state, names, leader, positions,
                                     cohort, now, marks) -> bool:
         """Buy the class reagents members lack at one seller near the hub.
 
         The guild jobs buy them for every guild member but the family (#2622).
-        No errand starts for them: this is one more stop of one that runs
-        (classreagents.errand_stop), inside the vendor step's window. A counter
+        No errand starts for them: this is one more step of one that runs
+        (classreagents.errand_stop), with its own window. A counter
         serves TOWN_COUNTER_YARDS around it and gear vendors sell no reagents,
         so without the walk nothing would ever be bought. Each member buys once,
-        with its own gold, when it is read standing at that seller.
+        with its own gold, when it is read standing at that seller. The step
+        waits for every buyer until its window ends, and then names the ones
+        that did not come.
         """
         if "reagent stop" not in marks:
             stop = await self._town_errand_reagent_stop(state, names, leader)
@@ -30500,6 +30496,13 @@ class Bridge(discord.Client):
         stop, served = marks["reagent stop"], marks["reagent buyers"]
         if not stop.vendor:
             return True
+        away = sorted(set(stop.buys) - served)
+        if away and (now - state.phase_since
+                     >= townerrand.STEP_SECONDS[townerrand.REAGENTS]):
+            log.info("town errand reagents: %s did not reach %s in time and "
+                     "bought nothing%s", ", ".join(away), stop.name,
+                     _family_label(cohort))
+            return False
         await self._town_errand_aim(leader, travel.resolve(str(stop.vendor)), cohort)
         wanted = {buy.entry for buys in stop.buys.values() for buy in buys}
         at = await asyncio.to_thread(_fetch_town, leader)
@@ -30525,8 +30528,10 @@ class Bridge(discord.Client):
                          "copper%s", name, buy.units, buy.name, buy.ceiling,
                          _family_label(cohort))
         # The rows are served where the member stands, so the errand waits
-        # before it walks on, and as long for a follower still on its way.
-        return now - marks["reagent settle"] >= TOWN_ERRAND_SETTLE_SECONDS
+        # before it walks on. A buyer still on its way holds the step open; its
+        # window (townerrand.STEP_SECONDS) bounds that wait.
+        return (set(stop.buys) <= served
+                and now - marks["reagent settle"] >= TOWN_ERRAND_SETTLE_SECONDS)
 
     async def _town_errand_reagent_stop(self, state, names, leader):
         """classreagents.errand_stop measured from the hub. A purchase leaves

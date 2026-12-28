@@ -182,7 +182,9 @@ class TheErrandMakesTheStop(unittest.TestCase):
         return len(self.written)
 
     def tick(self, now):
-        state = types.SimpleNamespace(hub={"map_id": 0, "x": -8815.0, "y": 653.0})
+        state = types.SimpleNamespace(
+            hub={"map_id": 0, "x": -8815.0, "y": 653.0}, phase_since=0.0
+        )
         return asyncio.run(
             self.client._town_errand_reagents(
                 state,
@@ -212,9 +214,21 @@ class TheErrandMakesTheStop(unittest.TestCase):
         self.standing = {"Lead": ALL}
         self.assertFalse(self.tick(30.0))
         self.assertEqual([], self.written)
+        # Longer than the settle time: the leader alone does not end the step.
+        self.assertFalse(self.tick(30.0 + 2 * self.bridge.TOWN_ERRAND_SETTLE_SECONDS))
         self.standing["Mage"] = ALL
-        self.assertFalse(self.tick(60.0))
+        self.assertFalse(self.tick(200.0))
         self.assertEqual(3, len(self.written))
+        self.assertTrue(self.tick(200.0 + self.bridge.TOWN_ERRAND_SETTLE_SECONDS))
+
+    def test_a_buyer_that_never_comes_is_named_when_the_time_is_over(self):
+        self.tick(0.0)
+        self.standing = {"Lead": ALL}
+        self.assertFalse(self.tick(30.0))
+        with self.assertLogs(self.bridge.log, "INFO") as said:
+            self.assertFalse(self.tick(301.0))
+        self.assertIn("Mage did not reach", said.output[0])
+        self.assertEqual([], self.written)
 
     def test_another_vendor_on_the_way_is_not_the_seller(self):
         self.tick(0.0)
@@ -249,9 +263,9 @@ class TheErrandMakesTheStop(unittest.TestCase):
         state = dataclasses.replace(
             townerrand.start(0.0, {"map_id": 0, "x": -8815.0, "y": 653.0}, "gear"),
             phase=townerrand.STEPS,
-            step=townerrand.STEP_ORDER.index(townerrand.VENDOR),
+            step=townerrand.STEP_ORDER.index(townerrand.REAGENTS),
         )
-        window = townerrand.STEP_SECONDS[townerrand.VENDOR]
+        window = townerrand.STEP_SECONDS[townerrand.REAGENTS]
         self.assertFalse(self.tick(window - 1.0))
         for now, step in ((window - 1.0, state.step), (window + 1.0, state.step + 1)):
             after, _line = townerrand.advance(state, now, step_done=False)
@@ -275,34 +289,57 @@ class TheErrandMakesTheStop(unittest.TestCase):
         self.assertEqual([], self.written)
 
 
-class TheVendorStepIsOverAfterTheStop(unittest.TestCase):
-    def test_the_stop_follows_the_gear_and_the_sales(self):
+class TheReagentsHaveTheirOwnStep(unittest.TestCase):
+    """Gear vendors that spend the whole vendor step leave the reagents their time."""
+
+    def test_every_order_buys_reagents_after_it_made_room(self):
+        for order in (
+            townerrand.STEP_ORDER,
+            townerrand.ROOM_STEP_ORDER,
+            townerrand.BANK_ROOM_STEP_ORDER,
+            townerrand.AUCTION_ROOM_STEP_ORDER,
+        ):
+            with self.subTest(order=order):
+                self.assertEqual(1, order.count("reagents"))
+                self.assertLess(order.index("vendor"), order.index("reagents"))
+                self.assertLess(order.index("bank"), order.index("reagents"))
+
+    def test_a_vendor_step_out_of_time_still_leads_to_the_reagents(self):
+        state = dataclasses.replace(
+            townerrand.start(0.0, {"map_id": 0, "x": -8815.0, "y": 653.0}, "gear"),
+            phase=townerrand.STEPS,
+            step=townerrand.STEP_ORDER.index("vendor"),
+        )
+        state, _ = townerrand.advance(state, 481.0, step_done=False)
+        state, _ = townerrand.advance(state, 482.0, step_done=True)
+        self.assertEqual("reagents", state.current_step)
+        state, _ = townerrand.advance(state, 780.0, step_done=False)
+        self.assertEqual("reagents", state.current_step, "it has 300 s of its own")
+
+    def _run_step(self, step):
         bridge = _load_bridge()
         client = object.__new__(bridge.Bridge)
         calls = []
-        vendor, reagents = iter([False, True]), iter([False, True])
 
-        async def one(*a):
-            calls.append("vendor")
-            return next(vendor)
+        def runner(name):
+            async def run(*a):
+                calls.append(name)
+                return True
 
-        async def two(*a):
-            calls.append("reagents")
-            marks["reagent stop"] = classreagents.Stop(7)
-            return next(reagents)
+            return run
 
-        client._town_errand_vendor, client._town_errand_reagents = one, two
-        done, marks = [], {}
-        for now in (0.0, 30.0, 60.0):
-            done.append(
-                asyncio.run(
-                    client._town_errand_vendor_step(
-                        None, [], "Lead", {}, None, now, marks
-                    )
-                )
+        client._town_errand_vendor = runner("vendor")
+        client._town_errand_reagents = runner("reagents")
+        state = types.SimpleNamespace(current_step=step, hub={})
+        with mock.patch.dict(bridge._TOWN_ERRAND_MARKS, {}, clear=True):
+            done = asyncio.run(
+                client._town_errand_step(state, ["Lead"], "Lead", {}, None, 0.0)
             )
-        self.assertEqual([False, False, True], done)
-        self.assertEqual(["vendor", "vendor", "reagents", "reagents"], calls)
+        return done, calls
+
+    def test_each_step_runs_its_own_walk_only(self):
+        self.assertEqual((True, ["vendor"]), self._run_step("vendor"))
+        self.assertEqual((True, ["reagents"]), self._run_step("reagents"))
 
 
 if __name__ == "__main__":
