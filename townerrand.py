@@ -883,6 +883,27 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
     )
 
 
+def floor_out_of_reach(
+    why: str, floor, positions: dict, leader: str, brought=()
+) -> list:
+    """The members at the bag floor, when an errand could serve none of them.
+
+    THE START ASKS WHAT THE COUNTER ASKS (#4106). The counter is chosen by the
+    members `with_leader`, but the errand started on the whole family's bags,
+    so one full member a continent away sent the leader to town for nothing,
+    again after every cooldown. One full member in reach, or one whose stone
+    lands at the counter (`brought`), is reason enough to go. A leader or a
+    member with no reading holds nothing back: [] then, and the errand starts.
+    An errand for any other reason is never judged here.
+    """
+    if why != BAG_PRESSURE_WHY or not (positions or {}).get(leader):
+        return []
+    reach = {*with_leader(floor, positions, leader), *brought}
+    if any(name in reach or not positions.get(name) for name in floor):
+        return []
+    return sorted(floor)
+
+
 def bank_first(
     why: str,
     sellable,

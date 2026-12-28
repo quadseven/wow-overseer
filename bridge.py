@@ -29600,6 +29600,7 @@ class Bridge(discord.Client):
         # family casts there together, so the aim stays on the hub.
         reads = await asyncio.to_thread(_movement_reads, list(names))
         route = ""
+        hearth_reaches, bags = False, free_slots
         if townerrand.room_errand(why) and standing and stops_of:
             # THE CAST IS READ, NOT INFERRED (#2333): the head holds a stone
             # that is off cooldown and is alive, and no member is left with
@@ -29768,6 +29769,27 @@ class Bridge(discord.Client):
                     _solo_bank_missed, self, names, ended, floor, now)
             return ended
 
+        # A FULL MEMBER THE ERRAND CANNOT SERVE IS NO REASON TO GO (#4106): see
+        # floor_out_of_reach. It gets its own walk to a vendor, and the start
+        # counts as missed, so its clock for a bank trip of its own runs. Whoever
+        # is inside an instance is read at its door, the leader and the members
+        # alike. `_at_floor` is looked up: the adapter tests load this alone.
+        at_floor = globals().get("_at_floor", lambda *a: [])
+        far = townerrand.floor_out_of_reach(
+            why, at_floor(names, bags),
+            {n: townerrand.errand_standing(at, guildjobs.entrances())
+             for n, at in positions.items()}, leader,
+            brought=names if hearth_reaches else townerrand.to_hearth(
+                hub, positions, names, reads["hearthed"], reads["binds"]))
+        if far:
+            log.info("town errand: %s%s, but %s is too far from %s for the "
+                     "errand to serve; not going, and the family goes on",
+                     why, label, ", ".join(far), leader)
+            await self._aim_stranded_bag_pressure_members(
+                names, leader, positions, bags, in_run)
+            return await missed(dataclasses.replace(
+                state, ended=now, unlanded=True, ran_since=False, why=why,
+                went_for=""))
         # A HUB WHOSE WALK WAS JUST RELEASED UNLANDED IS NOT ASKED FOR AGAIN
         # (#1261): only a bag-room errand has another aim to choose, so any
         # other errand waits out the memory instead of taking the traveller

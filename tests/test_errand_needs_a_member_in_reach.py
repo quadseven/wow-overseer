@@ -1,0 +1,188 @@
+"""A bag-room errand starts for a member it can serve (#4106).
+
+The start asked the bags of the whole family, while the counter is chosen only
+from the members near the leader. With the one full member a continent away the
+leader walked to town, waited for the family, and nothing of that member's was
+ever sold.
+"""
+
+import asyncio
+import dataclasses
+import types
+import unittest
+
+import guildjobs
+import situation
+import test_townerrand as harness
+import townerrand as te
+
+NAMES = ["Bork", "Grug"]
+ROOM = te.BAG_PRESSURE_WHY
+INSTANCE = 429
+DOOR = guildjobs.entrances()[str(INSTANCE)]
+
+
+def at(x, y=0.0, map_id=0):
+    return {"map_id": map_id, "pos_x": x, "pos_y": y}
+
+
+class WhoAtTheFloorIsOutOfReach(unittest.TestCase):
+    def test_every_full_member_far_off_is_named(self):
+        pos = {"Ash": at(0), "Birch": at(5000), "Cedar": at(0, map_id=1)}
+        self.assertEqual(
+            ["Birch", "Cedar"],
+            te.floor_out_of_reach(ROOM, ["Cedar", "Birch"], pos, "Ash"),
+        )
+
+    def test_one_full_member_beside_the_leader_is_enough_to_go(self):
+        pos = {"Ash": at(0), "Birch": at(5000), "Cedar": at(20)}
+        self.assertEqual(
+            [], te.floor_out_of_reach(ROOM, ["Birch", "Cedar"], pos, "Ash")
+        )
+
+    def test_a_full_leader_is_in_its_own_reach(self):
+        pos = {"Ash": at(0), "Birch": at(5000)}
+        self.assertEqual([], te.floor_out_of_reach(ROOM, ["Ash", "Birch"], pos, "Ash"))
+
+    def test_a_member_its_stone_brings_to_the_counter_is_in_reach(self):
+        pos = {"Ash": at(0), "Birch": at(5000)}
+        self.assertEqual(
+            [], te.floor_out_of_reach(ROOM, ["Birch"], pos, "Ash", brought=["Birch"])
+        )
+
+    def test_a_missing_reading_holds_nobody_back(self):
+        self.assertEqual(
+            [], te.floor_out_of_reach(ROOM, ["Birch"], {"Ash": at(0)}, "Ash")
+        )
+        self.assertEqual(
+            [], te.floor_out_of_reach(ROOM, ["Birch"], {"Birch": at(9000)}, "Ash")
+        )
+        self.assertEqual([], te.floor_out_of_reach(ROOM, [], {"Ash": at(0)}, "Ash"))
+
+    def test_an_errand_for_another_reason_is_never_judged(self):
+        pos = {"Ash": at(0), "Birch": at(5000)}
+        for why in ("bought gear waits in the mailbox for Birch", te.LOOP_WHY + "x"):
+            self.assertEqual([], te.floor_out_of_reach(why, ["Birch"], pos, "Ash"))
+
+
+class TheStart(unittest.TestCase):
+    def setUp(self):
+        self.h = harness.TheAdapter("test_a_waiting_sale_starts_after_half_an_hour")
+        self.h.setUp()
+        self.said, self.aimed, self.missed = [], [], []
+        self.stops = [{"map_id": 0, "x": 300.0, "y": 0.0, "name": "Near Vendor"}]
+        self.h.ns.update(
+            dataclasses=dataclasses,
+            guildjobs=guildjobs,
+            situation=situation,
+            log=types.SimpleNamespace(
+                info=lambda fmt, *a: self.said.append(fmt % a if a else fmt)
+            ),
+            _campaign_waiting=lambda names: True,
+            _bag_errand_needed=lambda *a: True,
+            _mail_gear_holders=lambda names: {},
+            _fetch_free_slots=lambda names: {"Bork": 1, "Grug": 9},
+            _at_floor=lambda names, free: [n for n in names if free.get(n, 9) <= 3],
+            _fetch_errand_vendor_stops=lambda leader, standing: self.stops,
+            _solo_bank_wait=lambda *a: (),
+            _solo_bank_missed=lambda owner, names, state, floor, now: (
+                self.missed.append((state.why, floor))
+            ),
+        )
+
+        async def aim(names, leader, positions, free, in_run):
+            self.aimed.append((leader, free["Bork"], in_run))
+            return 1
+
+        self.h.fam._aim_stranded_bag_pressure_members = aim
+
+    def start(self, bork, state=None, grug=None):
+        self.h.positions = {"Grug": grug or at(0), "Bork": bork}
+        return asyncio.run(
+            self.h.ns["_town_errand_start"](
+                self.h.fam, state or te.State(), NAMES, "Grug", False, self.h.now, ""
+            )
+        )
+
+    def test_a_family_whose_full_member_is_far_off_is_not_sent(self):
+        state = self.start(at(5000))
+        self.assertFalse(state.active)
+        self.assertEqual([], self.h.jobs)
+        self.assertEqual([], self.h.hearths)
+        # The far member gets its own walk instead.
+        self.assertEqual([("Grug", 1, False)], self.aimed)
+        self.assertTrue(
+            any("Bork" in line and "not going" in line for line in self.said)
+        )
+
+    def test_it_counts_as_a_missed_errand_and_is_asked_again_soon(self):
+        state = self.start(at(5000))
+        self.assertEqual([(te.BAG_PRESSURE_WHY, ["Bork"])], self.missed)
+        self.assertTrue(state.unlanded)
+        self.assertEqual(self.h.now, state.ended)
+        asked = {
+            "now": self.h.now + te.UNLANDED_RETRY_SECONDS,
+            "in_run": False,
+            "mail_gear": {},
+            "facts": {},
+            "bag_pressure_needed": True,
+        }
+        self.assertEqual(te.BAG_PRESSURE_WHY, te.should_start(state, **asked))
+
+    def test_a_run_before_it_does_not_ask_again_on_every_pass(self):
+        ended = te.State(ended=self.h.now - 9000.0, ran_since=True)
+        state = self.start(at(5000), ended)
+        self.assertFalse(state.ran_since)
+
+    def test_the_bank_choice_reads_other_bags_and_hides_nobody(self):
+        # The bank read counts only the members with the leader.
+        self.h.ns.update(
+            _fetch_errand_banker_stops=lambda *a: [],
+            _bank_first_reads=lambda names, here: ({"Grug": 0}, 0, {"Grug": 9}, {}),
+        )
+        self.assertFalse(self.start(at(5000)).active)
+        self.assertEqual([("Grug", 1, False)], self.aimed)
+
+    def test_a_family_with_its_full_member_beside_it_is_sent(self):
+        state = self.start(at(30))
+        self.assertTrue(state.active)
+        self.assertEqual(["town run"], self.h.jobs)
+        self.assertEqual([], self.aimed)
+
+    def test_a_family_inside_an_instance_is_read_at_its_door(self):
+        # An instance's own coordinates compare with nothing outside it.
+        inside, map_id = at(50, 160, INSTANCE), DOOR["map"]
+        door = at(DOOR["x"] + 10, DOOR["y"], map_id)
+        far = at(DOOR["x"] + 5000, DOOR["y"], map_id)
+        self.stops[0].update(map_id=map_id, x=DOOR["x"] + 300, y=DOOR["y"])
+        for name, bork, grug, sent in (
+            ("both inside", at(55, 160, INSTANCE), inside, True),
+            ("the leader inside, the member at the door", door, inside, True),
+            ("the leader at the door, the member inside", inside, door, True),
+            ("the leader inside, the member far from the door", far, inside, False),
+        ):
+            with self.subTest(name):
+                self.h.jobs.clear()
+                self.aimed.clear()
+                self.assertEqual(sent, self.start(bork, grug=grug).active)
+                self.assertEqual(sent, not self.aimed)
+
+    def test_a_full_member_whose_stone_lands_at_the_counter_is_sent_for(self):
+        home = dict(harness.STORMWIND_BIND)
+        self.h.home = home
+        bind = situation.Point(home["map_id"], home["x"], home["y"], 96.0)
+        self.h.binds = {"Bork": bind, "Grug": bind}
+        self.h.ns["_hearth_hub_kept"] = lambda *a: True
+        state = self.start(at(5000))
+        self.assertTrue(state.active)
+        self.assertEqual([], self.aimed)
+
+    def test_an_errand_for_another_reason_is_not_judged_by_bags(self):
+        self.h.ns["_bag_errand_needed"] = lambda *a: False
+        self.h.ns["_mail_gear_holders"] = lambda names: {"Bork": 1}
+        self.assertTrue(self.start(at(5000)).active)
+        self.assertEqual([], self.aimed)
+
+
+if __name__ == "__main__":
+    unittest.main()
