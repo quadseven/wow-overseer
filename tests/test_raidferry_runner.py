@@ -300,6 +300,13 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
         self.assertEqual(_verbs(this, "Mageo"), [*["walk-to-spawn"] * 3, "11418"])
         self.assertIn("crossed Bev, Cal, Pax", said[-1])
 
+    def test_a_passenger_whose_old_walk_still_runs_is_asked_again(self):
+        walking = "a walk is already under way for this character"
+        this, action = _Bridge(walks={"Pax": [walking]}), _plan()
+        said = _drive(this, action)
+        self.assertEqual(_verbs(this, "Pax")[:2], ["walk-to-spawn"] * 2)
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+
     def test_a_busy_mage_is_not_asked_past_the_gathering(self):
         flying = "character is on a flight path"
         this, action = _Bridge(walks={"Mageo": [flying] * 9}), _plan()

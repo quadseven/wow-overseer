@@ -142,6 +142,7 @@ PASSING = (
     "is moving",
     "already casting",
     "on a transport",
+    "a walk is already under way",
 )
 # A far walk that came less than this nearer in all its time stands where no
 # road leads out, a ledge or a mountain top.
