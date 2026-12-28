@@ -137,6 +137,9 @@ COLLATIONS = {
     # Module-owned (mod-overseer#616), named in its own CREATE TABLE
     # (COLLATE=utf8mb4_unicode_ci) exactly as overseer_build is above.
     "overseer_dungeon_run_event": "utf8mb4_unicode_ci",
+    # Module-owned (2026_11_29_00_overseer_raid_first_clear_evidence.sql), and
+    # read on the dev realm's information_schema.
+    "overseer_raid_first_clear_evidence": "utf8mb4_unicode_ci",
     # Module-owned (mod-overseer#634, 2026_09_23_01_overseer_raid_seat.sql),
     # named in its own CREATE TABLE the same way. The bridge only writes it.
     "overseer_raid_seat": "utf8mb4_unicode_ci",
@@ -384,6 +387,7 @@ STRING_COLUMNS = {
     "overseer_economy_sample": frozenset({"kind", "subject"}),
     # From its own DDL (mod-overseer's 2026_09_23_01): every VARCHAR column.
     # And 2026_09_24_03's `duty`.
+    "overseer_raid_first_clear_evidence": frozenset({"guild_name", "raid_keyword"}),
     "overseer_raid_seat": frozenset({"duty", "family", "keyword", "name", "role"}),
     # From its own DDL (mod-overseer's 2026_09_25_10): every VARCHAR column.
     "overseer_raid_spec": frozenset({"duty", "guild", "name", "tree"}),
