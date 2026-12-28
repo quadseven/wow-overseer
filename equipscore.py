@@ -1441,16 +1441,17 @@ def drive_verdict(row: dict, wearer: Wearer, worn, book=None) -> tuple:
     return _drive_compare(new, old), _drive_why(row, new, old)
 
 
-def drive_keeps_worn(row: dict, wearer_rows, gear_rows, book=None) -> bool:
-    """Has the gear drive settled that `row`'s holder keeps what it wears?
+def holder_drive_verdict(row: dict, wearer_rows, gear_rows, book=None) -> str:
+    """The gear drive's verdict for `row` with its own holder, '' when the
+    holder cannot be judged.
 
     `gear_rows` are the holder's rows; only the worn ones count beside `row`.
-    A holder that cannot be judged, an undecided score and a refused piece
-    are all False: only a settled comparison says a piece is no upgrade."""
+    DRIVE_KEEP and DRIVE_WEAR are settled comparisons; an undecided score and
+    a refused piece settle nothing."""
     holder, guid = str(row.get("holder") or ""), _int(row.get("item_guid"))
     rows = [r for r in gear_rows or () if _is_worn(r)] + [row]
     found = drive_verdicts(wearer_rows, rows, [holder], book, by_guid=True)
-    return found.get(holder, {}).get(guid) == DRIVE_KEEP
+    return found.get(holder, {}).get(guid, "")
 
 
 def drive_verdicts(wearer_rows, gear_rows, names, book=None, *, by_guid=False) -> dict:

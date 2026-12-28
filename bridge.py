@@ -44882,14 +44882,18 @@ def _rare_wanted_by(holder: str, row: dict):
             else:
                 book = _jev_item_book()
                 result = equipscore.wanted_by(piece[0], wearers, worn, book)
-                # A roster member's equips are the gear drive's: a piece the
-                # drive has settled against is worn by nobody and was kept
-                # for ever (#2381). One with a second use stays. The equip
-                # pass dresses every other member by the judge above.
+                # A roster member's equips are the gear drive's (#2381). A
+                # piece the drive would put on waits for it, whatever the
+                # judge above says: sold, the member never wears it. A piece
+                # the drive has settled against is worn by nobody and was kept
+                # for ever; one with a second use stays. The equip pass
+                # dresses every other member by the judge above.
                 own = next((w for w in wearers if w.get("name") == holder), {})
-                if (holder in result and own.get("roster")
-                        and equipscore.drive_keeps_worn(
-                            piece[0], [own], gear, book)):
+                drive = equipscore.holder_drive_verdict(
+                    piece[0], [own], gear, book) if own.get("roster") else ""
+                if drive == equipscore.DRIVE_WEAR:
+                    result = tuple(sorted({*result, holder}))
+                elif holder in result and drive == equipscore.DRIVE_KEEP:
                     if not boundgear.second_use(
                             piece[0], equipscore.wearer_from_row(own), gear, book):
                         result = tuple(n for n in result if n != holder)
