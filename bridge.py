@@ -41546,6 +41546,8 @@ async def _raid_ferry_walk(owner, action, name, command) -> str:
 
     A member that is busy for the moment, on a flight for one, is asked again
     until the gathering is over (raidferry.passes)."""
+    if raidferry.far(command) and name not in action.roster:
+        await _raid_ferry_may_fly(owner, name)
     until = time.monotonic() + raidferry.GATHER_SECONDS
     hop = name == action.mage and action.hop
     while True:
@@ -41557,6 +41559,25 @@ async def _raid_ferry_walk(owner, action, name, command) -> str:
         # The worldserver holds a caster it refused still for less than a minute,
         # so the teleport is asked again while the mage stands.
         await asyncio.sleep(raidferry.RETRY_SECONDS if hop else raidferry.BUSY_SECONDS)
+
+
+async def _raid_ferry_may_fly(owner, name) -> None:
+    """Give a far walker `new rpg` before its walk. The worldserver offers a
+    walk a flight only when the member carried it as the walk began. A member a
+    person told to stand keeps its orders. Never fails the ferry."""
+    def ask():
+        book = strategybook.book(_memo_read(strategybook.MEMO_KIND))
+        if strategymend.told_to_stand(book.get(strategybook.canonical(name))):
+            return 0
+        return _insert_command(
+            core.InsertCommand(name, raidferry.FLY_COMMAND, raidferry.SOURCE))
+
+    try:
+        row_id = await asyncio.to_thread(ask)
+        if row_id:
+            await owner._await_corps_answer(row_id, raidferry.FLY_SECONDS)
+    except Exception:
+        log.exception("raid ferry: %s was not given its flights", name)
 
 
 async def _raid_ferry_hop(owner, name, spell) -> str:
