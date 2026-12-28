@@ -62,7 +62,7 @@ once: a crash after sending but before acknowledgement may repeat a notice.
 ## Molten Core first-kill self-order
 
 When the guild's eligible approved seats (online, level 50 or more) meet the
-first-kill quorum, the level 60 seats among them meet it too (below),
+first-kill quorum, the level 60 seats on the door's continent meet it too (below),
 no campaign or Molten Core order is ahead, and no order for
 the family ended inside its wait, each bridge queue pass writes the same
 first-kill queue row a typed order writes. It never rewrites the lineup.
@@ -79,7 +79,12 @@ next if it were on; nothing is written.
 The order is written only when the formed seats are ready: the quorum counts
 a seat only at level 60. Attunement is not counted: on this realm
 `acore_world.dungeon_access_template` id 24 (map 409) asks only min_level 50,
-and `dungeon_access_requirements` has no row for it. An order
+and `dungeon_access_requirements` has no row for it. A seat on another
+continent than the door does not count either, because the module fetches no
+seat across the sea; one inside a dungeon stands where that dungeon's entrance
+is, and one whose map cannot be read counts. The map is the character's last
+saved one. The line then adds who is away ("; on another continent than the
+door: 10 seats, 1 tanks"). An order
 already standing is held the same way on every queue pass, flag on or off.
 While its approved lineup fails that gate, the order is parked: a started one
 goes back to `queued` (never `cancelled`) and the family's job back to quest,
@@ -90,9 +95,15 @@ tile says why the raid waits ("Molten Core waits: 27 of 40 at level 60; ..."): t
 hold's `moltencore:` line is said on change and again every five minutes while
 the hold lasts, so the tile keeps it. After a bridge restart every queued
 self-order counts as held until the first queue pass has judged it. A started
-order is held on the approved lineup, so a raider logging off never puts it
-back; a queued one is released only when the roster that would form now
-passes the gate.
+order is held on the approved lineup's levels alone, so a raider logging off or
+crossing to another continent never puts it back; a queued one is released only
+when the roster that would form now passes the gate.
+
+A started self-order ends by the Upper Spire run's rule, flag on or off: on a
+clear, when the raid's head has failed the door walk twice without arriving, or
+four hours after it started. The family goes back to quest, and the next
+self-order waits seven days after a clear and one day after an end without
+one. An order a person typed is left to that person.
 
 ## Trade turn between dungeon runs
 
