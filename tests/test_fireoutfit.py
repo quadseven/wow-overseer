@@ -53,9 +53,9 @@ BEAR = equipscore.Wearer("Testbear", 11, 60)
 ORDERS = {"Alpha": 7200}
 
 
-def judge(gear, *, asks=(), holds=None, banked=(), orders=None, seat=None):
+def judge(gear, *, asks=(), holds=None, banked=(), orders=None, seat=None, wearer=BEAR):
     seats = fireoutfit.seats([seat or seat_row()], ORDERS if orders is None else orders)
-    return fireoutfit.plan(seats, {"Testbear": BEAR}, gear, banked, holds or {}, asks)
+    return fireoutfit.plan(seats, {"Testbear": wearer}, gear, banked, holds or {}, asks)
 
 
 class WhoIsAsked(unittest.TestCase):
@@ -165,6 +165,30 @@ class WhatIsAsked(unittest.TestCase):
                     seats, {"Testbear": warrior}, gear, [gear[0]], {}, []
                 )
                 self.assertEqual(wanted, one.command)
+
+    def test_a_weapon_is_not_traded_for_fire_resistance(self):
+        mace = dict(item_class=2, item_subclass=4)
+        staff = dict(item_class=2, item_subclass=10)
+        gear = [
+            piece(61, 13, 0, equipment_slot=15, **mace),
+            piece(62, 13, 10, **mace),
+            piece(63, 17, 20, **staff),
+            piece(64, 23, 5),  # held in the off hand
+        ]
+        maces, staves = 54, 136
+        druid = equipscore.Wearer("Testbear", 11, 60, skills=frozenset({maces, staves}))
+        # The planner alone would take them: the test's pieces can be worn.
+        self.assertTrue(
+            {62, 63}
+            & {
+                row["item_guid"]
+                for _slot, row in equipscore.mc_fire_set("healer", druid, gear)
+            }
+        )
+        for role in ("healer", "tank"):
+            with self.subTest(role=role):
+                (one,) = judge(gear, seat=seat_row(role=role), wearer=druid)
+                self.assertEqual("wear-outfit 16:64 for Alpha", one.command)
 
     def test_a_long_set_keeps_the_pieces_that_change(self):
         base = 4000000000

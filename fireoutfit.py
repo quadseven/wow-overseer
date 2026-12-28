@@ -142,15 +142,18 @@ def _again(seat, rows, held):
 
 
 def _fits(seat, wearer, row) -> bool:
-    """A tank keeps to its own armour type (fireplan.wears): a mail or cloth
-    piece costs it more armour than its fire resistance is worth."""
-    if seat.role == fireplan.HEALER or row.get("equipment_slot") is not None:
+    """What the planner, which counts fire resistance alone, must not trade
+    away: a seat's weapon, for its healing or threat, and a tank's armour type
+    (fireplan.wears). Shield, held off hand and wand are free."""
+    if row.get("equipment_slot") is not None:
         return True
-    kind = row["item_subclass"] if row["item_class"] == fireplan.ARMOUR else 0
+    if row["item_class"] != fireplan.ARMOUR:
+        return row["inventory_type"] not in equipscore.HAND_TYPES
     return (
-        row["inventory_type"] == BACK
-        or kind not in ARMOUR_TYPES
-        or kind == fireplan.ARMOUR_OF_CLASS.get(wearer.class_id)
+        seat.role == fireplan.HEALER
+        or row["inventory_type"] == BACK
+        or row["item_subclass"] not in ARMOUR_TYPES
+        or row["item_subclass"] == fireplan.ARMOUR_OF_CLASS.get(wearer.class_id)
     )
 
 
