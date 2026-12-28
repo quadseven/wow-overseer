@@ -22860,10 +22860,17 @@ class Bridge(discord.Client):
             # a queue with a lease on it rather than a race this pass lost.
             # AND THE DISTANCE MAKES A BANKER IN THE SAME TOWN A SHORT STOP
             # (townslot.STOP_CLAIMANTS), the way the mail pass's does.
+            # A BANKER PAST THE MODULE'S TOWN WALK IS NOT AIMED AT. It lets the
+            # keyword go at once and leaves the column, which then keeps the
+            # family from every counter that is in reach.
+            yards = await asyncio.to_thread(_nearest_banker_yards, leader)
+            far = bank.past_town_walk(yards)
+            if far:
+                log.info("bank: leader=%s is not aimed at a banker: %s",
+                         leader, far)
+                return step
             aimed = await self._claim_town_slot("bank", leader, "banker",
-                                                 cohort=cohort,
-                                                 distance=await asyncio.to_thread(
-                                                     _nearest_banker_yards, leader))
+                                                 cohort=cohort, distance=yards)
             if not aimed:
                 log.info(
                     "bank: leader=%s is already on somebody else's errand, so "
