@@ -111,6 +111,9 @@ WRITERS = {
     ("bridge.py", "_craft_trip_close", "classparty.DISBAND"): lambda: [
         classparty.DISBAND
     ],
+    ("bridge.py", "_raid_ferry_disband", "classparty.DISBAND"): lambda: [
+        classparty.DISBAND
+    ],
     ("bridge.py", "_start_guild_run", "comp.command(door.keyword)"): lambda: [
         _composition().command("dm")
     ],

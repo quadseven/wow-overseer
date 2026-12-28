@@ -28,6 +28,8 @@ OTHERWISE = {
     "_guild_run_names": "read anew from the realm's active guild runs on each pass",
     "_guild_mail_runs": "a holder whose walk failed stays until its run's time is up, "
     "so that the route is not walked in a loop (_follow_mail_walk)",
+    "_raid_ferry_names": "the ferry's own `finally` lets all its members go at once "
+    "(_raid_ferry_free; test_raidferry_runner cancels one)",
 }
 
 
