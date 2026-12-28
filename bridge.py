@@ -44869,8 +44869,8 @@ def _rare_wanted_by(holder: str, row: dict):
     if cache is not None and guid > 0 and key in cache.get("wanted", {}):
         return cache["wanted"][key]
     try:
-        piece = [r for r in _fetch_scored_gear([holder])
-                 if int(r.get("item_guid") or 0) == guid]
+        gear = _fetch_scored_gear([holder])
+        piece = [r for r in gear if int(r.get("item_guid") or 0) == guid]
         if not piece:
             result = None
         else:
@@ -44878,8 +44878,14 @@ def _rare_wanted_by(holder: str, row: dict):
             if not wearers:
                 result = None
             else:
-                result = equipscore.wanted_by(
-                    piece[0], wearers, worn, _jev_item_book())
+                book = _jev_item_book()
+                result = equipscore.wanted_by(piece[0], wearers, worn, book)
+                # The holder's own equips are the gear drive's: a piece the
+                # drive has settled against is worn by nobody and was kept
+                # for ever (#2381).
+                if holder in result and equipscore.drive_keeps_worn(
+                        piece[0], wearers, gear, book):
+                    result = tuple(n for n in result if n != holder)
     except Exception as exc:
         plan = _plan_cache()
         replay = (
