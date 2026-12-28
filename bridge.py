@@ -552,12 +552,14 @@ _FIRE_BEST = keep.Keep(_fetch_fire_best, seconds=FIRE_BEST_SECONDS)
 # (holder, item guid) -> seat, `at` when. Until a gift is handed over it is not
 # sold, listed or disenchanted, comes out of its holder's bank and stays out.
 FIRE_GIFT_SECONDS = 3600.0
+_GIFT_KINDS = frozenset({"sell", "auction", "disenchant"})
 _FIRE_GIFTS: dict = {}
 
 
 def _note_fire_gifts(gifts) -> None:
     pieces = {(r.holder, int(r.guid)): r.wearer for r in gifts.routes}
-    _FIRE_GIFTS.update(pieces=pieces, at=time.monotonic())
+    banked = frozenset(p for p in pieces if p[1] in gifts.from_bank)
+    _FIRE_GIFTS.update(pieces=pieces, banked=banked, at=time.monotonic())
 
 
 def _fire_gift_pieces() -> dict:
@@ -43129,10 +43131,15 @@ def _seat_bag_relief(members, cap):
     A failed read or plan is logged and the pass carries on with the members
     as they were, as the shadow does for the family."""
     try:
-        return seatbags.relieve(
+        members, lines = seatbags.relieve(
             members, _read_seat_bags, _fetch_banker_spots, cap,
             time.monotonic(), _SEAT_MEMO,
             auctioneers_for=_fetch_seat_auctioneers)
+        pieces = _fire_gift_pieces()
+        if pieces:
+            members = seatbags.attach_gifts(
+                members, _FIRE_GIFTS["banked"], _fetch_banker_spots, cap, pieces)
+        return members, lines
     except Exception:
         log.exception("seat bags: the plan failed; the pass carries on without it")
         return list(members), ()
@@ -44825,7 +44832,7 @@ def _insert_crafter_row(holder: str, command: str, kind: str, source: str,
     if kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, holder)
         return 0
-    if kind == "disenchant" and _fire_gift_waits(holder, command):
+    if kind in _GIFT_KINDS and _fire_gift_waits(holder, command):
         return 0
     if kind in _OUTFIT_KINDS and _outfit_keeps(holder, command):
         return 0
@@ -48427,7 +48434,7 @@ def _insert_corps_row(holder: str, row) -> int:
     if row.kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, row.command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", row.command, holder)
         return 0
-    if row.kind == "disenchant" and _fire_gift_waits(holder, row.command):
+    if row.kind in _GIFT_KINDS and _fire_gift_waits(holder, row.command):
         return 0
     if row.kind in _OUTFIT_KINDS and _outfit_keeps(holder, row.command):
         return 0

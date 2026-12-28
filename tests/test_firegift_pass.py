@@ -7,16 +7,21 @@ not sold while it waits, and comes out of its holder's bank and stays out.
 
 import types
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import bank
 import firegift
 import gearroutingread
+import guildjobs
 import itemplan_route
 import keep
+import seatbags
 from test_firegift import CHEST, HEAD, fire, healer, other
 from test_fireoutfit_keep import WRITERS, candidate, row
 from test_fireoutfit_pass import OutfitCase
+from test_guild_seat_bags import BANKER, SEAT, carried
+from test_guildjobs import member, only_step, plan
 from test_guildsocial_bridge import bridge
 
 BEST, FREE = 11, 77
@@ -187,6 +192,56 @@ class TheBankPlan(unittest.TestCase):
             )
             bridge._FIRE_GIFTS["at"] -= bridge.FIRE_GIFT_SECONDS + 1
             self.assertEqual({}, bridge._fire_gift_routes(["Zed"]))
+
+
+class AGuildMemberFetchesItsBankedGift(unittest.TestCase):
+    """A member no roster bank pass serves takes the piece out by itself."""
+
+    def member(self, role=guildjobs.RAIDER, gifts=((SEAT, 5),), **over):
+        base = dict(role=role, level=60, free_slots=12, bag_slots=36, alive=True)
+        one = member(SEAT, **{**base, **over})
+        (out,) = seatbags.attach_gifts(
+            [one], frozenset(gifts), lambda maps: [BANKER], 3000.0
+        )
+        return out
+
+    def step(self, one):
+        return guildjobs.seat_loop_first(one, None, (), 3000.0)
+
+    def test_it_walks_to_the_banker_and_takes_the_piece_out(self):
+        step = self.step(self.member())
+        self.assertEqual(["withdraw guid:5"], [r.command for r in step.rows])
+        self.assertEqual("bank", step.rows[0].kind)
+        self.assertIn("creature:777", step.walk.command)
+
+    def test_a_member_without_a_seat_is_planned_too(self):
+        for role in (guildjobs.RAIDER, guildjobs.MAINTENANCE):
+            with self.subTest(role):
+                step = only_step(plan([self.member(role)]), SEAT)
+                self.assertEqual(["withdraw guid:5"], [r.command for r in step.rows])
+
+    def test_nobody_goes_without_a_gift_room_or_a_banker(self):
+        self.assertIsNone(self.step(self.member(gifts=(("Zork", 5),))))
+        self.assertIsNone(self.step(self.member(free_slots=1)))
+        self.assertIsNone(self.step(self.member(map_id=429)))
+        self.assertIsNone(self.step(self.member(in_combat=True)))
+
+    def test_it_is_not_asked_again_inside_the_cooldown(self):
+        asked = guildjobs.Recent(SEAT, guildjobs.SEAT_BANK_ACTION, 5.0)
+        self.assertIsNone(
+            guildjobs.seat_loop_first(self.member(), None, (asked,), 3000.0)
+        )
+
+    def test_a_gift_in_the_bags_is_not_banked_again(self):
+        one = replace(
+            member(SEAT, role=guildjobs.RAIDER, free_slots=2, bag_slots=36),
+            plan_bank=(carried(5), carried(6)),
+            banker=BANKER,
+        )
+        (out,) = seatbags.attach_gifts(
+            [one], frozenset(), lambda maps: [], 3000.0, gifts={(SEAT, 5)}
+        )
+        self.assertEqual([6], [c.guid for c in out.plan_bank])
 
 
 if __name__ == "__main__":

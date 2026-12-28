@@ -496,6 +496,8 @@ SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_A
 SEAT_BAG_STEPS_PER_GUILD = 6
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
+# Free slots a member keeps when it takes a gift out of its bank.
+GIFT_FETCH_FREE = 2
 LEVEL_TRANSIENT_RETRY_MINUTES = 5
 COOLDOWN_MINUTES = {
     BAG_ACTION: 20,
@@ -791,6 +793,8 @@ class Member:
     # Empty while the plan is unread, so no bound piece is offered on a guess.
     plan_lets_go: frozenset = frozenset()
     banker: object = None  # a Spot
+    # Item guids in its own bank that a raid seat is to get (firegift.py, #4768).
+    banked_gifts: tuple = ()
     # What the item plan routes to the auction house (auction.Sale) and the
     # auctioneer the seat walks to for it (a Spot), set by seatbags (#2611).
     plan_auctions: tuple = ()
@@ -5041,8 +5045,13 @@ def _full_bags_first(m, kept, recent, cap):
 
 
 def _seat_ready(m) -> bool:
-    """A seat that can be sent to town now: in the world, alive, out of a
-    fight, natural, standing somewhere readable and short of room."""
+    """A seat that can be sent to town now and is short of room."""
+    return _can_go_to_town(m) and 0 <= int(m.free_slots) < SEAT_LOOP_FREE
+
+
+def _can_go_to_town(m) -> bool:
+    """In the world, alive, out of a fight, natural, standing somewhere readable
+    and with its bags read."""
     return bool(
         m.eligible
         and m.online
@@ -5053,7 +5062,6 @@ def _seat_ready(m) -> bool:
         and m.y is not None
         and not classic.stands_outside(m)
         and m.free_slots is not None
-        and 0 <= int(m.free_slots) < SEAT_LOOP_FREE
     )
 
 
@@ -5121,6 +5129,37 @@ def _seat_bank_step(m, cap):
             source_for(SEAT_BANK_ACTION + "-walk", m.name),
         ),
         goal=spot.name or "a banker",
+    )
+
+
+def _gift_fetch_step(m, cap):
+    """The pieces a raid seat is to get, out of their holder's bank (#4768). The
+    gear routing pass hands over what is then in the bags."""
+    guids = m.banked_gifts[: max(0, int(m.free_slots) - GIFT_FETCH_FREE)]
+    if not guids or m.banker is None:
+        return None
+    return guildcorps.Step(
+        m.name,
+        SEAT_BANK_ACTION,
+        int(m.banker.spawn),
+        "%s walks to a banker to take out %d piece(s) for a raid seat"
+        % (m.name, len(guids)),
+        rows=tuple(
+            guildcorps.Row(
+                "bank",
+                "withdraw guid:%d" % guid,
+                "",
+                source_for(SEAT_BANK_ACTION, m.name),
+            )
+            for guid in guids
+        ),
+        walk=guildcorps.Row(
+            "job",
+            m.banker.command + _cap_word(cap),
+            "",
+            source_for(SEAT_BANK_ACTION + "-walk", m.name),
+        ),
+        goal=m.banker.name or "a banker",
     )
 
 
@@ -5213,13 +5252,16 @@ def seat_loop_first(m, kept, recent, cap):
 
 def _seat_rungs(m, kept, recent, cap):
     """The seat's bag steps that are due and not cooling, first rung first."""
-    if not (m.plan_sales or m.plan_bank or m.plan_destroy) or not _seat_ready(m):
-        return
-    for action, build in (
-        (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(m, kept, recent)),
-        (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap)),
-        (SEAT_BANK_ACTION, lambda: _seat_bank_step(m, cap)),
-    ):
+    rungs = []
+    if (m.plan_sales or m.plan_bank or m.plan_destroy) and _seat_ready(m):
+        rungs = [
+            (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(m, kept, recent)),
+            (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap)),
+            (SEAT_BANK_ACTION, lambda: _seat_bank_step(m, cap)),
+        ]
+    if m.banked_gifts and _can_go_to_town(m):
+        rungs.append((SEAT_BANK_ACTION, lambda: _gift_fetch_step(m, cap)))
+    for action, build in rungs:
         step = None if _cooling(m, action, recent) else build()
         if step is not None:
             yield step
