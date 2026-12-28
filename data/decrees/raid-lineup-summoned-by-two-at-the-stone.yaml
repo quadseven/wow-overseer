@@ -18,7 +18,7 @@
 # this asks what the realm's own verbs can do and not what one fix changed; then the batch says so and the
 # issue's boxes, which ask for the live realm, stay open.
 decree: v1
-id: raid-lineup-gathers-by-one-meeting-stone
+id: raid-lineup-summoned-by-two-at-the-stone
 proves:
   - {repo: quadseven/wow-overseer, issue: 3734, criterion: "in a throwaway world the whole lineup, 34 of 36 seats on the other continent, is summoned by two seats at the Blackrock Mountain stone, walks to the door and enters Molten Core"}
 fix: {repo: quadseven/mod-overseer, commit: "e0bf7ba21d01a285e5442623e7832374deb91b35"}
