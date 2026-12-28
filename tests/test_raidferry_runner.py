@@ -274,7 +274,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "result": "{}",
         }
         this = _Bridge(answers={"3567": [moving, moving]})
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         waits = []
         sleep = asyncio.sleep
@@ -304,7 +304,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "result": "{}",
         }
         this = _Bridge(answers={"3567": [fight]})
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         _drive(this, _plan(**far))
         self.assertEqual(

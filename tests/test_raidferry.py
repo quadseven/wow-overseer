@@ -360,7 +360,7 @@ class ALoneMageTeleportsWhenNobodyCanRide(unittest.TestCase):
             self.assertEqual(run.pause, raidferry.RETRY_SECONDS)
             self.assertEqual(
                 raidferry.next_rows(run),
-                (("Mageo", "cast", str(raidferry.TELEPORT_SPELL)),),
+                (("Mageo", "cast", str(3563)),),
             )
         run = raidferry.feed(run, moving)
         self.assertTrue(run.ending.failed)
