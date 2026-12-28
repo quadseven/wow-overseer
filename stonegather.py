@@ -24,6 +24,7 @@ import os
 from dataclasses import dataclass
 
 import guildroute
+import raidrun
 
 SOURCE = "raid-stone"
 KIND = "summon"
@@ -42,16 +43,15 @@ WALK_SECONDS = guildroute.FAR_WALK_FOLLOW_SECONDS
 # A seat whose walk to the stone ended without it standing there is not asked
 # again at once: the next nearest goes.
 WALK_REST_SECONDS = 1800.0
-# The order does not wait for the pair for ever.
+# The order does not wait for the pair for ever. An Upper Spire order waits less:
+# of its ten seats only the five outside the family can click, so there is
+# seldom a pair to wait for.
 PAIR_WAIT_SECONDS = 3600.0
+PAIR_WAITS = {raidrun.UPPER_SPIRE: 1200.0}
 # One seat is asked for again after this long.
 ASK_AGAIN_SECONDS = 60.0
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
-# The raid order takes a seat with fewer free slots than this away to a vendor
-# before it forms the raid (Overseer.Raid.FreeSlotFloor), and no walk brings a
-# raid member back to the stone afterwards.
-ROOM_SLOTS = 6
 # These refusals end by themselves, so they are asked again more often: the raid
 # has not taken the seat in yet, or the seat is on its way somewhere.
 PASSING = (
@@ -75,6 +75,11 @@ def enabled(environ=None) -> bool:
     return str(env.get("RAID_STONE_GATHER", "1")).strip() not in ("0", "false", "off")
 
 
+def pair_wait(keyword: str) -> float:
+    """How long an order into this raid waits for two seats at the stone."""
+    return PAIR_WAITS.get(keyword, PAIR_WAIT_SECONDS)
+
+
 @dataclass(frozen=True)
 class Seat:
     """One lineup member as the snapshot has it. `busy` is another errand's."""
@@ -89,7 +94,6 @@ class Seat:
     busy: bool = False
     head: bool = False
     family: bool = False
-    room: bool = True  # ROOM_SLOTS free, so the raid order leaves it there
     group: int = 0  # the guid that leads its group, 0 for none
 
 
@@ -153,9 +157,11 @@ def release_command(stone) -> str:
 
 def clickers(seats, stone) -> tuple:
     """The seats that can click the stone now, the nearest first. The leader is
-    summoned and never clicks."""
+    summoned and never clicks, nor does the family: its raid job walks it on."""
     there = [
-        s for s in seats if s.alive and not s.head and yards(s, stone) <= AT_STONE_YARDS
+        s
+        for s in seats
+        if s.alive and not (s.head or s.family) and yards(s, stone) <= AT_STONE_YARDS
     ]
     return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
 
@@ -166,7 +172,6 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     free = not (seat.head or seat.family or seat.busy or seat.group)
     return (
         free
-        and seat.room
         and seat.alive
         and not seat.in_combat
         and rested
@@ -174,18 +179,22 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     )
 
 
-def pair(seats, stone, walks: dict, waited: float) -> Pair:
+def pair(
+    seats, stone, walks: dict, waited: float, limit: float = PAIR_WAIT_SECONDS
+) -> Pair:
     """Whether two seats stand at the stone, or who walks there next.
 
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
-    `waited` is how long the order has waited for the pair.
+    `waited` is how long the order has waited for the pair, `limit` the longest
+    it does (pair_wait).
     """
-    there = clickers([s for s in seats if s.room], stone)
+    there = clickers(seats, stone)
     if len(there) >= 2:
         why = "%s and %s stand at the stone" % there[:2]
         return Pair(True, there[:2], why=why, names=there[:2])
-    if waited >= PAIR_WAIT_SECONDS:
-        return Pair(True, why="nobody else reached the stone in an hour")
+    if waited >= limit:
+        why = "no two seats reached the stone in %d minutes" % (limit // 60)
+        return Pair(True, why=why)
     coming = [
         s.name
         for s in seats
@@ -202,7 +211,7 @@ def pair(seats, stone, walks: dict, waited: float) -> Pair:
     walkers = tuple(s.name for s in near[: max(0, want)])
     names = (*there, *coming, *walkers)
     if not names:
-        return Pair(False, why="no free seat with bag room is on the stone's continent")
+        return Pair(False, why="no free seat is on the stone's continent")
     why = "waits for two at the stone: %s" % ", ".join(names)
     return Pair(False, there, walkers, why, names)
 

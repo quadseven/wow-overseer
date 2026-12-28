@@ -6628,7 +6628,6 @@ def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
     marks = ", ".join(["%s"] * len(roles))
     cur.execute(_RAID_STONE_SEATS_SQL.format(holes=marks), tuple(roles))
     rows = cur.fetchall()
-    room = _fetch_free_slots(list(roles))
     held = _errand_names() | _RAID_STONE_BUSY.get("names", frozenset())
     family = set(names)
     return tuple(
@@ -6639,7 +6638,6 @@ def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
             in_combat=bool(row.get("in_combat")),
             busy=str(row["name"]) in held, head=str(row["name"]) == head,
             family=str(row["name"]) in family,
-            room=int(room.get(str(row["name"])) or 0) >= stonegather.ROOM_SLOTS,
             group=int(row.get("group_leader") or 0))
         for row in rows)
 
@@ -6660,10 +6658,10 @@ def _raid_stone_walks(cur) -> dict:
 
 def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                      seats: list) -> str:
-    """Why a Molten Core order waits for two at the stone, "" when it may start.
+    """Why a raid order waits for two at the stone, "" when it may start.
 
     It sends the walkers it names. A read that fails holds no raid back."""
-    if keyword != raidrun.MOLTEN_CORE or not stonegather.enabled():
+    if not raidrun.is_raid(keyword) or not stonegather.enabled():
         return ""
     now = time.monotonic()
     since, looked = _RAID_STONE_WAIT.get(family, (now, now))
@@ -6676,7 +6674,8 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
             return ""
         roles = {str(seat[2]): str(seat[4]) for seat in seats}
         found = _raid_stone_seats(cur, roles, names)
-        step = stonegather.pair(found, stone, _raid_stone_walks(cur), now - since)
+        step = stonegather.pair(found, stone, _raid_stone_walks(cur), now - since,
+                                stonegather.pair_wait(keyword))
     except Exception:
         log.exception("raid stone: %s: the seats could not be read; the order "
                       "does not wait", campaignqueue._family(family))
@@ -6694,38 +6693,40 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
     return step.why
 
 
-def _raid_stone_forget() -> None:
-    """Drop who is held for an order that is gone: none is under way, and no
-    pass has asked for its pair lately."""
+def _raid_stone_forget(under_way) -> None:
+    """Drop who is held for an order that is gone: its family is not in
+    `under_way`, and no pass has asked for its pair lately."""
     now = time.monotonic()
-    for family in list(_RAID_STONE_HELD):
+    for family in set(_RAID_STONE_HELD) - set(under_way):
         looked = _RAID_STONE_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > _RAID_STONE_STALE_SECONDS:
             _RAID_STONE_HELD.pop(family, None)
 
 
-def _raid_stone_order():
-    """(family, queue id, seats, stone) of the Molten Core order that is under
-    way, or None."""
+def _raid_stone_orders() -> list:
+    """(family, queue id, seats, stone, inside map) of every raid order that is
+    under way. Two families can each have one."""
+    orders = []
     pending = campaignqueue.pending_by_family(_fetch_queue_rows())
     families = campaignqueue.families(_fetch_queue_roster())
-    mode = jobs.raid_job(raidrun.MOLTEN_CORE)
     for family, rows in pending.items():
         fam = families.get(family)
-        if not fam or campaignqueue.standing_raid_job(rows) != mode:
+        if not fam or not campaignqueue.standing_raid_job(rows):
             continue
+        keyword = str(rows[0]["keyword"])
         with _connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT name, role FROM overseer_raid_seat "
                         "WHERE family = %s AND keyword = %s",
-                        (family, raidrun.MOLTEN_CORE))
+                        (family, keyword))
             roles = {str(r["name"]): str(r["role"] or "") for r in cur.fetchall()}
-            stone = _raid_stone(cur, raidrun.MOLTEN_CORE)
+            stone = _raid_stone(cur, keyword)
             if stone is None or not roles:
                 continue
             seats = _raid_stone_seats(
                 cur, roles, fam["names"], str(fam["leader"]["name"]))
-        return family, int(rows[0]["id"]), seats, stone
-    return None
+        orders.append((family, int(rows[0]["id"]), seats, stone,
+                       raidrun.MAPS[keyword]))
+    return orders
 
 
 def _drive_raid(keyword: str, family: str, names: list, source: str,
@@ -16993,21 +16994,24 @@ class Bridge(discord.Client):
         """Hold the pair off other errands and summon one seat. True when a
         summon was asked for, so the next one follows at once: the ritual holds
         both clickers at the stone for less than a minute."""
-        order = await asyncio.to_thread(_raid_stone_order)
-        if order is None:
-            _raid_stone_forget()
+        orders = await asyncio.to_thread(_raid_stone_orders)
+        _raid_stone_forget(order[0] for order in orders)
         self._raid_stone_hold()
-        if order is None:
-            return False
-        family, queue_id, seats, stone = order
-        book = self.__dict__.setdefault("_raid_stone_asked", {})
-        if book.get("id") != queue_id:
-            book.clear()
-            book.update(id=queue_id, seats={}, released=False)
+        books = self.__dict__.setdefault("_raid_stone_asked", {})
+        for gone in set(books) - {order[1] for order in orders}:
+            del books[gone]
+        moved = False
+        for order in orders:
+            book = books.setdefault(order[1], {"seats": {}, "released": False})
+            moved = await self._raid_stone_step(order, book) or moved
+        return moved
+
+    async def _raid_stone_step(self, order, book: dict) -> bool:
+        """Summon one seat for one order, or let its pair go. True for a summon."""
+        family, _queue_id, seats, stone, inside = order
         now = time.monotonic()
         asked = {name: stonegather.Ask(tries, now - at, waits)
                  for name, (tries, waits, at) in book["seats"].items()}
-        inside = raidrun.MOLTEN_CORE_MAP
         if stonegather.gathered(seats, stone, inside, asked):
             await self._raid_stone_release(family, stone, book)
             return False

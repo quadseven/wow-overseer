@@ -60,18 +60,28 @@ class ThePair(unittest.TestCase):
             {"alive": False},
             {"in_combat": True},
             {"map_id": 1},
-            {"room": False},
         ):
             with self.subTest(facts):
                 step = self.step([seat("Ana", 50, **facts)])
                 self.assertEqual(step.walkers, ())
                 self.assertFalse(step.ready)
-                self.assertIn("no free seat with bag room", step.why)
+                self.assertIn("no free seat", step.why)
 
     def test_the_wait_ends(self):
         step = self.step([seat("Ana", 800)], waited=stonegather.PAIR_WAIT_SECONDS)
         self.assertTrue(step.ready)
         self.assertEqual(step.clickers, ())
+
+    def test_a_shorter_wait_ends_sooner_and_says_how_long(self):
+        near = [seat("Ana", 800)]
+        step = stonegather.pair(near, STONE, {}, 1200.0, 1200.0)
+        self.assertEqual((step.ready, step.why[-10:]), (True, "20 minutes"))
+        self.assertFalse(stonegather.pair(near, STONE, {}, 1199.0, 1200.0).ready)
+
+    def test_the_family_at_the_stone_is_no_pair(self):
+        seats = [seat("Zed", 1, family=True), seat("Yan", 2, family=True)]
+        step = self.step([*seats, seat("Ana", 3)])
+        self.assertEqual((step.ready, step.clickers), (False, ("Ana",)))
 
 
 class TheSummon(unittest.TestCase):

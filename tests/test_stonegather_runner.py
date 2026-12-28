@@ -52,11 +52,6 @@ class _Cursor:
 
 
 class _World(unittest.TestCase):
-    full = ()
-
-    def free_slots(self, names):
-        return {n: 5 if n in self.full else 6 for n in names}
-
     def setUp(self):
         self.rows = []
 
@@ -68,7 +63,6 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_insert_corps_row", insert),
             mock.patch.object(bridge, "_raid_stone", lambda cur, keyword: STONE),
             mock.patch.object(bridge, "_errand_names", return_value=set()),
-            mock.patch.object(bridge, "_fetch_free_slots", self.free_slots),
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
             mock.patch.dict(bridge._RAID_STONE_BUSY, clear=True),
             mock.patch.dict(bridge._RAID_STONE_WAIT, clear=True),
@@ -118,12 +112,17 @@ class TheOrderWaits(_World):
         self.wait(_Cursor([_row("Ana", 900), _row("Bo", 800), _row("Cy", 5000)]))
         self.assertEqual([row[0] for row in self.rows], ["Ana", "Cy"])
 
-    def test_who_has_full_bags_is_not_sent_and_does_not_count(self):
-        # The raid order would take it from the stone to a vendor.
-        self.full = ("Ana", "Bo")
-        cur = _Cursor([_row("Ana", 9), _row("Bo", 800), _row("Cy", 5000)])
-        self.assertIn("Cy", self.wait(cur))
-        self.assertEqual([row[0] for row in self.rows], ["Cy"])
+    def test_a_seat_with_full_bags_may_click(self):
+        # The raid order walks only the family to a vendor, so nobody's bags are read.
+        for keyword in (MC, raidrun.UPPER_SPIRE):
+            with (
+                self.subTest(keyword),
+                mock.patch.object(bridge, "_fetch_free_slots") as bags,
+            ):
+                cur = _Cursor([_row("Ana", 9), _row("Bo", 8), _row("Cy", 5000)])
+                self.assertEqual(self.wait(cur, keyword), "")
+                self.assertEqual(self.rows, [])
+                bags.assert_not_called()
 
     def test_it_does_not_wait_for_ever(self):
         now = time.monotonic()
@@ -135,8 +134,18 @@ class TheOrderWaits(_World):
         bridge._RAID_STONE_WAIT["Zed"] = (now - 9000, now - 8000)
         self.assertTrue(self.wait(_Cursor([_row("Cy", 5000)])))
 
-    def test_another_raid_or_the_switch_never_waits(self):
-        self.assertEqual(self.wait(None, raidrun.UPPER_SPIRE), "")
+    def test_an_upper_spire_order_waits_for_its_pair_and_not_as_long(self):
+        cur = _Cursor([_row("Ana", 900), _row("Bo", 800), _row("Zed", 3), _row("Yan")])
+        self.assertIn("Bo, Ana", self.wait(cur, raidrun.UPPER_SPIRE))
+        self.assertEqual([row[0] for row in self.rows], ["Bo", "Ana"])
+        short = stonegather.pair_wait(raidrun.UPPER_SPIRE)
+        self.assertLess(short, stonegather.pair_wait(MC))
+        now = time.monotonic()
+        bridge._RAID_STONE_WAIT["Zed"] = (now - short, now)
+        self.assertEqual(self.wait(_Cursor([]), raidrun.UPPER_SPIRE), "")
+
+    def test_a_dungeon_or_the_switch_never_waits(self):
+        self.assertEqual(self.wait(None, "stratholme"), "")
         with mock.patch.dict("os.environ", {"RAID_STONE_GATHER": "0"}):
             self.assertEqual(self.wait(None), "")
 
@@ -147,6 +156,7 @@ class TheOrderWaits(_World):
 
 class _Bridge:
     _raid_stone_once = bridge.Bridge._raid_stone_once
+    _raid_stone_step = bridge.Bridge._raid_stone_step
     _raid_stone_summon = bridge.Bridge._raid_stone_summon
     _raid_stone_release = bridge.Bridge._raid_stone_release
     _raid_stone_hold = bridge.Bridge._raid_stone_hold
@@ -160,8 +170,11 @@ class _Bridge:
 
 
 class TheRaidIsSummoned(_World):
+    others = ()
+
     def setUp(self):
         super().setUp()
+        self.others = []
         self.this = _Bridge()
         self.seats = {
             "Ana": stonegather.Seat("Ana", "dps", 0, 101.0, 200.0, group=9),
@@ -172,8 +185,12 @@ class TheRaidIsSummoned(_World):
         bridge._RAID_STONE_HELD["Zed"] = {"Ana", "Bo"}
 
     def once(self, order=True):
-        found = ("Zed", 7, tuple(self.seats.values()), STONE) if order else None
-        with mock.patch.object(bridge, "_raid_stone_order", return_value=found):
+        inside = raidrun.MOLTEN_CORE_MAP
+        found = [("Zed", 7, tuple(self.seats.values()), STONE, inside)] if order else []
+        return self.run_orders(found + self.others)
+
+    def run_orders(self, orders):
+        with mock.patch.object(bridge, "_raid_stone_orders", return_value=orders):
             return asyncio.run(self.this._raid_stone_once())
 
     def arrive(self, name):
@@ -222,7 +239,7 @@ class TheRaidIsSummoned(_World):
         self.once()
         self.this.detail = "the character to summon is dead"
         self.once()
-        book = self.this._raid_stone_asked["seats"]
+        book = self.this._raid_stone_asked[7]["seats"]
         self.assertEqual((book["Zed"][:2], book["Lil"][:2]), ((0, 1), (1, 0)))
 
     def test_the_pair_goes_free_when_the_leader_is_inside(self):
@@ -238,7 +255,7 @@ class TheRaidIsSummoned(_World):
 
     def test_a_new_order_asks_everybody_again(self):
         self.once()
-        self.this._raid_stone_asked["id"] = 6
+        self.this._raid_stone_asked[6] = self.this._raid_stone_asked.pop(7)
         self.once()
         self.assertEqual([row[2] for row in self.rows], ["use Zed", "use Zed"])
 
@@ -248,11 +265,83 @@ class TheRaidIsSummoned(_World):
         self.assertEqual(self.this._raid_ferry_names, set())
         self.assertEqual(self.rows[1:], [])
 
+    def spire(self):
+        """Another family's Upper Spire order, its pair at the stone."""
+        return (
+            "Uma",
+            8,
+            (
+                stonegather.Seat("Kit", "dps", 0, 101.0, 200.0, group=5),
+                stonegather.Seat("Lou", "dps", 0, 102.0, 200.0, group=5),
+                stonegather.Seat("Uma", "tank", 1, head=True, family=True, group=5),
+            ),
+            STONE,
+            raidrun.UPPER_SPIRE_MAP,
+        )
+
+    def test_two_raids_under_way_are_both_summoned(self):
+        self.others = [self.spire()]
+        self.assertTrue(self.once())
+        self.assertEqual([row[2] for row in self.rows], ["use Zed", "use Uma"])
+        self.assertTrue(self.once())
+        self.assertEqual([row[2] for row in self.rows[2:]], ["use Lil"])
+
+    def test_a_gone_order_lets_its_pair_go_while_another_runs(self):
+        bridge._RAID_STONE_HELD["Uma"] = {"Kit", "Lou"}
+        self.others = [self.spire()]
+        self.once(order=False)
+        self.assertEqual(set(bridge._RAID_STONE_HELD), {"Uma"})
+
+    def test_an_upper_spire_leader_inside_ends_the_summons(self):
+        family, queue_id, seats, stone, inside = self.spire()
+        head = dataclasses.replace(seats[2], map_id=inside)
+        self.others = [(family, queue_id, (*seats[:2], head), stone, inside)]
+        self.assertFalse(self.once(order=False))
+        self.assertEqual(self.rows, [])
+
     def test_who_walks_for_a_waiting_order_stays_held(self):
         now = time.monotonic()
         bridge._RAID_STONE_WAIT["Zed"] = (now, now)
         self.assertFalse(self.once(order=False))
         self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
+
+
+class TheOrdersUnderWay(_World):
+    def test_each_active_raid_order_with_its_own_map(self):
+        def queued(family, number, keyword, status="active"):
+            return dict(id=number, family=family, keyword=keyword, status=status)
+
+        rows = {
+            "Zed": [queued("Zed", 7, MC)],
+            "Uma": [queued("Uma", 8, raidrun.UPPER_SPIRE)],
+            "Pip": [queued("Pip", 9, raidrun.UPPER_SPIRE, "queued")],
+            "Rob": [queued("Rob", 10, "stratholme")],
+        }
+        families = {n: {"leader": {"name": n}, "names": [n]} for n in rows}
+        cur = mock.MagicMock()
+        cur.fetchall.return_value = [dict(name="Ana", role="dps")]
+        conn = mock.MagicMock()
+        conn.__enter__.return_value.cursor.return_value.__enter__.return_value = cur
+        with (
+            mock.patch.object(bridge, "_fetch_queue_rows"),
+            mock.patch.object(bridge, "_fetch_queue_roster"),
+            mock.patch.object(
+                bridge.campaignqueue, "pending_by_family", lambda _: rows
+            ),
+            mock.patch.object(bridge.campaignqueue, "families", lambda _: families),
+            mock.patch.object(bridge, "_connect", return_value=conn),
+            mock.patch.object(bridge, "_raid_stone_seats", return_value=("seat",)),
+        ):
+            orders = bridge._raid_stone_orders()
+        self.assertEqual(
+            orders,
+            [
+                ("Zed", 7, ("seat",), STONE, raidrun.MOLTEN_CORE_MAP),
+                ("Uma", 8, ("seat",), STONE, raidrun.UPPER_SPIRE_MAP),
+            ],
+        )
+        asked = [call.args[1] for call in cur.execute.call_args_list]
+        self.assertEqual(asked, [("Zed", MC), ("Uma", raidrun.UPPER_SPIRE)])
 
 
 if __name__ == "__main__":
