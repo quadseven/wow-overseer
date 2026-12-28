@@ -71,6 +71,7 @@ import events
 import familytools
 import freeorders
 import fanout
+import firegift
 import fireoutfit
 import fireplan
 import flightlearn
@@ -447,7 +448,8 @@ def _connect():
 # disposal writers below do not ask it to (keep.py says why). The kinds whose
 # rows move an item off its holder, for the writers that also carry other
 # kinds.
-_DISPOSAL_KINDS = frozenset({"sell", "give", "trade", "mail", "auction", "guild"})
+_DISPOSAL_KINDS = frozenset(
+    {"sell", "give", "trade", "mail", "auction", "guild", "disenchant"})
 # The kinds that lose or put away a piece without being a disposal above.
 _OUTFIT_KINDS = frozenset({"bank", "disenchant"})
 
@@ -501,9 +503,93 @@ def _fetch_outfit_keep() -> list:
 
 
 def _fetch_keep():
-    """What no disposal writer may let go: the operator's reservations and the
-    pieces of the outfit holds."""
-    return [*_fetch_reservations(), *_fetch_outfit_keep()]
+    """What no disposal writer may let go: the operator's reservations, the
+    pieces of the outfit holds and the fire resistance set of a raid seat."""
+    fire = [{"character_name": name, "item_guid": guid}
+            for name, guid in _FIRE_BEST.now().guids]
+    return [*_fetch_reservations(), *_fetch_outfit_keep(), *fire]
+
+
+# A MOLTEN CORE SEAT'S OWN BEST FIRE RESISTANCE PIECES STAY (#4768), also while
+# no raid order stands. They may go to their holder's own bank.
+FIRE_BEST_SECONDS = 600.0
+_FIRE_SEAT_ROLES_SQL = (
+    "SELECT name, role, duty FROM overseer_raid_seat "
+    "WHERE keyword = %s AND role IN ('tank', 'healer')"
+)
+
+
+def _fire_seat_roles() -> dict:
+    """name -> the fireplan role of every Molten Core tank and healer seat."""
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(_FIRE_SEAT_ROLES_SQL, (fireoutfit.KEYWORD,))
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return {}
+            raise
+        return {str(row["name"]): fireoutfit.role_of(row) for row in cur.fetchall()}
+
+
+def _fetch_fire_best() -> list:
+    """Reservation rows for the fire set each seat could wear today."""
+    try:
+        seats = _fire_seat_roles()
+        names = sorted(seats)
+        if not names:
+            return []
+        gear = _fetch_scored_gear(names) + _fetch_scored_gear(names, banked=True)
+        return firegift.best_rows(seats, _fetch_wearers(names), gear)
+    except Exception as exc:
+        log.warning("fire gifts: the seats' own best pieces could not be read (%s); "
+                    "the last list stands", exc)
+        raise
+
+
+_FIRE_BEST = keep.Keep(_fetch_fire_best, seconds=FIRE_BEST_SECONDS)
+
+# THE PLANNED GIFTS (#4768), as the gear routing pass last saw them: `pieces` is
+# (holder, item guid) -> seat, `at` when. Until a gift is handed over it is not
+# sold, listed or disenchanted, comes out of its holder's bank and stays out.
+FIRE_GIFT_SECONDS = 3600.0
+_GIFT_KINDS = frozenset({"sell", "auction", "disenchant"})
+_FIRE_GIFTS: dict = {}
+
+
+def _note_fire_gifts(gifts) -> None:
+    pieces = {(r.holder, int(r.guid)): r.wearer for r in gifts.routes}
+    banked = frozenset(p for p in pieces if p[1] in gifts.from_bank)
+    _FIRE_GIFTS.update(pieces=pieces, banked=banked, at=time.monotonic())
+
+
+def _fire_gift_pieces() -> dict:
+    if time.monotonic() - _FIRE_GIFTS.get("at", 0.0) > FIRE_GIFT_SECONDS:
+        return {}
+    return _FIRE_GIFTS.get("pieces") or {}
+
+
+def _fire_gift_routes(names) -> dict:
+    """item guid -> seat for the gifts these members hold."""
+    return {guid: seat for (holder, guid), seat in _fire_gift_pieces().items()
+            if holder in names}
+
+
+def _without_fire_gifts(routed, names):
+    """The item plan's bank moves less the pieces on their way to a seat."""
+    gifts = _fire_gift_routes(names)
+    return dataclasses.replace(
+        routed, moves=tuple(m for m in routed.moves if m.guid not in gifts))
+
+
+def _fire_gift_waits(holder: str, command: str) -> bool:
+    """Whether the row would let go of a planned gift; says so when it does."""
+    guids, _entries = keep.items_named(command)
+    gifts = _fire_gift_pieces()
+    if not any((holder, guid) in gifts for guid in guids):
+        return False
+    log.info("not writing %r for %s: the piece is for a raid seat's fire "
+             "resistance", command, holder)
+    return True
 
 
 def _fetch_reservations():
@@ -19185,11 +19271,10 @@ class Bridge(discord.Client):
             for line in said:
                 log.info("gear routing: %s", line)
         self._gear_room_waits = waits
-        report = gearrouting.plan(wearers, gear_rows, bank_rows=bank_rows,
-                                  keep_names=gearroutingread.KEEPS,
-                                  barred=gearroomwait.barred(waits),
-                                  handed=await asyncio.to_thread(
-                                      _handed_over_guids, GEAR_HANDED_HOURS))
+        handed = await asyncio.to_thread(_handed_over_guids, GEAR_HANDED_HOURS)
+        report = await asyncio.to_thread(
+            _routing_report, family, wearers, gear_rows, bank_rows,
+            gearroomwait.barred(waits), handed)
         # A PIECE IN THE GUILD BANK IS TAKEN OUT BY A MEMBER (#2504): the guild
         # bank pass, which owns the walk to the vault and its town slot lease,
         # reads these on its next turn.
@@ -43046,10 +43131,15 @@ def _seat_bag_relief(members, cap):
     A failed read or plan is logged and the pass carries on with the members
     as they were, as the shadow does for the family."""
     try:
-        return seatbags.relieve(
+        members, lines = seatbags.relieve(
             members, _read_seat_bags, _fetch_banker_spots, cap,
             time.monotonic(), _SEAT_MEMO,
             auctioneers_for=_fetch_seat_auctioneers)
+        pieces = _fire_gift_pieces()
+        if pieces:
+            members = seatbags.attach_gifts(
+                members, _FIRE_GIFTS["banked"], _fetch_banker_spots, cap, pieces)
+        return members, lines
     except Exception:
         log.exception("seat bags: the plan failed; the pass carries on without it")
         return list(members), ()
@@ -44742,6 +44832,8 @@ def _insert_crafter_row(holder: str, command: str, kind: str, source: str,
     if kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, holder)
         return 0
+    if kind in _GIFT_KINDS and _fire_gift_waits(holder, command):
+        return 0
     if kind in _OUTFIT_KINDS and _outfit_keeps(holder, command):
         return 0
     if kind in _EPIC_GATED_KINDS and _epic_blocks(holder, command, kind):
@@ -46097,7 +46189,8 @@ def _carry_out_itemplan_disenchant(jobs) -> int:
     wrote = 0
     for job in jobs:
         command = "guid:%d count:1" % int(job.item_guid)
-        if _KEEP.blocks(job.holder, command) or _epic_blocks(
+        if _KEEP.blocks(job.holder, command) or _fire_gift_waits(
+                job.holder, command) or _epic_blocks(
                 job.holder, command, "disenchant"):
             continue
         try:
@@ -46372,6 +46465,8 @@ def _insert_sell(candidate: bag_pressure.SellCandidate) -> int:
     command = "guid:%d count:%d" % (candidate.item_guid, candidate.count)
     if _KEEP.blocks(candidate.holder, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, candidate.holder)
+        return 0
+    if _fire_gift_waits(candidate.holder, command):
         return 0
     if _reservation_unread(candidate.holder, command):
         return 0
@@ -48339,6 +48434,8 @@ def _insert_corps_row(holder: str, row) -> int:
     if row.kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, row.command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", row.command, holder)
         return 0
+    if row.kind in _GIFT_KINDS and _fire_gift_waits(holder, row.command):
+        return 0
     if row.kind in _OUTFIT_KINDS and _outfit_keeps(holder, row.command):
         return 0
     if row.kind in _EPIC_GATED_KINDS and _epic_blocks(holder, row.command, row.kind):
@@ -50139,6 +50236,36 @@ def _raid_supply_bank(cur, guilds: list, out: dict) -> None:
         out["masters"][guild] = master
         out["purses"][master] = int(row.get("money") or 0)
 
+
+
+def _read_banked_fire(names: list) -> list:
+    """The fire resistance gear in the banks of the guilds of `names`."""
+    with realmread.Session(_connect) as rd:
+        return gearroutingread.banked_fire(rd, names)
+
+
+def _routing_report(family, wearers, gear_rows, bank_rows, barred, handed):
+    """gearrouting.plan with the fire resistance gifts ahead of it (#4768).
+
+    A gift in the bags is a route; one in its holder's bank is only noted for
+    the bank pass. When their reads fail, the other routes stand alone."""
+    gifts = firegift.Gifts()
+    try:
+        gifts = firegift.plan(
+            _fire_seat_roles(), wearers, gear_rows, _read_banked_fire(family),
+            keep_names=gearroutingread.KEEPS, handed=handed, barred=barred)
+        _note_fire_gifts(gifts)
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("fire gifts: not planned this pass")
+    theirs = gifts.held | {r.guid for r in gifts.routes}
+    report = gearrouting.plan(
+        wearers, gear_rows, bank_rows=bank_rows, keep_names=gearroutingread.KEEPS,
+        barred=barred, handed=handed | theirs)
+    if gifts.routes:
+        log.info("fire gifts: %d piece(s) for a raid seat, %d of them in a bank",
+                 len(gifts.routes), len(gifts.from_bank))
+    carried = tuple(r for r in gifts.routes if r.guid not in gifts.from_bank)
+    return dataclasses.replace(report, routes=carried + report.routes)
 
 
 def _read_gear_routing(names: list) -> tuple:
@@ -52072,7 +52199,7 @@ def _plan_bank(names: list) -> "bank.Plan":
         storage = bank.storage_from(
             held, _worked_by(names), REAGENT_TRADES, _fetch_guild_bank_setup(names),
             routed=_bank_role_routes(names) | _crafter_plan(names).routed | _tidy_routes(names)
-            | _withdrawn_for_sale_routes(names),
+            | _withdrawn_for_sale_routes(names) | _fire_gift_routes(names),
             guild_later=dict(_GUILD_BANK_KEEPS),
             policy=_bank_policy(names),
             spare=_bank_spare(names),
@@ -52097,7 +52224,7 @@ def _plan_bank(names: list) -> "bank.Plan":
                       if _campaign_waiting(names) else 0)
         # THE ITEM PLAN'S DEPOSITS ARE PLANNED FIRST (#2502): a crafter's fetch of
         # its own reagent counts the room they make, and merge sends them ahead.
-        routed = _itemplan_bank_routes(names)
+        routed = _without_fire_gifts(_itemplan_bank_routes(names), names)
         members = bank.members_from_rows(rows, names)
         bag_facts = bankbags.with_bank_state(
             _fetch_bank_bag_facts(names), members)
@@ -57167,6 +57294,8 @@ def _insert_auction(member: str, command: str, source: str = "auction") -> int:
     """
     if _KEEP.blocks(member, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, member)
+        return 0
+    if _fire_gift_waits(member, command):
         return 0
     with _connect() as conn, conn.cursor() as cur:
         try:

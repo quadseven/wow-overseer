@@ -384,6 +384,28 @@ def attach(members, seat_plan, bankers, cap, bank=True, auctioneers=()) -> list:
     return out
 
 
+def attach_gifts(members, banked, bankers_for, cap, gifts=()) -> list:
+    """The members, each with what it is to take out of its own bank for a raid
+    seat (#4768), and none banking a gift again. `banked` and `gifts` are
+    (holder, item guid) pairs. The roster's own bank pass serves the family."""
+    guids: dict = {}
+    for name, guid in sorted(banked):
+        guids.setdefault(name, []).append(guid)
+    going = [m for m in members if m.name in guids and m.role != guildjobs.FAMILY]
+    spots = _spots_for(going, guids, bankers_for)
+    names = {m.name for m in going}
+    out = []
+    for m in members:
+        if any((m.name, int(c.guid)) in gifts for c in m.plan_bank):
+            kept = tuple(c for c in m.plan_bank if (m.name, int(c.guid)) not in gifts)
+            m = replace(m, plan_bank=kept)
+        if m.name in names:
+            spot = m.banker or nearest_banker(m, spots, cap)
+            m = replace(m, banked_gifts=tuple(guids[m.name]), banker=spot)
+        out.append(m)
+    return out
+
+
 class Memo:
     """Each seat's last plan, so the whole bags are read and planned at most
     once in REFRESH_SECONDS per seat, not on every guild job pass."""
