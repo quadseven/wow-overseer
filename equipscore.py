@@ -916,7 +916,13 @@ def _fire_slots(wearer, worn, unworn) -> list:
         second = None
         if group in paired:
             second = next((r for r in rest if not _unique_conflict(best, r)), None)
-        out.extend(r for r in (best, second) if _fire(r) > 0 and not _is_worn(r))
+        chosen = [r for r in (best, second) if r is not None]
+        kept = {_int(r.get("equipment_slot")) for r in chosen if _is_worn(r)}
+        free = [s for s, g in WORN_GROUP.items() if g == group and s not in kept]
+        for row in chosen:
+            slot = _int(row["equipment_slot"]) if _is_worn(row) else free.pop(0)
+            if _fire(row) > 0:
+                out.append((slot, row))
     return out
 
 
@@ -946,8 +952,12 @@ def _fire_hands(wearer, worn, unworn) -> tuple:
         pairs.extend((row, None) for row in pool.twos)
     best = max(pairs, key=_fire_hand_rank, default=(None, None))
     if sum(map(_fire, best)) <= _fire(main) + _fire(off):
-        return ()
-    return tuple(row for row in best if row is not None and not _is_worn(row))
+        best = (main, off)
+    return tuple(
+        (slot, row)
+        for slot, row in zip((MAIN_HAND_SLOT, OFF_HAND_SLOT), best, strict=True)
+        if row is not None and (_fire(row) > 0 or not _is_worn(row))
+    )
 
 
 def mc_fire_loadout(seat: str, wearer: Wearer, owned) -> tuple:
@@ -959,6 +969,17 @@ def mc_fire_loadout(seat: str, wearer: Wearer, owned) -> tuple:
     come first, main before off; a non-fire main hand can enable a fire offhand.
     Uses the everyday scorer's equip restrictions but not its stat weights.
     The caller owns bank visits, timed equip orders and run-end restoration.
+    """
+    return tuple(
+        row for _slot, row in mc_fire_set(seat, wearer, owned) if not _is_worn(row)
+    )
+
+
+def mc_fire_set(seat: str, wearer: Wearer, owned) -> tuple:
+    """The whole set of `mc_fire_loadout`, as (equipment slot, row) pairs.
+
+    Worn pieces the plan keeps for their fire resistance are in it, so an order
+    that holds the set holds them too.
     """
     if seat not in fireplan.FIRE_TARGET:
         return ()

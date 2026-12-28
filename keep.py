@@ -123,6 +123,11 @@ class Keep:
             self._read_at = at
         return self._reservations
 
+    def expire(self) -> None:
+        """Read again at the next question: the caller has just written what
+        the list must know."""
+        self._read_at = None
+
     @property
     def unread(self) -> bool:
         """Whether a fetch has never succeeded. A failed refresh that still

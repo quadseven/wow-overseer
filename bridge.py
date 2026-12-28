@@ -70,6 +70,7 @@ import events
 import familytools
 import freeorders
 import fanout
+import fireoutfit
 import fireplan
 import flightlearn
 import flightseat
@@ -443,9 +444,65 @@ def _connect():
 # rows move an item off its holder, for the writers that also carry other
 # kinds.
 _DISPOSAL_KINDS = frozenset({"sell", "give", "trade", "mail", "auction", "guild"})
+# The kinds that lose or put away a piece without being a disposal above.
+_OUTFIT_KINDS = frozenset({"bank", "disenchant"})
+
+# THE FORMER PIECES ARE NOT GOODS (#4750). While mod-overseer holds a raid seat
+# in its fire resistance set, the usual gear waits in the bags; the module can
+# only give back what is still there. The open orders are read as well, because
+# the hold is written when the order is carried out.
+_OUTFIT_HOLD_SQL = (
+    "SELECT c.name AS name, h.pieces, h.former, h.returning_gear "
+    "FROM overseer_outfit_hold h JOIN characters c ON c.guid = h.owner_guid"
+)
+_OUTFIT_OPEN_SQL = (
+    "SELECT target_name AS name, command FROM overseer_command "
+    "WHERE kind = 'bot' AND status IN ('pending', 'claimed', 'verifying') "
+    "AND command LIKE 'wear-outfit %'"
+)
+_OUTFIT_WORN_SQL = (
+    "SELECT c.name AS name, ci.item AS item_guid FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid AND ci.bag = 0 AND ci.slot < 19 "
+    "WHERE c.name IN (%s)"
+)
+
+
+def _fetch_outfit_holds():
+    """The module's outfit holds, or None on a world without the table."""
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(_OUTFIT_HOLD_SQL)
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return None
+            raise
+        return list(cur.fetchall())
+
+
+def _fetch_outfit_keep() -> list:
+    """Reservation rows for every piece an outfit hold or an open order needs."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_OUTFIT_OPEN_SQL)
+        orders_open = list(cur.fetchall())
+        worn = []
+        if orders_open:
+            names = sorted({row["name"] for row in orders_open})
+            cur.execute(_OUTFIT_WORN_SQL % ",".join(["%s"] * len(names)), names)
+            worn = list(cur.fetchall())
+    # Read after the orders: one carried out in between is in the holds.
+    holds = _fetch_outfit_holds()
+    if holds is None:
+        return []
+    return fireoutfit.keep_rows(holds, orders_open, worn)
 
 
 def _fetch_keep():
+    """What no disposal writer may let go: the operator's reservations and the
+    pieces of the outfit holds."""
+    return [*_fetch_reservations(), *_fetch_outfit_keep()]
+
+
+def _fetch_reservations():
     """The reservations, with an entry-wide one resolved to the instances its
     character holds, so a row naming only a guid is still recognised. A world
     that has not run the table's migration has nothing reserved (1146); any
@@ -468,6 +525,17 @@ def _fetch_keep():
 
 
 _KEEP = keep.Keep(_fetch_keep)
+# The outfit pieces alone, for the writers an operator's reservation does not
+# stop: a reserved piece may go to its own bank, a held one may not.
+_OUTFIT_KEEP = keep.Keep(_fetch_outfit_keep)
+
+
+def _outfit_keeps(holder: str, command: str) -> bool:
+    """Whether the row names a piece of an outfit hold; says so when it does."""
+    if not _OUTFIT_KEEP.blocks(holder, command):
+        return False
+    log.info("not writing %r for %s: an outfit hold needs the piece", command, holder)
+    return True
 
 # THE FOLLOWER GATE (#995). The members the world last refused a walk as
 # grouped followers; followhold.py says why a follower's walk is held.
@@ -12250,6 +12318,7 @@ PASSES = (
     _Pass("_prof_loop_loop"),
     _Pass("_craft_trip_loop"),
     _Pass("_raid_ferry_loop"),
+    _Pass("_fire_outfit_loop"),
     _Pass("_farm_loop"),
     _Pass("_forge_loop"),
     _Pass("_auction_loop"),
@@ -16611,6 +16680,16 @@ class Bridge(discord.Client):
     # One guild mage gathers raid seats at the inn on Kalimdor and opens
     # Portal: Undercity. raidferry says what to ask for next; this writes the
     # rows, all of one step at the same time, and feeds the answers back.
+
+    async def _fire_outfit_loop(self) -> None:
+        """Tell each Molten Core seat once to wear its fire set (#4750)."""
+        await self.wait_until_ready()
+        while not self.is_closed():
+            await asyncio.sleep(fireoutfit.CYCLE_SECONDS)
+            try:
+                await asyncio.to_thread(_fire_outfit_once)
+            except Exception:
+                log.exception("fire outfit pass failed; retrying next cycle")
 
     async def _raid_ferry_loop(self) -> None:
         """Carry Horde raid seats by portal, one guild at a time (#4748)."""
@@ -44125,6 +44204,8 @@ def _insert_crafter_row(holder: str, command: str, kind: str, source: str,
     if kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, holder)
         return 0
+    if kind in _OUTFIT_KINDS and _outfit_keeps(holder, command):
+        return 0
     if kind in _EPIC_GATED_KINDS and _epic_blocks(holder, command, kind):
         return 0
     if (kind, command) == ("hearth", "use") and _hearth_goes_nowhere(holder, source):
@@ -45426,6 +45507,85 @@ def _carry_out_itemplan_disenchant(jobs) -> int:
         except (pymysql.err.MySQLError, OSError):
             log.exception("itemplan disenchant: cannot queue %s's item %d",
                           job.holder, int(job.item_guid))
+    return wrote
+
+
+# THE FIRE SET'S CALLER (fireoutfit.py, #4750).
+_FIRE_SEATS_SQL = (
+    "SELECT s.family, s.name, s.role, s.duty, "
+    "(SELECT e.phase FROM overseer_dungeon_run_event e "
+    "WHERE e.family = s.family AND e.portal = s.keyword AND e.kind = 'phase' "
+    "ORDER BY e.id DESC LIMIT 1) AS latest_phase, "
+    "(SELECT TIMESTAMPDIFF(SECOND, e.created_at, NOW()) "
+    "FROM overseer_dungeon_run_event e WHERE e.family = s.family "
+    "AND e.portal = s.keyword AND e.kind = 'phase' "
+    "ORDER BY e.id DESC LIMIT 1) AS phase_age_seconds "
+    "FROM overseer_raid_seat s WHERE s.keyword = %s AND s.role IN ('tank', 'healer') "
+    "ORDER BY s.family, s.name"
+)
+_FIRE_ASKS_SQL = (
+    "SELECT target_name AS name, command, status, detail, "
+    "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age_seconds FROM overseer_command "
+    "WHERE target_name IN (%s) AND kind = 'bot' AND command LIKE 'wear-outfit %%%%' "
+    "AND created_at > NOW() - INTERVAL %%s SECOND ORDER BY id DESC"
+)
+
+
+def _fetch_fire_seats() -> list:
+    """The tank and healer seats of the Molten Core orders that stand and
+    whose raid gathers or runs (fireoutfit.seats)."""
+    standing = {}
+    for family, rows in campaignqueue.pending_by_family(_fetch_queue_rows()).items():
+        if campaignqueue.standing_raid_job(rows) == jobs.raid_job(fireoutfit.KEYWORD):
+            standing[family] = rows[0].get("active_seconds") or 0
+    if not standing:
+        return []
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_FIRE_SEATS_SQL, (fireoutfit.KEYWORD,))
+        return fireoutfit.seats(cur.fetchall(), standing)
+
+
+def _fetch_fire_asks(names: list) -> list:
+    """This evening's `wear-outfit` rows of these characters, newest first."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_FIRE_ASKS_SQL % ",".join(["%s"] * len(names)),
+                    (*names, fireoutfit.EVENING_SECONDS))
+        return list(cur.fetchall())
+
+
+def _fire_outfit_once() -> int:
+    """One pass over the Molten Core seats; the orders written. Blocking."""
+    seats = _fetch_fire_seats()
+    if not seats:
+        return 0
+    holds = _fetch_outfit_holds()
+    if holds is None:
+        _log_changed("fire outfit", ["this world has no outfit hold yet, so nobody "
+                                     "is asked"])
+        return 0
+    names = sorted({s.name for s in seats})
+    tanks = _fetch_shield_tanks(names)
+    wearers = {}
+    for row in _fetch_wearers(names):
+        wearer = equipscore.wearer_from_row(row, tanks)
+        if wearer is not None:
+            wearers[wearer.name] = wearer
+    verdicts = fireoutfit.plan(
+        seats, wearers, _fetch_scored_gear(names),
+        _fetch_scored_gear(names, banked=True),
+        {row["name"]: bool(row["returning_gear"]) for row in holds},
+        _fetch_fire_asks(names))
+    wrote = 0
+    try:
+        for v in verdicts:
+            if v.state == fireoutfit.ASK and _insert_command(
+                    core.InsertCommand(v.name, v.command, fireoutfit.SOURCE)):
+                wrote += 1
+    finally:
+        # The sale lists must know the new orders at once.
+        _KEEP.expire()
+        _OUTFIT_KEEP.expire()
+    _log_changed("fire outfit", fireoutfit.lines(verdicts), capped=False)
     return wrote
 
 
@@ -47563,6 +47723,8 @@ def _insert_corps_row(holder: str, row) -> int:
     """
     if row.kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, row.command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", row.command, holder)
+        return 0
+    if row.kind in _OUTFIT_KINDS and _outfit_keeps(holder, row.command):
         return 0
     if row.kind in _EPIC_GATED_KINDS and _epic_blocks(holder, row.command, row.kind):
         return 0
@@ -50983,6 +51145,14 @@ def _restore_set_swaps(names: list) -> int:
             )
             for row in rows
         ]
+        # A member in an outfit hold keeps its swaps until a later run end.
+        busy = {s.member for s in swaps
+                for guid in (s.off_guid, s.on_guid)
+                if _outfit_keeps(s.member, "guid:%d" % guid)}
+        swaps = [s for s in swaps if s.member not in busy]
+        rows = [row for row in rows if str(row["member"]) not in busy]
+        if not rows:
+            return 0
         written = 0
         for member, command in setswap.after_run(swaps):
             kind = "bank" if command.startswith("deposit") else "bot"
@@ -54732,7 +54902,9 @@ def _insert_bank(move, command: str) -> int:
     worldserver whose image predates the bank migration must warn rather than
     take the whole pass down.
     """
-    if command.startswith("deposit") and _quest_log_holds(move.character, command):
+    if command.startswith("deposit") and (
+            _quest_log_holds(move.character, command)
+            or _outfit_keeps(move.character, command)):
         return 0
     with _connect() as conn, conn.cursor() as cur:
         try:
