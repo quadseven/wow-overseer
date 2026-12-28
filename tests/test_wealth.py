@@ -1338,7 +1338,9 @@ class TheGuildBankThereIsNot(unittest.TestCase):
         # The page is public, so its link names a ticket of a public repo.
         ticket = wealth.GUILD_TICKET
         self.assertEqual(ticket["label"], "mod-overseer#437")
-        self.assertEqual(ticket["url"], "https://github.com/quadseven/mod-overseer/issues/437")
+        self.assertEqual(
+            ticket["url"], "https://github.com/quadseven/mod-overseer/issues/437"
+        )
 
 
 class TheEmptyAuctionPanel(unittest.TestCase):
