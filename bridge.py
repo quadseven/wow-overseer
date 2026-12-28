@@ -10012,12 +10012,13 @@ async def _leader_stand_facts(stands: dict, facts, job: str, now: float):
     return facts
 
 
-def _strand_fetch_first(watch, leader: str) -> str:
+def _strand_fetch_first(watch, leader: str, to_go: float | None = None) -> str:
     """The member `leader` goes back for before a new town errand, or "".
-    `watch` is the strand-hearth pass's own (strandhearth.fetch_first)."""
+    `watch` is the strand-hearth pass's own, and `to_go` the yards left of a
+    walk nobody cuts short (strandhearth.fetch_first)."""
     if not watch or not leader:
         return ""
-    return strandhearth.fetch_first(watch, leader, time.monotonic())
+    return strandhearth.fetch_first(watch, leader, time.monotonic(), to_go)
 
 
 _HEARTH_ENDS_SQL = (
@@ -14813,7 +14814,9 @@ class Bridge(discord.Client):
                 and underway(leader)):
             fetch_first = None
         if fetch_first and not traveller and column != aim:
-            stranded = fetch_first(getattr(self, "_strand_watch", None), leader)
+            kept = claimant in townslot.KEEPS_WHILE_CLOSING
+            stranded = fetch_first(getattr(self, "_strand_watch", None), leader,
+                                   closing_yards if kept else None)
             said = (leader, "fetch first")
             if stranded:
                 if _ERRAND_HOLD_SAID.get(said) != stranded:

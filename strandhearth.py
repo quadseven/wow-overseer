@@ -174,14 +174,20 @@ def forget(watch: dict, leader: str, name: str) -> None:
     watch.pop((SPLIT, leader, name), None)
 
 
-def fetch_first(watch: dict, leader: str, now: float) -> str:
+def fetch_first(
+    watch: dict, leader: str, now: float, to_go: float | None = None
+) -> str:
     """The member this leader should go back for before any town errand, or "".
 
     One that has not closed for STRAND_SECONDS, inside the first
     FETCH_FIRST_SECONDS of its split. The first by name, so two passes in one
-    cycle name the same member."""
+    cycle name the same member. With `to_go`, the yards left of a walk that
+    nobody cuts short (townslot.KEEPS_WHILE_CLOSING), a member farther back than
+    that waits: the leader finishes the walk first and then goes back."""
     for key in sorted(k for k in watch if len(k) == 2 and k[0] == leader):
         name = key[1]
+        if to_go is not None and watch[key][0] > to_go:
+            continue
         if stranded_seconds(watch, leader, name, now) < STRAND_SECONDS:
             continue
         if apart_seconds(watch, leader, name, now) < FETCH_FIRST_SECONDS:
