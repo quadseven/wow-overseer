@@ -6,6 +6,7 @@ module's door is on map 0: the way-out landing of areatrigger_teleport 2890,
 which is also the captured anchor `moltencore-raid-staging`.
 """
 
+import itertools
 import pathlib
 import unittest
 
@@ -188,6 +189,50 @@ class StoneSummonDecree(unittest.TestCase):
         self.assertEqual(len(moved), 3)
         self.assertEqual(sum("`map` = 0" in sql for sql in moved), 2)
         self.assertEqual(sum("`map` = 1" in sql for sql in moved), 1)
+
+
+class LineupByOneStoneDecree(unittest.TestCase):
+    """Two seats at the stone bring a whole lineup, the head first (issue 3734)."""
+
+    def setUp(self):
+        name = "raid-lineup-gathers-by-one-meeting-stone.yaml"
+        self.doc = loads((DECREES / name).read_text(encoding="utf-8"))
+        self.at_stone = {
+            entry["who"]
+            for entry in self.doc["cast"]
+            if entry["set"]["at"] == {"captured": "brm-meeting-stone"}
+        }
+        self.summons = [step for step in self.doc["act"] if "command" in step]
+
+    def test_every_member_of_the_cast_has_one_seat(self):
+        cast = [entry["who"] for entry in self.doc["cast"]]
+        seats = self.doc["arrange"][0]["raid_seats"]["seats"]
+        self.assertEqual(sorted(seat["who"] for seat in seats), sorted(cast))
+        self.assertEqual(len(set(cast)), 36)
+        roles = [seat["role"] for seat in seats]
+        quorum = self.doc["world"]["config"]
+        self.assertGreaterEqual(len(seats), quorum["Overseer.Raid.QuorumSeats"])
+        self.assertGreaterEqual(
+            roles.count("tank"), quorum["Overseer.Raid.QuorumTanks"]
+        )
+        self.assertGreaterEqual(
+            roles.count("healer"), quorum["Overseer.Raid.QuorumHealers"]
+        )
+
+    def test_each_far_seat_is_summoned_once_and_the_head_first(self):
+        self.assertEqual(len(self.at_stone), 2)
+        texts = [step["command"]["text"] for step in self.summons]
+        far = {entry["who"] for entry in self.doc["cast"]} - self.at_stone
+        self.assertEqual(texts[0], "use Zug")
+        self.assertEqual(sorted(texts), sorted("use %s" % name for name in far))
+        self.assertEqual({step["command"]["kind"] for step in self.summons}, {"summon"})
+        self.assertEqual(len({step["command"]["who"] for step in self.summons}), 1)
+        self.assertIn(self.summons[0]["command"]["who"], self.at_stone)
+
+    def test_a_summon_ends_before_the_next_one(self):
+        times = [int(step["at"].rstrip("s")) for step in self.summons]
+        gaps = {later - sooner for sooner, later in itertools.pairwise(times)}
+        self.assertEqual(gaps, {20})
 
 
 if __name__ == "__main__":

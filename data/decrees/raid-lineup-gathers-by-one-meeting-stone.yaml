@@ -1,0 +1,322 @@
+# A whole raid gathers at the Molten Core door by one meeting stone (wow-overseer issue 3734).
+#
+# The raid order seats every lineup member who is online in one raid before anybody has to stand at the door,
+# whatever continent it is on, and a meeting stone summons any member of the clicker's raid across continents.
+# So two seats at the Blackrock Mountain stone can bring the head and all the others, and nobody needs a boat,
+# a portal or the long walk up the mountain. Every Upper Spire order so far ended with "the head did not reach
+# staging before the approach wait"; this shows whether the head and the seats reach staging from the stone.
+#
+# The start: 34 of the 36 seats in Ratchet on Kalimdor, two at the stone. The order starts at once, the summons
+# from one minute on, one each 20 seconds (a summon takes 13 seconds with both clickers at the stone and holds
+# them for 45), the head first, then tanks, healers and damage dealers. Each seat is summoned once: a second
+# summon would pull a seat that has walked to the door back up to the stone. The quorum is the live one.
+# The bridge is off, so no other pass moves a seat. The repair floor is zero so no repair walk holds the order.
+#
+# Scope: gathering and entry. The fight is not asserted. The control image is expected to do the same, since
+# this asks what the realm's own verbs can do and not what one fix changed; then the batch says so and the
+# issue's boxes, which ask for the live realm, stay open.
+decree: v1
+id: raid-lineup-gathers-by-one-meeting-stone
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3734, criterion: "in a throwaway world the whole lineup, 34 of 36 seats on the other continent, is summoned by two seats at the Blackrock Mountain stone, walks to the door and enters Molten Core"}
+fix: {repo: quadseven/mod-overseer, commit: "e0bf7ba21d01a285e5442623e7832374deb91b35"}
+world:
+  class: lean
+  image: follow-dev
+  bridge: "off"
+  random_bots: 0
+  config:
+    Overseer.Raid.QuorumSeats: 30
+    Overseer.Raid.QuorumTanks: 3
+    Overseer.Raid.QuorumHealers: 8
+    Overseer.Raid.RepairFloorPct: 0
+runs: {control: 1, treatment: 3}
+duration: 90m
+cast:
+  - who: Zug
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Bigzug
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Chillmon
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Dreadlox
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Eyesocket
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Fleshless
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Ghoulish
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Hairspray
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Uzza
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Bigmon
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Blingz
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Divalicious
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Eyeliner
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Femur
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Groovymon
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Grassfed
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Hoofhearted
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Zork
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Zrog
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Oz
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Bongo
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Cooltusk
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Cowpoke
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Coom
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Deadbeat
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Dazzlebow
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Elbowbone
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Elfabulous
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Fancyhair
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Funkymon
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Frostymon
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Gnarlytusk
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Grumpzug
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Highlights
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Hungrygrunt
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Halfdead
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+arrange:
+  - raid_seats:
+      family: Zug
+      keyword: moltencore
+      seats:
+        - {who: Zug, role: tank}
+        - {who: Uzza, role: healer}
+        - {who: Oz, role: dps}
+        - {who: Zork, role: dps}
+        - {who: Zrog, role: dps}
+        - {who: Bigzug, role: tank}
+        - {who: Chillmon, role: tank}
+        - {who: Dreadlox, role: tank}
+        - {who: Eyesocket, role: tank}
+        - {who: Fleshless, role: tank}
+        - {who: Ghoulish, role: tank}
+        - {who: Hairspray, role: tank}
+        - {who: Bigmon, role: healer}
+        - {who: Blingz, role: healer}
+        - {who: Divalicious, role: healer}
+        - {who: Eyeliner, role: healer}
+        - {who: Femur, role: healer}
+        - {who: Groovymon, role: healer}
+        - {who: Grassfed, role: healer}
+        - {who: Hoofhearted, role: healer}
+        - {who: Bongo, role: dps}
+        - {who: Cooltusk, role: dps}
+        - {who: Cowpoke, role: dps}
+        - {who: Coom, role: dps}
+        - {who: Deadbeat, role: dps}
+        - {who: Dazzlebow, role: dps}
+        - {who: Elbowbone, role: dps}
+        - {who: Elfabulous, role: dps}
+        - {who: Fancyhair, role: dps}
+        - {who: Funkymon, role: dps}
+        - {who: Frostymon, role: dps}
+        - {who: Gnarlytusk, role: dps}
+        - {who: Grumpzug, role: dps}
+        - {who: Highlights, role: dps}
+        - {who: Hungrygrunt, role: dps}
+        - {who: Halfdead, role: dps}
+act:
+  - at: 0s
+    roster: {who: Zug, job: "raid:moltencore"}
+  - at: 0s
+    roster: {who: Uzza, job: "raid:moltencore"}
+  - at: 0s
+    roster: {who: Oz, job: "raid:moltencore"}
+  - at: 0s
+    roster: {who: Zork, job: "raid:moltencore"}
+  - at: 0s
+    roster: {who: Zrog, job: "raid:moltencore"}
+  - at: 60s
+    command: {who: Grumpzug, kind: summon, text: "use Zug"}
+  - at: 80s
+    command: {who: Grumpzug, kind: summon, text: "use Bigzug"}
+  - at: 100s
+    command: {who: Grumpzug, kind: summon, text: "use Chillmon"}
+  - at: 120s
+    command: {who: Grumpzug, kind: summon, text: "use Dreadlox"}
+  - at: 140s
+    command: {who: Grumpzug, kind: summon, text: "use Eyesocket"}
+  - at: 160s
+    command: {who: Grumpzug, kind: summon, text: "use Fleshless"}
+  - at: 180s
+    command: {who: Grumpzug, kind: summon, text: "use Ghoulish"}
+  - at: 200s
+    command: {who: Grumpzug, kind: summon, text: "use Hairspray"}
+  - at: 220s
+    command: {who: Grumpzug, kind: summon, text: "use Uzza"}
+  - at: 240s
+    command: {who: Grumpzug, kind: summon, text: "use Bigmon"}
+  - at: 260s
+    command: {who: Grumpzug, kind: summon, text: "use Blingz"}
+  - at: 280s
+    command: {who: Grumpzug, kind: summon, text: "use Divalicious"}
+  - at: 300s
+    command: {who: Grumpzug, kind: summon, text: "use Eyeliner"}
+  - at: 320s
+    command: {who: Grumpzug, kind: summon, text: "use Femur"}
+  - at: 340s
+    command: {who: Grumpzug, kind: summon, text: "use Groovymon"}
+  - at: 360s
+    command: {who: Grumpzug, kind: summon, text: "use Grassfed"}
+  - at: 380s
+    command: {who: Grumpzug, kind: summon, text: "use Hoofhearted"}
+  - at: 400s
+    command: {who: Grumpzug, kind: summon, text: "use Zork"}
+  - at: 420s
+    command: {who: Grumpzug, kind: summon, text: "use Zrog"}
+  - at: 440s
+    command: {who: Grumpzug, kind: summon, text: "use Oz"}
+  - at: 460s
+    command: {who: Grumpzug, kind: summon, text: "use Bongo"}
+  - at: 480s
+    command: {who: Grumpzug, kind: summon, text: "use Cowpoke"}
+  - at: 500s
+    command: {who: Grumpzug, kind: summon, text: "use Coom"}
+  - at: 520s
+    command: {who: Grumpzug, kind: summon, text: "use Deadbeat"}
+  - at: 540s
+    command: {who: Grumpzug, kind: summon, text: "use Dazzlebow"}
+  - at: 560s
+    command: {who: Grumpzug, kind: summon, text: "use Elbowbone"}
+  - at: 580s
+    command: {who: Grumpzug, kind: summon, text: "use Elfabulous"}
+  - at: 600s
+    command: {who: Grumpzug, kind: summon, text: "use Fancyhair"}
+  - at: 620s
+    command: {who: Grumpzug, kind: summon, text: "use Funkymon"}
+  - at: 640s
+    command: {who: Grumpzug, kind: summon, text: "use Frostymon"}
+  - at: 660s
+    command: {who: Grumpzug, kind: summon, text: "use Gnarlytusk"}
+  - at: 680s
+    command: {who: Grumpzug, kind: summon, text: "use Highlights"}
+  - at: 700s
+    command: {who: Grumpzug, kind: summon, text: "use Hungrygrunt"}
+  - at: 720s
+    command: {who: Grumpzug, kind: summon, text: "use Halfdead"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: all-but-the-two-clickers-start-on-kalimdor
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters WHERE guid IN (@cast) AND map = 1
+    expect: {scalar: "= 34"}
+  - name: the-lineup-is-the-cast
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Zug' AND keyword = 'moltencore'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 36"}
+  - name: the-raid-job-reached-the-head
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Zug' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'raid:moltencore' AND created_at >= @t0
+        AND status IN ('applied', 'unchanged')
+    expect: {scalar: ">= 1"}
+  - name: the-head-was-summoned
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE kind = 'summon' AND target_name = 'Grumpzug' AND command = 'use Zug'
+        AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: at-least-28-seats-were-summoned
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(DISTINCT command) FROM overseer_command
+      WHERE kind = 'summon' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 28"}
+  - name: the-raid-reached-enter
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Zug' AND portal = 'moltencore' AND kind = 'phase'
+        AND phase = 'ENTER' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-head-got-inside
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Zug' AND portal = 'moltencore' AND kind = 'phase'
+        AND phase IN ('HOLD', 'CLEAR') AND created_at >= @t0
+    expect: {scalar: ">= 1"}
