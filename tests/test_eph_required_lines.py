@@ -245,6 +245,43 @@ def flight_report(**errand):
 
 
 # (decree id, observation name) -> the code that writes the line.
+STRATHOLME_WAY_OUT = Pin(
+    writers=(
+        module(
+            "INFO",
+            "overseer: stratholme exit: door {}, way out {}",
+            "closed",
+            "button",
+        ),
+        module(
+            "INFO",
+            "overseer: stratholme exit: door {}, way out {}",
+            "closed",
+            "hearth",
+        ),
+        module(
+            "INFO", "overseer: stratholme exit: door {}, way out {}", "open", "walk"
+        ),
+    ),
+    ignores=(
+        # No way out found is the same call with the word for no way.
+        module(
+            "INFO",
+            "overseer: stratholme exit: door {}, way out {}",
+            "closed",
+            "none",
+        ),
+        module(
+            "WARN",
+            "overseer: stratholme exit: {} of '{}' still in the yard after {} "
+            "minutes; the way out gives up and the ordinary drives take them",
+            5,
+            "Grug",
+            20,
+        ),
+    ),
+)
+
 PINS = {
     ("majordomo-reflect-hold", "casters-held-on-a-magic-reflection-add"): Pin(
         writers=(
@@ -552,42 +589,11 @@ PINS = {
             ),
         ),
     ),
-    ("stratholme-exit-yard", "the-way-out-was-logged"): Pin(
-        writers=(
-            module(
-                "INFO",
-                "overseer: stratholme exit: door {}, way out {}",
-                "closed",
-                "button",
-            ),
-            module(
-                "INFO",
-                "overseer: stratholme exit: door {}, way out {}",
-                "closed",
-                "hearth",
-            ),
-            module(
-                "INFO", "overseer: stratholme exit: door {}, way out {}", "open", "walk"
-            ),
-        ),
-        ignores=(
-            # No way out found is the same call with the word for no way.
-            module(
-                "INFO",
-                "overseer: stratholme exit: door {}, way out {}",
-                "closed",
-                "none",
-            ),
-            module(
-                "WARN",
-                "overseer: stratholme exit: {} of '{}' still in the yard after {} "
-                "minutes; the way out gives up and the ordinary drives take them",
-                5,
-                "Grug",
-                20,
-            ),
-        ),
-    ),
+    ("stratholme-exit-yard", "the-way-out-was-logged"): STRATHOLME_WAY_OUT,
+    (
+        "stratholme-restart-yard-recovery",
+        "the-way-out-was-logged",
+    ): STRATHOLME_WAY_OUT,
     (
         "gnomeregan-exit-hearth-on-cooldown",
         "the-lethal-road-was-refused-or-hearthed",
