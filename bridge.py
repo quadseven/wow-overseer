@@ -6620,8 +6620,7 @@ def _raid_stone(cur, keyword: str):
                                guildjobs.spots_from_rows(_JOB_STONES))
 
 
-def _raid_stone_seats(cur, keyword: str, roles: dict, names: list,
-                      head: str = "") -> tuple:
+def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
     """stonegather.Seat per lineup member with a fresh snapshot. `roles` is
     name -> role, `names` the ordered family, `head` the leader to summon."""
     if not roles:
@@ -6629,10 +6628,8 @@ def _raid_stone_seats(cur, keyword: str, roles: dict, names: list,
     marks = ", ".join(["%s"] * len(roles))
     cur.execute(_RAID_STONE_SEATS_SQL.format(holes=marks), tuple(roles))
     rows = cur.fetchall()
-    room = _fetch_free_slots(list(roles))
     held = _errand_names() | _RAID_STONE_BUSY.get("names", frozenset())
     family = set(names)
-    need = stonegather.room_slots(keyword)
     return tuple(
         stonegather.Seat(
             name=str(row["name"]), role=str(roles.get(str(row["name"])) or ""),
@@ -6641,7 +6638,6 @@ def _raid_stone_seats(cur, keyword: str, roles: dict, names: list,
             in_combat=bool(row.get("in_combat")),
             busy=str(row["name"]) in held, head=str(row["name"]) == head,
             family=str(row["name"]) in family,
-            room=int(room.get(str(row["name"])) or 0) >= need,
             group=int(row.get("group_leader") or 0))
         for row in rows)
 
@@ -6677,7 +6673,7 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
         if stone is None:
             return ""
         roles = {str(seat[2]): str(seat[4]) for seat in seats}
-        found = _raid_stone_seats(cur, keyword, roles, names)
+        found = _raid_stone_seats(cur, roles, names)
         step = stonegather.pair(found, stone, _raid_stone_walks(cur), now - since,
                                 stonegather.pair_wait(keyword))
     except Exception:
@@ -6727,7 +6723,7 @@ def _raid_stone_orders() -> list:
             if stone is None or not roles:
                 continue
             seats = _raid_stone_seats(
-                cur, keyword, roles, fam["names"], str(fam["leader"]["name"]))
+                cur, roles, fam["names"], str(fam["leader"]["name"]))
         orders.append((family, int(rows[0]["id"]), seats, stone,
                        raidrun.MAPS[keyword]))
     return orders

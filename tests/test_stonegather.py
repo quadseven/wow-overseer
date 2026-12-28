@@ -60,13 +60,12 @@ class ThePair(unittest.TestCase):
             {"alive": False},
             {"in_combat": True},
             {"map_id": 1},
-            {"room": False},
         ):
             with self.subTest(facts):
                 step = self.step([seat("Ana", 50, **facts)])
                 self.assertEqual(step.walkers, ())
                 self.assertFalse(step.ready)
-                self.assertIn("no free seat with bag room", step.why)
+                self.assertIn("no free seat", step.why)
 
     def test_the_wait_ends(self):
         step = self.step([seat("Ana", 800)], waited=stonegather.PAIR_WAIT_SECONDS)

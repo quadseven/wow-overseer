@@ -52,13 +52,6 @@ PAIR_WAITS = {raidrun.UPPER_SPIRE: 1200.0}
 ASK_AGAIN_SECONDS = 60.0
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
-# The raid order takes a seat with fewer free slots than this away to a vendor
-# before it forms the raid (Overseer.Raid.FreeSlotFloor), and no walk brings a
-# raid member back to the stone afterwards.
-ROOM_SLOTS = 6
-# It takes only seats the module steers, and an Upper Spire order's seats outside
-# the family are none of those, so their full bags do not move them off the stone.
-ROOM_BY_RAID = {raidrun.UPPER_SPIRE: 0}
 # These refusals end by themselves, so they are asked again more often: the raid
 # has not taken the seat in yet, or the seat is on its way somewhere.
 PASSING = (
@@ -87,11 +80,6 @@ def pair_wait(keyword: str) -> float:
     return PAIR_WAITS.get(keyword, PAIR_WAIT_SECONDS)
 
 
-def room_slots(keyword: str) -> int:
-    """How many free slots a seat needs to stay at this raid's stone."""
-    return ROOM_BY_RAID.get(keyword, ROOM_SLOTS)
-
-
 @dataclass(frozen=True)
 class Seat:
     """One lineup member as the snapshot has it. `busy` is another errand's."""
@@ -106,7 +94,6 @@ class Seat:
     busy: bool = False
     head: bool = False
     family: bool = False
-    room: bool = True  # ROOM_SLOTS free, so the raid order leaves it there
     group: int = 0  # the guid that leads its group, 0 for none
 
 
@@ -185,7 +172,6 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     free = not (seat.head or seat.family or seat.busy or seat.group)
     return (
         free
-        and seat.room
         and seat.alive
         and not seat.in_combat
         and rested
@@ -202,7 +188,7 @@ def pair(
     `waited` is how long the order has waited for the pair, `limit` the longest
     it does (pair_wait).
     """
-    there = clickers([s for s in seats if s.room], stone)
+    there = clickers(seats, stone)
     if len(there) >= 2:
         why = "%s and %s stand at the stone" % there[:2]
         return Pair(True, there[:2], why=why, names=there[:2])
@@ -225,7 +211,7 @@ def pair(
     walkers = tuple(s.name for s in near[: max(0, want)])
     names = (*there, *coming, *walkers)
     if not names:
-        return Pair(False, why="no free seat with bag room is on the stone's continent")
+        return Pair(False, why="no free seat is on the stone's continent")
     why = "waits for two at the stone: %s" % ", ".join(names)
     return Pair(False, there, walkers, why, names)
 

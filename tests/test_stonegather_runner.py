@@ -52,11 +52,6 @@ class _Cursor:
 
 
 class _World(unittest.TestCase):
-    full = ()
-
-    def free_slots(self, names):
-        return {n: 5 if n in self.full else 6 for n in names}
-
     def setUp(self):
         self.rows = []
 
@@ -68,7 +63,6 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_insert_corps_row", insert),
             mock.patch.object(bridge, "_raid_stone", lambda cur, keyword: STONE),
             mock.patch.object(bridge, "_errand_names", return_value=set()),
-            mock.patch.object(bridge, "_fetch_free_slots", self.free_slots),
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
             mock.patch.dict(bridge._RAID_STONE_BUSY, clear=True),
             mock.patch.dict(bridge._RAID_STONE_WAIT, clear=True),
@@ -118,21 +112,17 @@ class TheOrderWaits(_World):
         self.wait(_Cursor([_row("Ana", 900), _row("Bo", 800), _row("Cy", 5000)]))
         self.assertEqual([row[0] for row in self.rows], ["Ana", "Cy"])
 
-    def test_who_has_full_bags_is_not_sent_and_does_not_count(self):
-        # The raid order would take it from the stone to a vendor.
-        self.full = ("Ana", "Bo")
-        cur = _Cursor([_row("Ana", 9), _row("Bo", 800), _row("Cy", 5000)])
-        self.assertIn("Cy", self.wait(cur))
-        self.assertEqual([row[0] for row in self.rows], ["Cy"])
-
-    def test_full_bags_keep_nobody_from_the_upper_spire_stone(self):
-        # No seat outside the family is one the raid order walks to a vendor.
-        none = mock.Mock(side_effect=lambda names: dict.fromkeys(names, 0))
-        with mock.patch.object(bridge, "_fetch_free_slots", none):
-            cur = _Cursor([_row("Ana", 9), _row("Bo", 800), _row("Cy", 5000)])
-            self.assertIn("Ana, Bo", self.wait(cur, raidrun.UPPER_SPIRE))
-            self.assertEqual([row[0] for row in self.rows], ["Bo"])
-            self.assertIn("no free seat", self.wait(cur))
+    def test_a_seat_with_full_bags_may_click(self):
+        # The raid order walks only the family to a vendor, so nobody's bags are read.
+        for keyword in (MC, raidrun.UPPER_SPIRE):
+            with (
+                self.subTest(keyword),
+                mock.patch.object(bridge, "_fetch_free_slots") as bags,
+            ):
+                cur = _Cursor([_row("Ana", 9), _row("Bo", 8), _row("Cy", 5000)])
+                self.assertEqual(self.wait(cur, keyword), "")
+                self.assertEqual(self.rows, [])
+                bags.assert_not_called()
 
     def test_it_does_not_wait_for_ever(self):
         now = time.monotonic()
