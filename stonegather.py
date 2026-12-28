@@ -1,0 +1,257 @@
+"""A raid gathers at its door by the meeting stone (#3734, #4739).
+
+The worldserver seats every online lineup member in one raid as soon as the
+order starts, whatever continent it stands on, and a meeting stone summons any
+member of the clicker's raid from anywhere. So two seats at the stone beside
+the door bring the raid leader and everybody else, one after the other, and
+nobody needs a boat, a portal or the walk up the mountain.
+
+Two decisions, no I/O:
+
+    pair(facts)      which two seats stand at the stone, or who walks there.
+                     The order starts when two stand there, or when the wait
+                     is over.
+    summon(facts)    the next seat to summon, and by whom.
+
+A summon is the players' own: two members of the raid click the stone. It is no
+cheat and no command.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+from dataclasses import dataclass
+
+import guildroute
+
+SOURCE = "raid-stone"
+KIND = "summon"
+# How often an order is looked at while nobody is summoned.
+CYCLE_SECONDS = 10.0
+
+# The module walks both clickers the last yards to the stone from this far.
+AT_STONE_YARDS = 35.0
+# A seat nearer than this to the stone walks to the door by itself, and a second
+# summon would only pull it back from the door to the stone.
+NEAR_YARDS = 400.0
+# How long one arrival is held at the stone: the module's own limit.
+STAY_SECONDS = 2400
+# A walk row younger than this may still be under way.
+WALK_SECONDS = guildroute.FAR_WALK_FOLLOW_SECONDS
+# A seat whose walk to the stone ended without it standing there is not asked
+# again at once: the next nearest goes.
+WALK_REST_SECONDS = 1800.0
+# The order does not wait for the pair for ever.
+PAIR_WAIT_SECONDS = 3600.0
+# One seat is asked for again after this long.
+ASK_AGAIN_SECONDS = 60.0
+# A seat that did not come this often no longer keeps the pair at the stone.
+MAX_TRIES = 4
+# The raid order takes a seat with fewer free slots than this away to a vendor
+# before it forms the raid (Overseer.Raid.FreeSlotFloor), and no walk brings a
+# raid member back to the stone afterwards.
+ROOM_SLOTS = 6
+# These refusals end by themselves, so they are asked again more often: the raid
+# has not taken the seat in yet, or the seat is on its way somewhere.
+PASSING = (
+    "not in the same party",
+    "in combat",
+    "in flight",
+    "being teleported",
+    "already casting",
+    "summon pending",
+)
+MAX_WAITS = 10
+# A summon ends within the module's own ceiling for one row.
+ROW_SECONDS = 150.0
+
+_ROLE_ORDER = {"tank": 1, "healer": 2}
+
+
+def enabled(environ=None) -> bool:
+    """RAID_STONE_GATHER, on unless it is turned off."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RAID_STONE_GATHER", "1")).strip() not in ("0", "false", "off")
+
+
+@dataclass(frozen=True)
+class Seat:
+    """One lineup member as the snapshot has it. `busy` is another errand's."""
+
+    name: str
+    role: str = ""
+    map_id: int | None = None
+    x: float = 0.0
+    y: float = 0.0
+    alive: bool = True
+    in_combat: bool = False
+    busy: bool = False
+    head: bool = False
+    family: bool = False
+    room: bool = True  # ROOM_SLOTS free, so the raid order leaves it there
+    group: int = 0  # the guid that leads its group, 0 for none
+
+
+@dataclass(frozen=True)
+class Walk:
+    """The last walk to the stone that was asked of a seat."""
+
+    age: float
+    open: bool
+
+
+@dataclass(frozen=True)
+class Ask:
+    """How often a seat was summoned in this order, and how long ago."""
+
+    tries: int
+    age: float
+    waits: int = 0
+
+    @property
+    def spent(self) -> bool:
+        return self.tries >= MAX_TRIES or self.waits >= MAX_WAITS
+
+
+@dataclass(frozen=True)
+class Pair:
+    ready: bool
+    clickers: tuple = ()
+    walkers: tuple = ()
+    why: str = ""
+    names: tuple = ()  # all who stand there, are on their way or go now
+
+
+@dataclass(frozen=True)
+class Summon:
+    who: str
+    clicker: str
+    helper: str
+
+    @property
+    def command(self) -> str:
+        return "use %s" % self.who
+
+
+def yards(seat: Seat, stone) -> float:
+    if seat.map_id is None or int(seat.map_id) != int(stone.map_id):
+        return math.inf
+    return math.hypot(float(seat.x) - float(stone.x), float(seat.y) - float(stone.y))
+
+
+def walk_command(stone) -> str:
+    """The walk to the stone, held there on arrival until the raid is over."""
+    cap = guildroute.errand_cap_word(guildroute.FAR_WALK_YARDS)
+    return "%s%s stay:%d" % (stone.command, cap, STAY_SECONDS)
+
+
+def release_command(stone) -> str:
+    """The same walk without a stay: arriving at once lets the seat go."""
+    return stone.command
+
+
+def clickers(seats, stone) -> tuple:
+    """The seats that can click the stone now, the nearest first. The leader is
+    summoned and never clicks."""
+    there = [
+        s for s in seats if s.alive and not s.head and yards(s, stone) <= AT_STONE_YARDS
+    ]
+    return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
+
+
+def _may_walk(seat: Seat, stone, walks: dict) -> bool:
+    walk = walks.get(seat.name)
+    rested = walk is None or (not walk.open and walk.age >= WALK_REST_SECONDS)
+    free = not (seat.head or seat.family or seat.busy or seat.group)
+    return (
+        free
+        and seat.room
+        and seat.alive
+        and not seat.in_combat
+        and rested
+        and yards(seat, stone) < math.inf
+    )
+
+
+def pair(seats, stone, walks: dict, waited: float) -> Pair:
+    """Whether two seats stand at the stone, or who walks there next.
+
+    `walks` is name -> Walk, the last walk to the stone asked of each seat;
+    `waited` is how long the order has waited for the pair.
+    """
+    there = clickers([s for s in seats if s.room], stone)
+    if len(there) >= 2:
+        why = "%s and %s stand at the stone" % there[:2]
+        return Pair(True, there[:2], why=why, names=there[:2])
+    if waited >= PAIR_WAIT_SECONDS:
+        return Pair(True, why="nobody else reached the stone in an hour")
+    coming = [
+        s.name
+        for s in seats
+        if s.name not in there
+        and s.name in walks
+        and walks[s.name].open
+        and walks[s.name].age < WALK_SECONDS
+    ]
+    want = 2 - len(there) - len(coming)
+    near = sorted(
+        (s for s in seats if s.name not in there and _may_walk(s, stone, walks)),
+        key=lambda s: (yards(s, stone), s.name),
+    )
+    walkers = tuple(s.name for s in near[: max(0, want)])
+    names = (*there, *coming, *walkers)
+    if not names:
+        return Pair(False, why="no free seat with bag room is on the stone's continent")
+    why = "waits for two at the stone: %s" % ", ".join(names)
+    return Pair(False, there, walkers, why, names)
+
+
+def _far(seat: Seat, stone, inside_map: int) -> bool:
+    return seat.map_id != inside_map and yards(seat, stone) > NEAR_YARDS
+
+
+def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
+    """The next seat to summon, or None when there is nobody or no pair.
+
+    The leader comes first, since the raid ends its approach when the leader
+    stays away; then tanks, healers and the rest. A seat that could not come is
+    asked again after every other seat had its turn. `asked` is name -> Ask.
+    """
+    pair_now = clickers(seats, stone)
+    if len(pair_now) < 2:
+        return None
+    raid = {seat.name: seat.group for seat in seats}[pair_now[0]]
+    waiting = []
+    for seat in seats:
+        # The stone brings members of the clicker's raid and nobody else.
+        if not raid or seat.group != raid:
+            continue
+        ask = asked.get(seat.name)
+        if ask is not None and (ask.age < ASK_AGAIN_SECONDS or ask.spent):
+            continue
+        if not seat.alive or seat.in_combat or not _far(seat, stone, inside_map):
+            continue
+        rank = 0 if seat.head else _ROLE_ORDER.get(seat.role, 3)
+        turns = ask.tries + ask.waits if ask else 0
+        waiting.append((turns, rank, seat.name))
+    if not waiting:
+        return None
+    return Summon(min(waiting)[2], pair_now[0], pair_now[1])
+
+
+def passes(detail) -> bool:
+    """Whether a refused summon can go through by itself in a while."""
+    return any(words in str(detail or "") for words in PASSING)
+
+
+def gathered(seats, stone, inside_map: int, asked: dict) -> bool:
+    """Nobody is left whom a summon may still bring, or the leader is inside:
+    the pair is let go."""
+    if any(seat.head and seat.map_id == inside_map for seat in seats):
+        return True
+    return not any(
+        _far(seat, stone, inside_map)
+        and (seat.name not in asked or not asked[seat.name].spent)
+        for seat in seats
+    )
