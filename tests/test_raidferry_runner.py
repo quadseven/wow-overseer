@@ -4,6 +4,7 @@ Names here are invented.
 """
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -234,6 +235,46 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "crossed Bev, Cal; did not cross Pax (character is dead)", said[-1]
         )
 
+    def _stalled(self, action, start=2442, now=2438, home=1, broken=False):
+        """Drive one ferry whose Pax stalls; who was sent home, and the line."""
+        stall = "stopped getting nearer the spawn"
+        this = _Bridge(walks={"Pax": [stall]})
+        result = {"outcome": "stalled", "start_yards": start, "yards_now": now}
+        conn = mock.MagicMock()
+        cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchone.return_value = {"home_map": home}
+        sent = []
+        answer = mock.Mock(return_value={"result": json.dumps(result)})
+        if broken:
+            answer.side_effect = RuntimeError("the read failed")
+        with (
+            mock.patch.object(bridge, "_command_answer", answer),
+            mock.patch.object(bridge, "_connect", return_value=conn),
+            mock.patch.object(
+                bridge, "_insert_hearth", lambda *asked: sent.append(asked) or 7
+            ),
+        ):
+            said = _drive(this, action)
+        self._ended(this, action)
+        self.assertIn("crossed Bev, Cal; did not cross Pax (%s)" % stall, said[-1])
+        return sent
+
+    def test_a_member_that_cannot_leave_its_spot_uses_its_own_stone(self):
+        self.assertEqual(self._stalled(_plan()), [("Pax", "raidferry")])
+
+    def test_a_member_that_came_nearer_keeps_its_stone(self):
+        self.assertEqual(self._stalled(_plan(), now=900), [])
+
+    def test_a_home_on_another_continent_is_no_help(self):
+        self.assertEqual(self._stalled(_plan(), home=571), [])
+
+    def test_a_family_member_is_left_to_its_own_pass(self):
+        action = dataclasses.replace(_plan(), roster=("Pax",))
+        self.assertEqual(self._stalled(action), [])
+
+    def test_a_failed_read_does_not_end_the_ferry(self):
+        self.assertEqual(self._stalled(_plan(), broken=True), [])
+
     def test_a_member_still_walking_is_not_waited_for_past_the_gathering(self):
         this, action = _Bridge(walks={"Pax": ["never"]}), _plan()
         with (
@@ -257,6 +298,13 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
         said = _drive(this, action)
         self._ended(this, action)
         self.assertEqual(_verbs(this, "Mageo"), [*["walk-to-spawn"] * 3, "11418"])
+        self.assertIn("crossed Bev, Cal, Pax", said[-1])
+
+    def test_a_passenger_whose_old_walk_still_runs_is_asked_again(self):
+        walking = "a walk is already under way for this character"
+        this, action = _Bridge(walks={"Pax": [walking]}), _plan()
+        said = _drive(this, action)
+        self.assertEqual(_verbs(this, "Pax")[:2], ["walk-to-spawn"] * 2)
         self.assertIn("crossed Bev, Cal, Pax", said[-1])
 
     def test_a_busy_mage_is_not_asked_past_the_gathering(self):

@@ -41629,7 +41629,7 @@ async def _raid_ferry_walk(owner, action, name, command) -> str:
     while True:
         why = await _raid_ferry_hop(owner, name, action.route.hop) if hop else ""
         hop = hop and bool(why)
-        why = why or await _raid_ferry_go(owner, name, command)
+        why = why or await _raid_ferry_go(owner, name, command, name not in action.roster)
         if not raidferry.passes(why) or time.monotonic() >= until:
             return why
         # The worldserver holds a caster it refused still for less than a minute,
@@ -41645,9 +41645,10 @@ async def _raid_ferry_hop(owner, name, spell) -> str:
     return answer["why"] or "the teleport to the meeting city was not answered"
 
 
-async def _raid_ferry_go(owner, name, command) -> str:
+async def _raid_ferry_go(owner, name, command, stone) -> str:
     """One walk to the inn: "" on arrival, else why not. A walk the realm has
-    no far walk slot for waits its turn in the guild's one line."""
+    no far walk slot for waits its turn in the guild's one line. With `stone`,
+    a member that cannot leave its spot uses its own hearthstone."""
     row = guildcorps.Row("job", command, "", raidferry.SOURCE)
     cap = guildroute.walk_max(command) or guildroute.TRAINER_WALK_YARDS
     waiter = SimpleNamespace(holder=name, action=raidferry.SOURCE)
@@ -41663,15 +41664,38 @@ async def _raid_ferry_go(owner, name, command) -> str:
             row_id = await asyncio.to_thread(insert)
             if not row_id:
                 return "the walk was not written"
-            answer, _row = await owner._follow_guild_walk(
+            answer, row_id = await owner._follow_guild_walk(
                 "raid ferry", name, row_id, cap, insert, "the inn")
             if answer.state == guildroute.ARRIVED:
                 return ""
             if not guildroute.refused_far_full(answer.said) or not (
                     await owner._wait_far_turn(waiter, deadline)):
+                if stone:
+                    await asyncio.to_thread(_raid_ferry_stone, name, row_id)
                 return answer.said or "the walk was not answered"
     finally:
         _FAR_WALKS_STARTING.discard(name)
+
+
+def _raid_ferry_stone(name, row_id) -> None:
+    """Send a member home by its own stone when its walk could not leave the
+    spot, so that the next ferry finds it on a road. A home off the two old
+    continents is no help and is left alone. Never fails the ferry."""
+    try:
+        said = (_command_answer(row_id) or {}).get("result") or "{}"
+        if not raidferry.stranded(json.loads(said)):
+            return
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_HEARTH_ENDS_SQL, (name,))
+            home = cur.fetchone()
+        if not home or _raid_ferry_int(home["home_map"], -1) not in (
+                raidferry.MEETING_MAP, raidferry.DEST_MAP):
+            return
+        if _insert_hearth(name, raidferry.SOURCE):
+            log.info("raid ferry: %s cannot leave its spot on foot and uses its "
+                     "own hearthstone", name)
+    except Exception:
+        log.exception("raid ferry: the hearthstone of %s was not asked for", name)
 
 
 async def _raid_ferry_order(owner, target, kind, command) -> dict:

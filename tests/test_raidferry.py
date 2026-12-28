@@ -131,6 +131,13 @@ class ThePlannerRefusesAMageWhoCannotOpenThePortal(unittest.TestCase):
                 self.assertEqual(action.walks, ())
                 self.assertIn(phrase, action.why)
 
+    def test_the_reason_names_the_mage_that_could_open_it_but_for_a_hold(self):
+        bare = mage("Ada", portal_runes=0, teleport_runes=0)
+        held = mage("Mageo", busy=True)
+        action = raidferry.plan(facts([bare, held, person("Pax"), person("Bev")]))
+        self.assertEqual(action.word, raidferry.NONE)
+        self.assertEqual(action.why, "Mageo: the character is already held")
+
     def test_an_alliance_race_is_not_a_horde_portal_mage(self):
         action = raidferry.plan(facts([mage(race=1), person("Pax")]))
         self.assertEqual(action.word, raidferry.NONE)
@@ -140,6 +147,21 @@ class ThePlannerRefusesAMageWhoCannotOpenThePortal(unittest.TestCase):
         action = raidferry.plan(facts(party(), faction="neutral"))
         self.assertEqual(action.word, raidferry.NONE)
         self.assertIn("no portal route", action.why)
+
+    def test_only_a_far_walk_that_got_nowhere_is_stranded(self):
+        def answer(start=2442.0, now=2438.0, outcome="stalled"):
+            return {"outcome": outcome, "start_yards": start, "yards_now": now}
+
+        self.assertTrue(raidferry.stranded(answer()))
+        self.assertTrue(raidferry.stranded(answer(now=2600.0)))
+        for said in (
+            answer(now=2300.0),
+            answer(start=300.0, now=299.0),
+            answer(outcome="died"),
+            {"outcome": "stalled", "start_yards": 2442.0},
+            None,
+        ):
+            self.assertFalse(raidferry.stranded(said), said)
 
     def test_an_alliance_guild_casts_its_own_portal(self):
         lumo = mage("Lumo", race=1, spells=(10059, 3561))
