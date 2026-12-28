@@ -143,6 +143,9 @@ PASSING = (
     "already casting",
     "on a transport",
 )
+# A far walk that came less than this nearer in all its time stands where no
+# road leads out, a ledge or a mountain top.
+STRANDED_YARDS = 50.0
 
 # The words. FERRY is a portal party. TELEPORT is a mage crossing alone.
 # NONE is the honest no-op.
@@ -367,6 +370,20 @@ def passes(why) -> bool:
     """Whether a refused walk or teleport is worth asking again in a moment."""
     text = str(why or "")
     return any(words in text for words in PASSING)
+
+
+def stranded(answer) -> bool:
+    """Whether the worldserver's answer to a walk says that the member could not
+    leave the spot it stood on, far from the inn. An answer without both
+    distances says nothing."""
+    if not isinstance(answer, dict) or answer.get("outcome") != "stalled":
+        return False
+    try:
+        start = float(answer["start_yards"])
+        now = float(answer["yards_now"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return start > SHORT_WALK_YARDS and start - now < STRANDED_YARDS
 
 
 def may_leave(action: Action, arrived) -> bool:

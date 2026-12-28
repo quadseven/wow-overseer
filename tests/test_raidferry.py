@@ -141,6 +141,21 @@ class ThePlannerRefusesAMageWhoCannotOpenThePortal(unittest.TestCase):
         self.assertEqual(action.word, raidferry.NONE)
         self.assertIn("no portal route", action.why)
 
+    def test_only_a_far_walk_that_got_nowhere_is_stranded(self):
+        def answer(start=2442.0, now=2438.0, outcome="stalled"):
+            return {"outcome": outcome, "start_yards": start, "yards_now": now}
+
+        self.assertTrue(raidferry.stranded(answer()))
+        self.assertTrue(raidferry.stranded(answer(now=2600.0)))
+        for said in (
+            answer(now=2300.0),
+            answer(start=300.0, now=299.0),
+            answer(outcome="died"),
+            {"outcome": "stalled", "start_yards": 2442.0},
+            None,
+        ):
+            self.assertFalse(raidferry.stranded(said), said)
+
     def test_an_alliance_guild_casts_its_own_portal(self):
         lumo = mage("Lumo", race=1, spells=(10059, 3561))
         seats = [lumo, person("Tib", race=3), person("Wen", race=4)]
