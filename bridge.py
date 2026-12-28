@@ -31820,6 +31820,19 @@ class Bridge(discord.Client):
                          "family's aim is cleared", action.quest_id,
                          len(holders))
                 return
+        # THE WALK IS JUDGED AGAIN FROM WHERE THE LEADER IS NOW (#2584). The
+        # council passes over a quest whose walk crosses ground the family
+        # died on, but only when it chooses, once an hour. The goal stays: the
+        # council chooses again, and the next lease aims it if the walk is
+        # clear by then.
+        if not await asyncio.to_thread(
+                _pass_over_deadly_quests, bonds.head_of_family(), (),
+                action.quest_id):
+            cleared = await asyncio.to_thread(_aim_traveller, 0)
+            log.info("goal: quest %d stands down - its walk from here crosses "
+                     "ground the family died on, and %d stale aim(s) are "
+                     "cleared", action.quest_id, cleared)
+            return
         aimed = await asyncio.to_thread(_aim_traveller, action.quest_id)
         # Logged every time it is renewed, with the count of rows actually
         # written: this project has been burned repeatedly by "delivered"
