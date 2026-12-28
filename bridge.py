@@ -44840,7 +44840,9 @@ def _guild_wearers() -> tuple:
             names = sorted(guilds)
             worn = [row for row in _fetch_scored_gear(names)
                     if row.get("equipment_slot") is not None]
-            wearers = [dict(row, guild=guilds.get(str(row.get("name") or "")))
+            roster = set(_fetch_enabled_roster_names())
+            wearers = [dict(row, guild=guilds.get(str(row.get("name") or "")),
+                            roster=str(row.get("name") or "") in roster)
                        for row in _fetch_wearers(names)]
         except Exception as exc:
             if cache is not None:
@@ -44880,14 +44882,16 @@ def _rare_wanted_by(holder: str, row: dict):
             else:
                 book = _jev_item_book()
                 result = equipscore.wanted_by(piece[0], wearers, worn, book)
-                # The holder's own equips are the gear drive's: a piece the
+                # A roster member's equips are the gear drive's: a piece the
                 # drive has settled against is worn by nobody and was kept
-                # for ever (#2381). One with a second use stays.
-                if holder in result and equipscore.drive_keeps_worn(
-                        piece[0], wearers, gear, book):
-                    own = next((equipscore.wearer_from_row(w) for w in wearers
-                                if w.get("name") == holder), None)
-                    if not boundgear.second_use(piece[0], own, gear, book):
+                # for ever (#2381). One with a second use stays. The equip
+                # pass dresses every other member by the judge above.
+                own = next((w for w in wearers if w.get("name") == holder), {})
+                if (holder in result and own.get("roster")
+                        and equipscore.drive_keeps_worn(
+                            piece[0], [own], gear, book)):
+                    if not boundgear.second_use(
+                            piece[0], equipscore.wearer_from_row(own), gear, book):
                         result = tuple(n for n in result if n != holder)
     except Exception as exc:
         plan = _plan_cache()

@@ -14,8 +14,10 @@ from unittest import mock
 
 import equipscore
 from _stub_modules import PYMYSQL, fresh_import
-from test_drive_verdict import ARCHAEDIC, BOOK, GRUG, NAGLERING, SEAL
+from test_drive_verdict import ARCHAEDIC, BOOK, NAGLERING, SEAL
+from test_drive_verdict import GRUG as MEMBER
 
+GRUG = dict(MEMBER, roster=True)
 SEAL = dict(SEAL, fire_res=0, itemset=0)
 BETTER = dict(SEAL, item_guid=7, item_level=80, stat_value1=60)
 
@@ -87,6 +89,33 @@ class TheHolderIsJudgedByTheDrive(unittest.TestCase):
     def test_a_holder_the_drive_cannot_judge_is_kept(self):
         self.assertEqual(
             self.wanted(SEAL, ["Grug"], wearers=[dict(GRUG, name="Zug")]), ("Grug",)
+        )
+
+    def test_a_holder_the_drive_does_not_dress_is_kept(self):
+        """The drive dresses the enabled roster alone. The equip pass dresses
+        every other guild member by the guild's judge, whose word stands."""
+        for wearer in (dict(GRUG, roster=False), MEMBER):
+            with self.subTest(roster=wearer.get("roster")):
+                self.assertEqual(self.wanted(SEAL, ["Grug"], [wearer]), ("Grug",))
+
+    def test_the_guild_read_marks_the_enabled_roster(self):
+        rows = [dict(MEMBER), dict(MEMBER, name="Zug")]
+        with (
+            mock.patch.object(
+                self.bridge,
+                "_fetch_guild_members",
+                return_value=[{"name": r["name"], "guild": "Cave"} for r in rows],
+            ),
+            mock.patch.object(self.bridge, "_fetch_scored_gear", return_value=[]),
+            mock.patch.object(self.bridge, "_fetch_wearers", return_value=rows),
+            mock.patch.object(
+                self.bridge, "_fetch_enabled_roster_names", return_value=["Grug"]
+            ),
+            mock.patch.dict(self.bridge._RARE_WEARERS_READ, clear=True),
+        ):
+            wearers, _worn = self.bridge._guild_wearers()
+        self.assertEqual(
+            {w["name"]: w["roster"] for w in wearers}, {"Grug": True, "Zug": False}
         )
 
 
