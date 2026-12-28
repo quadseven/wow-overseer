@@ -154,5 +154,41 @@ class TheRankUpDecreeNamesATrainer(unittest.TestCase):
         self.assertEqual(name, "Therum Deepforge")
 
 
+class StoneSummonDecree(unittest.TestCase):
+    """The Blackrock Mountain stone is asked for the summon itself (#1570)."""
+
+    ID = "raid-straggler-summon-at-spawned-brm-stone"
+
+    def setUp(self):
+        self.doc = loads((DECREES / (self.ID + ".yaml")).read_text(encoding="utf-8"))
+
+    def test_the_rows_are_judged_by_who_clicks_the_stone(self):
+        # The summon row's target_name is the clicker; its command names the
+        # raider that is brought over.
+        order = self.doc["act"][0]["command"]
+        judged = [
+            o["sql"]
+            for o in self.doc["observe"]
+            if "kind = 'summon'" in o.get("sql", "")
+        ]
+        self.assertEqual(len(judged), 2)
+        for sql in judged:
+            self.assertIn(f"target_name = '{order['who']}'", sql)
+            self.assertIn(f"command = '{order['text']}'", sql)
+
+    def test_two_stand_at_the_stone_and_a_third_is_overseas(self):
+        world = World()
+        world.chars.update({"Grumpzug": 11, "Frostymon": 12, "Fleshless": 13})
+        plan = compile_seed(self.doc, world, SCHEMA, anchors_mod.Anchors.load())
+        moved = [
+            s.sql
+            for s in plan.statements
+            if s.sql.startswith("UPDATE `acore_characters`.`characters`")
+        ]
+        self.assertEqual(len(moved), 3)
+        self.assertEqual(sum("`map` = 0" in sql for sql in moved), 2)
+        self.assertEqual(sum("`map` = 1" in sql for sql in moved), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
