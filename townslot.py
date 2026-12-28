@@ -671,6 +671,31 @@ def stranded_nonleader_aims(aims, leader: str, *, ground, releasable) -> tuple:
     )
 
 
+# HOW LONG A FOLLOWER'S GROUND AIM MUST STAND UNCHANGED BEFORE IT IS STALE
+# (#4736). mod-overseer writes the same kind of aim on a member that fell far
+# behind: the place where its leader stands. The column does not say who wrote
+# it, and a sweep that took every such aim for a leftover ended the walk back a
+# minute after it began. The module gives up a walk that gains no ground after
+# twenty minutes (TRAVEL_BACKSTOP_SECONDS), so an aim older than this is nobody's.
+STALE_AIM_SECONDS = 25 * 60.0
+
+
+def aims_that_stood(seen: dict, aims: dict, names, now: float) -> tuple:
+    """(what to remember, who may be swept) of the followers' aims in `names`.
+
+    `seen` is what the last sweep of this family remembered, name -> (aim,
+    since). An aim that changed starts anew, and a name not in `names` is
+    forgotten, so the count never spans two errands."""
+    kept = {}
+    for name in names:
+        aim = aims.get(name, "")
+        before = seen.get(name)
+        kept[name] = before if before and before[0] == aim else (aim, now)
+    return kept, tuple(
+        name for name in names if now - kept[name][1] >= STALE_AIM_SECONDS
+    )
+
+
 # HOW FAR FROM A DUNGEON DOOR A FOLLOWER'S ECONOMY AIM MUST BE BEFORE IT IS
 # PLAINLY NOT THE RUN'S (wow-overseer#230). A run's staging point, corridor
 # waypoints and door aims all sit near its door; the longest measured approach
