@@ -41218,13 +41218,15 @@ def _raid_ferry_meetings(cur) -> dict:
     """faction -> the innkeeper spawn its ferry walks to; without a faction
     whose spawn was not read."""
     entries = {route.meeting_entry: faction for faction, route in raidferry.ROUTES.items()}
+    horde = raidferry.ROUTES[raidferry.HORDE].meeting_entry
+    alliance = raidferry.ROUTES[raidferry.ALLIANCE].meeting_entry
     found = {}
     try:
         cur.execute(
             "SELECT c.guid AS guid, c.id AS entry, c.position_x AS x, "
             "c.position_y AS y FROM acore_world.creature c "
             "WHERE c.id IN (%s, %s) AND c.map = %s ORDER BY c.guid",
-            (*sorted(entries), raidferry.MEETING_MAP))
+            (horde, alliance, raidferry.MEETING_MAP))
         for row in cur.fetchall():
             found.setdefault(entries[_raid_ferry_int(row["entry"])], row)
     except Exception:
