@@ -16651,10 +16651,7 @@ class Bridge(discord.Client):
             if _raid_ferry_busy(self) & set(action.hold):
                 continue
             self._raid_ferry_hold(action.hold)
-            live[guild] = True
-            if not self._start_raid_ferry(action):
-                self._raid_ferry_free(action.hold)
-                live.pop(guild, None)
+            self._start_raid_ferry(action)
 
     def _raid_ferry_facts(self):
         """One Facts per Horde guild this pass, or () when a read failed."""
@@ -16697,7 +16694,6 @@ class Bridge(discord.Client):
             except Exception:
                 log.exception("raid ferry runner failed for %s", action.guild)
             finally:
-                self.__dict__.setdefault("_raid_ferry_live", {}).pop(action.guild, None)
                 self._raid_ferry_free(names)
                 self._raid_ferry_remember(action.guild, ending.failed)
                 log.warning("%s", ending.log)
@@ -16735,15 +16731,22 @@ class Bridge(discord.Client):
         else:
             book.pop(guild, None)
 
-    def _start_raid_ferry(self, action) -> bool:
-        """Schedule the runner. False when this object has no loop, so the
-        caller can free the names it just held."""
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return False
-        asyncio.ensure_future(self._run_raid_ferry(action))
-        return True
+    def _start_raid_ferry(self, action) -> None:
+        """Run the ferry in its own task, kept in the book until it is over:
+        that is the reference that keeps it alive."""
+        task = asyncio.ensure_future(self._run_raid_ferry(action))
+        self._raid_ferry_live[action.guild] = task
+        task.add_done_callback(lambda done: self._raid_ferry_task_done(action, done))
+
+    def _raid_ferry_task_done(self, action, task) -> None:
+        """The task is over, also one that ended before its runner began and so
+        let nobody go itself."""
+        if self._raid_ferry_live.get(action.guild) is task:
+            del self._raid_ferry_live[action.guild]
+            self._raid_ferry_free(action.hold)
+        if not task.cancelled() and task.exception() is not None:
+            log.error("raid ferry runner failed for %s", action.guild,
+                      exc_info=task.exception())
 
     async def _set_family_job(self, cohort, mode: str, source: str) -> int:
         """Write another family's job on every member, and say so (#215).

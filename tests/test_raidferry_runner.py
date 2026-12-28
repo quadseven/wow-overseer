@@ -176,6 +176,7 @@ for _name in (
     "_raid_ferry_free",
     "_raid_ferry_remember",
     "_start_raid_ferry",
+    "_raid_ferry_task_done",
 ):
     setattr(_Bridge, _name, getattr(bridge.Bridge, _name))
 
@@ -309,12 +310,47 @@ class TheRunnerStandsDownWhenItShouldNotStart(unittest.TestCase):
     def test_a_planned_ferry_holds_its_members_at_once(self):
         this = _Bridge()
         started = []
-        this._start_raid_ferry = lambda action: started.append(action) or True
+        this._start_raid_ferry = started.append
         self._once(this, self._found())
         self.assertEqual(len(started), 1)
         self.assertEqual(this._raid_ferry_names, {"Mageo", "Pax", "Bev"})
         self.assertLessEqual({"Mageo", "Pax", "Bev"}, this._claims.guild_busy(this))
-        self.assertIn(GUILD, this._raid_ferry_live)
+
+    def test_a_started_ferry_is_kept_until_it_is_over(self):
+        this = _Bridge()
+        seen = []
+
+        async def run():
+            this._raid_ferry_facts = lambda: self._found()
+            await this._raid_ferry_once()
+            task = this._raid_ferry_live[GUILD]
+            await this._raid_ferry_once()
+            seen.append(this._raid_ferry_live[GUILD] is task)
+            await task
+            await asyncio.sleep(0)
+
+        with mock.patch.dict(os.environ, {"RAID_PORTAL_FERRY": "1"}), _patch(this):
+            asyncio.run(run())
+        self.assertEqual(seen, [True])
+        self.assertEqual(this._raid_ferry_live, {})
+        self.assertEqual(_verbs(this).count("party-up"), 1)
+
+    def test_a_ferry_cancelled_before_it_began_lets_everybody_go(self):
+        this = _Bridge()
+
+        async def run():
+            this._raid_ferry_facts = lambda: self._found()
+            await this._raid_ferry_once()
+            task = this._raid_ferry_live[GUILD]
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(0)
+
+        with mock.patch.dict(os.environ, {"RAID_PORTAL_FERRY": "1"}), _patch(this):
+            asyncio.run(run())
+        self.assertEqual(this.rows, [])
+        self.assertEqual(this._raid_ferry_names, set())
+        self.assertEqual(this._raid_ferry_live, {})
 
     def test_a_member_another_pass_took_since_the_read_stops_it(self):
         this = _Bridge()
