@@ -222,8 +222,8 @@ class TheMemberIsAskedAboutIt(unittest.TestCase):
 
 class WhatTheItemPlanLetsGo(unittest.TestCase):
     @staticmethod
-    def decision(route, options, skipped=()):
-        return mock.Mock(route=route, options=options, skipped=skipped)
+    def decision(route, options, skipped=(), stuck=False):
+        return mock.Mock(route=route, options=options, skipped=skipped, stuck=stuck)
 
     def test_only_a_first_choice_to_sell_or_break_down_lets_go(self):
         bank, sell = seatbags.itemplan.BANK_PERSONAL, seatbags.itemplan.SELL_VENDOR
@@ -239,6 +239,20 @@ class WhatTheItemPlanLetsGo(unittest.TestCase):
         ):
             with self.subTest(route=route, options=options, skipped=skipped):
                 got = seatbags.lets_go(self.decision(route, options, skipped))
+                self.assertIs(got, lets)
+
+    def test_a_piece_the_full_bank_cannot_take_is_let_go(self):
+        carry, bank = seatbags.itemplan.KEEP_CARRY, seatbags.itemplan.BANK_PERSONAL
+        give = seatbags.itemplan.GIVE
+        no_room = ("the carried bags are at their budget",)
+        for options, stuck, lets in (
+            ((bank,), True, True),
+            ((bank,), False, False),
+            ((carry,), True, False),
+            ((give, bank), True, False),
+        ):
+            with self.subTest(options=options, stuck=stuck):
+                got = seatbags.lets_go(self.decision(carry, options, no_room, stuck))
                 self.assertIs(got, lets)
 
     def test_the_memo_and_the_member_carry_it(self):

@@ -129,10 +129,14 @@ _LEAVES = frozenset({itemplan.SELL_VENDOR, itemplan.DISENCHANT})
 
 
 def lets_go(decision) -> bool:
-    """Is a sale or a breakdown what the plan wants for this stack (#1592)?
+    """May the sale rules be asked about this stack, as far as the plan goes?
 
-    False for one it banks, wears, gives or lists, also when that has no room
-    and the vendor is only the fallback. Stock past a full share is let go."""
+    False for one it wears, gives, lists or has a place for. Stock past a full
+    share is let go. So is a stack whose only place was its holder's own bank
+    with no room there: the plan banks a wearable piece unjudged, as a second
+    set, and with a full bank it stayed in the bags for good (#1592)."""
+    if decision.stuck:
+        return tuple(decision.options) == (itemplan.BANK_PERSONAL,)
     if decision.route not in _LEAVES:
         return False
     return itemplan_vendor.chosen_first(decision) or decision.options[0] in _LEAVES
