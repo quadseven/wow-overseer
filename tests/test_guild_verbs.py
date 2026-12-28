@@ -127,6 +127,11 @@ WRITERS = {
         "_start_social_run",
         "comp.command(door.keyword) + guildpug.pug_tail(form.pugs)",
     ): lambda: [_composition().command("dm")],
+    (
+        "bridge.py",
+        "_start_lift_run",
+        "comp.command(door.keyword)",
+    ): lambda: [_composition().command("dm")],
     ("bridge.py", "_tabard_once", "design.command()"): lambda: [
         tabard.Design({f.name: 1 for f in tabard.FIELDS}, {}, "MemberA").command()
     ],

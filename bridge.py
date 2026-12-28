@@ -141,6 +141,7 @@ import familyclass
 import familyseat
 import roadtoragnaros
 import guildpug
+import seatlift
 import seatmeter
 import guildsocial
 import gearscore
@@ -32170,6 +32171,13 @@ class Bridge(discord.Client):
         # spoken for by one ask after another, it was given no guild job.
         held, lent, needs = _hold_bag_room(held, lent, needs, _still_held(self, facts),
                                            guildrun.STOOD_STILL)
+        # THE RAID SEATS BELOW 60 GO FIRST (seatlift): their groups are formed
+        # here, not asked for, and what is left of the guild asks as before.
+        if spaced:
+            held, lent, needs, lifted = await _lift_pass(
+                self, facts, mates, held, lent, needs, doors,
+                max(0, bounds.max_groups - in_flight))
+            in_flight += lifted
         needs = await _member_loop_needs(mates, held, needs, doors)
         log.info("guild social: %s", guildsocial.census(mates, held))
         # PICK-UP GROUPS (guildpug, #591): a pug who said yes counts as free.
@@ -40421,7 +40429,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      "level in the dungeons: %s", len(all_seated - seated),
                      guildrun.SEAT_HOLD_LEVEL, ", ".join(sorted(all_seated - seated)))
     return {"rows": rows, "family": family, "busy": busy | seated | set(crafting), "in_runs": in_runs,
-            "seated": seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
+            "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "family_benched": family_benched,
             "in_flight_by_guild": by_guild, "history": history,
@@ -42313,8 +42321,13 @@ def _guild_carry_start(cur, form):
     carriers = [str(row["member"]) for row in cur.fetchall()]
     if not carriers:
         return None
-    carrier = carriers[0]
-    names = list(form.composition.names)
+    return _carry_snapshot(cur, carriers[0], form.composition.names)
+
+
+def _carry_snapshot(cur, carrier: str, names):
+    """The carry_start column: the carrier, and each member's level and
+    experience as the run starts. None when a member was not read."""
+    names = list(names)
     holes = ",".join(["%s"] * len(names))
     cur.execute(
         "SELECT name, level, xp FROM characters WHERE name IN (" + holes + ")",
@@ -42390,6 +42403,111 @@ def _start_social_run(form) -> int:
         for answer_id in form.declined:
             cur.execute(guildsocial.ANSWER_STATE_SQL, (guildsocial.DECLINED, answer_id))
     return run_id
+
+
+def _start_lift_run(group) -> int:
+    """The run seatlift formed: its overseer_guild_run row, with the experience
+    its members start with, and the module's finder row as _start_social_run
+    writes it. 0 when a member is still fighting: the next pass forms again."""
+    comp, door = group.composition, group.door
+    fighting = _wait_out_of_combat(comp.names, wait=LIFT_COMBAT_WAIT_SECONDS)
+    if fighting:
+        log.info("seat lift: %s's group for %s waits: %s in combat", group.guild,
+                 door.place, ", ".join(fighting))
+        return 0
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO overseer_guild_run (guild, band, composition, keyword, tank, "
+            "members, dungeon_by, composition_by, carry_start) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (group.guild[:24], guildrun.band_of(comp.levels), comp.key[:40],
+             door.keyword[:32], comp.tank.name[:12], guildrun.members_text(comp)[:255],
+             guildrun.LIFTED, guildrun.LIFTED,
+             _carry_snapshot(cur, group.carrier, comp.names)),
+        )
+        run_id = int(cur.lastrowid)
+        cur.execute(
+            "INSERT INTO overseer_command (target_name, command, kind, source) "
+            "VALUES (%s, %s, 'guild', %s)",
+            (comp.tank.name, comp.command(door.keyword), guildrun.SOURCE),
+        )
+        cur.execute("UPDATE overseer_guild_run SET command_id = %s WHERE id = %s",
+                    (int(cur.lastrowid), run_id))
+    return run_id
+
+
+# A fight that outlasts this leaves its group to the next pass, so one member's
+# fight does not hold up the other groups of this one.
+LIFT_COMBAT_WAIT_SECONDS = 15.0
+# map id -> the average level of the dungeon's elites (seatlift.MOB_LEVELS_SQL),
+# read once per process as _DOOR_BOSS_LEVELS is.
+_LIFT_MOB_LEVELS: dict = {}
+
+
+def _fetch_lift_facts(maps) -> tuple:
+    """(the guild runs that ended lately, the elites' level by dungeon map)."""
+    maps = sorted(set(maps))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(seatlift.RUNS_SQL, (seatlift.FAILED_HOURS,))
+        runs = list(cur.fetchall())
+        if not _LIFT_MOB_LEVELS and maps:
+            cur.execute(seatlift.MOB_LEVELS_SQL.format(  # noqa: S608 - placeholders only
+                holes=",".join(["%s"] * len(maps))), maps)
+            _LIFT_MOB_LEVELS.update(
+                {int(r["map_id"]): float(r["level"]) for r in cur.fetchall()
+                 if r.get("level") is not None})
+    return runs, dict(_LIFT_MOB_LEVELS)
+
+
+async def _lift_pass(owner, facts: dict, mates: list, held: dict, lent, needs: dict,
+                     doors: list, room: int) -> tuple:
+    """(held, lent, needs, groups started): the dungeon groups of the approved
+    raid seats below 60 (seatlift), started before the asks are planned. The
+    members of a group are held, so no ask and no guild job takes them."""
+    levelling = guildrun.levelling_seats(facts["rows"])
+    if not levelling or not seatlift.enabled():
+        return held, lent, needs, 0
+    # A failure here costs the seats this pass, never the guild its asks.
+    try:
+        runs, mobs = await asyncio.to_thread(
+            _fetch_lift_facts, [d.map_id for d in doors])
+    except pymysql.err.MySQLError:
+        log.exception("seat lift: the runs could not be read; no group is formed")
+        return held, lent, needs, 0
+    members = [m.member for m in mates]
+    history = seatlift.record(runs)
+    kept = (set(facts["family"]) | set(facts.get("raid_ordered", ()))
+            | set(getattr(owner, "_raid_stone_names", ()))
+            | _class_party_names(owner) | _death_party_names(owner)
+            | _raid_ferry_names(owner))
+    free = seatlift.free_members(members, held, kept, history)
+    guilds = {m.guild for m in members if m.name in levelling}
+    groups = seatlift.plan(
+        free, levelling, doors, mobs, history, guildpug.factions(mates, guilds),
+        guildrun.guild_doors(facts.get("history", []), facts["now"],
+                             facts.get("module_changed")),
+        facts["now"], room)
+    started = []
+    for group in groups:
+        try:
+            run_id = await asyncio.to_thread(_start_lift_run, group)
+        except pymysql.err.MySQLError:
+            log.exception("seat lift: the run was not written: %s", group.words())
+            continue
+        if not run_id:
+            continue
+        started.append(group)
+        owner._guild_run_names |= set(group.composition.names)
+        owner._guild_run_formed_at = time.monotonic()
+        log.info("seat lift: run %d: %s", run_id, group.words())
+    said = seatlift.waiting(members, levelling, held, kept, free, started)
+    if said != getattr(owner, "_lift_waiting_said", None):
+        owner._lift_waiting_said = said
+        for guild, line in sorted(said.items()):
+            log.info("seat lift: %s waiting: %s", guild, line)
+    names = {n for group in started for n in group.composition.names}
+    return ({**held, **{n: guildrun.IN_A_RUN for n in names}}, set(lent or ()) - names,
+            {n: v for n, v in needs.items() if n not in names}, len(started))
 
 
 def _write_guild_pugs(pugs) -> None:
