@@ -119,6 +119,7 @@ DISPATCHER_RULES = frozenset(
         ("update", "leases.coordination.k8s.io"),
         ("get", "nodes"),
         ("get", "nodes/proxy"),
+        ("get", "nodes/stats"),
         ("list", "resourcequotas"),
         ("list", "jobs"),
         ("get", "jobs"),
@@ -326,6 +327,14 @@ def node_summary(kube, node):
     return kube.raw(f"/api/v1/nodes/{node}/proxy/stats/summary")
 
 
+def node_address(kube, node):
+    """The node's own address in the cluster, where its kubelet answers."""
+    for a in kube.raw(f"/api/v1/nodes/{node}")["status"].get("addresses") or []:
+        if a["type"] == "InternalIP":
+            return a["address"]
+    raise KubeError(f"node {node} names no InternalIP")
+
+
 def node_free_memory(kube, node, summary=None, pods=None):
     """Free memory by the scheduler's count: allocatable memory on the node, less
     the requests of this namespace's unfinished pods bound to it, less the working
@@ -372,8 +381,19 @@ def read_node_memory(kube, now, max_age=NODE_MEMORY_MAX_AGE_SECONDS):
 
 
 class Dispatcher:
-    def __init__(self, cfg, kube, clock=time.time, out=print, owner=None, on_tick=None):
+    def __init__(
+        self,
+        cfg,
+        kube,
+        clock=time.time,
+        out=print,
+        owner=None,
+        on_tick=None,
+        kubelet=None,
+    ):
         self.cfg, self.kube, self.clock, self.out = cfg, kube, clock, out
+        self.kubelet = kubelet
+        self._read_by = {}
         self.on_tick = on_tick
         who = f"{socket.gethostname()}-{os.getpid()}"
         self.holder = f"{owner}@{who}" if owner else who
@@ -456,12 +476,31 @@ class Dispatcher:
             self.log(f"could not release the dispatcher lease: {exc}")
 
     # -- cluster reads --
+    def _read_summary(self, node):
+        """The summary from the kubelet, or through the node proxy when that fails.
+
+        One log line when a node's way changes, not one a tick, also when the
+        kubelet's error reads differently each time."""
+        way, why, summary = "the node proxy", "", None
+        if self.kubelet is not None:
+            try:
+                summary = self.kubelet.summary(node_address(self.kube, node))
+                way = "the kubelet"
+            except (KubeError, KeyError, TypeError, AttributeError) as exc:
+                why = f", not the kubelet ({type(exc).__name__}: {exc})"
+        if summary is None:
+            summary = node_summary(self.kube, node)
+        if self._read_by.get(node) != way:
+            self._read_by[node] = way
+            self.log(f"node stats of {node} read through {way}{why}")
+        return summary
+
     def _node_summary(self, node):
         """The node's kubelet summary, read once per tick; None when unreadable."""
         key = ("summary", node)
         if key not in self._stats:
             try:
-                self._stats[key] = node_summary(self.kube, node)
+                self._stats[key] = self._read_summary(node)
             except (KubeError, KeyError, TypeError, ValueError) as exc:
                 self.log(f"node stats unreadable ({type(exc).__name__}): {exc}")
                 self._stats[key] = None

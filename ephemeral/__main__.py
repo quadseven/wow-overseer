@@ -152,7 +152,7 @@ def _stop_signal(signum, frame):
 
 
 def _dispatch(args):
-    from . import dispatch, dispatchlock
+    from . import dispatch, dispatchlock, kubelet
 
     owner = dispatchlock.owner_name(args.owner)
     path = dispatchlock.lock_path()
@@ -162,8 +162,9 @@ def _dispatch(args):
     dispatchlock.acquire(path, owner, max_age=args.lock_max_hours * 3600)
     try:
         d = dispatch.Dispatcher(
-            cfg, k, owner=owner, on_tick=lambda: dispatchlock.renew(path)
-        )
+            cfg, k, owner=owner, on_tick=lambda: dispatchlock.renew(path),
+            kubelet=kubelet.in_cluster(cfg),
+        )  # fmt: skip
         # A stop signal ends the loop cleanly so the lease is handed back at once.
         signal.signal(signal.SIGTERM, _stop_signal)
         return d.run(interval=args.interval, once=args.once, standby=args.standby)

@@ -248,7 +248,13 @@ class FakeCluster:
                 if parts[4] not in self.node_memory:
                     return 1, "", "NotFound: no node"
                 alloc = {
-                    "status": {"allocatable": {"memory": self.node_memory[parts[4]]}}
+                    "status": {
+                        "allocatable": {"memory": self.node_memory[parts[4]]},
+                        "addresses": [
+                            {"type": "Hostname", "address": parts[4]},
+                            {"type": "InternalIP", "address": f"ip-of-{parts[4]}"},
+                        ],
+                    }
                 }
                 return 0, json.dumps(alloc), ""
             node = rest[1].split("/")[4]
