@@ -42477,6 +42477,7 @@ async def _lift_pass(owner, facts: dict, mates: list, held: dict, lent, needs: d
     members = [m.member for m in mates]
     history = seatlift.record(runs)
     kept = (set(facts["family"]) | set(facts.get("raid_ordered", ()))
+            | set(getattr(owner, "_raid_stone_names", ()))
             | _class_party_names(owner) | _death_party_names(owner)
             | _raid_ferry_names(owner))
     free = seatlift.free_members(members, held, kept, history)

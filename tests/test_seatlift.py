@@ -276,7 +276,9 @@ def lift_facts(**kw):
 class TheBridge(unittest.TestCase):
     """Bridge._guild_social_once with its reads and the run's writer stubbed."""
 
-    def run_once(self, found=None, start=lambda group: 77, runs=(), **patches):
+    def run_once(
+        self, found=None, start=lambda group: 77, runs=(), stone=(), **patches
+    ):
         started, asked = [], []
 
         def started_with(group):
@@ -300,6 +302,7 @@ class TheBridge(unittest.TestCase):
             **patches,
         }
         this = _Self()
+        this._raid_stone_names = set(stone)
         with (
             mock.patch.multiple(bridge, **stubs),
             mock.patch.object(bridge.guildsocial, "plan_pass", plan_pass),
@@ -347,6 +350,9 @@ class TheBridge(unittest.TestCase):
                 lift_facts(**{key: {"Auren"}})
             )
             self.assertEqual(started, [], key)
+
+    def test_the_two_at_the_raids_stone_stay_there(self):
+        self.assertEqual(self.run_once(stone={"Auren"})[1], [])
 
     def test_no_approved_seat_below_sixty_reads_nothing(self):
         def unread(maps):
