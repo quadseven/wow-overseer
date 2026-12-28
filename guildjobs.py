@@ -6448,7 +6448,9 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
                 member, state.busy, started, admission_limit, step, note_limit=allowance
             )
             or state.boats.slots.held_line(member.name, retrygate.first_command(step))
-            or job_walk_held(member, step, inputs.recent)
+            or job_walk_held(
+                member, step, inputs.recent, _offer_for(inputs.loops, member.name)
+            )
         )
     if why:
         if not no_boat:
@@ -7803,7 +7805,8 @@ def below_class_instead(m, refused, inputs, state):
             step, state.counters, inputs.per_guild, inputs.loops
         )
         admission_limit = _seat_bag_limit(m, step, allowance, state)
-        if not (_rides_across(step) or job_walk_held(m, step, inputs.recent)):
+        loop = _offer_for(inputs.loops, m.name)
+        if not (_rides_across(step) or job_walk_held(m, step, inputs.recent, loop)):
             if not _step_refusal(m, state.busy, started, admission_limit, step):
                 return step
             if (
@@ -7962,7 +7965,7 @@ def _waiting_class_level(m, leveling, recent, cap, loop, campaign, avoid, room, 
     # A walk on this shore can use the wait; do not queue a second boat.
     if step is None or _rides_across(step) or not _room_for(room, step):
         return None
-    if job_walk_held(m, step, recent):
+    if job_walk_held(m, step, recent, loop):
         return None
     if far is not None and any(map(_far_walk_command, _step_walks(step))):
         if not far.take(m.name):
@@ -9528,7 +9531,7 @@ def death_loop_first(
     if loop is None and not on_ground:
         return None
     step, doing, _why = _supply_first(m, supply, recent, cap, kept, book)
-    held = job_walk_held(m, step, recent) if step is not None else ""
+    held = job_walk_held(m, step, recent, loop) if step is not None else ""
     food = (step, doing) if step is not None and not held else None
     if not on_ground:
         if food is not None:
@@ -10035,6 +10038,13 @@ JOB_WALK_WALLS = (
     classquest.BOT_BUDGET_REASON,
     classquest.HELD_REASON,
 )
+# A LOOPER'S HOLD IS TIMED FROM ITS DEATH, NOT FROM THE REFUSAL (#3844). The
+# hold a member is under after a revival ends about this long after the death
+# that led to it. The walk out of a death loop is asked while the member lies in
+# that hold, and HELD_BACKOFF_MINUTES counted from the refusal ran on for up to
+# that long after the member was free: it wandered back into the loop's ground
+# and died there before it was asked again.
+REVIVAL_HOLD_MINUTES = 13
 _WALK_PREFIX = "walk-to-"
 _WALK_CAP = re.compile(r"\bmax:(\d+)\b")
 _WALK_SPAWN = re.compile(r"walk-to-spawn (creature|gameobject):(\d+)\b")
@@ -10046,12 +10056,26 @@ def _is_walk_row(r) -> bool:
     return bool(r.walk) or str(r.command or "").startswith(_WALK_PREFIX)
 
 
-def job_walk_backoff(name, recent) -> tuple:
+def _revival_hold_left(refused_age, loop) -> int | None:
+    """Minutes left of the revival hold that refused a looper's walk, or None
+    when the refusal was not made in one: no loop, or its newest death is
+    younger than the refusal or was over REVIVAL_HOLD_MINUTES old at it. A hold
+    that outlasts the time is some other hold and keeps the plain wait."""
+    if loop is None:
+        return None
+    died = int(loop.last_age) // 60
+    if not 0 <= died - refused_age < REVIVAL_HOLD_MINUTES:
+        return None
+    return max(0, REVIVAL_HOLD_MINUTES - died)
+
+
+def job_walk_backoff(name, recent, loop=None) -> tuple:
     """(the wall's words, minutes still to wait) when this member's newest
     guild jobs walk row, of any action, was refused for a far walk wall
     (JOB_WALK_WALLS) younger than its classquest.BACKOFF_MINUTES; ("", 0)
     otherwise. A walk row of the same minute that was not refused for a wall
-    lifts it."""
+    lifts it. A member in a death loop (`loop`) whose walk was refused in the
+    hold after a revival waits only for the end of that hold."""
     walks = [r for r in recent or () if r.name == name and _is_walk_row(r)]
     if not walks:
         return "", 0
@@ -10062,6 +10086,9 @@ def job_walk_backoff(name, recent) -> tuple:
         return "", 0
     (wall,) = words
     wait = classquest.BACKOFF_MINUTES[wall] - age
+    if wall == classquest.HELD_REASON:
+        left = _revival_hold_left(age, loop)
+        wait = wait if left is None else min(wait, left)
     return (wall, wait) if wait > 0 else ("", 0)
 
 
@@ -10250,19 +10277,20 @@ def _failed_road_note(m, step, walks, recent) -> str:
     return ""
 
 
-def job_walk_held(m, step, recent) -> str:
+def job_walk_held(m, step, recent, loop=None) -> str:
     """The plan note for a member whose step must wait, "" when it may start:
     the shared retry gate holds it (retry_held), its newest walk was refused
     for a far walk wall (job_walk_backoff; the ceiling and the budget hold
     only a far walk), the same long road recently failed, or a non-class
-    walk goes to a spawn recently refused for good (job_refused_spawns)."""
+    walk goes to a spawn recently refused for good (job_refused_spawns).
+    `loop` is the member's death loop, None when it is in none."""
     held = retry_held(m, step, recent)
     if held:
         return held
     walks = _step_walks(step)
     if not walks:
         return ""
-    wall, wait = job_walk_backoff(m.name, recent)
+    wall, wait = job_walk_backoff(m.name, recent, loop)
     if wall and (wall == classquest.HELD_REASON or any(map(_far_walk_command, walks))):
         return "%s waits %d more minute%s to walk: %s" % (
             m.name,
