@@ -48,6 +48,10 @@ PAIR_WAIT_SECONDS = 3600.0
 ASK_AGAIN_SECONDS = 60.0
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
+# The raid order takes a seat with fewer free slots than this away to a vendor
+# before it forms the raid (Overseer.Raid.FreeSlotFloor), and no walk brings a
+# raid member back to the stone afterwards.
+ROOM_SLOTS = 6
 # These refusals end by themselves, so they are asked again more often: the raid
 # has not taken the seat in yet, or the seat is on its way somewhere.
 PASSING = (
@@ -82,10 +86,11 @@ class Seat:
     y: float = 0.0
     alive: bool = True
     in_combat: bool = False
-    grouped: bool = False
     busy: bool = False
     head: bool = False
     family: bool = False
+    room: bool = True  # ROOM_SLOTS free, so the raid order leaves it there
+    group: int = 0  # the guid that leads its group, 0 for none
 
 
 @dataclass(frozen=True)
@@ -158,9 +163,10 @@ def clickers(seats, stone) -> tuple:
 def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     walk = walks.get(seat.name)
     rested = walk is None or (not walk.open and walk.age >= WALK_REST_SECONDS)
-    free = not (seat.head or seat.family or seat.busy or seat.grouped)
+    free = not (seat.head or seat.family or seat.busy or seat.group)
     return (
         free
+        and seat.room
         and seat.alive
         and not seat.in_combat
         and rested
@@ -174,7 +180,7 @@ def pair(seats, stone, walks: dict, waited: float) -> Pair:
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
     `waited` is how long the order has waited for the pair.
     """
-    there = clickers(seats, stone)
+    there = clickers([s for s in seats if s.room], stone)
     if len(there) >= 2:
         why = "%s and %s stand at the stone" % there[:2]
         return Pair(True, there[:2], why=why, names=there[:2])
@@ -196,7 +202,7 @@ def pair(seats, stone, walks: dict, waited: float) -> Pair:
     walkers = tuple(s.name for s in near[: max(0, want)])
     names = (*there, *coming, *walkers)
     if not names:
-        return Pair(False, why="no seat stands free on the stone's continent")
+        return Pair(False, why="no free seat with bag room is on the stone's continent")
     why = "waits for two at the stone: %s" % ", ".join(names)
     return Pair(False, there, walkers, why, names)
 
@@ -215,8 +221,12 @@ def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
     pair_now = clickers(seats, stone)
     if len(pair_now) < 2:
         return None
+    raid = {seat.name: seat.group for seat in seats}[pair_now[0]]
     waiting = []
     for seat in seats:
+        # The stone brings members of the clicker's raid and nobody else.
+        if not raid or seat.group != raid:
+            continue
         ask = asked.get(seat.name)
         if ask is not None and (ask.age < ASK_AGAIN_SECONDS or ask.spent):
             continue

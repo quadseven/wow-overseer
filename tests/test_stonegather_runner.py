@@ -4,6 +4,7 @@ Names here are invented.
 """
 
 import asyncio
+import dataclasses
 import time
 import unittest
 from unittest import mock
@@ -51,6 +52,11 @@ class _Cursor:
 
 
 class _World(unittest.TestCase):
+    full = ()
+
+    def free_slots(self, names):
+        return {n: 5 if n in self.full else 6 for n in names}
+
     def setUp(self):
         self.rows = []
 
@@ -62,6 +68,7 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_insert_corps_row", insert),
             mock.patch.object(bridge, "_raid_stone", lambda cur, keyword: STONE),
             mock.patch.object(bridge, "_errand_names", return_value=set()),
+            mock.patch.object(bridge, "_fetch_free_slots", self.free_slots),
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
             mock.patch.dict(bridge._RAID_STONE_BUSY, clear=True),
             mock.patch.dict(bridge._RAID_STONE_WAIT, clear=True),
@@ -111,6 +118,13 @@ class TheOrderWaits(_World):
         self.wait(_Cursor([_row("Ana", 900), _row("Bo", 800), _row("Cy", 5000)]))
         self.assertEqual([row[0] for row in self.rows], ["Ana", "Cy"])
 
+    def test_who_has_full_bags_is_not_sent_and_does_not_count(self):
+        # The raid order would take it from the stone to a vendor.
+        self.full = ("Ana", "Bo")
+        cur = _Cursor([_row("Ana", 9), _row("Bo", 800), _row("Cy", 5000)])
+        self.assertIn("Cy", self.wait(cur))
+        self.assertEqual([row[0] for row in self.rows], ["Cy"])
+
     def test_it_does_not_wait_for_ever(self):
         now = time.monotonic()
         bridge._RAID_STONE_WAIT["Zed"] = (now - stonegather.PAIR_WAIT_SECONDS, now)
@@ -150,10 +164,10 @@ class TheRaidIsSummoned(_World):
         super().setUp()
         self.this = _Bridge()
         self.seats = {
-            "Ana": stonegather.Seat("Ana", "dps", 0, 101.0, 200.0),
-            "Bo": stonegather.Seat("Bo", "dps", 0, 103.0, 200.0),
-            "Zed": stonegather.Seat("Zed", "tank", 1, head=True),
-            "Lil": stonegather.Seat("Lil", "healer", 1),
+            "Ana": stonegather.Seat("Ana", "dps", 0, 101.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 103.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, group=9),
+            "Lil": stonegather.Seat("Lil", "healer", 1, group=9),
         }
         bridge._RAID_STONE_HELD["Zed"] = {"Ana", "Bo"}
 
@@ -165,7 +179,7 @@ class TheRaidIsSummoned(_World):
     def arrive(self, name):
         old = self.seats[name]
         self.seats[name] = stonegather.Seat(
-            name, old.role, 0, 150.0, 200.0, head=old.head
+            name, old.role, 0, 150.0, 200.0, head=old.head, group=9
         )
 
     def test_the_leader_first_and_the_pair_goes_free_at_the_end(self):
@@ -184,6 +198,18 @@ class TheRaidIsSummoned(_World):
         go = "walk-to-spawn gameobject:700"
         self.assertEqual(self.rows, [("Ana", "job", go, ""), ("Bo", "job", go, "")])
         self.assertEqual(self.this._raid_ferry_names, set())
+
+    def test_nobody_is_summoned_before_the_raid_stands(self):
+        for name, old in self.seats.items():
+            self.seats[name] = dataclasses.replace(old, group=0)
+        self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+        self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
+
+    def test_a_seat_of_another_group_is_passed_over(self):
+        self.seats["Zed"] = dataclasses.replace(self.seats["Zed"], group=4)
+        self.assertTrue(self.once())
+        self.assertEqual([row[2] for row in self.rows], ["use Lil"])
 
     def test_a_seat_is_not_asked_twice_in_a_minute(self):
         self.assertTrue(self.once())

@@ -1,5 +1,6 @@
 """Two seats at the meeting stone gather a raid at its door (#3734)."""
 
+import dataclasses
 import unittest
 
 import stonegather
@@ -55,16 +56,17 @@ class ThePair(unittest.TestCase):
             {"head": True},
             {"family": True},
             {"busy": True},
-            {"grouped": True},
+            {"group": 5},
             {"alive": False},
             {"in_combat": True},
             {"map_id": 1},
+            {"room": False},
         ):
             with self.subTest(facts):
                 step = self.step([seat("Ana", 50, **facts)])
                 self.assertEqual(step.walkers, ())
                 self.assertFalse(step.ready)
-                self.assertIn("no seat stands free", step.why)
+                self.assertIn("no free seat with bag room", step.why)
 
     def test_the_wait_ends(self):
         step = self.step([seat("Ana", 800)], waited=stonegather.PAIR_WAIT_SECONDS)
@@ -76,7 +78,15 @@ class TheSummon(unittest.TestCase):
     PAIR = (seat("Ana", 2, role="dps"), seat("Bo", 6, role="dps"))
 
     def next(self, *seats, asked=None):
-        return stonegather.summon((*self.PAIR, *seats), STONE, INSIDE, asked or {})
+        raid = [dataclasses.replace(s, group=9) for s in (*self.PAIR, *seats)]
+        return stonegather.summon(raid, STONE, INSIDE, asked or {})
+
+    def test_only_the_clickers_own_raid_is_summoned(self):
+        cy = seat("Cy", map_id=1, group=4)
+        pair = [dataclasses.replace(s, group=9) for s in self.PAIR]
+        self.assertIsNone(stonegather.summon((*pair, cy), STONE, INSIDE, {}))
+        cy = dataclasses.replace(cy, group=0)
+        self.assertIsNone(stonegather.summon((*self.PAIR, cy), STONE, INSIDE, {}))
 
     def test_the_leader_comes_first_then_tanks_and_healers(self):
         head = seat("Zed", map_id=1, role="tank", head=True)

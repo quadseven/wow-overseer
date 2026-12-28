@@ -6538,6 +6538,8 @@ def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
         return ()
     marks = ", ".join(["%s"] * len(roles))
     cur.execute(_RAID_STONE_SEATS_SQL.format(holes=marks), tuple(roles))
+    rows = cur.fetchall()
+    room = _fetch_free_slots(list(roles))
     held = _errand_names() | _RAID_STONE_BUSY.get("names", frozenset())
     family = set(names)
     return tuple(
@@ -6546,10 +6548,11 @@ def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
             map_id=row.get("map_id"), x=float(row.get("x") or 0),
             y=float(row.get("y") or 0), alive=int(row.get("health") or 0) > 0,
             in_combat=bool(row.get("in_combat")),
-            grouped=bool(str(row.get("group_leader") or "")),
             busy=str(row["name"]) in held, head=str(row["name"]) == head,
-            family=str(row["name"]) in family)
-        for row in cur.fetchall())
+            family=str(row["name"]) in family,
+            room=int(room.get(str(row["name"])) or 0) >= stonegather.ROOM_SLOTS,
+            group=int(row.get("group_leader") or 0))
+        for row in rows)
 
 
 def _raid_stone_walks(cur) -> dict:
