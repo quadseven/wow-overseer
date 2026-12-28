@@ -274,7 +274,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "result": "{}",
         }
         this = _Bridge(answers={"3567": [moving, moving]})
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         waits = []
         sleep = asyncio.sleep
@@ -304,7 +304,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
             "result": "{}",
         }
         this = _Bridge(answers={"3567": [fight]})
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         _drive(this, _plan(**far))
         self.assertEqual(
@@ -313,7 +313,7 @@ class TheRunnerCarriesAFerry(unittest.TestCase):
 
     def test_a_far_mage_teleports_to_the_city_before_it_walks(self):
         this = _Bridge()
-        spells = (raidferry.PORTAL_SPELL, raidferry.HOP_SPELL)
+        spells = (11418, 3567)
         far = dict(spells=spells, teleport_runes=2, yards_from_meeting=9000.0)
         _drive(this, _plan(**far))
         self.assertEqual(_verbs(this, "Mageo"), ["3567", "walk-to-spawn", "11418"])
@@ -422,17 +422,20 @@ class TheRunnerStandsDownWhenItShouldNotStart(unittest.TestCase):
 
 
 class TheReadBecomesSeats(unittest.TestCase):
-    MEETING = {"guid": 424242, "map": 1, "x": 100.0, "y": 0.0}
+    MEETINGS = {
+        raidferry.HORDE: {"guid": 424242, "entry": 6929, "x": 100.0, "y": 0.0},
+        raidferry.ALLIANCE: {"guid": 515151, "entry": 7733, "x": 160.0, "y": 0.0},
+    }
 
     def _facts(self, members, live_names, cleared=(), roster=()):
         this = _Bridge()
         this._guild_walk_cap = lambda: 20_000.0
-        spells = {1: {raidferry.PORTAL_SPELL}}
-        bags = {1: {raidferry.RUNE_PORTALS: 3}}
+        spells = {1: {11418}, 5: {10059}}
+        bags = {1: {raidferry.RUNE_PORTALS: 3}, 5: {raidferry.RUNE_PORTALS: 3}}
         return bridge._raid_ferry_assemble(
             this,
             set(cleared),
-            self.MEETING,
+            self.MEETINGS,
             members,
             spells,
             bags,
@@ -473,6 +476,19 @@ class TheReadBecomesSeats(unittest.TestCase):
         self.assertEqual((action.mage, action.passengers), ("Mageo", ("Bev", "Pax")))
         self.assertEqual(action.runes, 3)
         self.assertEqual({s.yards_from_meeting for s in found.seats}, {50.0})
+
+    def test_an_alliance_guild_meets_at_the_neutral_inn(self):
+        members = [
+            self._row(5, "Lumo", class_id=8, race=1, guild="Blueguild"),
+            self._row(6, "Tib", race=3, guild="Blueguild"),
+            self._row(7, "Wen", race=4, guild="Blueguild"),
+        ]
+        (found,) = self._facts(members, {"Tib", "Wen"})
+        self.assertEqual(found.faction, raidferry.ALLIANCE)
+        self.assertEqual(found.meeting_guid, 515151)
+        action = raidferry.plan(found)
+        self.assertEqual((action.mage, action.passengers), ("Lumo", ("Tib", "Wen")))
+        self.assertEqual(action.route.portal, 10059)
 
     def test_a_guild_that_cleared_the_raid_needs_no_ferry(self):
         (found,) = self._facts(self._members(), {"Pax", "Bev"}, cleared=[GUILD])

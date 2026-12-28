@@ -16677,9 +16677,10 @@ class Bridge(discord.Client):
                      key, row_id, trip.name, trip.spell, leader)
 
     # --- the raid ferry (raidferry, #4748) ------------------------------------
-    # One guild mage gathers raid seats at the inn on Kalimdor and opens
-    # Portal: Undercity. raidferry says what to ask for next; this writes the
-    # rows, all of one step at the same time, and feeds the answers back.
+    # One guild mage gathers raid seats at an inn on Kalimdor and opens the
+    # portal of its faction's city. raidferry says what to ask for next; this
+    # writes the rows, all of one step at the same time, and feeds the answers
+    # back.
 
     async def _fire_outfit_loop(self) -> None:
         """Tell each Molten Core seat once to wear its fire set (#4750)."""
@@ -16692,7 +16693,7 @@ class Bridge(discord.Client):
                 log.exception("fire outfit pass failed; retrying next cycle")
 
     async def _raid_ferry_loop(self) -> None:
-        """Carry Horde raid seats by portal, one guild at a time (#4748)."""
+        """Carry raid seats by portal, one ferry a guild at a time (#4748)."""
         await self.wait_until_ready()
         await asyncio.sleep(raidferry.CYCLE_SECONDS)
         while not self.is_closed():
@@ -16733,7 +16734,7 @@ class Bridge(discord.Client):
             self._start_raid_ferry(action)
 
     def _raid_ferry_facts(self):
-        """One Facts per Horde guild this pass, or () when a read failed."""
+        """One Facts per guild this pass, or () when a read failed."""
         return _raid_ferry_load(self)
 
     async def _run_raid_ferry(self, action) -> None:
@@ -41213,30 +41214,34 @@ def _raid_ferry_outcome(result) -> str:
     return str(body.get("outcome") or "")
 
 
-def _raid_ferry_meeting(cur):
-    """The innkeeper spawn the ferry walks to, or None when it was not read."""
+def _raid_ferry_meetings(cur) -> dict:
+    """faction -> the innkeeper spawn its ferry walks to; without a faction
+    whose spawn was not read."""
+    entries = {route.meeting_entry: faction for faction, route in raidferry.ROUTES.items()}
+    horde = raidferry.ROUTES[raidferry.HORDE].meeting_entry
+    alliance = raidferry.ROUTES[raidferry.ALLIANCE].meeting_entry
+    found = {}
     try:
         cur.execute(
-            "SELECT c.guid AS guid, c.map AS map, c.position_x AS x, "
+            "SELECT c.guid AS guid, c.id AS entry, c.position_x AS x, "
             "c.position_y AS y FROM acore_world.creature c "
-            "WHERE c.id = %s AND c.map = %s ORDER BY c.guid LIMIT 1",
-            (raidferry.MEETING_ENTRY, raidferry.MEETING_MAP))
-        return cur.fetchone()
+            "WHERE c.id IN (%s, %s) AND c.map = %s ORDER BY c.guid",
+            (horde, alliance, raidferry.MEETING_MAP))
+        for row in cur.fetchall():
+            found.setdefault(entries[_raid_ferry_int(row["entry"])], row)
     except Exception:
         log.exception("raid ferry runner failed for the meeting place")
-        return None
+    return found
 
 
 def _raid_ferry_members(cur):
-    """Horde bots with a fresh snapshot. None when that read failed."""
-    races = ", ".join(str(int(race)) for race in sorted(core._HORDE_RACES))
+    """Guild bots with a fresh snapshot. None when that read failed."""
     sql = (
         "SELECT s.name, g.name AS guild, s.race, s.class AS class_id, "
         "s.level, s.map_id, s.pos_x AS x, s.pos_y AS y, s.in_combat, "
         "s.health, s.group_leader, s.guid "
         "FROM overseer_snapshot s JOIN guild g ON g.guildid = s.guild_id "
-        "WHERE s.is_bot = 1 AND s.updated_at > NOW() - INTERVAL 60 SECOND "
-        "AND s.race IN (" + races + ")")
+        "WHERE s.is_bot = 1 AND s.updated_at > NOW() - INTERVAL 60 SECOND")
     try:
         cur.execute(sql)
         return list(cur.fetchall())
@@ -41251,12 +41256,12 @@ def _raid_ferry_spells(cur, guids):
     if not guids:
         return found
     marks = ", ".join(["%s"] * len(guids))
+    spells = ", ".join(["%s"] * len(raidferry.SPELLS))
     sql = (
         "SELECT sp.guid AS guid, sp.spell AS spell FROM character_spell sp "  # noqa: S608
-        "WHERE sp.guid IN (" + marks + ") AND sp.spell IN (%s, %s, %s)")
+        "WHERE sp.guid IN (" + marks + ") AND sp.spell IN (" + spells + ")")
     try:
-        cur.execute(sql, [*guids, raidferry.PORTAL_SPELL, raidferry.TELEPORT_SPELL,
-                          raidferry.HOP_SPELL])
+        cur.execute(sql, [*guids, *raidferry.SPELLS])
     except pymysql.err.MySQLError as exc:
         if not _raid_ferry_missing(exc):
             log.exception("raid ferry runner failed for the spell read")
@@ -41349,7 +41354,7 @@ def _raid_ferry_lineup(guild):
 
 
 def _raid_ferry_load(owner):
-    """The Facts for every Horde guild this pass, or () when the read failed.
+    """The Facts for every guild this pass, or () when the read failed.
 
     Spells, runes, the roster and the live seat roles degrade to empty when
     their own read fails, so a ferry is not started on a guess. The snapshot
@@ -41362,7 +41367,7 @@ def _raid_ferry_load(owner):
         return ()
     try:
         with _connect() as conn, conn.cursor() as cur:
-            meeting = _raid_ferry_meeting(cur)
+            meetings = _raid_ferry_meetings(cur)
             members = _raid_ferry_members(cur)
             if members is None:
                 return ()
@@ -41377,7 +41382,7 @@ def _raid_ferry_load(owner):
         log.exception("raid ferry runner failed for the member read")
         return ()
     return _raid_ferry_assemble(
-        owner, cleared, meeting, members, spells, bags, roster,
+        owner, cleared, meetings, members, spells, bags, roster,
         live_names, live_roles)
 
 
@@ -41389,16 +41394,9 @@ def _raid_ferry_busy(owner) -> set:
         getattr(owner, "_classquest_held", ())) | _errand_names()
 
 
-def _raid_ferry_assemble(owner, cleared, meeting, members, spells, bags,
+def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
                          roster, live_names, live_roles):
     """Turn the reads into one Facts per guild. Names are matched here."""
-    meet_guid = None
-    meet_x = 0.0
-    meet_y = 0.0
-    if meeting:
-        meet_guid = _raid_ferry_int(meeting.get("guid")) or None
-        meet_x = float(meeting.get("x") or 0)
-        meet_y = float(meeting.get("y") or 0)
     roster_names = set()
     family_of = {}
     jobs_by_family = {}
@@ -41433,15 +41431,21 @@ def _raid_ferry_assemble(owner, cleared, meeting, members, spells, bags,
     found = []
     for guild in sorted(by_guild):
         lineup_names, lineup_roles = _raid_ferry_lineup(guild)
+        race = _raid_ferry_int(by_guild[guild][0].get("race"))
+        faction = raidferry.HORDE if race in core._HORDE_RACES else raidferry.ALLIANCE
+        meeting = meetings.get(faction) or {}
+        meet_guid = _raid_ferry_int(meeting.get("guid")) or None
+        meet_x = float(meeting.get("x") or 0)
+        meet_y = float(meeting.get("y") or 0)
         seats = []
         for row in by_guild[guild]:
             seats.append(_raid_ferry_seat(
-                row, guild, meet_guid, meet_x, meet_y, cleared,
+                row, guild, faction, meet_guid, meet_x, meet_y, cleared,
                 lineup_names, lineup_roles, live_names, live_roles,
                 roster_names, family_of, armed, busy, spells, bags))
         found.append(raidferry.Facts(
             guild=guild,
-            faction=raidferry.HORDE,
+            faction=faction,
             now=now,
             seats=tuple(seats),
             meeting_guid=meet_guid,
@@ -41452,7 +41456,7 @@ def _raid_ferry_assemble(owner, cleared, meeting, members, spells, bags,
     return tuple(found)
 
 
-def _raid_ferry_seat(row, guild, meet_guid, meet_x, meet_y, cleared,
+def _raid_ferry_seat(row, guild, faction, meet_guid, meet_x, meet_y, cleared,
                      lineup_names, lineup_roles, live_names, live_roles,
                      roster_names, family_of, armed, busy, spells, bags):
     """One member as the planner's Seat. The raid continent is the east."""
@@ -41475,7 +41479,7 @@ def _raid_ferry_seat(row, guild, meet_guid, meet_x, meet_y, cleared,
     return raidferry.Seat(
         name=name,
         guild=guild,
-        faction=raidferry.HORDE,
+        faction=faction,
         race=_raid_ferry_int(row.get("race")),
         class_id=_raid_ferry_int(row.get("class_id")),
         level=level,
@@ -41545,7 +41549,7 @@ async def _raid_ferry_walk(owner, action, name, command) -> str:
     until = time.monotonic() + raidferry.GATHER_SECONDS
     hop = name == action.mage and action.hop
     while True:
-        why = await _raid_ferry_hop(owner, name) if hop else ""
+        why = await _raid_ferry_hop(owner, name, action.route.hop) if hop else ""
         hop = hop and bool(why)
         why = why or await _raid_ferry_go(owner, name, command)
         if not raidferry.passes(why) or time.monotonic() >= until:
@@ -41555,9 +41559,9 @@ async def _raid_ferry_walk(owner, action, name, command) -> str:
         await asyncio.sleep(raidferry.RETRY_SECONDS if hop else raidferry.BUSY_SECONDS)
 
 
-async def _raid_ferry_hop(owner, name) -> str:
+async def _raid_ferry_hop(owner, name, spell) -> str:
     """A mage far away teleports to the meeting city first: "" when it did."""
-    answer = await _raid_ferry_order(owner, name, "cast", str(raidferry.HOP_SPELL))
+    answer = await _raid_ferry_order(owner, name, "cast", str(spell))
     if answer["outcome"] == "moved":
         return ""
     return answer["why"] or "the teleport to the meeting city was not answered"
