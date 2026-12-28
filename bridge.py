@@ -8244,6 +8244,9 @@ _PACE_QUESTING: dict = {}
 # The families on their walk to Lothos Riftwaker (`Bridge._attunement_for`),
 # whose job no other pass may take while it lasts (#4714).
 _ATTUNE_WALKS: set[str] = set()
+# The families whose walk to Lothos waits for their job alone. The profession
+# loop reads it before it sends one out to farm (profloop.walk_first).
+_ATTUNE_DUE: set[str] = set()
 
 # Passes that have completed one cycle in this process. Dependents wait for
 # their producer before using its in-memory snapshot.
@@ -15999,6 +16002,8 @@ class Bridge(discord.Client):
         facts = dataclasses.replace(facts, jobs=on_job, run_queued=door_known)
         facts = dataclasses.replace(
             facts, trade_turn=key in globals().get("_TRADE_TURN", ()))
+        if key in globals().get("_ATTUNE_DUE", ()):
+            facts = profloop.walk_first(facts)
         # A RAID ORDER ENDS WHEN ITS JOB IS REPLACED (#3743), so the queue owns
         # the job while one stands, whatever _queue_owns_job lets go for.
         if (any(jobs.is_raid_job(j) for j in on_job.values())
@@ -33378,6 +33383,7 @@ class Bridge(discord.Client):
         planner waits for that walk. One family's failure costs no other."""
         if not attunestep.enabled():
             _ATTUNE_WALKS.clear()
+            _ATTUNE_DUE.clear()
             return set()
         own = await asyncio.to_thread(_cohort_of, bonds.head_of_family())
         held = set()
@@ -33388,6 +33394,7 @@ class Bridge(discord.Client):
                     held.add(key)
             except Exception:
                 _ATTUNE_WALKS.discard(key)
+                _ATTUNE_DUE.discard(key)
                 log.exception("attunement: the step for %s failed; its planner "
                               "is not held and it is tried again next cycle",
                               campaignqueue._family(key))
@@ -33423,6 +33430,7 @@ class Bridge(discord.Client):
         # gates (queue due, job idle or quest, not mid-run) already wait for the
         # loop's craft, town and train phases. Standing the whole step down for a
         # looped family meant a family that lives in the loop never took the quest.
+        _ATTUNE_DUE.discard(key)
         if not names or not leader:
             return False
         level_rows = await asyncio.to_thread(_queue_level_rows, fam)
@@ -33450,6 +33458,8 @@ class Bridge(discord.Client):
                 lead = {**fam["leader"], "job": jobs.DEFAULT}
                 return await self._attunement_for(
                     key, {**fam, "leader": lead}, pending, own)
+        if step.hold_planner and step.verdict == attunestep.WAIT and not mid:
+            _ATTUNE_DUE.add(key)
         holds = step.hold_planner and (claimed or not pending.get(key))
         if holds and step.verdict == attunestep.GO:
             _ATTUNE_WALKS.add(key)

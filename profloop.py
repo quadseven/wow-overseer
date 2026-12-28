@@ -33,7 +33,8 @@ pass that writes its job outside a dungeon. The other writers (the craft
 rhythm, the skill goal, the activity choice, the attunement step and the
 leveling route) ask `enabled_for` and stand down. Two writers are let through
 on purpose: the campaign queue and a dungeon run come first, and the loop waits
-for them (`Facts.queue_owns`, `Facts.in_run`); and the town errand writes
+for them (`Facts.queue_owns`, `Facts.in_run`), and GATHER gives way to the walk
+to Lothos Riftwaker (`walk_first`); and the town errand writes
 `town run` and gives it back, which the TOWN phase expects. Any other job found
 on a member is set back to the phase's job, at most once per REASSERT_SECONDS,
 and said.
@@ -268,6 +269,9 @@ class Facts:
     trade_turn: bool = False
     gather_job: str = "quest"
     gather_why: str = ""
+    # The walk to Lothos Riftwaker waits for nothing but the family's job, so
+    # GATHER keeps nobody on a farm order (`walk_first`).
+    walk_due: bool = False
     # name -> kill-drop job that crafter's own plan needs (#2502); read only
     # by an individual family's gather phase.
     member_orders: dict = field(default_factory=dict)
@@ -552,10 +556,15 @@ def _move(state: State, facts: Facts, to: str, why: str, ask_town: str = "") -> 
 
 def _stay(state: State, facts: Facts) -> Step:
     """No phase change: set back a job another writer put on a member."""
+    walk = facts.walk_due and state.phase == GATHER
     wrong = sorted(
         "%s=%s" % (name, job or "nothing")
         for name, job in (facts.jobs or {}).items()
-        if not _held(state.phase, job, facts.gather_job)
+        if (
+            str(job or "").strip().lower() != "quest"
+            if walk
+            else not _held(state.phase, job, facts.gather_job)
+        )
     )
     job = phase_job(state.phase, facts)
     if not wrong or not job or facts.now - state.asserted < REASSERT_SECONDS:
@@ -565,6 +574,22 @@ def _stay(state: State, facts: Facts) -> Step:
         job=job,
         line="%s holds: %s found on the job column; the loop owns it, so job %s"
         % (state.phase, ", ".join(wrong), job),
+    )
+
+
+def walk_first(facts: Facts) -> Facts:
+    """The facts of a family whose walk to Lothos waits only for its job.
+
+    GATHER can last GATHER_SECONDS, longer than the attunement step may hold the
+    planner, so a family that began to farm in the minute its town errand ended
+    never walked. Its gather job is `quest` until the walk is done, which is the
+    job the walk starts from. TOWN, CRAFT and TRAIN are short and end first."""
+    return replace(
+        facts,
+        walk_due=True,
+        gather_job="quest",
+        member_orders={},
+        gather_why="the walk to Lothos Riftwaker comes first",
     )
 
 

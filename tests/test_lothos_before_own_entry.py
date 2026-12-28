@@ -135,9 +135,18 @@ def bridge_methods(*names, **space):
 
 class TheBridge(unittest.TestCase):
     def run_step(
-        self, job="quest", claimed=True, mid=False, row=None, queued=True, freed=None
+        self,
+        job="quest",
+        claimed=True,
+        mid=False,
+        row=None,
+        queued=True,
+        freed=None,
+        was_due=False,
+        spent=False,
     ):
         self.ended, self.jobs, self.walks, self.steps = [], [], set(), []
+        self.due = {"Ann"} if was_due else set()
         asked = {}
 
         def read(family, leader, names, job, mid_run, due, yields=0):
@@ -161,6 +170,7 @@ class TheBridge(unittest.TestCase):
                 self.jobs.append(mode) or (len(names) if freed is None else freed)
             ),
             _ATTUNE_WALKS=self.walks,
+            _ATTUNE_DUE=self.due,
         )
 
         async def mid_run(names):
@@ -173,7 +183,7 @@ class TheBridge(unittest.TestCase):
         owner = types.SimpleNamespace(
             _mid_run=mid_run,
             _attune_carry_out=carry,
-            _attune_hold_spent=lambda *a: False,
+            _attune_hold_spent=lambda *a: spent,
             _attune_said={},
         )
         owner._attune_end_entry = types.MethodType(end, owner)
@@ -211,6 +221,17 @@ class TheBridge(unittest.TestCase):
         self.assertTrue(self.run_step(job=jobs.TOWN_RUN, freed=0))
         self.assertEqual(self.steps, [(attunestep.WAIT, False)])
         self.assertEqual(self.walks, set())
+
+    def test_a_walk_that_waits_for_the_job_alone_is_due(self):
+        for job in (jobs.TOWN_RUN, "farm:mining", "craft"):
+            self.run_step(job=job, queued=False)
+            self.assertEqual((self.due, self.walks), ({"Ann"}, set()), job)
+
+    def test_the_walk_is_no_longer_due_once_it_goes_or_its_hold_is_spent(self):
+        self.run_step(queued=False, was_due=True)
+        self.assertEqual((self.due, self.walks), (set(), {"Ann"}))
+        self.run_step(job="farm:mining", queued=False, was_due=True, spent=True)
+        self.assertEqual(self.due, set())
 
     def test_a_walk_that_waits_its_turn_holds_a_family_with_no_entry(self):
         self.assertTrue(self.run_step(claimed=False, queued=False))

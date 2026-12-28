@@ -619,6 +619,45 @@ class CraftAndTrainReach(unittest.TestCase):
         self.assertEqual(chosen, {"Uzza": 2330, "Og": 2964, "Bork": 3275})
 
 
+class TheWalkToLothosComesFirst(unittest.TestCase):
+    FARMING = {"Zug": "farm:mining", "Uzza": "farm:herbalism"}
+
+    def due(self, now, **kw):
+        return profloop.walk_first(facts(now, gather_job="farm:mining", **kw))
+
+    def test_a_town_errand_that_ends_sends_nobody_out_to_farm(self):
+        town = at(profloop.TOWN, since=100, town_seen=True)
+        jobs_now = {"Zug": "quest", "Uzza": "quest"}
+        step = profloop.decide(town, self.due(1500, errand_ended=1400, jobs=jobs_now))
+        self.assertEqual((step.state.phase, step.job), (profloop.GATHER, "quest"))
+        step = profloop.decide(
+            town,
+            facts(1500, errand_ended=1400, jobs=jobs_now, gather_job="farm:mining"),
+        )
+        self.assertEqual((step.state.phase, step.job), (profloop.GATHER, "farm:mining"))
+
+    def test_a_family_already_farming_is_called_back_once(self):
+        farm = at(profloop.GATHER, since=100)
+        step = profloop.decide(farm, self.due(1500, jobs=self.FARMING))
+        self.assertEqual((step.state.phase, step.job), (profloop.GATHER, "quest"))
+        again = profloop.decide(step.state, self.due(1530, jobs=self.FARMING))
+        self.assertEqual(again.job, "")
+
+    def test_the_same_family_keeps_farming_when_no_walk_is_due(self):
+        farm = at(profloop.GATHER, since=100)
+        step = profloop.decide(
+            farm, facts(1500, jobs=self.FARMING, gather_job="farm:mining")
+        )
+        self.assertEqual(step.job, "")
+
+    def test_a_craft_in_hand_ends_first(self):
+        step = profloop.decide(
+            at(profloop.CRAFT, since=1400),
+            self.due(1500, jobs={"Zug": "craft", "Uzza": "craft"}, casts={"Uzza": 5}),
+        )
+        self.assertEqual((step.state.phase, step.job), (profloop.CRAFT, ""))
+
+
 class ProfLoopBridgeWiring(unittest.TestCase):
     @staticmethod
     def _load_prof_loop_methods(ns):
@@ -736,6 +775,17 @@ class ProfLoopBridgeWiring(unittest.TestCase):
                 ("Og", "farm:4338", profloop.SOURCE),
             ],
         )
+
+    def test_a_family_whose_walk_is_due_is_given_quest_and_no_farm_order(self):
+        for due, expected in (({"grug"}, "quest"), (set(), "farm:4338")):
+            with self.subTest(due=due):
+                writes = []
+                bridge_obj, ns = self._make_bridge(set(), writes)
+                ns["_ATTUNE_DUE"] = due
+                ns["_jobs_of"] = lambda names: {n: "craft" for n in names}
+                ns["_PROF_LOOPS"]["grug"] = at(profloop.GATHER, since=time.monotonic())
+                asyncio.run(bridge_obj._prof_loop_for("grug", ["Grug", "Og"]))
+                self.assertEqual({mode for _n, mode, _s in writes}, {expected})
 
     def test_held_family_still_writes_farm_order(self):
         writes = []
