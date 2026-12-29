@@ -19,11 +19,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import struct
 
 import situation
+import weaponskill
 import world_data
 
 ACTION = "classreagents"
@@ -36,6 +38,16 @@ TARGET_STOCK = 5
 # still read from the realm.
 RUNE_OF_PORTALS, RUNE_OF_TELEPORTATION = 17032, 17031
 BOUGHT_FIRST = (RUNE_OF_PORTALS, RUNE_OF_TELEPORTATION)
+
+# A MAGE OF AN INDIVIDUAL FAMILY WALKS FOR ITS RUNES ITSELF. The family does not
+# travel together, so its mage was never near the errand's stop. The walk ends
+# before the bridge's sweep takes its aim for a leftover
+# (townslot.STALE_AIM_SECONDS), and the distance is what a runner covers in that
+# time (gatheraim.WALK_YARDS_PER_MINUTE) on a road half as long again.
+OWN_WALK_KIND = "rune_walk"
+OWN_WALK_SECONDS = 24 * 60
+OWN_WALK_YARDS = 6000.0
+OWN_WALK_REST_SECONDS = 2 * 3600
 
 # 3.3.5a Spell.dbc field indices (tools/craftbook_from_dbc.py).
 F_ID = 0
@@ -525,6 +537,40 @@ def errand_stop(members, spell_reagents, rows, *, rooms, craft=frozenset()) -> S
             best = key
             stop = Stop(vendor, str(offered[0].get("vendor_name") or ""), buys)
     return stop
+
+
+def own_walk(member, spell_reagents, sellers, at, *, room, craft=frozenset(), missed=0):
+    """The rune seller's spawn row a member walks to on its own, or None.
+
+    `sellers` are vendor stock rows with a place each; `at` is where the member
+    stands (map_id, pos_x, pos_y). The nearest of its own side on its own
+    ground, never one across the water. `missed` is the seller its last walk
+    did not reach: it is asked again only when there is no other."""
+    here = weaponskill.ground_of(at["map_id"], at["pos_x"], at["pos_y"])
+    near = []
+    for row in sellers or ():
+        if _int(row.get("entry")) not in BOUGHT_FIRST:
+            continue
+        if _int(row["map_id"], -1) != _int(at["map_id"], -2):
+            continue
+        if weaponskill.ground_of(row["map_id"], row["x"], row["y"]) != here:
+            continue
+        yards = math.hypot(
+            float(row["x"]) - float(at["pos_x"]), float(row["y"]) - float(at["pos_y"])
+        )
+        if yards <= OWN_WALK_YARDS:
+            near.append(dict(row, yards=yards))
+    others = [r for r in near if _int(r["vendor"]) != _int(missed)]
+    for rows in (others, near):
+        stop = errand_stop(
+            [member], spell_reagents, rows, rooms={member.name: room}, craft=craft
+        )
+        if stop.vendor:
+            return min(
+                (r for r in rows if _int(r["vendor"]) == stop.vendor),
+                key=lambda r: r["yards"],
+            )
+    return None
 
 
 def said(member, buys) -> str:
