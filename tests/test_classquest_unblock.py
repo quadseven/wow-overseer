@@ -30,6 +30,7 @@ over the live world named these reward chains blocked, and nobody was sent:
 import sqlite3
 import unittest
 from contextlib import closing
+from dataclasses import replace
 
 from test_classquest import class_plan, class_steps
 from test_classquest_use import carried, giver, qrow, spawn
@@ -604,6 +605,22 @@ def felhunter_book(spawns):
     )
 
 
+def tome_row(command, age, status):
+    return {
+        "target_name": "Mok",
+        "source": "guildjobs:classquest:Mok",
+        "command": command,
+        "status": status,
+        "age": age,
+    }
+
+
+def recent_tome(age, status="unchanged"):
+    return guildjobs.recent_from_rows(
+        [tome_row("use-item-here item:%d" % TOME, age, status)]
+    )
+
+
 def warlock(**over):
     base = dict(
         name="Mok",
@@ -649,6 +666,42 @@ class TheFelhunter(unittest.TestCase):
                 move, _ = classquest.next_move(book, m)
                 step = guildjobs._use_step(m, move, guildjobs._class_spot(move), 20000)
                 self.assertEqual(step.walk is not None, needs_walk)
+
+    def test_a_tome_that_found_no_circle_drops_the_quest_to_take_it_again(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        m = guildjobs.with_recent_takes(warlock(), recent_tome(5))
+        # Also once the use was given up: the hold-off is for the old circle.
+        for held in (frozenset(), frozenset({1795})):
+            with self.subTest(held=held):
+                move, blocked = classquest.next_move(book, m, held_off=held)
+                self.assertEqual(blocked, [])
+                self.assertEqual((move.kind, move.quest), (classquest.ABANDON, 1795))
+        dropped = replace(m, quest_log={}, carried=())
+        move, _ = classquest.next_move(book, dropped)
+        self.assertEqual(
+            (move.kind, move.spot.name), (classquest.TAKE, "Strahad Farsan")
+        )
+
+    def test_after_the_new_take_the_tome_is_used_and_not_dropped(self):
+        rows = recent_tome(30) + guildjobs.recent_from_rows(
+            [tome_row("take quest:1795", 10, "delivered")]
+        )
+        m = guildjobs.with_recent_takes(warlock(), rows)
+        self.assertEqual(m.used_in_vain, frozenset())
+        spot = (KALIMDOR, CIRCLE_MARKER["x"], CIRCLE_MARKER["y"])
+        move, blocked = classquest.next_move(
+            felhunter_book([CIRCLE_MARKER]), m, {1795: (spot,)}, frozenset({1795})
+        )
+        self.assertEqual(blocked, [])
+        self.assertEqual(move.kind, classquest.USE)
+
+    def test_an_item_whose_focus_always_stands_is_not_dropped_for_a_failed_use(self):
+        circle = spawn(1, 92015, -8973.0, 1043.7, "Summoning Circle")
+        use = classquest.Use(
+            classquest.USE_HERE, 6913, 1, (92015,), (circle,), provided=True
+        )
+        self.assertFalse(classquest._summoned_focus(use))
+        self.assertTrue(classquest._summoned_focus(replace(use, item=TOME)))
 
     def test_a_marker_that_starts_or_ends_any_quest_is_not_a_cast_stand(self):
         sql = classquest.SPAWNS_SQL.format(entries="6253").replace("acore_world.", "")
