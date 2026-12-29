@@ -192,6 +192,8 @@ RUN_WAIT_SECONDS = _env_seconds("TOWN_ERRAND_RUN_WAIT_SECONDS", 1800.0)
 # rather than imported, as TWO_HAND_SUBCLASSES is: this module imports nothing,
 # and test_profloop pins the two spellings equal.
 LOOP_WHY = "profession loop: "
+# The reason a letter of bought gear gives; the holders' names follow it.
+MAIL_WHY = "bought gear waits in the mailbox for "
 
 
 def room_errand(why: str) -> bool:
@@ -488,7 +490,7 @@ def should_start(
         return ""
     waiting = sorted(n for n, count in (mail_gear or {}).items() if count > 0)
     if waiting:
-        return "bought gear waits in the mailbox for %s" % ", ".join(waiting)
+        return MAIL_WHY + ", ".join(waiting)
     short = short_of_gear(facts)
     if short:
         return "%s short of gear with gold to spend" % ", ".join(short)
@@ -898,6 +900,19 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
     )
 
 
+def out_of_reach(names, positions: dict, leader: str, brought=()) -> list:
+    """Those of `names` an errand's counter could not serve, sorted.
+
+    A member `with_leader` finds near the leader is in reach, and so is one
+    whose stone lands at the counter (`brought`). A leader or a member with no
+    reading holds nothing back, so it is never named.
+    """
+    if not (positions or {}).get(leader):
+        return []
+    reach = {*with_leader(names, positions, leader), *brought}
+    return sorted(n for n in names if n not in reach and positions.get(n))
+
+
 def floor_out_of_reach(
     why: str, floor, positions: dict, leader: str, brought=()
 ) -> list:
@@ -909,14 +924,13 @@ def floor_out_of_reach(
     again after every cooldown. One full member in reach, or one whose stone
     lands at the counter (`brought`), is reason enough to go. A leader or a
     member with no reading holds nothing back: [] then, and the errand starts.
-    An errand for any other reason is never judged here.
+    An errand for any other reason is never judged here; letters of bought gear
+    are judged before they become a reason (bridge._letters_the_errand_serves).
     """
-    if why != BAG_PRESSURE_WHY or not (positions or {}).get(leader):
+    if why != BAG_PRESSURE_WHY:
         return []
-    reach = {*with_leader(floor, positions, leader), *brought}
-    if any(name in reach or not positions.get(name) for name in floor):
-        return []
-    return sorted(floor)
+    away = out_of_reach(floor, positions, leader, brought)
+    return away if len(away) == len(floor) else []
 
 
 def bank_first(

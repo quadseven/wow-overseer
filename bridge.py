@@ -4234,6 +4234,45 @@ def _mail_gear_reachable(names, mail_gear: dict, free_slots: dict) -> dict:
     }
 
 
+def _letters_the_errand_serves(names, leader: str, mail_gear: dict,
+                               free_slots: dict) -> dict:
+    """`mail_gear` without the members the errand's mailbox could not serve.
+
+    A letter is handed over only to a member who stands at the mailbox with
+    room for it. The errand started for the letters of members far from the
+    leader, or with no free slot, took no letter, and started again (#4106).
+
+    Reach is read as the bag-room errand reads it: townerrand.out_of_reach,
+    with anyone inside an instance read at its door. The hub and the stones
+    are read only when somebody is away. A member with no reading of its place
+    or its bags is not left out. Blocking.
+    """
+    waiting = [name for name, count in (mail_gear or {}).items() if count > 0]
+    full = {name for name in waiting
+            if name in free_slots and free_slots[name] <= 0}
+    positions = _fetch_positions(list(names))
+    doors = guildjobs.entrances()
+    places = {name: townerrand.errand_standing(at, doors)
+              for name, at in positions.items()}
+    away = townerrand.out_of_reach(waiting, places, leader)
+    if away:
+        standing = places[leader]
+        capital = _fetch_capital_hub(
+            leader, _fetch_teams([leader]).get(leader, ""), standing)
+        hub = townerrand.choose_hub(_fetch_bind_hub(leader), capital, standing)
+        reads = _movement_reads(list(names))
+        away = townerrand.out_of_reach(
+            waiting, places, leader, brought=townerrand.to_hearth(
+                hub, positions, names, reads["hearthed"], reads["binds"]))
+    _log_changed("town errand", [
+        "bought gear waits in the mailbox for %s, who %s; its letters start "
+        "no errand" % (name, "is too far from %s for the errand to serve"
+                       % leader if name in away else "has no free bag slot")
+        for name in sorted({*away, *full})], ("letters", leader), capped=False)
+    return {name: count for name, count in (mail_gear or {}).items()
+            if name not in away and name not in full}
+
+
 def _note_vendor_sellable(names, sellable: dict) -> None:
     """Record the stacks a vendor would buy from each member, as the vendor
     pass counted them for its trip decision: none for a member it leaves
@@ -30031,6 +30070,20 @@ class Bridge(discord.Client):
         if (due and not loop_why and await asyncio.to_thread(
                 _solo_bank_trip, list(names), leader, free_slots, now, due)):
             return state
+        # A LETTER FOR A MEMBER THE ERRAND CANNOT SERVE IS NO REASON TO GO
+        # (#4106). Read only once the letters are the reason, and then the
+        # next reason is asked for. Nothing is remembered: the letter counts
+        # again on the first pass that finds its holder near and with room.
+        # Looked up, as above.
+        served = globals().get("_letters_the_errand_serves")
+        if served is not None and why.startswith(townerrand.MAIL_WHY):
+            mail_gear = await asyncio.to_thread(
+                served, names, leader, mail_gear, free_slots)
+            why = townerrand.should_start(
+                state, now=now, in_run=in_run, mail_gear=mail_gear,
+                facts=facts, stalled=stalled,
+                bag_pressure_needed=bag_pressure_needed,
+                floor_sale=floor_sale, loop_why=loop_why)
         if (not why and not in_run
                 and stalled < townerrand.HOLD_CEILING_SECONDS
                 and not (state.ended and now - state.ended
