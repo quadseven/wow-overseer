@@ -673,6 +673,40 @@ class TheFelhunter(unittest.TestCase):
         self.assertEqual(blocked, [])
         self.assertEqual(move.kind, classquest.USE)
 
+    def test_a_circle_gone_by_now_is_not_walked_to(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        for age, kind in ((1, classquest.USE), (10, None)):
+            with self.subTest(age=age):
+                rows = guildjobs.recent_from_rows(
+                    [
+                        {
+                            "target_name": "Mok",
+                            "source": "guildjobs:classquest:Mok",
+                            "command": "take quest:1795",
+                            "status": "delivered",
+                            "age": age,
+                        }
+                    ]
+                )
+                m = guildjobs.with_recent_takes(
+                    warlock(recently_taken=frozenset()), rows
+                )
+                move, blocked = classquest.next_move(book, m)
+                self.assertEqual(getattr(move, "kind", None), kind)
+                self.assertEqual("its circle is gone" in " ".join(blocked), age == 10)
+
+    def test_a_quest_with_a_circle_is_dropped_again_sooner(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        gone = warlock(recently_taken=frozenset())
+        move, _blocked = classquest.next_move(book, gone)
+        self.assertEqual(
+            classquest.drop_hold_minutes(move), classquest.FOCUS_DROP_HOLD_MINUTES
+        )
+        self.assertEqual(
+            classquest.drop_hold_minutes(replace(move, use=None)),
+            classquest.ABANDON_HOLD_MINUTES,
+        )
+
     def test_the_take_walks_to_the_circle_and_uses_the_tome_in_one_step(self):
         book = felhunter_book([CIRCLE_MARKER])
         m = warlock(quest_log={}, carried=(), recently_taken=frozenset())

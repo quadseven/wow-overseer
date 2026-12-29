@@ -352,14 +352,27 @@ class TheRowsAfterATake(unittest.TestCase):
 
     ARRIVED = guildroute.WalkAnswer(guildroute.ARRIVED, "", "a giver", yards=2.0)
     NOTHING = {"status": "unchanged", "detail": "the use changed nothing"}
-    SUMMONED = {"status": "applied", "result": json.dumps({"outcome": "progressed"})}
+    MOVING = {"status": "error", "detail": "character is moving"}
+    SUMMONED = {"status": "applied", "result": json.dumps({"outcome": "spent"})}
+    OWN_PET = {
+        "status": "applied",
+        "result": json.dumps(
+            {
+                "outcome": "progressed",
+                "pet_gained": True,
+                "counter_before": 7,
+                "counter_after": 7,
+            }
+        ),
+    }
 
     def run_step(self, answers):
-        loop = _Loop([self.ARRIVED, self.ARRIVED], answers)
+        loop = _Loop([self.ARRIVED] * 9, answers)
         loop._class_use_streaks = classuse.RefusalStreaks()
         loop._class_hunts = classquest.Hunts()
         loop._run_rest = types.MethodType(bridge.Bridge._run_rest, loop)
         loop._class_use_row = types.MethodType(bridge.Bridge._class_use_row, loop)
+        loop._class_rewalk = types.MethodType(bridge.Bridge._class_rewalk, loop)
         row = guildjobs.guildcorps.Row
         source = "guildjobs:classquest:Mok"
         step = guildjobs.guildcorps.Step(
@@ -406,19 +419,30 @@ class TheRowsAfterATake(unittest.TestCase):
         "walk-to-spawn creature:14384 near:1",
     ]
     USE = "use-item-here item:6999"
+    BACK = CHAIN[-1]
 
-    def test_the_tome_is_used_at_once_after_the_take(self):
-        written, _slept = self.run_step([TAKEN, self.SUMMONED])
-        self.assertEqual(written, [*self.CHAIN, self.USE])
+    def test_the_tome_is_used_at_once_and_the_member_stays_for_the_demon(self):
+        written, slept = self.run_step([TAKEN, self.SUMMONED])
+        self.assertEqual(written, [*self.CHAIN, self.USE, self.BACK])
+        self.assertEqual(slept, [])
 
-    def test_a_use_before_the_circle_stands_is_asked_again(self):
-        written, slept = self.run_step([TAKEN, self.NOTHING, self.SUMMONED])
-        self.assertEqual(written, [*self.CHAIN, self.USE, self.USE])
-        self.assertEqual(slept, [classuse.LATER_WAIT_SECONDS])
+    def test_a_use_before_the_circle_stands_is_asked_again_beside_it(self):
+        for early in (self.NOTHING, self.MOVING):
+            with self.subTest(early=early["detail"]):
+                written, slept = self.run_step([TAKEN, early, self.SUMMONED])
+                self.assertEqual(
+                    written, [*self.CHAIN, self.USE, self.BACK, self.USE, self.BACK]
+                )
+                self.assertEqual(slept, [classuse.LATER_WAIT_SECONDS])
+
+    def test_the_members_own_pet_back_is_not_the_demon(self):
+        written, _slept = self.run_step([TAKEN, self.OWN_PET, self.SUMMONED])
+        self.assertEqual(written.count(self.USE), 2)
 
     def test_the_asks_end_and_a_refused_take_uses_nothing(self):
         written, _slept = self.run_step([TAKEN] + [self.NOTHING] * 9)
-        self.assertEqual(written, [*self.CHAIN, *[self.USE] * classuse.MAX_ATTEMPTS])
+        self.assertEqual(written.count(self.USE), classuse.FOCUS_ATTEMPTS)
+        self.assertEqual(written[-1], self.USE)
         written, _slept = self.run_step([{"status": "error", "detail": "not eligible"}])
         self.assertEqual(written, self.CHAIN[:2])
 
