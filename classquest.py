@@ -375,7 +375,15 @@ SCRIPTED_FOCUS_NEAR = 1
 # action 21 to its initiate, which stands, turns faction 14 and attacks the
 # user. Its death credits 29519. Each names the objective creature and the
 # gameobjects whose use frees one (one spawn each, in a ring at z 417).
-RELEASED_KILLS = {29519: (191577, *range(191580, 191591))}
+#
+# The Blood Elf paladin's The First Trial (9678) asks for Sangrias Stillblade
+# (17716), who has no spawn row: the Gilded Brazier (181956) summons him from a
+# core script (go_gilded_brazier in go_scripts.cpp), which no world table names,
+# so SUMMONERS_SQL cannot find it. His death credits the quest.
+RELEASED_KILLS = {
+    29519: (191577, *range(191580, 191591)),
+    17716: (181956,),
+}
 
 
 def released_objects(objectives) -> frozenset:
