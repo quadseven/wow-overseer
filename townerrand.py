@@ -66,8 +66,12 @@ VENDOR = "vendor"
 BANK = "bank"
 HANDDOWN = "handdown"
 TIDY = "tidy"
+REAGENTS = "reagents"
 AUCTION = "auction"
-STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
+# `reagents` is the walk to one seller of class reagents (#2622), a step with its
+# own time: inside the vendor step the gear vendors spent the time it needed. It
+# comes once the bank, or for bag room the tidy, has emptied slots to buy into.
+STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, REAGENTS, HANDDOWN, TIDY)
 # AN ERRAND FOR BAG ROOM MAKES ROOM FIRST (#986). In STEP_ORDER the counters
 # that free a slot come after a mail step of up to fifteen minutes, so a
 # family sent to town because a member sat at the bag floor reached its vendor
@@ -75,17 +79,27 @@ STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
 # window. Measured 2026-10-14: the errand ended walking to the vendor and the
 # family was held 2.4 hours. Selling, banking and the tidy go first; the mail,
 # which only adds to the bags, goes last.
-ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM THE BANK BANKS FIRST. When no stack a
 # vendor would buy is left and the item plan routes stacks to the bank, the
 # vendor step has nothing to sell and its 480 seconds are spent before the bank
 # step is reached. Same steps, bank ahead of the vendor.
-BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM LISTING goes to an auctioneer (#1261):
 # no stack a vendor would buy is left, the recipes nobody can learn are decided
 # AUCTION, and a vendor aim drained nothing for hours. The auction step runs
 # the economy pass at the counter, which lists what the plan prices.
-AUCTION_ROOM_STEP_ORDER = (AUCTION, VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+AUCTION_ROOM_STEP_ORDER = (
+    AUCTION,
+    VENDOR,
+    BANK,
+    TIDY,
+    REAGENTS,
+    EQUIP,
+    HANDDOWN,
+    FUND,
+    MAIL,
+)
 # The routes a bag-room errand can take to make room, besides the default one
 # (a vendor): the personal bank, or the guild vault when no banker will do.
 ROUTE_BANKER = "banker"
@@ -105,6 +119,7 @@ STEP_SECONDS = {
     EQUIP: 120.0,
     VENDOR: 480.0,
     BANK: 300.0,
+    REAGENTS: 300.0,
     HANDDOWN: 120.0,
     TIDY: 180.0,
     AUCTION: 240.0,

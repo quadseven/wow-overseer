@@ -71,6 +71,7 @@ import events
 import familytools
 import freeorders
 import fanout
+import firegift
 import fireoutfit
 import fireplan
 import flightlearn
@@ -447,7 +448,8 @@ def _connect():
 # disposal writers below do not ask it to (keep.py says why). The kinds whose
 # rows move an item off its holder, for the writers that also carry other
 # kinds.
-_DISPOSAL_KINDS = frozenset({"sell", "give", "trade", "mail", "auction", "guild"})
+_DISPOSAL_KINDS = frozenset(
+    {"sell", "give", "trade", "mail", "auction", "guild", "disenchant"})
 # The kinds that lose or put away a piece without being a disposal above.
 _OUTFIT_KINDS = frozenset({"bank", "disenchant"})
 
@@ -501,9 +503,93 @@ def _fetch_outfit_keep() -> list:
 
 
 def _fetch_keep():
-    """What no disposal writer may let go: the operator's reservations and the
-    pieces of the outfit holds."""
-    return [*_fetch_reservations(), *_fetch_outfit_keep()]
+    """What no disposal writer may let go: the operator's reservations, the
+    pieces of the outfit holds and the fire resistance set of a raid seat."""
+    fire = [{"character_name": name, "item_guid": guid}
+            for name, guid in _FIRE_BEST.now().guids]
+    return [*_fetch_reservations(), *_fetch_outfit_keep(), *fire]
+
+
+# A MOLTEN CORE SEAT'S OWN BEST FIRE RESISTANCE PIECES STAY (#4768), also while
+# no raid order stands. They may go to their holder's own bank.
+FIRE_BEST_SECONDS = 600.0
+_FIRE_SEAT_ROLES_SQL = (
+    "SELECT name, role, duty FROM overseer_raid_seat "
+    "WHERE keyword = %s AND role IN ('tank', 'healer')"
+)
+
+
+def _fire_seat_roles() -> dict:
+    """name -> the fireplan role of every Molten Core tank and healer seat."""
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(_FIRE_SEAT_ROLES_SQL, (fireoutfit.KEYWORD,))
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return {}
+            raise
+        return {str(row["name"]): fireoutfit.role_of(row) for row in cur.fetchall()}
+
+
+def _fetch_fire_best() -> list:
+    """Reservation rows for the fire set each seat could wear today."""
+    try:
+        seats = _fire_seat_roles()
+        names = sorted(seats)
+        if not names:
+            return []
+        gear = _fetch_scored_gear(names) + _fetch_scored_gear(names, banked=True)
+        return firegift.best_rows(seats, _fetch_wearers(names), gear)
+    except Exception as exc:
+        log.warning("fire gifts: the seats' own best pieces could not be read (%s); "
+                    "the last list stands", exc)
+        raise
+
+
+_FIRE_BEST = keep.Keep(_fetch_fire_best, seconds=FIRE_BEST_SECONDS)
+
+# THE PLANNED GIFTS (#4768), as the gear routing pass last saw them: `pieces` is
+# (holder, item guid) -> seat, `at` when. Until a gift is handed over it is not
+# sold, listed or disenchanted, comes out of its holder's bank and stays out.
+FIRE_GIFT_SECONDS = 3600.0
+_GIFT_KINDS = frozenset({"sell", "auction", "disenchant"})
+_FIRE_GIFTS: dict = {}
+
+
+def _note_fire_gifts(gifts) -> None:
+    pieces = {(r.holder, int(r.guid)): r.wearer for r in gifts.routes}
+    banked = frozenset(p for p in pieces if p[1] in gifts.from_bank)
+    _FIRE_GIFTS.update(pieces=pieces, banked=banked, at=time.monotonic())
+
+
+def _fire_gift_pieces() -> dict:
+    if time.monotonic() - _FIRE_GIFTS.get("at", 0.0) > FIRE_GIFT_SECONDS:
+        return {}
+    return _FIRE_GIFTS.get("pieces") or {}
+
+
+def _fire_gift_routes(names) -> dict:
+    """item guid -> seat for the gifts these members hold."""
+    return {guid: seat for (holder, guid), seat in _fire_gift_pieces().items()
+            if holder in names}
+
+
+def _without_fire_gifts(routed, names):
+    """The item plan's bank moves less the pieces on their way to a seat."""
+    gifts = _fire_gift_routes(names)
+    return dataclasses.replace(
+        routed, moves=tuple(m for m in routed.moves if m.guid not in gifts))
+
+
+def _fire_gift_waits(holder: str, command: str) -> bool:
+    """Whether the row would let go of a planned gift; says so when it does."""
+    guids, _entries = keep.items_named(command)
+    gifts = _fire_gift_pieces()
+    if not any((holder, guid) in gifts for guid in guids):
+        return False
+    log.info("not writing %r for %s: the piece is for a raid seat's fire "
+             "resistance", command, holder)
+    return True
 
 
 def _fetch_reservations():
@@ -6542,7 +6628,6 @@ def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
     marks = ", ".join(["%s"] * len(roles))
     cur.execute(_RAID_STONE_SEATS_SQL.format(holes=marks), tuple(roles))
     rows = cur.fetchall()
-    room = _fetch_free_slots(list(roles))
     held = _errand_names() | _RAID_STONE_BUSY.get("names", frozenset())
     family = set(names)
     return tuple(
@@ -6553,7 +6638,6 @@ def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
             in_combat=bool(row.get("in_combat")),
             busy=str(row["name"]) in held, head=str(row["name"]) == head,
             family=str(row["name"]) in family,
-            room=int(room.get(str(row["name"])) or 0) >= stonegather.ROOM_SLOTS,
             group=int(row.get("group_leader") or 0))
         for row in rows)
 
@@ -6574,10 +6658,10 @@ def _raid_stone_walks(cur) -> dict:
 
 def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                      seats: list) -> str:
-    """Why a Molten Core order waits for two at the stone, "" when it may start.
+    """Why a raid order waits for two at the stone, "" when it may start.
 
     It sends the walkers it names. A read that fails holds no raid back."""
-    if keyword != raidrun.MOLTEN_CORE or not stonegather.enabled():
+    if not raidrun.is_raid(keyword) or not stonegather.enabled():
         return ""
     now = time.monotonic()
     since, looked = _RAID_STONE_WAIT.get(family, (now, now))
@@ -6590,7 +6674,8 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
             return ""
         roles = {str(seat[2]): str(seat[4]) for seat in seats}
         found = _raid_stone_seats(cur, roles, names)
-        step = stonegather.pair(found, stone, _raid_stone_walks(cur), now - since)
+        step = stonegather.pair(found, stone, _raid_stone_walks(cur), now - since,
+                                stonegather.pair_wait(keyword))
     except Exception:
         log.exception("raid stone: %s: the seats could not be read; the order "
                       "does not wait", campaignqueue._family(family))
@@ -6608,38 +6693,40 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
     return step.why
 
 
-def _raid_stone_forget() -> None:
-    """Drop who is held for an order that is gone: none is under way, and no
-    pass has asked for its pair lately."""
+def _raid_stone_forget(under_way) -> None:
+    """Drop who is held for an order that is gone: its family is not in
+    `under_way`, and no pass has asked for its pair lately."""
     now = time.monotonic()
-    for family in list(_RAID_STONE_HELD):
+    for family in set(_RAID_STONE_HELD) - set(under_way):
         looked = _RAID_STONE_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > _RAID_STONE_STALE_SECONDS:
             _RAID_STONE_HELD.pop(family, None)
 
 
-def _raid_stone_order():
-    """(family, queue id, seats, stone) of the Molten Core order that is under
-    way, or None."""
+def _raid_stone_orders() -> list:
+    """(family, queue id, seats, stone, inside map) of every raid order that is
+    under way. Two families can each have one."""
+    orders = []
     pending = campaignqueue.pending_by_family(_fetch_queue_rows())
     families = campaignqueue.families(_fetch_queue_roster())
-    mode = jobs.raid_job(raidrun.MOLTEN_CORE)
     for family, rows in pending.items():
         fam = families.get(family)
-        if not fam or campaignqueue.standing_raid_job(rows) != mode:
+        if not fam or not campaignqueue.standing_raid_job(rows):
             continue
+        keyword = str(rows[0]["keyword"])
         with _connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT name, role FROM overseer_raid_seat "
                         "WHERE family = %s AND keyword = %s",
-                        (family, raidrun.MOLTEN_CORE))
+                        (family, keyword))
             roles = {str(r["name"]): str(r["role"] or "") for r in cur.fetchall()}
-            stone = _raid_stone(cur, raidrun.MOLTEN_CORE)
+            stone = _raid_stone(cur, keyword)
             if stone is None or not roles:
                 continue
             seats = _raid_stone_seats(
                 cur, roles, fam["names"], str(fam["leader"]["name"]))
-        return family, int(rows[0]["id"]), seats, stone
-    return None
+        orders.append((family, int(rows[0]["id"]), seats, stone,
+                       raidrun.MAPS[keyword]))
+    return orders
 
 
 def _drive_raid(keyword: str, family: str, names: list, source: str,
@@ -12670,6 +12757,9 @@ class Bridge(discord.Client):
         self._job_danger: dict = {}
         # guild -> the last raid_supply judgment's signature recorded (#275).
         self._raid_supply_said: dict = {}
+        # Each guild's supply lines of its last pass, for the one fire potion
+        # order that carries every guild's shortfall.
+        self._raid_supply_night: dict = {}
         # guild -> {reagent entry: (farmassign.Task, monotonic start)}, #479.
         self._farm_tasks: dict = {}
         # Leader snapshot history used only to detect a vendor aim that has
@@ -16907,21 +16997,24 @@ class Bridge(discord.Client):
         """Hold the pair off other errands and summon one seat. True when a
         summon was asked for, so the next one follows at once: the ritual holds
         both clickers at the stone for less than a minute."""
-        order = await asyncio.to_thread(_raid_stone_order)
-        if order is None:
-            _raid_stone_forget()
+        orders = await asyncio.to_thread(_raid_stone_orders)
+        _raid_stone_forget(order[0] for order in orders)
         self._raid_stone_hold()
-        if order is None:
-            return False
-        family, queue_id, seats, stone = order
-        book = self.__dict__.setdefault("_raid_stone_asked", {})
-        if book.get("id") != queue_id:
-            book.clear()
-            book.update(id=queue_id, seats={}, released=False)
+        books = self.__dict__.setdefault("_raid_stone_asked", {})
+        for gone in set(books) - {order[1] for order in orders}:
+            del books[gone]
+        moved = False
+        for order in orders:
+            book = books.setdefault(order[1], {"seats": {}, "released": False})
+            moved = await self._raid_stone_step(order, book) or moved
+        return moved
+
+    async def _raid_stone_step(self, order, book: dict) -> bool:
+        """Summon one seat for one order, or let its pair go. True for a summon."""
+        family, _queue_id, seats, stone, inside = order
         now = time.monotonic()
         asked = {name: stonegather.Ask(tries, now - at, waits)
                  for name, (tries, waits, at) in book["seats"].items()}
-        inside = raidrun.MOLTEN_CORE_MAP
         if stonegather.gathered(seats, stone, inside, asked):
             await self._raid_stone_release(family, stone, book)
             return False
@@ -19185,11 +19278,10 @@ class Bridge(discord.Client):
             for line in said:
                 log.info("gear routing: %s", line)
         self._gear_room_waits = waits
-        report = gearrouting.plan(wearers, gear_rows, bank_rows=bank_rows,
-                                  keep_names=gearroutingread.KEEPS,
-                                  barred=gearroomwait.barred(waits),
-                                  handed=await asyncio.to_thread(
-                                      _handed_over_guids, GEAR_HANDED_HOURS))
+        handed = await asyncio.to_thread(_handed_over_guids, GEAR_HANDED_HOURS)
+        report = await asyncio.to_thread(
+            _routing_report, family, wearers, gear_rows, bank_rows,
+            gearroomwait.barred(waits), handed)
         # A PIECE IN THE GUILD BANK IS TAKEN OUT BY A MEMBER (#2504): the guild
         # bank pass, which owns the walk to the vault and its town slot lease,
         # reads these on its next turn.
@@ -26039,8 +26131,8 @@ class Bridge(discord.Client):
         EVERY FAMILY'S GUILD, NOT ONLY THIS BRIDGE'S (2026-09-24). The pass
         read its names from `_protected_guids`, one family, so Bonkers' corps
         was planned by nobody while the Horde family wore six-slot pouches.
-        Another family runs through `_for_other_families`; the raid's supply
-        stays with this bridge's own family, as it was.
+        Another family runs through `_for_other_families`, the raid's supply
+        with it, so each raiding guild's potions and fire gear are planned.
 
         guildcorps.py decides who holds which post and what each tailor does
         next; this reads the facts and writes the rows a step names. Every row
@@ -26096,13 +26188,13 @@ class Bridge(discord.Client):
             task.add_done_callback(self._mail_walk_task_done)
         log.info("guild corps: started %d step(s)%s", len(plan.steps),
                  _family_label(cohort))
-        if cohort is not None:
-            return
         # THE RAID'S SUPPLY (#275) takes the members the corps left free. A
         # failure propagates to the corps loop, which logs it with its
         # traceback after the corps' own steps have already started.
         busy |= {step.holder for step in plan.steps}
         await self._raid_supply_once(facts, plan.corps, busy, cap)
+        if cohort is not None:
+            return
         guild_recipe_hunt = getattr(self, "_guild_recipe_hunt_once", None)
         if guild_recipe_hunt is not None:
             await guild_recipe_hunt(facts, busy, cap)
@@ -26123,16 +26215,19 @@ class Bridge(discord.Client):
         members = raidsupply.with_letters(members, extra["letters"])
         recent = guildcorps.recent_from_rows(extra["recent"], prefix=raidsupply.SOURCE)
         started = 0
-        night = []
         for guild, posts in sorted((corps or {}).items()):
+            night = []
             guild_facts = raidsupply.guild_facts(
                 guild, members, extra["worn"], posts, facts.get("vendors") or {})
             started += await self._raid_supply_guild(
                 guild_facts, extra, recent, busy, cap, night)
+            self._raid_supply_night[guild] = tuple(night)
         # Every guild's lines in one call, off the loop (#1873): the store
         # holds one open fire potion order, so it carries the whole night's
-        # shortfall, and a slow store must not stall every other pass.
-        await asyncio.to_thread(_request_fire_potion_order, night)
+        # shortfall, the guilds of the other families' passes included, and a
+        # slow store must not stall every other pass.
+        every = [line for lines in self._raid_supply_night.values() for line in lines]
+        await asyncio.to_thread(_request_fire_potion_order, every)
         log.info("raid supply: started %d step(s)", started)
 
     async def _guild_recipe_hunt_once(self, facts, busy, cap) -> int:
@@ -30233,7 +30328,10 @@ class Bridge(discord.Client):
                 await self._vendor_once(cohort)
             return ran_for >= townerrand.STEP_SECONDS[townerrand.AUCTION] - 60.0
         if step == townerrand.VENDOR:
-            return await self._town_errand_vendor_step(
+            return await self._town_errand_vendor(
+                state, names, leader, positions, cohort, now, marks)
+        if step == townerrand.REAGENTS:
+            return await self._town_errand_reagents(
                 state, names, leader, positions, cohort, now, marks)
         if step == townerrand.BANK:
             at_vault = state.route == townerrand.ROUTE_VAULT
@@ -30381,25 +30479,18 @@ class Bridge(discord.Client):
                  _family_label(cohort))
         return not plan.takes
 
-    async def _town_errand_vendor_step(self, state, names, leader, positions,
-                                       cohort, now, marks) -> bool:
-        """The gear vendors and the sales, then one stop for class reagents."""
-        if "reagent stop" not in marks and not await self._town_errand_vendor(
-                state, names, leader, positions, cohort, now, marks):
-            return False
-        return await self._town_errand_reagents(
-            state, names, leader, positions, cohort, now, marks)
-
     async def _town_errand_reagents(self, state, names, leader, positions,
                                     cohort, now, marks) -> bool:
         """Buy the class reagents members lack at one seller near the hub.
 
         The guild jobs buy them for every guild member but the family (#2622).
-        No errand starts for them: this is one more stop of one that runs
-        (classreagents.errand_stop), inside the vendor step's window. A counter
+        No errand starts for them: this is one more step of one that runs
+        (classreagents.errand_stop), with its own window. A counter
         serves TOWN_COUNTER_YARDS around it and gear vendors sell no reagents,
         so without the walk nothing would ever be bought. Each member buys once,
-        with its own gold, when it is read standing at that seller.
+        with its own gold, when it is read standing at that seller. The step
+        waits for every buyer until its window ends, and then names the ones
+        that did not come.
         """
         if "reagent stop" not in marks:
             stop = await self._town_errand_reagent_stop(state, names, leader)
@@ -30411,6 +30502,13 @@ class Bridge(discord.Client):
         stop, served = marks["reagent stop"], marks["reagent buyers"]
         if not stop.vendor:
             return True
+        away = sorted(set(stop.buys) - served)
+        if away and (now - state.phase_since
+                     >= townerrand.STEP_SECONDS[townerrand.REAGENTS]):
+            log.info("town errand reagents: %s did not reach %s in time and "
+                     "bought nothing%s", ", ".join(away), stop.name,
+                     _family_label(cohort))
+            return False
         await self._town_errand_aim(leader, travel.resolve(str(stop.vendor)), cohort)
         wanted = {buy.entry for buys in stop.buys.values() for buy in buys}
         at = await asyncio.to_thread(_fetch_town, leader)
@@ -30436,8 +30534,10 @@ class Bridge(discord.Client):
                          "copper%s", name, buy.units, buy.name, buy.ceiling,
                          _family_label(cohort))
         # The rows are served where the member stands, so the errand waits
-        # before it walks on, and as long for a follower still on its way.
-        return now - marks["reagent settle"] >= TOWN_ERRAND_SETTLE_SECONDS
+        # before it walks on. A buyer still on its way holds the step open; its
+        # window (townerrand.STEP_SECONDS) bounds that wait.
+        return (set(stop.buys) <= served
+                and now - marks["reagent settle"] >= TOWN_ERRAND_SETTLE_SECONDS)
 
     async def _town_errand_reagent_stop(self, state, names, leader):
         """classreagents.errand_stop measured from the hub. A purchase leaves
@@ -43046,10 +43146,15 @@ def _seat_bag_relief(members, cap):
     A failed read or plan is logged and the pass carries on with the members
     as they were, as the shadow does for the family."""
     try:
-        return seatbags.relieve(
+        members, lines = seatbags.relieve(
             members, _read_seat_bags, _fetch_banker_spots, cap,
             time.monotonic(), _SEAT_MEMO,
             auctioneers_for=_fetch_seat_auctioneers)
+        pieces = _fire_gift_pieces()
+        if pieces:
+            members = seatbags.attach_gifts(
+                members, _FIRE_GIFTS["banked"], _fetch_banker_spots, cap, pieces)
+        return members, lines
     except Exception:
         log.exception("seat bags: the plan failed; the pass carries on without it")
         return list(members), ()
@@ -44742,6 +44847,8 @@ def _insert_crafter_row(holder: str, command: str, kind: str, source: str,
     if kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, holder)
         return 0
+    if kind in _GIFT_KINDS and _fire_gift_waits(holder, command):
+        return 0
     if kind in _OUTFIT_KINDS and _outfit_keeps(holder, command):
         return 0
     if kind in _EPIC_GATED_KINDS and _epic_blocks(holder, command, kind):
@@ -46097,7 +46204,8 @@ def _carry_out_itemplan_disenchant(jobs) -> int:
     wrote = 0
     for job in jobs:
         command = "guid:%d count:1" % int(job.item_guid)
-        if _KEEP.blocks(job.holder, command) or _epic_blocks(
+        if _KEEP.blocks(job.holder, command) or _fire_gift_waits(
+                job.holder, command) or _epic_blocks(
                 job.holder, command, "disenchant"):
             continue
         try:
@@ -46372,6 +46480,8 @@ def _insert_sell(candidate: bag_pressure.SellCandidate) -> int:
     command = "guid:%d count:%d" % (candidate.item_guid, candidate.count)
     if _KEEP.blocks(candidate.holder, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, candidate.holder)
+        return 0
+    if _fire_gift_waits(candidate.holder, command):
         return 0
     if _reservation_unread(candidate.holder, command):
         return 0
@@ -48339,6 +48449,8 @@ def _insert_corps_row(holder: str, row) -> int:
     if row.kind in _DISPOSAL_KINDS and _KEEP.blocks(holder, row.command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", row.command, holder)
         return 0
+    if row.kind in _GIFT_KINDS and _fire_gift_waits(holder, row.command):
+        return 0
     if row.kind in _OUTFIT_KINDS and _outfit_keeps(holder, row.command):
         return 0
     if row.kind in _EPIC_GATED_KINDS and _epic_blocks(holder, row.command, row.kind):
@@ -50139,6 +50251,36 @@ def _raid_supply_bank(cur, guilds: list, out: dict) -> None:
         out["masters"][guild] = master
         out["purses"][master] = int(row.get("money") or 0)
 
+
+
+def _read_banked_fire(names: list) -> list:
+    """The fire resistance gear in the banks of the guilds of `names`."""
+    with realmread.Session(_connect) as rd:
+        return gearroutingread.banked_fire(rd, names)
+
+
+def _routing_report(family, wearers, gear_rows, bank_rows, barred, handed):
+    """gearrouting.plan with the fire resistance gifts ahead of it (#4768).
+
+    A gift in the bags is a route; one in its holder's bank is only noted for
+    the bank pass. When their reads fail, the other routes stand alone."""
+    gifts = firegift.Gifts()
+    try:
+        gifts = firegift.plan(
+            _fire_seat_roles(), wearers, gear_rows, _read_banked_fire(family),
+            keep_names=gearroutingread.KEEPS, handed=handed, barred=barred)
+        _note_fire_gifts(gifts)
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("fire gifts: not planned this pass")
+    theirs = gifts.held | {r.guid for r in gifts.routes}
+    report = gearrouting.plan(
+        wearers, gear_rows, bank_rows=bank_rows, keep_names=gearroutingread.KEEPS,
+        barred=barred, handed=handed | theirs)
+    if gifts.routes:
+        log.info("fire gifts: %d piece(s) for a raid seat, %d of them in a bank",
+                 len(gifts.routes), len(gifts.from_bank))
+    carried = tuple(r for r in gifts.routes if r.guid not in gifts.from_bank)
+    return dataclasses.replace(report, routes=carried + report.routes)
 
 
 def _read_gear_routing(names: list) -> tuple:
@@ -52072,7 +52214,7 @@ def _plan_bank(names: list) -> "bank.Plan":
         storage = bank.storage_from(
             held, _worked_by(names), REAGENT_TRADES, _fetch_guild_bank_setup(names),
             routed=_bank_role_routes(names) | _crafter_plan(names).routed | _tidy_routes(names)
-            | _withdrawn_for_sale_routes(names),
+            | _withdrawn_for_sale_routes(names) | _fire_gift_routes(names),
             guild_later=dict(_GUILD_BANK_KEEPS),
             policy=_bank_policy(names),
             spare=_bank_spare(names),
@@ -52097,7 +52239,7 @@ def _plan_bank(names: list) -> "bank.Plan":
                       if _campaign_waiting(names) else 0)
         # THE ITEM PLAN'S DEPOSITS ARE PLANNED FIRST (#2502): a crafter's fetch of
         # its own reagent counts the room they make, and merge sends them ahead.
-        routed = _itemplan_bank_routes(names)
+        routed = _without_fire_gifts(_itemplan_bank_routes(names), names)
         members = bank.members_from_rows(rows, names)
         bag_facts = bankbags.with_bank_state(
             _fetch_bank_bag_facts(names), members)
@@ -57167,6 +57309,8 @@ def _insert_auction(member: str, command: str, source: str = "auction") -> int:
     """
     if _KEEP.blocks(member, command):
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", command, member)
+        return 0
+    if _fire_gift_waits(member, command):
         return 0
     with _connect() as conn, conn.cursor() as cur:
         try:

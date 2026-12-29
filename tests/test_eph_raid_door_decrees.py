@@ -195,7 +195,7 @@ class LineupByOneStoneDecree(unittest.TestCase):
     """Two seats at the stone bring a whole lineup, the head first (issue 3734)."""
 
     def setUp(self):
-        name = "raid-lineup-summoned-by-two-at-the-stone.yaml"
+        name = "raid-lineup-summoned-leader-asked-again.yaml"
         self.doc = loads((DECREES / name).read_text(encoding="utf-8"))
         self.at_stone = {
             entry["who"]
@@ -221,13 +221,21 @@ class LineupByOneStoneDecree(unittest.TestCase):
             roles.count("healer"), quorum["Overseer.Raid.QuorumHealers"]
         )
 
+    def test_the_head_is_asked_for_first_and_five_times(self):
+        texts = [step["command"]["text"] for step in self.summons]
+        self.assertEqual(texts[:5], ["use Zug"] * 5)
+        self.assertNotIn("use Zug", texts[5:])
+
     def test_each_far_seat_is_summoned_once_and_the_head_first(self):
         self.assertEqual(len(self.at_stone), 2)
         texts = [step["command"]["text"] for step in self.summons]
         far = {entry["who"] for entry in self.doc["cast"]} - self.at_stone
         self.assertEqual(texts[0], "use Zug")
-        self.assertEqual(sorted(texts), sorted("use %s" % name for name in far))
-        self.assertEqual(len(self.summons) + len(self.stays), 36)
+        others = [text for text in texts if text != "use Zug"]
+        self.assertEqual(
+            sorted(others), sorted("use %s" % name for name in far - {"Zug"})
+        )
+        self.assertEqual(len(set(texts)) + len(self.stays), 36)
         self.assertEqual(len({step["command"]["who"] for step in self.summons}), 1)
         self.assertIn(self.summons[0]["command"]["who"], self.at_stone)
 

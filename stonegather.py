@@ -24,6 +24,7 @@ import os
 from dataclasses import dataclass
 
 import guildroute
+import raidrun
 
 SOURCE = "raid-stone"
 KIND = "summon"
@@ -42,16 +43,19 @@ WALK_SECONDS = guildroute.FAR_WALK_FOLLOW_SECONDS
 # A seat whose walk to the stone ended without it standing there is not asked
 # again at once: the next nearest goes.
 WALK_REST_SECONDS = 1800.0
-# The order does not wait for the pair for ever.
+# The order does not wait for the pair for ever. An Upper Spire order waits less:
+# of its ten seats only the five outside the family can click, so there is
+# seldom a pair to wait for.
 PAIR_WAIT_SECONDS = 3600.0
+PAIR_WAITS = {raidrun.UPPER_SPIRE: 1200.0}
 # One seat is asked for again after this long.
 ASK_AGAIN_SECONDS = 60.0
+# So many stand at the stone before the leader is summoned, while others can still
+# come. A summon that ends lets both clickers go, and a raid whose leader is there
+# walks on, so with only two at the stone the first summon could be the last.
+STANDING_FOR_HEAD = 6
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
-# The raid order takes a seat with fewer free slots than this away to a vendor
-# before it forms the raid (Overseer.Raid.FreeSlotFloor), and no walk brings a
-# raid member back to the stone afterwards.
-ROOM_SLOTS = 6
 # These refusals end by themselves, so they are asked again more often: the raid
 # has not taken the seat in yet, or the seat is on its way somewhere.
 PASSING = (
@@ -75,6 +79,11 @@ def enabled(environ=None) -> bool:
     return str(env.get("RAID_STONE_GATHER", "1")).strip() not in ("0", "false", "off")
 
 
+def pair_wait(keyword: str) -> float:
+    """How long an order into this raid waits for two seats at the stone."""
+    return PAIR_WAITS.get(keyword, PAIR_WAIT_SECONDS)
+
+
 @dataclass(frozen=True)
 class Seat:
     """One lineup member as the snapshot has it. `busy` is another errand's."""
@@ -89,7 +98,6 @@ class Seat:
     busy: bool = False
     head: bool = False
     family: bool = False
-    room: bool = True  # ROOM_SLOTS free, so the raid order leaves it there
     group: int = 0  # the guid that leads its group, 0 for none
 
 
@@ -153,9 +161,11 @@ def release_command(stone) -> str:
 
 def clickers(seats, stone) -> tuple:
     """The seats that can click the stone now, the nearest first. The leader is
-    summoned and never clicks."""
+    summoned and never clicks, nor does the family: its raid job walks it on."""
     there = [
-        s for s in seats if s.alive and not s.head and yards(s, stone) <= AT_STONE_YARDS
+        s
+        for s in seats
+        if s.alive and not (s.head or s.family) and yards(s, stone) <= AT_STONE_YARDS
     ]
     return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
 
@@ -166,7 +176,6 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     free = not (seat.head or seat.family or seat.busy or seat.group)
     return (
         free
-        and seat.room
         and seat.alive
         and not seat.in_combat
         and rested
@@ -174,18 +183,22 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     )
 
 
-def pair(seats, stone, walks: dict, waited: float) -> Pair:
+def pair(
+    seats, stone, walks: dict, waited: float, limit: float = PAIR_WAIT_SECONDS
+) -> Pair:
     """Whether two seats stand at the stone, or who walks there next.
 
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
-    `waited` is how long the order has waited for the pair.
+    `waited` is how long the order has waited for the pair, `limit` the longest
+    it does (pair_wait).
     """
-    there = clickers([s for s in seats if s.room], stone)
+    there = clickers(seats, stone)
     if len(there) >= 2:
         why = "%s and %s stand at the stone" % there[:2]
         return Pair(True, there[:2], why=why, names=there[:2])
-    if waited >= PAIR_WAIT_SECONDS:
-        return Pair(True, why="nobody else reached the stone in an hour")
+    if waited >= limit:
+        why = "no two seats reached the stone in %d minutes" % (limit // 60)
+        return Pair(True, why=why)
     coming = [
         s.name
         for s in seats
@@ -202,7 +215,7 @@ def pair(seats, stone, walks: dict, waited: float) -> Pair:
     walkers = tuple(s.name for s in near[: max(0, want)])
     names = (*there, *coming, *walkers)
     if not names:
-        return Pair(False, why="no free seat with bag room is on the stone's continent")
+        return Pair(False, why="no free seat is on the stone's continent")
     why = "waits for two at the stone: %s" % ", ".join(names)
     return Pair(False, there, walkers, why, names)
 
@@ -214,14 +227,16 @@ def _far(seat: Seat, stone, inside_map: int) -> bool:
 def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
     """The next seat to summon, or None when there is nobody or no pair.
 
-    The leader comes first, since the raid ends its approach when the leader
-    stays away; then tanks, healers and the rest. A seat that could not come is
-    asked again after every other seat had its turn. `asked` is name -> Ask.
+    The leader comes as soon as STANDING_FOR_HEAD stand at the stone, since the
+    raid ends its approach when the leader stays away; else tanks, healers and
+    the rest come before. A seat that could not come is asked again after every
+    other seat had its turn. `asked` is name -> Ask.
     """
     pair_now = clickers(seats, stone)
     if len(pair_now) < 2:
         return None
     raid = {seat.name: seat.group for seat in seats}[pair_now[0]]
+    head_rank = 0 if len(pair_now) >= STANDING_FOR_HEAD else 4
     waiting = []
     for seat in seats:
         # The stone brings members of the clicker's raid and nobody else.
@@ -232,7 +247,7 @@ def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
             continue
         if not seat.alive or seat.in_combat or not _far(seat, stone, inside_map):
             continue
-        rank = 0 if seat.head else _ROLE_ORDER.get(seat.role, 3)
+        rank = head_rank if seat.head else _ROLE_ORDER.get(seat.role, 3)
         turns = ask.tries + ask.waits if ask else 0
         waiting.append((turns, rank, seat.name))
     if not waiting:

@@ -10,15 +10,17 @@
 # than six free bag slots: the order takes a seat with fewer to a vendor first, the clickers too, and only forms
 # the raid when that wait of five minutes is over. So the order starts at once and the summons after six minutes,
 # one each 20 seconds (a summon takes 13 seconds with both clickers at the stone and holds the clickers, not the
-# stone, for 45), the head first, then tanks, healers and damage dealers. Each seat is summoned once: a second
-# summon would pull a seat that has walked to the door back up to the stone. The quorum is the live one.
+# stone, for 45), the head first, then tanks, healers and damage dealers. The head is asked for
+# five times, because one refusal (in flight, in combat) leaves the whole raid without its leader; the live
+# bridge asks again too. Every other seat is summoned once: a second summon would pull a seat that has walked
+# to the door back up to the stone. The quorum is the live one.
 # The bridge is off, so no other pass moves a seat. The repair floor is zero so no repair walk holds the order.
 #
 # Scope: gathering and entry. The fight is not asserted. The control image is expected to do the same, since
 # this asks what the realm's own verbs can do and not what one fix changed; then the batch says so and the
 # issue's boxes, which ask for the live realm, stay open.
 decree: v1
-id: raid-lineup-summoned-by-two-at-the-stone
+id: raid-lineup-summoned-leader-asked-again
 proves:
   - {repo: quadseven/wow-overseer, issue: 3734, criterion: "in a throwaway world the whole lineup, 34 of 36 seats on the other continent, is summoned by two seats at the Blackrock Mountain stone, walks to the door and enters Molten Core"}
 fix: {repo: quadseven/mod-overseer, commit: "e0bf7ba21d01a285e5442623e7832374deb91b35"}
@@ -202,70 +204,78 @@ act:
   - at: 360s
     command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 380s
-    command: {who: Elbowbone, kind: summon, text: "use Bigzug"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 400s
-    command: {who: Elbowbone, kind: summon, text: "use Chillmon"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 420s
-    command: {who: Elbowbone, kind: summon, text: "use Dreadlox"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 440s
-    command: {who: Elbowbone, kind: summon, text: "use Eyesocket"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 460s
-    command: {who: Elbowbone, kind: summon, text: "use Fleshless"}
+    command: {who: Elbowbone, kind: summon, text: "use Bigzug"}
   - at: 480s
-    command: {who: Elbowbone, kind: summon, text: "use Ghoulish"}
+    command: {who: Elbowbone, kind: summon, text: "use Chillmon"}
   - at: 500s
-    command: {who: Elbowbone, kind: summon, text: "use Hairspray"}
+    command: {who: Elbowbone, kind: summon, text: "use Dreadlox"}
   - at: 520s
-    command: {who: Elbowbone, kind: summon, text: "use Uzza"}
+    command: {who: Elbowbone, kind: summon, text: "use Eyesocket"}
   - at: 540s
-    command: {who: Elbowbone, kind: summon, text: "use Bigmon"}
+    command: {who: Elbowbone, kind: summon, text: "use Fleshless"}
   - at: 560s
-    command: {who: Elbowbone, kind: summon, text: "use Blingz"}
+    command: {who: Elbowbone, kind: summon, text: "use Ghoulish"}
   - at: 580s
-    command: {who: Elbowbone, kind: summon, text: "use Divalicious"}
+    command: {who: Elbowbone, kind: summon, text: "use Hairspray"}
   - at: 600s
-    command: {who: Elbowbone, kind: summon, text: "use Eyeliner"}
+    command: {who: Elbowbone, kind: summon, text: "use Uzza"}
   - at: 620s
-    command: {who: Elbowbone, kind: summon, text: "use Femur"}
+    command: {who: Elbowbone, kind: summon, text: "use Bigmon"}
   - at: 640s
-    command: {who: Elbowbone, kind: summon, text: "use Groovymon"}
+    command: {who: Elbowbone, kind: summon, text: "use Blingz"}
   - at: 660s
-    command: {who: Elbowbone, kind: summon, text: "use Grassfed"}
+    command: {who: Elbowbone, kind: summon, text: "use Divalicious"}
   - at: 680s
-    command: {who: Elbowbone, kind: summon, text: "use Hoofhearted"}
+    command: {who: Elbowbone, kind: summon, text: "use Eyeliner"}
   - at: 700s
-    command: {who: Elbowbone, kind: summon, text: "use Zork"}
+    command: {who: Elbowbone, kind: summon, text: "use Femur"}
   - at: 720s
-    command: {who: Elbowbone, kind: summon, text: "use Zrog"}
+    command: {who: Elbowbone, kind: summon, text: "use Groovymon"}
   - at: 740s
-    command: {who: Elbowbone, kind: summon, text: "use Oz"}
+    command: {who: Elbowbone, kind: summon, text: "use Grassfed"}
   - at: 760s
-    command: {who: Elbowbone, kind: summon, text: "use Bongo"}
+    command: {who: Elbowbone, kind: summon, text: "use Hoofhearted"}
   - at: 780s
-    command: {who: Elbowbone, kind: summon, text: "use Cooltusk"}
+    command: {who: Elbowbone, kind: summon, text: "use Zork"}
   - at: 800s
-    command: {who: Elbowbone, kind: summon, text: "use Cowpoke"}
+    command: {who: Elbowbone, kind: summon, text: "use Zrog"}
   - at: 820s
-    command: {who: Elbowbone, kind: summon, text: "use Coom"}
+    command: {who: Elbowbone, kind: summon, text: "use Oz"}
   - at: 840s
-    command: {who: Elbowbone, kind: summon, text: "use Deadbeat"}
+    command: {who: Elbowbone, kind: summon, text: "use Bongo"}
   - at: 860s
-    command: {who: Elbowbone, kind: summon, text: "use Dazzlebow"}
+    command: {who: Elbowbone, kind: summon, text: "use Cooltusk"}
   - at: 880s
-    command: {who: Elbowbone, kind: summon, text: "use Elfabulous"}
+    command: {who: Elbowbone, kind: summon, text: "use Cowpoke"}
   - at: 900s
-    command: {who: Elbowbone, kind: summon, text: "use Fancyhair"}
+    command: {who: Elbowbone, kind: summon, text: "use Coom"}
   - at: 920s
-    command: {who: Elbowbone, kind: summon, text: "use Funkymon"}
+    command: {who: Elbowbone, kind: summon, text: "use Deadbeat"}
   - at: 940s
-    command: {who: Elbowbone, kind: summon, text: "use Frostymon"}
+    command: {who: Elbowbone, kind: summon, text: "use Dazzlebow"}
   - at: 960s
-    command: {who: Elbowbone, kind: summon, text: "use Gnarlytusk"}
+    command: {who: Elbowbone, kind: summon, text: "use Elfabulous"}
   - at: 980s
-    command: {who: Elbowbone, kind: summon, text: "use Grumpzug"}
+    command: {who: Elbowbone, kind: summon, text: "use Fancyhair"}
   - at: 1000s
-    command: {who: Elbowbone, kind: summon, text: "use Highlights"}
+    command: {who: Elbowbone, kind: summon, text: "use Funkymon"}
   - at: 1020s
+    command: {who: Elbowbone, kind: summon, text: "use Frostymon"}
+  - at: 1040s
+    command: {who: Elbowbone, kind: summon, text: "use Gnarlytusk"}
+  - at: 1060s
+    command: {who: Elbowbone, kind: summon, text: "use Grumpzug"}
+  - at: 1080s
+    command: {who: Elbowbone, kind: summon, text: "use Highlights"}
+  - at: 1100s
     command: {who: Elbowbone, kind: summon, text: "use Halfdead"}
 observe:
   - name: cast-online
