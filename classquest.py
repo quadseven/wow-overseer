@@ -2706,7 +2706,7 @@ def owed(book: Book, member, avoid=None, held_off=frozenset(), yielded=frozenset
         if live.kind == BLOCKED:
             # The way next_move takes: without it a member on its way to the orb
             # is named as one no boat takes there.
-            live = _isle_orb_route(book, member, live)
+            live = _isle_route(book, member, live)
         quest = book.quests.get(int(live.quest))
         title = live.title or (quest.title if quest else "")
         there = live.to_map if live.kind in (CROSS, ISLE_ORB) else -1
@@ -3284,7 +3284,7 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     chain = moves(book, member, avoid, held_off)
     for move in ready + [m for m in chain if m.quest not in complete]:
         if move.kind == BLOCKED:
-            move = _isle_orb_route(book, member, move)
+            move = _isle_route(book, member, move)
         if move.kind == BLOCKED:
             blocked.append(blocked_sentence(member, move))
             if held is None and _held_here(book, member, move):
@@ -3295,6 +3295,51 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
             continue
         return move, blocked
     return None, blocked
+
+
+def _isle_route(book: Book, member, blocked: Move) -> Move:
+    """The first leg to a class quest that lies on map 530 only, for a member
+    whose next leg is not that map's own boat: the Horde's orb
+    (_isle_orb_route) or the Alliance's crossing to the boat (_isle_boat_leg)."""
+    return _isle_boat_leg(book, member, _isle_orb_route(book, member, blocked))
+
+
+def _isle_boat_leg(book: Book, member, blocked: Move) -> Move:
+    """Cross to the continent the member's boat to map 530 sails from.
+
+    The boat of the Alliance sails from Kalimdor. A member on the Eastern
+    Kingdoms was told so and stayed for good; from Kalimdor cross_map asks the
+    second crossing. A quest in the log is judged by where it is handed in, one
+    not yet taken by where it starts."""
+    if blocked.kind != BLOCKED or blocked.blocker != MAP:
+        return blocked
+    quest = book.quests.get(int(blocked.quest))
+    boat = _isle_boat(member)
+    if quest is None or boat is None or member.map_id is None:
+        return blocked
+    ends = quest.enders if _status(member, quest.id) else quest.starters
+    if not _isle_only(member, ends) or int(member.map_id) == boat:
+        return blocked
+    if _walled(member, boat):
+        return blocked
+    said = "%s crosses to %s for the boat to map 530, for %s" % (
+        member.name,
+        MAP_WORDS[boat],
+        blocked.title or quest.title,
+    )
+    return Move(
+        CROSS,
+        quest.id,
+        quest.klass,
+        None,
+        said,
+        "",
+        blocked.why,
+        0,
+        quest.title,
+        None,
+        boat,
+    )
 
 
 def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
