@@ -146,7 +146,7 @@ def bind_class_range(
     # The columns and the class filter of every class quest read.
     # Built from the caller's integer constants only (S608 does not apply).
     class_quests = (
-        "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
+        "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608  # caller integers only
         "q.MinLevel AS min_level, q.AllowableRaces AS races, "
         "COALESCE(a.AllowableClasses, 0) AS classes, "
         "COALESCE(a.PrevQuestID, 0) AS prev, "
@@ -194,7 +194,7 @@ def isle_orb_sql(entry: int) -> str:
     global ISLE_ORB_SQL
     # S608 is a false positive: `entry` is the fixed orb id, not outside text.
     ISLE_ORB_SQL = (
-        "SELECT g.guid AS guid, g.id AS entry, g.map AS map_id, "  # noqa: S608
+        "SELECT g.guid AS guid, g.id AS entry, g.map AS map_id, "  # noqa: S608  # fixed orb id
         "g.position_x AS x, g.position_y AS y, gt.name AS name, "
         "g.position_z AS z "
         "FROM acore_world.gameobject g "
@@ -391,7 +391,7 @@ FOLLOW_ESCORTS_SQL = (
 # strings joined; `{quests}` is filled with integer ids only, so S608 does not
 # apply.
 QUESTER_STARTERS_SQL = (
-    STARTERS_SQL + " UNION ALL "  # noqa: S608
+    STARTERS_SQL + " UNION ALL "  # noqa: S608  # constant strings, integer ids only
     "SELECT s.quest, 'creature', s.id FROM acore_world.creature_queststarter s "
     "WHERE s.quest IN ({quests})"
 )
@@ -444,7 +444,7 @@ ENDERS_SQL = (
 # one spawn of a gameobject whose gossip hello summons one of the creature
 # entries `{entries}` (integer ids only, filled by the bridge).
 SUMMONED_NPCS_SQL = (
-    "SELECT s.action_param1 AS creature, o.guid AS guid, o.id AS entry, "  # noqa: S608
+    "SELECT s.action_param1 AS creature, o.guid AS guid, o.id AS entry, "  # noqa: S608  # integer creature ids only
     "o.map AS map_id, o.position_x AS x, o.position_y AS y, gt.name AS name, "
     "o.spawntimesecs AS spawn_time "
     "FROM acore_world.smart_scripts s "
@@ -469,7 +469,7 @@ def bind_quester_range(max_level, out_of_reach_info, explore_margin):
     # S608 is a false alarm: only that margin, an int, and those ids are formatted
     # in; no text reaches it.
     TRIGGER_SPOTS_SQL = (
-        "SELECT r.quest AS quest, a.entry AS `trigger`, a.x AS tx, a.y AS ty, "  # noqa: S608
+        "SELECT r.quest AS quest, a.entry AS `trigger`, a.x AS tx, a.y AS ty, "  # noqa: S608  # margin int, integer quest ids
         "a.z AS tz, a.radius AS radius, c.guid AS guid, c.id AS entry, "
         "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name "
         "FROM acore_world.areatrigger_involvedrelation r "
@@ -487,7 +487,7 @@ def bind_quester_range(max_level, out_of_reach_info, explore_margin):
     # no outside value (S608 does not apply; ruff reports it on the first string,
     # so the noqa sits there).
     QUESTER_QUESTS_SQL = (
-        "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
+        "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608  # caller integers only
         "q.QuestSortID AS zone, q.QuestLevel AS level, q.QuestInfoID AS info, "
         "q.MinLevel AS min_level, COALESCE(a.MaxLevel, 0) AS max_level, "
         "COALESCE(a.SpecialFlags, 0) AS special, "
@@ -659,6 +659,52 @@ class QuesterWorldFacts:
     triggers: tuple = ()
 
 
+def _read_list(read, *args):
+    """One world read as a list. An empty or missing answer is an empty list."""
+    return list(read(*args) or ())
+
+
+def _row_ids(rows, extra=()):
+    return _ids(r["id"] for r in [*rows, *extra])
+
+
+def _item_ids(rows):
+    """Required item ids on these quest rows. A missing column is skipped."""
+    return {int(r[f"item{i}"]) for r in rows for i in range(1, 7) if r.get(f"item{i}")}
+
+
+def _creature_entries(rows):
+    """Positive RequiredNpcOrGo values: creature entries, not gameobjects."""
+    return {
+        int(r[f"npc{i}"])
+        for r in rows
+        for i in range(1, 5)
+        if (r.get(f"npc{i}") or 0) > 0
+    }
+
+
+def _object_entries(rows):
+    """Negative RequiredNpcOrGo values, as the positive gameobject ids."""
+    return {
+        -int(r[f"npc{i}"])
+        for r in rows
+        for i in range(1, 5)
+        if (r.get(f"npc{i}") or 0) < 0
+    }
+
+
+def _reward_spells(rows):
+    return {int(r[k]) for r in rows for k in ("reward", "display") if r.get(k)}
+
+
+def _row_entries(rows):
+    return {int(r["entry"]) for r in rows}
+
+
+def _use_targets(rows):
+    return {int(r["target"]) for r in rows}
+
+
 def load_class_uses(
     class_rows,
     quests,
@@ -753,37 +799,31 @@ def load_class_book(
     `job_read(what, sql)` and `class_rows(what, sql, key, values)` are the
     bridge's readers. The SQL arguments are this module's strings.
     """
-    quests = list(job_read("class quests", quests_sql) or ())
+    quests = _read_list(job_read, "class quests", quests_sql)
     if not quests:
         return None
-    late = list(job_read("late class quests", late_sql) or ())
-    givers = list(
-        job_read(
-            "class quest givers",
-            givers_sql.format(quests=_ids(r["id"] for r in [*quests, *late])),
-        )
-        or ()
+    late = _read_list(job_read, "late class quests", late_sql)
+    givers = _read_list(
+        job_read,
+        "class quest givers",
+        givers_sql.format(quests=_row_ids(quests, late)),
     )
     givers.extend(
-        job_read(
+        _read_list(
+            job_read,
             "class quest gameobject givers",
-            gameobject_givers_sql.format(quests=_ids(r["id"] for r in quests)),
+            gameobject_givers_sql.format(quests=_row_ids(quests)),
         )
-        or ()
     )
-    items = {
-        int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")
-    }
-    loot = list(class_rows("class quest loot", drop_sql, "ids", items) or ())
-    entries = {
-        int(r[f"npc{i}"])
-        for r in quests
-        for i in range(1, 5)
-        if (r.get(f"npc{i}") or 0) > 0
-    } | {int(r["entry"]) for r in loot}
-    spells = {int(r[k]) for r in quests for k in ("reward", "display") if r.get(k)}
-    trained = list(
-        class_rows("class quest spells trained", trained_sql, "spells", spells) or ()
+    items = _item_ids(quests)
+    loot = _read_list(class_rows, "class quest loot", drop_sql, "ids", items)
+    entries = _creature_entries(quests) | _row_entries(loot)
+    trained = _read_list(
+        class_rows,
+        "class quest spells trained",
+        trained_sql,
+        "spells",
+        _reward_spells(quests),
     )
     use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows = (
         load_class_uses(
@@ -802,28 +842,24 @@ def load_class_book(
             released_objects=released_objects,
         )
     )
-    entries |= {int(r["target"]) for r in use_rows}
+    entries |= _use_targets(use_rows)
     # The spawns that mark ground a script watches (The Affray's grate, the
     # felhunter's summoning circle): classquest.SCRIPTED_KILLS, SCRIPTED_FOCI.
     entries |= set(scripted_entries())
-    spawns = list(
-        class_rows("class quest spawns", spawns_sql, "entries", entries) or ()
+    spawns = _read_list(
+        class_rows, "class quest spawns", spawns_sql, "entries", entries
     )
-    started = list(
-        job_read(
-            "class quest other starters",
-            starters_sql.format(quests=_ids(r["id"] for r in quests)),
-        )
-        or ()
+    started = _read_list(
+        job_read,
+        "class quest other starters",
+        starters_sql.format(quests=_row_ids(quests)),
     )
-    conditions = list(
-        job_read(
-            "class quest conditions",
-            conditions_sql.format(quests=_ids(r["id"] for r in quests)),
-        )
-        or ()
+    conditions = _read_list(
+        job_read,
+        "class quest conditions",
+        conditions_sql.format(quests=_row_ids(quests)),
     )
-    isle_orbs = list(job_read("class quest Undercity orb", isle_orb_sql) or ())
+    isle_orbs = _read_list(job_read, "class quest Undercity orb", isle_orb_sql)
     return ClassBookFacts(
         quests=tuple(quests),
         givers=tuple(givers),
@@ -864,69 +900,52 @@ def load_quester_world(
     giving_objects,
 ):
     """The quester world rows, or None when the realm has no quest rows."""
-    quests = list(job_read("quester quests", quests_sql) or ())
+    quests = _read_list(job_read, "quester quests", quests_sql)
     if not quests:
         return None
-    qids = _ids(r["id"] for r in quests)
-    givers = list(
-        job_read("quester quest givers", givers_sql.format(quests=qids)) or ()
+    qids = _row_ids(quests)
+    givers = _read_list(
+        job_read, "quester quest givers", givers_sql.format(quests=qids)
     )
     givers.extend(
-        job_read(
+        _read_list(
+            job_read,
             "quester quest gameobject givers",
             gameobject_givers_sql.format(quests=qids),
         )
-        or ()
     )
-    items = {
-        int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")
-    }
-    loot = list(class_rows("quester quest loot", drop_sql, "ids", items) or ())
-    entries = {
-        int(r[f"npc{i}"])
-        for r in quests
-        for i in range(1, 5)
-        if (r.get(f"npc{i}") or 0) > 0
-    } | {int(r["entry"]) for r in loot}
-    spawns = list(
-        class_rows("quester quest spawns", spawns_sql, "entries", entries) or ()
+    items = _item_ids(quests)
+    loot = _read_list(class_rows, "quester quest loot", drop_sql, "ids", items)
+    entries = _creature_entries(quests) | _row_entries(loot)
+    spawns = _read_list(
+        class_rows, "quester quest spawns", spawns_sql, "entries", entries
     )
-    starts = list(
-        job_read("quester quest starters", starters_sql.format(quests=qids)) or ()
+    starts = _read_list(
+        job_read, "quester quest starters", starters_sql.format(quests=qids)
     )
-    ends = list(job_read("quester quest enders", enders_sql.format(quests=qids)) or ())
-    summoners = list(
-        class_rows(
-            "quester summoned npcs",
-            summoned_sql,
-            "entries",
-            creature_npc_entries(starts, ends),
-        )
-        or ()
+    ends = _read_list(job_read, "quester quest enders", enders_sql.format(quests=qids))
+    summoners = _read_list(
+        class_rows,
+        "quester summoned npcs",
+        summoned_sql,
+        "entries",
+        creature_npc_entries(starts, ends),
     )
-    triggers = list(
-        job_read("quester quest triggers", triggers_sql.format(quests=qids)) or ()
+    triggers = _read_list(
+        job_read, "quester quest triggers", triggers_sql.format(quests=qids)
     )
-    links = list(job_read("quester quest links", links_sql) or ())
-    conditions = list(
-        job_read("quester quest conditions", conditions_sql.format(quests=qids)) or ()
+    links = _read_list(job_read, "quester quest links", links_sql)
+    conditions = _read_list(
+        job_read, "quester quest conditions", conditions_sql.format(quests=qids)
     )
-    chests = list(
-        class_rows("quester quest chests", object_loot_sql, "ids", items) or ()
+    chests = _read_list(
+        class_rows, "quester quest chests", object_loot_sql, "ids", items
     )
     objects = (
-        {int(r["entry"]) for r in chests}
-        | {
-            -int(r[f"npc{i}"])
-            for r in quests
-            for i in range(1, 5)
-            if (r.get(f"npc{i}") or 0) < 0
-        }
-        | set(giving_objects(items))
+        _row_entries(chests) | _object_entries(quests) | set(giving_objects(items))
     )
-    object_rows = list(
-        class_rows("quester quest object spawns", object_spawns_sql, "entries", objects)
-        or ()
+    object_rows = _read_list(
+        class_rows, "quester quest object spawns", object_spawns_sql, "entries", objects
     )
     return QuesterWorldFacts(
         quests=tuple(quests),
