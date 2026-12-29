@@ -376,11 +376,19 @@ class TheBridgeLaysTheFeedOnMembers(unittest.TestCase):
             bridge._fetch_guild_bank_setup,
             bridge._fetch_bank_items,
             bridge._log_changed,
+            bridge._roster_cohort_rows,
         )
-        self.said = []
-        bridge._bank_forecast = lambda names, fresh=False: bf.Forecast(
-            starved={LIGHT_LEATHER: 40}, short={LIGHT_LEATHER: ("Bork",)}
-        )
+        self.said, self.asked = [], []
+        self.roster = []
+        bridge._roster_cohort_rows = lambda: self.roster
+
+        def forecast(names, fresh=False):
+            self.asked.append(list(names))
+            return bf.Forecast(
+                starved={LIGHT_LEATHER: 40}, short={LIGHT_LEATHER: ("Bork",)}
+            )
+
+        bridge._bank_forecast = forecast
         bridge._log_changed = lambda key, lines: self.said.extend(lines)
         self.setup = {"purchased_tabs": 1, "tab_items": {0: 98}}
         bridge._fetch_guild_bank_setup = lambda names: self.setup
@@ -393,6 +401,7 @@ class TheBridgeLaysTheFeedOnMembers(unittest.TestCase):
             self.bridge._fetch_guild_bank_setup,
             self.bridge._fetch_bank_items,
             self.bridge._log_changed,
+            self.bridge._roster_cohort_rows,
         ) = self.keep
 
     def lay(self):
@@ -415,6 +424,41 @@ class TheBridgeLaysTheFeedOnMembers(unittest.TestCase):
             {"holder": "Bork", "level": 60, "bag": 0, "slot": 23, "item_guid": 1}
         ]
         self.assertIsNotNone(self.lay().feed)
+
+    def test_the_guild_is_asked_with_its_masters_whole_family(self):
+        self.roster = [
+            {"name": "Cavemaster", "family": "Cavemaster", "lead": 1},
+            {"name": "Brewer", "family": "Cavemaster", "lead": 0},
+            {"name": "Stranger", "family": "Other", "lead": 1},
+        ]
+        self.lay()
+        self.bridge._forecast_reserved("Cavemaster")
+        self.assertEqual([["Brewer", "Cavemaster"]] * 2, self.asked)
+
+    def test_a_master_with_no_family_or_no_roster_is_asked_alone(self):
+        self.lay()
+
+        def broken():
+            raise bridge.pymysql.err.MySQLError("down")
+
+        self.bridge._roster_cohort_rows = broken
+        with self.assertLogs(bridge.log, "ERROR"):
+            self.lay()
+        self.assertEqual([["Cavemaster"]] * 2, self.asked)
+
+    def test_the_herbs_of_the_familys_alchemist_count_only_with_the_family(self):
+        rows = [
+            {"name": "Cavemaster", "level": 60, "skill": gj.HERBALISM, "value": 1},
+            {"name": "Brewer", "level": 60, "skill": 171, "value": 93},
+        ]
+        peacebloom, item = 2447, bf.Item(2447, "Peacebloom", 7, 9, 1, 20)
+
+        def starved(names):
+            members = bf.members_from_rows(rows, names)
+            return bf.plan((), {peacebloom: item}, members, {}, entries=[peacebloom])
+
+        self.assertEqual({}, starved(["Cavemaster"]).starved)
+        self.assertIn(peacebloom, starved(["Cavemaster", "Brewer"]).starved)
 
     def test_an_unreadable_room_feeds_nobody(self):
         def broken(names):

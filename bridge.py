@@ -48055,12 +48055,29 @@ def _class_training_due(names: list, casts_only: bool = False) -> dict:
             for name in known}
 
 
+def _master_forecast(master: str) -> "bankforecast.Forecast":
+    """The bank forecast of the guild `master` leads; blocking.
+
+    ASKED WITH THE MASTER'S WHOLE FAMILY. The forecast counts the current rungs
+    of the names it is given: with the master alone, what a family's alchemist
+    brews next was no need of the guild, and nobody was sent for its herbs."""
+    try:
+        rows = _roster_cohort_rows()
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("bank forecast: the roster is unreadable; %s's guild is "
+                      "asked without its family", master)
+        rows = []
+    families = {str(r["family"]) for r in rows if str(r["name"]) == master}
+    family = {str(r["name"]) for r in rows if str(r["family"]) in families}
+    return _bank_forecast(sorted(family | {master}))
+
+
 def _forecast_reserved(master: str):
     """The entries the guild of `master` keeps by its bank forecast, None when
     the forecast is unread (bankforecast.Forecast.reserved)."""
     if not master:
         return None
-    return _bank_forecast([master]).reserved
+    return _master_forecast(master).reserved
 
 
 def _with_purses_and_reserves(members, masters) -> list:
@@ -48122,7 +48139,7 @@ def _with_low_rung_feeds(members, masters) -> list:
     for guild, master in (masters or {}).items():
         if not master:
             continue
-        forecast = _bank_forecast([str(master)])
+        forecast = _master_forecast(str(master))
         starved[guild] = dict(forecast.starved)
         names = set()
         for entry, who in forecast.short.items():
