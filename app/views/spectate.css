@@ -7,7 +7,10 @@
 .sp-msg:empty { display: none; }
 .sp-region { display: grid; gap: 8px; }
 .sp-stage { gap: 8px; min-width: 0; }
+.sp-figure { margin: 0; display: grid; gap: 6px; }
 .sp-slot { display: grid; gap: 4px; position: relative; }
+.sp-cap { margin: 0; font-size: var(--fs-1); overflow-wrap: anywhere; }
+.sp-cap:empty { display: none; }
 .sp-video { width: 100%; max-width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: var(--radius-md); }
 .sp-mini { min-height: 44px; font-size: var(--fs-1); padding-inline: 10px; position: relative; z-index: 1; }
 .sp-stop { justify-self: start; }
