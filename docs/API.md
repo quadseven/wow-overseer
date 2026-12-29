@@ -435,7 +435,7 @@ body is read.
 ## `GET /api/v2/roster`
 
 - Query: none
-- Answers: every family-guild member, what each is doing, and who is stuck.
+- Answers: every family-guild member, what each is doing, who is stuck, and which guilds raid.
 - Example: `overseer get /api/v2/roster`
 
 ## `GET /api/v2/run`
@@ -498,11 +498,23 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/attention`
+
+- Query: none
+- Answers: every family, member and run that needs a look, worst first, with the families and the runs.
+- Example: `overseer get /api/v3/attention`
+
 ## `GET /api/v3/clips`
 
 - Query: `limit`, `cursor`
 - Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
 - Example: `overseer get /api/v3/clips limit=20`
+
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one filtered page of the guild chronicle, newest first.
+- Example: `overseer get /api/v3/feed guild=cave`
 
 ## `GET /api/v3/now`
 

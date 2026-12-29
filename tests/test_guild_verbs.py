@@ -1,7 +1,7 @@
 """The bridge writes only the kind='guild' verbs mod-overseer handles (#967).
 
 #961 made the guild jobs write `bg-leave <bg>` rows, a verb no module build
-handles: each reached DoGuild, which refused it, and the refusal was counted as
+handled then: each reached DoGuild, which refused it, and the refusal was counted as
 a leave. Every one of #961's tests passed, because nothing checked a guild verb
 the bridge writes against the module. This does, two ways:
 
@@ -11,8 +11,8 @@ the bridge writes against the module. This does, two ways:
   * every sample, built by the bridge's own builder wherever one exists,
     starts with a verb in guildcorps.MODULE_GUILD_VERBS.
 
-So a new guild writer, or `pvpgear.leave_command` written again, fails here
-until the module handles its verb and the verb is listed.
+So a new guild writer fails here until the module handles its verb and the verb
+is listed.
 """
 
 import ast
@@ -83,6 +83,9 @@ def _setup():
 # builder where it has one; the planners that format their command inline
 # (recruit, team sync, the deposits) are given in the shape they write.
 WRITERS = {
+    ("guildjobs.py", "queue_leave_row", "pvpgear.leave_command(aim)"): lambda: [
+        pvpgear.leave_command(_aim(k)) for k in pvpgear.BATTLEGROUNDS
+    ],
     ("guildjobs.py", "pvp_step", "pvpgear.queue_command(aim)"): lambda: [
         pvpgear.queue_command(_aim(k)) for k in pvpgear.BATTLEGROUNDS
     ],
@@ -108,6 +111,9 @@ WRITERS = {
     ("bridge.py", "_craft_trip_close", "classparty.DISBAND"): lambda: [
         classparty.DISBAND
     ],
+    ("bridge.py", "_raid_ferry_disband", "classparty.DISBAND"): lambda: [
+        classparty.DISBAND
+    ],
     ("bridge.py", "_start_guild_run", "comp.command(door.keyword)"): lambda: [
         _composition().command("dm")
     ],
@@ -120,6 +126,11 @@ WRITERS = {
         "bridge.py",
         "_start_social_run",
         "comp.command(door.keyword) + guildpug.pug_tail(form.pugs)",
+    ): lambda: [_composition().command("dm")],
+    (
+        "bridge.py",
+        "_start_lift_run",
+        "comp.command(door.keyword)",
     ): lambda: [_composition().command("dm")],
     ("bridge.py", "_tabard_once", "design.command()"): lambda: [
         tabard.Design({f.name: 1 for f in tabard.FIELDS}, {}, "MemberA").command()
@@ -229,11 +240,9 @@ class EveryGuildRowIsAModuleVerb(unittest.TestCase):
                     self.assertIn(verb(command), guildcorps.MODULE_GUILD_VERBS)
 
     def test_every_pvp_move_writes_only_module_verbs(self):
-        # "leave" is the kind #961 gave its leave move: a step built for it
-        # again must not write a guild row the module refuses.
         kinds = (
             pvpgear.INSIDE, pvpgear.CARRIED, pvpgear.BUY, pvpgear.WAITING,
-            pvpgear.QUEUE, pvpgear.GATHERING, pvpgear.COOLING, "leave",
+            pvpgear.QUEUE, pvpgear.GATHERING, pvpgear.COOLING, pvpgear.LEAVE,
         )  # fmt: skip
         for kind in kinds:
             step = guildjobs.pvp_step(_member(), _aim(), pvpgear.Move(kind, ""), 0)
@@ -242,11 +251,6 @@ class EveryGuildRowIsAModuleVerb(unittest.TestCase):
                 if row.kind == "guild":
                     with self.subTest(kind=kind, command=row.command):
                         self.assertIn(verb(row.command), guildcorps.MODULE_GUILD_VERBS)
-
-    def test_bg_leave_is_not_a_module_verb(self):
-        self.assertNotIn(
-            verb(pvpgear.leave_command(_aim())), guildcorps.MODULE_GUILD_VERBS
-        )
 
 
 class TheScanFindsAGuildRow(unittest.TestCase):

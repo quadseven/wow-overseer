@@ -72,7 +72,6 @@ NON_TEXT_BORDER_TOKENS = (
 )
 CHART_FILL_TOKENS = (
     "--color-chart-fill",
-    "--color-chart-fill-gold",
     "--ok",
     "--warn",
     "--bad",
@@ -866,11 +865,11 @@ class TheTouchTargets(unittest.TestCase):
             '<article class="card"><div class="row">'
             '<a class="card-title" href="#/guilds/cave">Cave</a>'
             '<span class="tag tag-neutral">Grug</span></div>'
-            "<span>3 of 40 raid-ready (level 60)</span></article>"
+            "<span>3 at level 60</span></article>"
             '<article class="card"><div class="row">'
             '<a class="card-title" href="#/guilds/bonkers">Bonkers</a>'
             '<span class="tag tag-neutral">Zug</span></div>'
-            "<span>1 of 40 raid-ready (level 60)</span></article>"
+            "<span>1 at level 60</span></article>"
             "</div>"
             '<article class="card"><div class="row">'
             '<span class="card-title">Blackrock Depths clear</span>'
@@ -1162,6 +1161,8 @@ class TheTouchTargets(unittest.TestCase):
             "#/guilds/cave/chronicle",
             "#/guilds/bonkers",
             "#/runs/42",
+            "#/guilds",
+            "#/attention",
             "#/members",
             "#/members/gear",
             "#/members/gear/upgrades",
@@ -1277,10 +1278,15 @@ const MEMBERS = [
   { name: "Caster", level: 58, class: "Mage", guild: "Cave", family: "Grug", online: false, zone: "Stormwind", doing: "", ilvl: 55, role: "dps", stuck: false, money: 50000, bags_used: 20, bags_total: 64 },
   { name: "Shield", level: 60, class: "Paladin", guild: "Bonkers", family: "Zug", online: true, zone: "Westfall", doing: "Questing", ilvl: 59, role: "tank", stuck: false, money: 95000, bags_used: 30, bags_total: 64 },
 ];
-const RAGNAROS = { milestones: [], blockers: [], total: { percent: 40, measured: 4, total: 8 }, attempts: 0 };
+const RAGNAROS = { milestones: [], blockers: [], total: { percent: 40, measured: 4, total: 8 }, attempts: 0, roster: [[{ name: "Tanker", class: "Warrior", seat: "tank", level: 60, class_quests: true, attuned: false, fire_resistance: null }], [{ name: null, class: "Mage", seat: "dps", level: null, class_quests: null, attuned: null, fire_resistance: null }]] };
 const FIXTURES = {
   "/api/realm": REALM,
   "/api/v2/operator": { enabled: false },
+  "/api/v3/attention": { data: { attention_total: 3, attention: [
+    { kind: "run", tone: "bad", subject: "Deadmines", problem: "No named boss", since: 1700000000, guild: "Cave", family: "", to: { type: "run", id: "42" } },
+    { kind: "stalled_family", tone: "bad", subject: "Tanker", problem: "No progress", since: 1700000000, guild: "Cave", family: "Grug", to: { type: "family", id: "Grug" }, zone: "Ironforge" },
+    { kind: "stuck", tone: "warn", subject: "Shield", problem: "Stood still", since: 1700000000, guild: "Bonkers", family: "", to: { type: "member", id: "Shield" }, zone: "Westfall", class: "Paladin", level: 60 },
+  ], families: [{ key: "Grug", stalled: true, verdict: { tone: "bad", label: "Stalled" }, members: MEMBERS.slice(0, 3) }], runs: [{ id: 42, guild: "Cave", place: "Deadmines", live: true, seconds_inside: 60 }], recent_runs: [{ id: 41, guild: "Cave", place: "Stockade", verdict: { label: "Cleared" } }] } },
   "/api/v2/roster": { checked_at: 1700000000, members: MEMBERS },
   "/api/armory": { members: [{ name: "Tanker", level: 60, class: "Warrior", race: "Dwarf", guild: "Cave", ilvl: 62, slots: { head: ITEM } }] },
   "/api/armory/member?name=Tanker": { name: "Tanker", level: 60, class: "Warrior", race: "Dwarf", guild: "Cave", ilvl: 62, slots: { head: ITEM }, talents: [] },
@@ -1435,12 +1441,14 @@ console.log(JSON.stringify({ views: [...views].sort(), portrait, landscape }));
 
         expected_views = sorted(
             [
+                "attention",
                 "economy",
                 "family",
                 "gaming",
                 "gear",
                 "gearchanges",
                 "guild",
+                "guilds",
                 "map",
                 "member",
                 "members",
@@ -2844,6 +2852,26 @@ console.log(JSON.stringify({ escapeRes, clickRes }));
                 },
             },
         )
+
+
+class TheDarkRampsAreTheDesigns(unittest.TestCase):
+    """The dark theme is lavender on midnight navy: every step leans blue."""
+
+    def test_every_step_is_cool(self):
+        css = (APP / "tokens.css").read_text(encoding="utf-8")
+        dark = css[: css.index(':root[data-theme="light"]')]
+        names = [
+            f"--color-{ramp}-{step}"
+            for ramp in ("accent", "neutral")
+            for step in range(100, 1000, 100)
+        ]
+        names += ["--color-bg", "--color-surface", "--color-line", "--color-accent"]
+        for name in names:
+            with self.subTest(token=name):
+                found = re.search(re.escape(name) + r": #([0-9A-Fa-f]{6});", dark)
+                self.assertIsNotNone(found)
+                red, _green, blue = bytes.fromhex(found.group(1))
+                self.assertGreater(blue, red)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ PROF_LOOP_KIND = "prof_loop_state"
 GEAR_HOLD_KIND = "gear_hold_clock"
 TOWN_FIRST_KIND = "town_first_clock"
 TOWN_ERRAND_KIND = "town_errand_end"
+STRAND_SPLIT_KIND = "strand_split_clock"
 
 # profloop.State fields that hold a monotonic reading (0.0 means unset).
 _STATE_TIMES = ("since", "asserted", "queued_since")
@@ -185,6 +186,43 @@ class Clocks(dict):
                     exc_info=True,
                 )
         return value
+
+
+class SplitWatch(dict):
+    """The strand hearth's watch, with its split clocks kept across a restart.
+
+    `strandhearth.observe` keeps three kinds of key in one dict. Only the split
+    clock, `(strandhearth.SPLIT, leader, name)`, is measured in hours: it ends the
+    leader's fetch after one and lets a member use a far stone after two. A
+    bridge that starts again within the hour reached neither, so the fetch held
+    off every town errand for as long as the split lasted. The other keys are
+    clocks of minutes and start again with the process.
+    """
+
+    def __init__(self, clocks, marker):
+        super().__init__()
+        self._clocks = clocks
+        self._marker = marker
+
+    def load(self) -> None:
+        """Take in the split clocks the last process left. Reads the store once."""
+        self._clocks.load()
+        for key, since in dict.items(self._clocks):
+            if len(key) == 3 and key[0] == self._marker:
+                dict.setdefault(self, key, since)
+
+    def _kept(self, key) -> bool:
+        return len(key) == 3 and key[0] == self._marker
+
+    def setdefault(self, key, default=None):
+        if self._kept(key) and key not in self:
+            self._clocks[key] = default
+        return dict.setdefault(self, key, default)
+
+    def pop(self, key, *default):
+        if self._kept(key):
+            self._clocks.pop(key, None)
+        return dict.pop(self, key, *default)
 
 
 class ErrandEnds(dict):

@@ -120,6 +120,7 @@ from typing import Any
 import attunestep
 import flightseat
 import boatqueue
+import boundgear
 import campaignplan
 import classask
 import classic
@@ -495,6 +496,8 @@ SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_A
 SEAT_BAG_STEPS_PER_GUILD = 6
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
+# Free slots a member keeps when it takes a gift out of its bank.
+GIFT_FETCH_FREE = 2
 LEVEL_TRANSIENT_RETRY_MINUTES = 5
 COOLDOWN_MINUTES = {
     BAG_ACTION: 20,
@@ -719,6 +722,8 @@ class Member:
     # them yet; the planner trusts the take for it, and for nothing else
     # (classquest._missing_item_blocker).
     recently_taken: frozenset = frozenset()
+    # quest id -> minutes since that take, for the same quests.
+    take_minutes: dict = field(default_factory=dict)
     # The crafting trades this member is its guild's guinea pig for
     # (guineapig.py, #2398), set by `plan`: a new craft path staged CORPS
     # reaches only these.
@@ -786,7 +791,12 @@ class Member:
     # bags to be put back or banked after the run: no sale rule lets them go.
     swapped_out: frozenset = frozenset()
     plan_bank: tuple = ()  # Carried
+    # Guids the item plan's first choice does not keep (seatbags.lets_go, #1592).
+    # Empty while the plan is unread, so no bound piece is offered on a guess.
+    plan_lets_go: frozenset = frozenset()
     banker: object = None  # a Spot
+    # Item guids in its own bank that a raid seat is to get (firegift.py, #4768).
+    banked_gifts: tuple = ()
     # What the item plan routes to the auction house (auction.Sale) and the
     # auctioneer the seat walks to for it (a Spot), set by seatbags (#2611).
     plan_auctions: tuple = ()
@@ -799,6 +809,9 @@ class Member:
     # The raid seat's Molten Core attunement at Lothos Riftwaker (Attune, set
     # by with_attunement from attunestep.seat_moves, #4091), None for nothing.
     attune: object = None
+    # The continent an approved raid seat at the level cap keeps to until its
+    # guild has cleared the raid (with_attunement), None for any other member.
+    raid_map: int | None = None
     # Its walk to learn Thorium Point (FlightpointWalk, #765), None for nothing.
     flightpoint: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
@@ -910,6 +923,9 @@ class Recent:
     # queue from other PvP work.
     command: str = ""
     result: str = ""
+    # Map, start and destination of a completed far spawn walk, if reported.
+    walk_route: tuple[int, tuple, tuple] | None = None
+    end_age: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1174,6 +1190,14 @@ def dead_hearth_row(r) -> bool:
 # The module's refusal when the realm runs as many crossings as it allows.
 FULL_REALM = frozenset({classquest.CROSS_AT_ONCE_PREFIX + " (Overseer.Cross.AtOnce)"})
 
+# The module's refusal when the realm runs as many far walks as it allows
+# (classquest.REALM_FULL_REASON). A far walk the realm refuses waits out the
+# wall in its own step (Bridge._wait_far_turn) and on the planner's clock
+# (job_walk_backoff) between passes, so the gate must not read five of them
+# as a step to give up on for hours (#4431) — the crossings' own full-realm
+# refusal is left out of the gate the same way (FULL_REALM, #4400).
+WALK_WALL_PASSING = frozenset({classquest.REALM_FULL_REASON})
+
 
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
@@ -1200,7 +1224,12 @@ def retry_passing(source) -> frozenset:
 # hours. Read on 2026-12-22: refused at 09:41, stopped at 10:48 on the way to
 # another banker, with 293 minutes left.
 TARGETED_ACTIONS = frozenset(
-    {classquest.ACTION, classquest.ACTION + "-walk", SEAT_BANK_ACTION + "-walk"}
+    {
+        classquest.ACTION,
+        classquest.ACTION + "-walk",
+        SEAT_BANK_ACTION + "-walk",
+        guildlevel.ACTION,
+    }
 )
 
 
@@ -1211,22 +1240,35 @@ def retry_targeted(source) -> frozenset:
     hunt and walk rows: the spawn refusals (classquest.SPAWN_REFUSALS) the
     planner itself moves to another pack on (refused_marks), so the moved
     hunt is asked at once. A raid seat's walk to a banker: the same words, so
-    another banker is asked at once. Empty for every other source, which the
-    gate keys on the source alone."""
+    another banker is asked at once. A level walk's too: the way out of a death
+    loop then goes to another hub (death_loop_onward). Empty for every other
+    source, which the gate keys on the source alone."""
     if action_of(source) in TARGETED_ACTIONS:
         return classquest.SPAWN_REFUSALS
     return frozenset()
+
+
+ISLE_CLICK = "%s %d" % (classquest.USE_OBJECT, classquest.ISLE_ORB_ENTRY)
 
 
 def retry_hold(source, command, rows):
     """The shared retry gate's hold on a step whose first row is `source` and
     `command`, or None. The one rule for the bridge, which asks it before it
     writes the step (_retry_held), and for the plan (bridge_hold)."""
+    # An unchanged orb can still have moved the member. The crossing
+    # cooldown spaces clicks even if the member stayed behind.
+    if action_of(source) == classquest.CROSS_ACTION:
+        rows = [
+            r
+            for r in rows
+            if not (r.get("command") == ISLE_CLICK and r.get("status") == "unchanged")
+        ]
     return retrygate.hold(
         rows,
         passing=retry_passing(source),
         command=command,
         targeted=retry_targeted(source),
+        walk_passing=WALK_WALL_PASSING,
     )
 
 
@@ -1241,7 +1283,9 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
 
     A temporary level-walk refusal learned nothing about the destination;
     retry after a short wait once the member becomes available again. So does
-    a hearth that a fight, a move or a cast in flight stopped.
+    a hearth that a fight, a move or a cast in flight stopped. A member dead when
+    its row was served is one of them: it is the member in a death loop, and a
+    two hour wait kept it on the ground that kills it (#3844).
     """
     if passing_hearth_row(r) or hunterpet.passing_walk(r):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
@@ -1249,7 +1293,7 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
         r.action == guildlevel.ACTION
         and r.status == "error"
         and r.retryable
-        and (r.refusal or r.reason) in PASSING_TRAIN_REASONS
+        and (r.refusal or r.reason) in PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
     ):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     if r.action == "collect" and not r.walk and _refused_for_room(r):
@@ -2334,20 +2378,129 @@ def _attune_of(said, spot):
     return Attune(str(said), int(quest), spot)
 
 
-def with_attunement(members, moves, spot) -> list:
+def with_attunement(members, moves, spot, mustered=()) -> list:
     """The members, each named in `moves` (name -> quest row) given its
-    Attune toward `spot`, every other one given none. No spot, nobody."""
+    Attune toward `spot`, every other one given none, and each named in
+    `mustered` kept to the continent of `spot` (raid_map). No spot, nobody."""
     moves = moves if spot is not None else {}
+    mustered = mustered if spot is not None else ()
     return [
-        replace(m, attune=_attune_of((moves or {}).get(m.name), spot)) for m in members
+        replace(
+            m,
+            attune=_attune_of((moves or {}).get(m.name), spot),
+            raid_map=int(spot.map_id) if m.name in mustered else None,
+        )
+        for m in members
     ]
+
+
+# A RAID SEAT AT THE CAP STANDS ON ITS RAID'S CONTINENT. The module fetches no
+# raid seat over the sea, so a seat on the other continent misses the raid. Most
+# seats that landed did not stay: their hearthstone was still bound on the
+# continent they left, and the next hearth out of a zone that killed them took
+# them back. So such a seat (raid_map), until its guild has cleared the raid:
+#   * crosses before any lower errand (_raid_boat), with the raid's one reserved
+#     crossing (_raid_flight_due), not one more;
+#   * is asked no crossing off that continent (raid_walls);
+#   * uses no hearthstone that would take it off (hearth_leaves_raid), and binds
+#     at the next friendly inn there (inn_step).
+# A few seats at a time are let off all of it for a class quest (with_class_leave).
+RAID_KEEPS = "it keeps to its raid's continent until its guild has cleared the raid"
+
+
+def raid_walls(m) -> dict:
+    """map id -> RAID_KEEPS, for each map a raid seat (raid_map) on one of the
+    classic continents is not crossed to: any but its raid's and its own."""
+    # A roster family's member (weaponskill.py) is no Member and holds no seat.
+    raid_map = getattr(m, "raid_map", None)
+    if raid_map is None or m.map_id is None:
+        return {}
+    if int(m.map_id) not in classquest.CONTINENTS:
+        return {}
+    keeps = (int(m.map_id), int(raid_map))
+    return {there: RAID_KEEPS for there in classquest.MAP_WORDS if there not in keeps}
+
+
+def hearth_leaves_raid(m) -> bool:
+    """Whether a raid seat stands on its raid's continent with its hearthstone
+    bound off it. An unread home is False."""
+    if m.raid_map is None or m.map_id is None or m.home_map is None:
+        return False
+    return int(m.map_id) == int(m.raid_map) != int(m.home_map)
+
+
+# A SEAT MAY LEAVE FOR ITS CLASS QUEST, A FEW OF A GUILD AT ONCE. A class quest
+# is part of being ready for the raid, and with the hold above a seat whose quest
+# lies over the sea could never finish it before the raid, nor could the raid be
+# ready before it did. The raid does not lose a seat that is away: the meeting
+# stone at its door summons a raid member from any map (stonegather). The bound
+# keeps the quorum of a first kill on the raid's continent all the same.
+RAID_CLASS_AWAY = 4
+# A seat away keeps its place this long after its crossing, and after that while
+# its class quest makes progress (classquest.Owing). Then it is another's turn.
+RAID_CLASS_AWAY_MINUTES = 360
+
+
+def _newest_crossing(name, recent):
+    """The member's newest crossing row, or None (CROSS_ACTIONS)."""
+    rows = [r for r in recent or () if r.name == name and r.action in CROSS_ACTIONS]
+    return min(rows, key=lambda r: int(r.age_minutes), default=None)
+
+
+def _leaves_for_class(m, classes, recent, now, owing=None) -> tuple | None:
+    """The turn of a raid seat that would leave its raid's continent for its
+    class quest, the lowest first, or None for one that stays.
+
+    First the seats away or on their way (RAID_CLASS_AWAY_MINUTES), then those
+    with no class quest work on the raid's continent, then the others; among
+    equals the one whose last crossing is longest ago, and the orb, which needs
+    no boat, before a crossing. One with its attunement to do stays, and so does
+    one whose last crossing was just refused."""
+    if m.raid_map is None or m.map_id is None or m.attune is not None:
+        return None
+    probe = with_recent_takes(m, recent)
+    move, _ = _class_move(replace(probe, raid_map=None), classes, recent, None, now)
+    if move is None:
+        return None
+    last = _newest_crossing(m.name, recent)
+    ago = int(last.age_minutes) if last is not None else float("inf")
+    boat = move.kind == classquest.CROSS
+    if int(m.map_id) != int(m.raid_map):
+        stalled = owing is not None and owing.expired(
+            m.name, progress_mark(m), now, RAID_CLASS_AWAY_MINUTES / 60
+        )
+        turn = 2 if stalled and ago > RAID_CLASS_AWAY_MINUTES else 0
+        return turn, -ago, boat, m.name
+    if move.kind not in (classquest.ISLE_ORB, classquest.CROSS):
+        return None
+    if crossing_cooling(m.name, recent):
+        return None if last.refusal else (0, -ago, boat, m.name)
+    here, _ = _class_move(probe, classes, recent, None, now)
+    return 1 if here is None else 2, -ago, boat, m.name
+
+
+def with_class_leave(members, classes, recent=(), now=0.0, owing=None) -> list:
+    """The members, with at most RAID_CLASS_AWAY raid seats of each guild let
+    off the raid's continent (raid_map None) for their class quest, in the order
+    of _leaves_for_class."""
+    if classes is None:
+        return list(members)
+    turns: dict = {}
+    for m in members:
+        turn = _leaves_for_class(m, classes, recent, now, owing)
+        if turn is not None:
+            turns.setdefault(m.guild, []).append(turn)
+    away = {t[-1] for asked in turns.values() for t in sorted(asked)[:RAID_CLASS_AWAY]}
+    return [replace(m, raid_map=None) if m.name in away else m for m in members]
 
 
 def _attune_free(m) -> bool:
     """A seat with an attunement row, in the world and free to go alone. A
     seat still levelling goes too: its row means the quest admits it (#4211)."""
-    if m.attune is None:
-        return False
+    return m.attune is not None and _free_alone(m)
+
+
+def _free_alone(m) -> bool:
     return m.online and m.alive and not m.in_combat and not m.follows
 
 
@@ -2395,9 +2548,27 @@ def attune_cross_step(m, recent):
     classic continent from Lothos, or None: one `cross-to-map map:<id>` row,
     no walk. None while its last crossing is young, or once the module
     refused it that map for good."""
-    if not _attune_free(m) or m.map_id is None:
+    if not _attune_free(m):
         return None
-    here, there = int(m.map_id), int(m.attune.spot.map_id)
+    why = "Attunement to the Core at Lothos Riftwaker"
+    return _seat_crossing(m, int(m.attune.spot.map_id), m.attune.quest, why, recent)
+
+
+def raid_cross_step(m, recent):
+    """The crossing of a raid seat (raid_map) to its raid's continent, or None:
+    the same row on the same clock as attune_cross_step's, for a seat with no
+    walk to Lothos to make too. A seat in a group is left to it."""
+    if m.raid_map is None or m.grouped or not _free_alone(m):
+        return None
+    return _seat_crossing(m, int(m.raid_map), 0, "its raid", recent)
+
+
+def _seat_crossing(m, there, key, why, recent):
+    """One `cross-to-map map:<there>` row of a seat that is free to go
+    (attune_cross_step has the holds)."""
+    if m.map_id is None:
+        return None
+    here = int(m.map_id)
     if here == there or here not in classquest.CONTINENTS:
         return None
     if there not in classquest.CONTINENTS or there in class_walls(m.name, recent):
@@ -2407,9 +2578,9 @@ def attune_cross_step(m, recent):
     return guildcorps.Step(
         m.name,
         ATTUNE_ACTION,
-        m.attune.quest,
-        "%s crosses to %s by its faction's boat or zeppelin for Attunement to the "
-        "Core at Lothos Riftwaker" % (m.name, classquest.CONTINENTS[there]),
+        key,
+        "%s crosses to %s by its faction's boat or zeppelin for %s"
+        % (m.name, classquest.CONTINENTS[there], why),
         rows=(
             guildcorps.Row(
                 "job",
@@ -3330,7 +3501,10 @@ def sale_candidates(member) -> tuple:
     the plan lists them: priced gray and common stacks the member carries, and
     every stack its raid seat's item plan sells (lootpolicy.decide files each
     uncommon or better item under another route, so only the plan's own sales
-    can name one). Empty for a member whose bags are not tight."""
+    can name one), and the member's own bound green and blue gear its item plan
+    does not keep: since #4204 the policy sells a bound piece its holder will
+    never use, and boundgear.kept holds what the policy cannot judge. Empty
+    for a member whose bags are not tight."""
     free = member.free_slots
     if free is None or not (
         loot_room_short(member) or int(free) <= SALE_POLICY_FREE_SLOTS
@@ -3341,6 +3515,11 @@ def sale_candidates(member) -> tuple:
         for c in (member.carried or ())
         if int(c.quality) <= lootpolicy.COMMON and int(c.sell_price) > 0
     ]
+    own += [
+        c
+        for c in (member.carried or ())
+        if bound_gear(c) and int(c.guid) in member.plan_lets_go
+    ]
     have = {int(c.guid) for c in own}
     own += [
         c
@@ -3350,11 +3529,20 @@ def sale_candidates(member) -> tuple:
     return tuple(own)
 
 
+def bound_gear(stack) -> bool:
+    """A bound green or blue piece, sold only when the read names it (#1592)."""
+    return boundgear.candidate(
+        stack.bound, stack.item_class, stack.quality, stack.sell_price
+    )
+
+
 def policy_allows(member, stack) -> bool:
     """Whether the policy's read of this pass lets a sell row go for `stack`.
-    True for a member the read does not name."""
+    For a member the read does not name, every stack but bound gear."""
     allowed = _SALE_POLICY.get(member.name)
-    return allowed is None or int(stack.guid) in allowed
+    if allowed is None:
+        return not bound_gear(stack)
+    return int(stack.guid) in allowed
 
 
 def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
@@ -3373,7 +3561,7 @@ def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     and wrote 4 sell rows. When the pass holds the policy's read of this
     member (`sale_policy`), a stack it does not list is left out before the
     cut, for every caller that passes no `allow` of its own."""
-    if allow is None and member.name in _SALE_POLICY:
+    if allow is None:
         allow = functools.partial(policy_allows, member)
     judge = vendor_judge(member, protected)
     second_best = vendorsale.redundant_upgrades(member.carried, judge)
@@ -4048,7 +4236,7 @@ def weapon_cross_step(m, offer, recent):
     (class_walls) is named and not asked."""
     need, to_map = offer.need, int(offer.map_id)
     where = classquest.CONTINENTS.get(to_map, "map %d" % to_map)
-    wall = class_walls(m.name, recent).get(to_map)
+    wall = crossing_walls(m, recent).get(to_map)
     if wall:
         return None, (
             "%s carries %s (%s) and has no skill %d for it; %s teaches it on %s, "
@@ -4933,8 +5121,13 @@ def _full_bags_first(m, kept, recent, cap):
 
 
 def _seat_ready(m) -> bool:
-    """A seat that can be sent to town now: in the world, alive, out of a
-    fight, natural, standing somewhere readable and short of room."""
+    """A seat that can be sent to town now and is short of room."""
+    return _can_go_to_town(m) and 0 <= int(m.free_slots) < SEAT_LOOP_FREE
+
+
+def _can_go_to_town(m) -> bool:
+    """In the world, alive, out of a fight, natural, standing somewhere readable
+    and with its bags read."""
     return bool(
         m.eligible
         and m.online
@@ -4945,7 +5138,6 @@ def _seat_ready(m) -> bool:
         and m.y is not None
         and not classic.stands_outside(m)
         and m.free_slots is not None
-        and 0 <= int(m.free_slots) < SEAT_LOOP_FREE
     )
 
 
@@ -5013,6 +5205,37 @@ def _seat_bank_step(m, cap):
             source_for(SEAT_BANK_ACTION + "-walk", m.name),
         ),
         goal=spot.name or "a banker",
+    )
+
+
+def _gift_fetch_step(m, cap):
+    """The pieces a raid seat is to get, out of their holder's bank (#4768). The
+    gear routing pass hands over what is then in the bags."""
+    guids = m.banked_gifts[: max(0, int(m.free_slots) - GIFT_FETCH_FREE)]
+    if not guids or m.banker is None:
+        return None
+    return guildcorps.Step(
+        m.name,
+        SEAT_BANK_ACTION,
+        int(m.banker.spawn),
+        "%s walks to a banker to take out %d piece(s) for a raid seat"
+        % (m.name, len(guids)),
+        rows=tuple(
+            guildcorps.Row(
+                "bank",
+                "withdraw guid:%d" % guid,
+                "",
+                source_for(SEAT_BANK_ACTION, m.name),
+            )
+            for guid in guids
+        ),
+        walk=guildcorps.Row(
+            "job",
+            m.banker.command + _cap_word(cap),
+            "",
+            source_for(SEAT_BANK_ACTION + "-walk", m.name),
+        ),
+        goal=m.banker.name or "a banker",
     )
 
 
@@ -5105,13 +5328,16 @@ def seat_loop_first(m, kept, recent, cap):
 
 def _seat_rungs(m, kept, recent, cap):
     """The seat's bag steps that are due and not cooling, first rung first."""
-    if not (m.plan_sales or m.plan_bank or m.plan_destroy) or not _seat_ready(m):
-        return
-    for action, build in (
-        (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(m, kept, recent)),
-        (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap)),
-        (SEAT_BANK_ACTION, lambda: _seat_bank_step(m, cap)),
-    ):
+    rungs = []
+    if (m.plan_sales or m.plan_bank or m.plan_destroy) and _seat_ready(m):
+        rungs = [
+            (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(m, kept, recent)),
+            (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap)),
+            (SEAT_BANK_ACTION, lambda: _seat_bank_step(m, cap)),
+        ]
+    if m.banked_gifts and _can_go_to_town(m):
+        rungs.append((SEAT_BANK_ACTION, lambda: _gift_fetch_step(m, cap)))
+    for action, build in rungs:
         step = None if _cooling(m, action, recent) else build()
         if step is not None:
             yield step
@@ -5731,6 +5957,7 @@ def _plan(
         )
         for m in members
     ]
+    members = with_class_leave(members, classes, recent, now, owing)
     inputs = _PlanInputs(
         members=members,
         pigs=pigs,
@@ -5979,6 +6206,24 @@ def _plan_members(inputs, state):
     for member in ordered:
         with _own_error_only(member.name, inputs, state):
             _plan_ordered_member(member, inputs, state)
+        _return_unused_far(member.name, state)
+
+
+def _return_unused_far(name, state) -> None:
+    """Give back the far walk slot `name` took for a step it did not start.
+
+    A rung takes the slot while it reads its step, and the step can still fall
+    away after that: the member asks for help or makes bag room instead, a later
+    gate drops the walk, or planning it raised. Each lost slot was one fewer
+    for the members read after it, so class quests waited for a slot while the
+    realm had most of them free (#4431)."""
+    if state.far is None or name not in state.far.holders:
+        return
+    if not any(
+        step.holder == name and any(map(_far_walk_command, _step_walks(step)))
+        for step in state.steps
+    ):
+        state.far.release(name)
 
 
 def _class_eligible(m, inputs) -> bool:
@@ -6059,13 +6304,16 @@ def _plan_ordered_member(member, inputs, state):
 
 
 def _plan_unassigned_escape(member, inputs, state) -> bool:
-    """True when a member outside the lineup was issued its death loop's escape.
+    """True when a member outside the lineup was issued its death-ground escape.
 
     A seat the lineup did not place was offered a class step only, so a looper
-    among them never saw the escape (#2152). The hearth and the walk out are
-    the only rungs it is offered here; anything else stays class-only."""
+    among them never saw the escape (#2152). The same escape runs with no
+    listed loop while the member stands in a zone its deaths already avoid.
+    The hearth and the walk out are the only rungs it is offered here;
+    anything else stays class-only."""
     loop = _offer_for(inputs.loops, member.name)
-    if loop is None:
+    avoided = _member_value(inputs.avoided, member.name, ())
+    if loop is None and not _stands_in_avoided(member, avoided):
         return False
     found = death_loop_first(
         member,
@@ -6079,7 +6327,7 @@ def _plan_unassigned_escape(member, inputs, state) -> bool:
         inputs.classes,
         mates=inputs.members,
         looping=_member_map_keys(inputs.loops),
-        avoided_zones=_member_value(inputs.avoided, member.name, ()),
+        avoided_zones=avoided,
     )
     if found is None or found[0] is None or found[0].action not in _ESCAPE_ACTIONS:
         return False
@@ -6186,6 +6434,8 @@ def _plan_roster_member(member, inputs, state):
     """Choose, report, and commit one member's ordinary job."""
     master = str(inputs.masters.get(member.guild) or "")
     step, doing, note, gear_why = _roster_member_step(member, inputs, state)
+    if _raid_boat(member, step, inputs, state):
+        return
     asked, yielded = class_asking(
         member, inputs.classes, inputs.hunts, inputs.now, inputs.recent, inputs.asks
     )
@@ -6338,7 +6588,9 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
                 member, state.busy, started, admission_limit, step, note_limit=allowance
             )
             or state.boats.slots.held_line(member.name, retrygate.first_command(step))
-            or job_walk_held(member, step, inputs.recent)
+            or job_walk_held(
+                member, step, inputs.recent, _offer_for(inputs.loops, member.name)
+            )
         )
     if why:
         if not no_boat:
@@ -6367,9 +6619,10 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
     """The step a member starts in place of one the commit refused, its note
     recorded, or None: its boat off the isle, an assigned trade, the raid
     seat's flight point walk (when the refusal was a seat-bag step), the walk
-    to Lothos (when the refusal was a limit used up, `spent`), then the rung
-    below a class quest. A boat that queues for one of the realm's crossings
-    is None here too: _grant_crossings records it."""
+    to Lothos (when the refusal was a limit used up, `spent`) or the boat to
+    his continent (_attune_boat), then the rung below a class quest. A boat
+    that queues for one of the realm's crossings is None here too:
+    _grant_crossings records it."""
     crossing = isle_crossing_instead(
         member,
         state.busy,
@@ -6417,6 +6670,8 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
             "%s walks to Lothos Riftwaker instead of waiting" % member.name
         )
         return step
+    if spent and _attune_boat(member, refused, inputs, state):
+        return None
     step = below_class_instead(member, refused, inputs, state)
     if step is not None:
         state.class_instead.append(_instead_line(member, step, refused))
@@ -6542,9 +6797,12 @@ def _loop_line_reason(m, loop, inputs, state) -> str:
         return "roster member (the family route walks it)"
     if m.name in state.refused:
         return "the step was refused: %s" % state.refused[m.name]
-    if not _in_loop_zone(m, loop):
+    avoided = _member_value(inputs.avoided, m.name, ())
+    if not _on_death_ground(m, loop, avoided):
         return "already out of the zone"
-    return _death_loop_reason(m, loop, inputs.leveling, inputs.recent, inputs.campaign)
+    return _death_loop_reason(
+        m, loop, inputs.leveling, inputs.recent, inputs.campaign, avoided_zones=avoided
+    )
 
 
 # A MEMBER LEFT IN THE STARTING LANDS IS NAMED, WITH THE REASON (#2400). A
@@ -7113,6 +7371,7 @@ class _Boats:
     standby: list = field(default_factory=list)
     waiting: list = field(default_factory=list)  # boatqueue.Waiting
     others: list = field(default_factory=list)  # boatqueue.Waiting, OTHER
+    spare: set[str] = field(default_factory=set)  # asks served last (_attune_boat)
 
     def ask(self, member, step, busy, roster=False) -> bool:
         """Queue the crossing, holding its member; False, with the member's
@@ -7197,7 +7456,7 @@ def _cross_first(m, step, loop=None) -> bool:
     if _loop_escape(m, step, loop) or off_mainland(m.map_id, m.x, m.y):
         return True
     if step.action == ATTUNE_ACTION:
-        return m.attune.command.startswith(attunestep.TURN_IN)
+        return bool(m.attune) and m.attune.command.startswith(attunestep.TURN_IN)
     return _hands_in(m, step)
 
 
@@ -7234,8 +7493,9 @@ def crossed_recently(recent, loops=None) -> set:
     place (classquest.cross_turn_taken) spends the turn the first time.
     `loops` is the pass's death loops or those names. The command rows are
     this count after a restart: the waiting list is empty, and the rows are
-    still there. A crossing that set out still spends the turn. Callers that
-    pass no loops keep the old rule, which a raid flight still uses.
+    still there. A crossing that set out still spends the turn. A caller may
+    pass other names that get the same rule (_raid_flight_due its raid seats);
+    one that passes none keeps the old rule for all.
     """
     names = _loop_names(loops)
     empties: dict[str, int] = {}
@@ -7281,7 +7541,8 @@ def cross_turns(asks, recent, loops=None) -> list:
 
 
 def _raid_flight_under_way(recent) -> bool:
-    """Whether a raid seat's flight-point crossing still holds a slot (#765).
+    """Whether a raid seat's crossing, for the flight point (#765) or to its
+    raid's continent, still holds a slot.
 
     The free count is only a number, so it cannot say who holds the other
     slot. `recent` can: its action is the command source's action word, and a
@@ -7290,7 +7551,7 @@ def _raid_flight_under_way(recent) -> bool:
     signal. An unfinished row the free count has dropped, past the same
     CROSS_OPEN_SECONDS window the count uses, holds no slot here either."""
     return any(
-        r.action == FLIGHTPOINT_CROSS_ACTION
+        r.action in (FLIGHTPOINT_CROSS_ACTION, ATTUNE_CROSS_ACTION)
         and r.status in IN_FLIGHT_STATUSES
         and int(r.age_minutes) * 60 < classquest.CROSS_OPEN_SECONDS
         for r in recent or ()
@@ -7298,18 +7559,25 @@ def _raid_flight_under_way(recent) -> bool:
 
 
 def _raid_flight_due(ordered, recent):
-    """The first raid seat in `ordered` that is crossing for Thorium Point and
-    has not had a crossing turn inside CROSS_TURN_MINUTES, or None. A cap
-    refusal is not a turn. One seat only (#765): the rest keep cross_turns'
-    order, and the cap stays classquest.CROSSINGS_AT_ONCE. No seat is reserved
-    while another raid flight-point crossing is still under way."""
-    turned = crossed_recently(recent)
+    """The first raid seat in `ordered` that is crossing for Thorium Point or to
+    its raid's continent (raid_map) and has not had a crossing turn inside
+    CROSS_TURN_MINUTES, or None. A cap refusal is not a turn. One seat only
+    (#765): the rest keep cross_turns' order, and the cap stays
+    classquest.CROSSINGS_AT_ONCE. No seat is reserved while another raid
+    crossing is still under way.
+
+    A refusal at once (in flight, in a fight, on a walk) took no place, so it
+    is no turn for a seat until the third in that window, as for a loop
+    (crossed_recently). It was one from the first, and a seat that happened to
+    be in the air when it was asked waited three hours for its next try. The
+    ten minutes after a refusal (crossing_cooling) stay."""
+    turned = crossed_recently(recent, {name for name, _first, _ask in ordered})
     for item in ordered:
         name, _first, ask = item
-        step = ask[1]
+        member, step, _roster = ask
         if (
             name not in turned
-            and step.action == FLIGHTPOINT_ACTION
+            and (step.action == FLIGHTPOINT_ACTION or member.raid_map is not None)
             and _rides_across(step)
         ):
             return item
@@ -7321,9 +7589,9 @@ def _grant_crossings(inputs, state) -> None:
     gets none is refused as any step is, so its fallbacks still run, and stands
     by for the slot when they give it nothing.
 
-    When the free count is a positive number, and no raid flight-point
-    crossing is still under way, the first such slot goes to a raid seat
-    waiting to cross for Thorium Point that has not had a turn lately (#765).
+    When the free count is a positive number, and no raid crossing is still
+    under way, the first such slot goes to a raid seat waiting to cross
+    (_raid_flight_due) that has not had a turn lately (#765).
     The other slots stay in cross_turns' order. An unread count, a count of
     zero, and a raid crossing already out reserve nothing."""
     queue = []
@@ -7339,6 +7607,7 @@ def _grant_crossings(inputs, state) -> None:
             )
     boats = state.boats
     ordered = cross_turns(queue, inputs.recent, inputs.loops)
+    ordered.sort(key=lambda item: item[0] in boats.spare)
     free = boats.slots.free
     due = (
         _raid_flight_due(ordered, inputs.recent)
@@ -7564,7 +7833,7 @@ def attune_instead(m, inputs, state):
     2026-12-21 a raid seat on Lothos's continent had its riding trip held in
     one guild pass and its bank trip in the next, and never reached the walk.
     Taking or handing in the quest needs no bag room. A crossing is never
-    started here: the realm's crossing limit refuses most of them."""
+    started here: _attune_boat queues for one."""
     if m.name in state.busy or not m.online or m.in_combat:
         return None
     step = attune_step(m, inputs.recent, inputs.cap, state.far)
@@ -7579,6 +7848,72 @@ def attune_instead(m, inputs, state):
         _release_slots(m.name, state.far, None)
         return None
     return step
+
+
+def _attune_boat(m, refused, inputs, state) -> bool:
+    """Queue a raid seat for the boat to Lothos's continent in place of a bag
+    step refused on its used-up allowance; whether it did.
+
+    A seat with full bags has a bag step due in nearly every pass, and only a
+    few a guild get one, so on the other continent it stood still for hours
+    and never came to the rung that crosses. It rides with full bags as well
+    as with empty ones. Such an ask is served after every other crossing of
+    the pass (_Boats.spare), so it takes only a boat that would sail empty."""
+    if refused.action not in SEAT_BAG_ACTIONS:
+        return False
+    step = attune_cross_step(m, inputs.recent)
+    boats = state.boats
+    if step is None or not boats.slots.rations(step):
+        return False
+    if _boat_refusal(m, step, inputs.recent, state.busy, boats):
+        return False
+    boats.spare.add(m.name)
+    if not boats.ask(m, step, state.busy, roster=True):
+        return False
+    state.lines[m.name] = step.said
+    return True
+
+
+def _raid_boat(m, step, inputs, state) -> bool:
+    """Queue a raid seat for the boat to its raid's continent (raid_cross_step)
+    ahead of `step`, the job this pass chose for it; whether it did.
+
+    A crossing of its own, a hearth, a death loop's way out and a class quest
+    under way here come first. With no boat free it waits for one left over
+    (_Boats.ask) and goes on with `step`."""
+    boats = state.boats
+    crossing = raid_cross_step(m, inputs.recent)
+    if crossing is None or not boats.slots.rations(crossing):
+        return False
+    if step is not None and (step.action == "hearth" or _rides_across(step)):
+        return False
+    if any(_offer_for(found, m.name) for found in (inputs.loops, inputs.risks)):
+        return False
+    if _class_quest_under_way(m, step, inputs):
+        return False
+    if _boat_refusal(m, crossing, inputs.recent, state.busy, boats):
+        return False
+    if not boats.ask(m, crossing, state.busy, roster=True):
+        return False
+    state.lines[m.name] = crossing.said
+    return True
+
+
+def _class_quest_under_way(m, step, inputs) -> bool:
+    """Whether the member's next class quest move is for a quest it has taken
+    and needs no crossing. A walk to it that just failed and waits for hours
+    (_failed_road_note) is not under way."""
+    recent = inputs.recent
+    if inputs.classes is None:
+        return False
+    if step is not None and step.action == classquest.ACTION:
+        if _failed_road_note(m, step, _step_walks(step), recent):
+            return False
+    taken = with_recent_takes(m, recent)
+    move, _blocked = _class_move(taken, inputs.classes, recent, None, inputs.now)
+    if move is None or move.kind in (classquest.CROSS, classquest.ISLE_ORB):
+        return False
+    return bool((m.quest_log or {}).get(int(move.quest)))
 
 
 # A CLASS STEP THAT WAITS DOES NOT KEEP A MEMBER STANDING (#4431). The class
@@ -7600,18 +7935,25 @@ def below_class_instead(m, refused, inputs, state):
     of a member that has stood still for standstill.STILL_MINUTES is kept for
     _start_standing_steps, and any other member waits. A crossing is never
     started here: the realm's crossing limit refuses many of them, and the
-    class step may be held for that very refusal."""
-    if refused.action != classquest.ACTION:
+    class step may be held for that very refusal.
+
+    A raid seat whose boat was given to another member (_raid_boat) goes on with
+    the job it had, its class quest among them."""
+    raid = refused.action == ATTUNE_ACTION and _rides_across(refused)
+    if refused.action != classquest.ACTION and not raid:
         return None
     if m.name in state.busy or not (m.online and m.alive) or m.in_combat:
         return None
-    step, _doing, _note, _gear = _roster_member_step(m, inputs, state, class_waits=True)
+    step, _doing, _note, _gear = _roster_member_step(
+        m, inputs, state, class_waits=not raid
+    )
     if step is not None:
         started, allowance = _allowance(
             step, state.counters, inputs.per_guild, inputs.loops
         )
         admission_limit = _seat_bag_limit(m, step, allowance, state)
-        if not (_rides_across(step) or job_walk_held(m, step, inputs.recent)):
+        loop = _offer_for(inputs.loops, m.name)
+        if not (_rides_across(step) or job_walk_held(m, step, inputs.recent, loop)):
             if not _step_refusal(m, state.busy, started, admission_limit, step):
                 return step
             if (
@@ -7620,14 +7962,19 @@ def below_class_instead(m, refused, inputs, state):
             ):
                 state.standing.append((m, step, refused))
     _release_slots(m.name, state.far, inputs.hunts)
+    if raid and step is not None and step.action == classquest.ACTION:
+        return below_class_instead(m, step, inputs, state)
     return None
 
 
 def _instead_line(m, step, refused) -> str:
-    """The log line for a member given `step` in place of its held class step."""
-    return "%s takes its next job (%s) while its class quest step waits: %s" % (
+    """The log line for a member given `step` in place of its held class step
+    or, for a raid seat, its boat."""
+    held = "class quest step" if refused.action == classquest.ACTION else "raid's boat"
+    return "%s takes its next job (%s) while its %s waits: %s" % (
         m.name,
         step.action,
+        held,
         refused.said,
     )
 
@@ -7747,6 +8094,32 @@ def _cohort_note(note: str, pvp) -> str:
     return note
 
 
+def _seat_class_can_yield(m, recent) -> bool:
+    """An approved seat may use a wait, unless it has a class order in flight."""
+    return levelling_first(m) and not any(
+        r.name == m.name
+        and r.action in (classquest.ACTION, classquest.CROSS_ACTION)
+        and r.status in IN_FLIGHT_STATUSES
+        for r in recent or ()
+    )
+
+
+def _waiting_class_level(m, leveling, recent, cap, loop, campaign, avoid, room, far):
+    """A level walk that can use the class wait, with its own gates and slots."""
+    step, doing, note = level_step(
+        m, leveling, recent, cap, loop, campaign, avoid_zones=avoid
+    )
+    # A walk on this shore can use the wait; do not queue a second boat.
+    if step is None or _rides_across(step) or not _room_for(room, step):
+        return None
+    if job_walk_held(m, step, recent, loop):
+        return None
+    if far is not None and any(map(_far_walk_command, _step_walks(step))):
+        if not far.take(m.name):
+            return None
+    return step, doing, note
+
+
 def _quest_first(
     m,
     classes,
@@ -7765,6 +8138,7 @@ def _quest_first(
     loop=None,
     avoid_zones=(),
     class_waits=False,
+    campaign="",
 ):
     """(the member's step as _member_step returns it, or None; the quest
     note): the rungs ahead of upkeep. A stalled class step's level walk, then
@@ -7772,12 +8146,14 @@ def _quest_first(
     has stood on too long (_member_step's docstring has the why). The pet's
     note joins the quest note only once the pet asks nothing. The death-loop
     inputs ride on so the class step holds out of the loop's ground the way
-    the level walk beside it already does. `class_waits` leaves the
-    class quest out (_member_step)."""
+    the level walk beside it already does. A seat whose class work cannot
+    start may level before the pet or hearth. `class_waits` leaves the class
+    quest out (_member_step)."""
     first = stalled_level_first(m, leveling, recent, cap, level_room)
     if first is not None:
         return (*first, ""), ""
     quest_note = ""
+    may_yield = _seat_class_can_yield(m, recent)
     if not class_waits:
         step, doing, quest_note = class_step(
             m,
@@ -7792,9 +8168,17 @@ def _quest_first(
             master,
             loop=loop,
             avoid_zones=avoid_zones,
+            yield_waits=may_yield,
         )
         if step is not None or doing:
             return (step, doing, quest_note, ""), quest_note
+    if may_yield and (class_waits or quest_note):
+        first = _waiting_class_level(
+            m, leveling, recent, cap, loop, campaign, avoid_zones, level_room, far
+        )
+        if first is not None:
+            step, doing, note = first
+            return (step, doing, _join(quest_note, note), ""), quest_note
     step, doing, pet_note = _pet_first(m, pet, recent, cap, far)
     if step is not None:
         return (step, doing, quest_note, ""), quest_note
@@ -7901,6 +8285,7 @@ def _upkeep_first(
     class_reagents=None,
     spell_reagents=None,
     loop=None,
+    avoided_zones=(),
 ):
     """(the member's step as _member_step returns it, or None; the supply
     note; the gear note): food for a member with nothing to eat or drink, then
@@ -7919,7 +8304,7 @@ def _upkeep_first(
             return (step, doing, quest_note, ""), supply_note, ""
     step = (
         _full_bags_first(m, kept, recent, cap)
-        or _inn_first(m, leveling, recent, cap, loop)[0]
+        or _inn_first(m, leveling, recent, cap, loop, avoided_zones)[0]
     )
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
@@ -8217,6 +8602,7 @@ def _member_step(
         loop=loop,
         avoid_zones=avoided_zones,
         class_waits=class_waits,
+        campaign=campaign,
     )
     if found is not None:
         return found
@@ -8259,6 +8645,7 @@ def _member_step(
         class_reagents=class_reagents,
         spell_reagents=spell_reagents,
         loop=loop,
+        avoided_zones=avoided_zones,
     )
     if found is not None:
         return found
@@ -8341,12 +8728,13 @@ def _join_once(*parts) -> str:
     return "; ".join(said)
 
 
-def _level_blocked_why(m, world, campaign, loop) -> str:
+def _level_blocked_why(m, world, campaign, loop, avoided_zones=()) -> str:
     """Why the level walk starts nowhere, or "": no world read, a member
     offline or fighting, a member at the level cap, or a roster family member
-    whose family holds a campaign or who is not standing in its death loop's
-    zone (levelroute walks roster members; the loop's escape is the one
-    exception, #1620, and a campaign holds it off, #1873)."""
+    whose family holds a campaign or who is not standing on death ground
+    (levelroute walks roster members; the escape is the one exception,
+    #1620, and a campaign holds it off, #1873). Death ground is the listed
+    loop's zone or any zone already avoided."""
     # EVERY MEMBER, NATURAL OR NOT (2026-10-05). The natural reset gates what
     # a member contributes, not where it walks: on the dev realm 1 of Cave's
     # 60 and none of Bonkers' 56 held a reset, so a step gated on it walked
@@ -8357,9 +8745,10 @@ def _level_blocked_why(m, world, campaign, loop) -> str:
         return "it is offline"
     if m.in_combat:
         return "it is fighting"
-    if m.level >= guildlevel.LEVEL_CAP and not _in_loop_zone(m, loop):
+    on_ground = _on_death_ground(m, loop, avoided_zones)
+    if m.level >= guildlevel.LEVEL_CAP and not on_ground:
         return "it is at the level cap"
-    if m.name in world.roster and (campaign or not _in_loop_zone(m, loop)):
+    if m.name in world.roster and (campaign or not on_ground):
         return "it is a roster family member, walked by the family route"
     return ""
 
@@ -8405,7 +8794,7 @@ def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
     return _level_decision(m, world, recent, cap, loop, campaign, avoid_zones)[:3]
 
 
-def _level_outgrown(m, world, loop):
+def _level_outgrown(m, world, loop, avoided_zones=()):
     """(why the member has outgrown where it stands or "", its side's bands,
     its open quests or None) as the level step reads them."""
     bands = world.bands.get(guildlevel.side_of(m.race), {})
@@ -8420,7 +8809,7 @@ def _level_outgrown(m, world, loop):
     why = (
         guildlevel.outgrown(m.level, m.race, m.map_id, m.zone_id, bands, opens)
         or guildlevel.roamer_why(m.level, m.zone_id, _roamers(world, m))
-        or _loop_why(m, loop)
+        or _loop_why(m, loop, avoided_zones)
     )
     return why, bands, opens
 
@@ -8452,10 +8841,10 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     # The opening refusals (no world, offline or fighting, at the cap, and
     # the roster refusal with the death loop's escape ahead of it) are
     # _level_blocked_why's read.
-    blocked = _level_blocked_why(m, world, campaign, loop)
+    blocked = _level_blocked_why(m, world, campaign, loop, avoided_zones=avoid_zones)
     if blocked:
         return None, "", "", blocked
-    why, bands, opens = _level_outgrown(m, world, loop)
+    why, bands, opens = _level_outgrown(m, world, loop, avoided_zones=avoid_zones)
     if not why:
         return None, "", "", "it has not outgrown where it stands"
     # A GHOST IS WALKED NOWHERE (2026-10-09). On the dev realm 45 of 207 level
@@ -8479,6 +8868,8 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused:
+        choice = _shelter(m, world, bands, loop, avoid_zones, recent) or choice
+    if choice.refused:
         return None, "", guildlevel.refused_note(m.name, m.level, why, choice), ""
     if choice.orb is not None:
         return (*level_orb_step(m, choice, why, recent, cap), "")
@@ -8491,7 +8882,10 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     deadly = deadly_hub_note(m, master, choice, recent)
     if deadly:
         return None, "", deadly, ""
-    if _cooling(m, guildlevel.ACTION, recent):
+    # A shelter's way that was refused cost no step, and _shelter passes over
+    # that hub, so the next one is asked now.
+    walked = [r for r in recent or () if not (choice.shelter and _way_refused(r))]
+    if _cooling(m, guildlevel.ACTION, walked):
         return None, "", "", "its last level walk to %s is still cooling down" % place
     said = guildlevel.said(m.name, m.level, why, choice)
     spot = Spot(
@@ -8523,14 +8917,47 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     return _spot_step(m, spot, guildlevel.ACTION, cap, said), said, "", ""
 
 
-def _loop_why(m, loop) -> str:
-    """Why a member in its death loop's zone leaves it, or ""."""
-    if not _in_loop_zone(m, loop):
-        return ""
-    return "it died %d times in %s within an hour with no level gained" % (
-        loop.deaths,
-        loop.place,
+def _shelter(m, world, bands, loop, avoided_zones, recent=()):
+    """The last way off death ground (guildlevel.shelter), or None: for a
+    member standing on it whose hearthstone is no way out, bound on such ground
+    too or off its raid's continent (hearth_leaves_raid). A hub whose way
+    killed it or was refused lately (refused_marks) is passed over."""
+    if not _on_death_ground(m, loop, avoided_zones):
+        return None
+    if not (home_in_loop_zone(m, loop, avoided_zones) or hearth_leaves_raid(m)):
+        return None
+    closed = refused_marks(m.name, recent, guildlevel.ACTION)
+    return guildlevel.shelter(
+        m.level,
+        m.race,
+        m.map_id,
+        m.zone_id,
+        m.x,
+        m.y,
+        bands,
+        {k: h for k, h in world.masters.items() if int(h.spawn) not in closed},
+        avoid=_level_avoid(loop, avoided_zones),
+        roamers=_roamers(world, m),
     )
+
+
+def _loop_why(m, loop, avoided_zones=()) -> str:
+    """Why a member on death ground leaves it, or "".
+
+    In the listed loop's zone the deaths of that loop are the reason. In any
+    other zone the judgement already avoids, the member is on the same ground
+    after the listing has gone quiet or the deaths were spread over zones, so
+    the zone it stands in is the reason."""
+    if _in_loop_zone(m, loop):
+        return "it died %d times in %s within an hour with no level gained" % (
+            loop.deaths,
+            loop.place,
+        )
+    if _in_the_open(m) and _stands_in_avoided(m, avoided_zones):
+        return "it keeps dying in %s, a zone it already leaves avoided" % _stand_place(
+            m
+        )
+    return ""
 
 
 def _in_loop_zone(m, loop) -> bool:
@@ -8538,6 +8965,89 @@ def _in_loop_zone(m, loop) -> bool:
     return (
         loop is not None and m.zone_id is not None and int(m.zone_id) == int(loop.zone)
     )
+
+
+def _avoid_ids(zones) -> set:
+    """Zone ids a death judgement holds out. An unread or zero id is not one."""
+    found = set()
+    for zone in zones or ():
+        try:
+            number = int(zone)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            found.add(number)
+    return found
+
+
+def _zone_number(zone) -> int:
+    try:
+        number = int(zone)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def _stands_in_avoided(m, avoided_zones=()) -> bool:
+    """The member's live zone is one its deaths already leave avoided."""
+    return _zone_number(getattr(m, "zone_id", None)) in _avoid_ids(avoided_zones)
+
+
+def _on_death_ground(m, loop, avoided_zones=()) -> bool:
+    """Standing in the listed loop's zone, or in the open world in a zone
+    already avoided.
+
+    The listed loop is one zone and it leaves the quiet clock. The zones a
+    formed loop or a rover's day named stay avoided until a level gain or
+    deathloop.AVOID_SECONDS (#2591, #4341). Standing in one of them, on a
+    continent, is the same ground the escape leaves. An avoided zone inside
+    an instance is not: the listed loop still owns its own zone there, and a
+    day of avoidance must not hold every rung of a run."""
+    if _in_loop_zone(m, loop):
+        return True
+    return _in_the_open(m) and _stands_in_avoided(m, avoided_zones)
+
+
+def _stand_place(m) -> str:
+    zone = _zone_number(getattr(m, "zone_id", None))
+    if not zone:
+        return "the zone it stands in"
+    return levelroute.zone_name(zone, getattr(m, "map_id", None))
+
+
+def _ground_place(m, loop) -> str:
+    """The place the escape names: the listed loop's, else where it stands."""
+    if _in_loop_zone(m, loop):
+        return loop.place
+    if _zone_number(getattr(m, "zone_id", None)):
+        return _stand_place(m)
+    if loop is not None:
+        return loop.place
+    return _stand_place(m)
+
+
+def _escape_reason(m, loop) -> str:
+    """Why the member leaves the ground it stands on."""
+    if _in_loop_zone(m, loop):
+        return loop.reason()
+    return "it keeps dying in %s, a zone it already leaves avoided" % _stand_place(m)
+
+
+def _home_zone(m):
+    """The zone the hearthstone is bound in, or None when the home is unread."""
+    return guildlevel.home_zone_of(
+        getattr(m, "home_map", None),
+        getattr(m, "home_x", None),
+        getattr(m, "home_y", None),
+        getattr(m, "home_zone", None),
+    )
+
+
+def _home_place(m) -> str:
+    home = _home_zone(m)
+    if home is None:
+        return "the zone its hearthstone is bound in"
+    return levelroute.zone_name(int(home), getattr(m, "home_map", None))
 
 
 # A MEMBER THAT DIES FIVE TIMES AN HOUR IN ONE ZONE LEAVES IT (#1464). Measured
@@ -8552,20 +9062,21 @@ LOOP_HEARTH_ERRAND = " for a town errand"
 
 
 def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()):
-    """The hearth home of a member in its death loop's zone, or None.
+    """The hearth home of a member on death ground, or None.
 
-    Only a member online, alive and out of combat, in the open world, that is
-    in the loop's zone, with no hearth inside the hearth cooldown
+    Death ground is the listed loop's zone or any zone already avoided
+    (_on_death_ground). Only a member online and alive, in the open world,
+    on that ground, with no hearth inside the hearth cooldown
     (_loop_hearth_cooled: a hearth that met the member dead waits the short
     retry until DEAD_HEARTH_RETRIES asks of the hour stand), and whose
-    hearthstone is not bound inside that same zone (`home_in_loop_zone`) or
-    where it stands (stone_step).
+    hearthstone is not bound on that ground (`home_in_loop_zone`) or
+    where it stands (stone_step). A fight does not block the ask.
 
     With `world` (guildlevel.World) the step carries a second row, the walk on
     from the home to a hub of another zone (death_loop_onward, #2014)."""
-    if not _in_loop_zone(m, loop):
+    if not _on_death_ground(m, loop, avoided_zones):
         return None
-    if home_in_loop_zone(m, loop):
+    if home_in_loop_zone(m, loop, avoided_zones):
         return None
     # IN A FIGHT TOO (#2152). A looper is in combat at most passes: a member
     # left idle in a hostile camp dies again and again with the combat flag
@@ -8579,7 +9090,7 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
     said = "%s hearths home to town%s (repair, sell, train): %s" % (
         m.name,
         LOOP_HEARTH_ERRAND,
-        loop.reason(),
+        _escape_reason(m, loop),
     )
     walks = ()
     onward = death_loop_onward(m, loop, world, recent, cap, avoided_zones=avoided_zones)
@@ -8661,11 +9172,12 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     None without a world read, for a roster family member (levelroute walks
     those), with the home unread, when the hub is reached only by a crossing or
     an orb, when the member's home is already at the hub, or when a level walk
-    to that hub has killed it (deadly_hub_note). A member at the level cap
-    whose chooser refuses falls back to a capped hub choice (_capped_hub_choice).
+    to that hub has killed it (deadly_hub_note) or was refused lately
+    (refused_marks). A member at the level cap whose chooser refuses, or names
+    such a hub, falls back to a capped hub choice (_capped_hub_choice).
     The row is written as a level walk (guildlevel.ACTION), so the level
     cooldown and the deadly-way read see it."""
-    if world is None or loop is None:
+    if world is None or (loop is None and not _avoid_ids(avoided_zones)):
         return None
     if cap is None:
         cap = guildcorps.NEAR
@@ -8695,12 +9207,13 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         roamers=_roamers(world, m),
         easier=_undergeared_for_escape(m, loop),
     )
-    if choice.refused or choice.orb is not None or choice.crosses:
+    closed = refused_marks(m.name, recent, guildlevel.ACTION)
+    if _no_walk_to(choice, closed):
         if int(m.level) >= guildlevel.LEVEL_CAP:
             choice = _capped_hub_choice(
                 m, loop, world, bands, opens, home_zone, avoided_zones, recent
             )
-        if choice is None or choice.refused or choice.orb is not None or choice.crosses:
+        if choice is None or _no_walk_to(choice, closed):
             return None
     master = choice.master
     if master is None or guildlevel.there(home_map, home_x, home_y, master):
@@ -8724,51 +9237,73 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     return row, choice.place or master.name
 
 
+def _way_refused(r) -> bool:
+    """Whether a level walk row was refused for its hub, before a step was
+    taken: the lasting spawn refusals."""
+    return (
+        r.action == guildlevel.ACTION
+        and r.status == "error"
+        and r.reason in classquest.SPAWN_REFUSALS
+        and r.reason not in classquest.SPAWN_SHORT_REFUSALS
+    )
+
+
+def _no_walk_to(choice, closed) -> bool:
+    """Whether no walk goes to this hub: the choice is refused, needs an orb or
+    a crossing, or its flight master is in `closed` (refused_marks)."""
+    return bool(
+        choice.refused
+        or choice.orb is not None
+        or choice.crosses
+        or (choice.master is not None and int(choice.master.spawn) in closed)
+    )
+
+
 def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
-    """A capped member's side's fitting hubs, home's map and ground first then
-    any other fitting hub, outside the loop's zone and the avoided zones, not
-    roamer-blocked and not one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    """A capped member's side's fitting hubs on the map of its home, that
+    ground first, outside the loop's zone and the avoided zones, not
+    roamer-blocked and not one whose way has killed it (deadly_hub_note) or was
+    refused (refused_marks), taxi node first; or None. An easier hub, with
+    open quests when they are read, comes first, then any whose band fits the
+    cap: the walk is a way out, not a quest errand.
     Both paths build the same walk row: this returns a Choice the existing tail
-    below turns into a `walk-to-spawn` row."""
+    below turns into a `walk-to-spawn` row, which reaches no other map."""
     team = guildlevel.side_of(m.race)
     home_map = getattr(m, "home_map", None)
     if home_map is None:
         return None
     ground = guildlevel.ground_of(team, home_map, home_zone)
     nodes = getattr(m, "taxi_nodes", None) or ()
-    fitting = guildlevel._fitting(
-        team,
-        guildlevel.LEVEL_CAP,
-        home_map,
-        home_zone,
-        bands,
-        world.masters,
-        opens,
-        nodes,
-        easier=True,
-    )
     avoided = _level_avoid(loop, avoided_zones)
     roamers = _roamers(world, m)
-    fitting = [
-        f
-        for f in fitting
-        if f.hub.zone_id not in avoided
-        and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, f.hub.zone_id, roamers)
-    ]
-    home = [
-        f
-        for f in fitting
-        if f.master.map_id == int(home_map)
-        and guildlevel._ground(team, f.hub) == ground
-    ]
-    rest = [f for f in fitting if f not in home]
-    for fit in home + rest:
-        choice = fit.choice()
-        if choice.refused or choice.orb is not None or choice.crosses:
-            continue
-        if deadly_hub_note(m, choice.master, choice, recent):
-            continue
-        return choice
+    closed = refused_marks(m.name, recent, guildlevel.ACTION)
+    for quests, easier in ((opens, True), (None, False)):
+        fitting = guildlevel._fitting(
+            team,
+            guildlevel.LEVEL_CAP,
+            home_map,
+            home_zone,
+            bands,
+            world.masters,
+            quests,
+            nodes,
+            easier=easier,
+        )
+        fitting = [
+            f
+            for f in fitting
+            if f.master.map_id == int(home_map)
+            and f.hub.zone_id not in avoided
+            and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, f.hub.zone_id, roamers)
+        ]
+        home = [f for f in fitting if guildlevel._ground(team, f.hub) == ground]
+        for fit in home + [f for f in fitting if f not in home]:
+            choice = fit.choice()
+            if _no_walk_to(choice, closed):
+                continue
+            if deadly_hub_note(m, choice.master, choice, recent):
+                continue
+            return choice
     return None
 
 
@@ -8865,7 +9400,8 @@ def death_loop_resume(m, loop, recent, world, cap, *, avoided_zones=()):
     Only a member out of the loop's zone, online, alive and out of combat, in
     the open world, whose newest hearth row applied (it landed) within
     RESUME_MINUTES, with no level walk running or cooling (`_cooling` counts a
-    passing refusal as five minutes). The walk is death_loop_onward's: from the
+    passing refusal as five minutes, and one of the way to a hub is not
+    counted, _way_refused). The walk is death_loop_onward's: from the
     home, never the loop's zone, written as a level walk."""
     if loop is None or world is None or _in_loop_zone(m, loop):
         return None
@@ -8878,7 +9414,8 @@ def death_loop_resume(m, loop, recent, world, cap, *, avoided_zones=()):
     ]
     if not hearths or min(int(r.age_minutes) for r in hearths) > RESUME_MINUTES:
         return None
-    if _cooling(m, guildlevel.ACTION, recent):
+    # A refusal of the way to one hub cost no step: the next hub is asked now.
+    if _cooling(m, guildlevel.ACTION, [r for r in recent or () if not _way_refused(r)]):
         return None
     if _held_since_hearth(m, hearths, recent) >= RESUME_HELD_RETRIES:
         return None
@@ -8906,17 +9443,18 @@ def death_loop_resume(m, loop, recent, world, cap, *, avoided_zones=()):
 # there again; a member bound in another zone came back about one time in
 # eight. Such a member skips the hearth and takes the level walk to a hub of
 # another zone, the loop's second rung.
-def home_in_loop_zone(m, loop) -> bool:
-    """The member's hearthstone is bound in the zone of its death loop."""
-    if loop is None:
+def home_in_loop_zone(m, loop, avoided_zones=()) -> bool:
+    """The hearthstone is bound on death ground: the listed loop's zone, or
+    any zone the member already leaves avoided. Either landing puts it back
+    where it keeps dying, so the escape walks instead."""
+    if loop is None and not _avoid_ids(avoided_zones):
         return False
-    home = guildlevel.home_zone_of(
-        getattr(m, "home_map", None),
-        getattr(m, "home_x", None),
-        getattr(m, "home_y", None),
-        getattr(m, "home_zone", None),
-    )
-    return home is not None and int(home) == int(loop.zone)
+    home = _home_zone(m)
+    if home is None:
+        return False
+    if loop is not None and int(home) == int(loop.zone):
+        return True
+    return _zone_number(home) in _avoid_ids(avoided_zones)
 
 
 def _on_start_map_knight(m) -> bool:
@@ -8931,7 +9469,9 @@ def _on_start_map_knight(m) -> bool:
     )
 
 
-def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
+def _death_loop_reason(
+    m, loop, leveling, recent, campaign="", level_note="", *, avoided_zones=()
+):
     """Why the death loop's escape issued no step for `m`, as one phrase.
 
     Every branch that can return nothing on the escape path is named, in
@@ -8956,7 +9496,7 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
     if leveling is not None and m.name in leveling.roster:
         if campaign:
             return "campaign member"
-        if not _in_loop_zone(m, loop):
+        if not _on_death_ground(m, loop, avoided_zones):
             return "roster member"
     if "hub fits" in level_note or "cannot be read off" in level_note:
         return "no reachable hub"
@@ -8971,8 +9511,14 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
         return "hearthstone bound in the loop zone" + (
             ", in combat" if m.in_combat else ""
         )
+    if home_in_loop_zone(m, None, avoided_zones):
+        return "hearthstone bound in a zone it keeps dying in" + (
+            ", in combat" if m.in_combat else ""
+        )
     if hearth_lands_where_it_stands(m):
         return "hearthstone bound where it stands"
+    if hearth_leaves_raid(m):
+        return "hearthstone bound off its raid's continent"
     if _cooling(m, guildlevel.ACTION, recent):
         return "level walk cooling"
     if m.in_combat:
@@ -8980,12 +9526,22 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
     return "no reachable hub"
 
 
-def _death_loop_no_escape_line(m, loop, leveling, recent, campaign="", level_note=""):
+def _death_loop_no_escape_line(
+    m, loop, leveling, recent, campaign="", level_note="", *, avoided_zones=()
+):
     """The one line a pass logs when the escape issues nothing (#2152)."""
     return "%s gets no death-loop escape from %s: %s" % (
         m.name,
-        loop.place,
-        _death_loop_reason(m, loop, leveling, recent, campaign, level_note),
+        _ground_place(m, loop),
+        _death_loop_reason(
+            m,
+            loop,
+            leveling,
+            recent,
+            campaign,
+            level_note,
+            avoided_zones=avoided_zones,
+        ),
     )
 
 
@@ -9041,17 +9597,18 @@ def loop_mates(m, mates, looping=()) -> list:
 def _death_loop_help_line(m, loop, mates, looping=()) -> str:
     """The help offer beside the escape's logged reason (#2277): the group-up
     with the best mate in reach, or the one reason no mate is in reach."""
+    place = _ground_place(m, loop)
     found = loop_mates(m, mates, looping)
     if not found:
         return "%s gets no death-loop help from %s: no guildmate in reach" % (
             m.name,
-            loop.place,
+            place,
         )
     mate = found[0]
     return "%s is offered a group-up with %s for the way out of %s" % (
         m.name,
         mate.name,
-        loop.place,
+        place,
     )
 
 
@@ -9121,39 +9678,41 @@ def death_loop_first(
     avoided_zones=(),
 ):
     """(the member's step as _member_step returns it), or None: the way out of
-    the zone a member keeps dying in (deathloop.Loop), ahead of every quest.
+    the ground a member keeps dying in, ahead of every quest.
 
-    In the loop's zone: the escape first on every pass (#2152): the hearth
-    to its town (death_loop_hearth), unless the hearthstone is bound in
-    that zone (home_in_loop_zone, #1882), then the level walk to a hub of
-    another zone (level_step), ahead of the food, quest, trade and gear
-    rungs. While neither can start, no step at all from those rungs, so no
-    quest or grind of that zone is planned for it, and the pass logs one
-    line naming why the escape issued nothing (_death_loop_no_escape_line).
-    Out of the zone, None: the pass plans as usual, and its level walk never
+    On death ground (the listed loop's zone, or any zone already avoided,
+    including after the listing has gone quiet): the escape first on every
+    pass (#2152): the hearth to its town (death_loop_hearth), unless the
+    hearthstone is bound on that ground (home_in_loop_zone, #1882), then the
+    level walk to a hub of another zone (level_step), ahead of the food,
+    quest, trade and gear rungs. While neither can start, no step at all
+    from those rungs, so no quest or grind of that zone is planned for it,
+    and the pass logs one line naming why the escape issued nothing
+    (_death_loop_no_escape_line).
+    Off that ground, None: the pass plans as usual, and its level walk never
     chooses the loop's zone (level_step, with the loop as its avoid), so no
     rung sends the member back into that zone while the loop is listed,
     which is until its quiet window has passed (deathloop.loops). The loop
     clears by itself (deathloop.loops), and the planning with it.
 
-    FOOD AFTER THE ESCAPE, IN THE ZONE; FOOD FIRST OUT OF IT (#2152, was
-    food first everywhere, test_death_loop_food_first). While the loop is
-    listed, a member short of food or drink with a vendor in reach
-    (`supply`, the bridge's read) still buys some: in the loop's zone only
-    once the escape itself has issued nothing in that pass (the reason is
-    logged on that step's note), and in town after the hearth before every
-    other rung: a member with none never rests.
+    FOOD AFTER THE ESCAPE, ON DEATH GROUND; FOOD FIRST OFF IT (#2152, was
+    food first everywhere, test_death_loop_food_first). A member short of
+    food or drink with a vendor in reach (`supply`, the bridge's read) still
+    buys some: on death ground only once the escape itself has issued nothing
+    in that pass (the reason is logged on that step's note), and in town
+    after the hearth before every other rung: a member with none never rests.
 
     A HELD FOOD WALK GIVES WAY (#1911). When the guild jobs walk wall
     (job_walk_held) would refuse the supply step, the rungs go on without it:
-    in the loop's zone the hearth comes next in the same pass, and out of it
-    the pass plans as usual."""
-    if loop is None:
+    on death ground the hearth comes next in the same pass, and off it the
+    pass plans as usual."""
+    on_ground = _on_death_ground(m, loop, avoided_zones)
+    if loop is None and not on_ground:
         return None
     step, doing, _why = _supply_first(m, supply, recent, cap, kept, book)
-    held = job_walk_held(m, step, recent) if step is not None else ""
+    held = job_walk_held(m, step, recent, loop) if step is not None else ""
     food = (step, doing) if step is not None and not held else None
-    if not _in_loop_zone(m, loop):
+    if not on_ground:
         if food is not None:
             return food[0], food[1], "", ""
         # BAG ROOM BEFORE THE WALK ON. A seat with full bags loots nothing and
@@ -9194,23 +9753,30 @@ def death_loop_first(
     step, doing, note = level_step(
         m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
     )
-    if home_in_loop_zone(m, loop):
+    if home_in_loop_zone(m, loop, avoided_zones):
+        where = loop.place if home_in_loop_zone(m, loop) else _home_place(m)
         note = _join(
             note,
             "%s does not hearth: its hearthstone is bound in %s, the zone it "
-            "keeps dying in" % (m.name, loop.place),
+            "keeps dying in" % (m.name, where),
         )
     if step is not None:
         return step, doing, note, ""
-    line = _death_loop_no_escape_line(m, loop, leveling, recent, campaign, note)
+    line = _death_loop_no_escape_line(
+        m, loop, leveling, recent, campaign, note, avoided_zones=avoided_zones
+    )
     if food is not None:
         return food[0], food[1], line, ""
-    held = "%s plans no quest in %s: %s" % (m.name, loop.place, loop.reason())
+    held = "%s plans no quest in %s: %s" % (
+        m.name,
+        _ground_place(m, loop),
+        _escape_reason(m, loop),
+    )
     help_line = _death_loop_help_line(m, loop, mates, looping)
     return None, held, _join(note, held, line, help_line), ""
 
 
-def inn_step(m, world, recent, cap, loop=None):
+def inn_step(m, world, recent, cap, loop=None, avoided_zones=()):
     """(step or None): a member that has reached a zone whose band fits its
     level, with its hearthstone bound somewhere it has outgrown, walks to that
     zone's innkeeper and sets its hearth there (guildlevel.bind_inn): the spawn
@@ -9221,12 +9787,21 @@ def inn_step(m, world, recent, cap, loop=None):
     whose hearthstone is bound in it binds at the inn of the zone it stands
     in, at any level: the hearth skips such a home (death_loop_hearth), so
     leaving it bound there leaves the member's every later hearth, and the
-    town errand that ends in one, a way back into the loop."""
+    town errand that ends in one, a way back into the loop.
+
+    SO IS A HEARTH IN ANY ZONE ITS DEATHS LEAVE AVOIDED (#4719). The zone that
+    fits a member's level is often the zone that kills it, so the deaths come
+    after the bind, and every escape then refuses to land it back there. Such
+    a member binds at the next friendly hub it stands in, and never on other
+    ground it keeps dying on.
+
+    SO IS A RAID SEAT'S, ONTO ITS RAID'S CONTINENT (hearth_leaves_raid)."""
     if world is None or not (m.online and m.alive and not m.in_combat):
         return None
-    leaves = (
-        loop is not None and not _in_loop_zone(m, loop) and home_in_loop_zone(m, loop)
-    )
+    if _on_death_ground(m, loop, avoided_zones):
+        return None
+    across = hearth_leaves_raid(m)
+    leaves = across or home_in_loop_zone(m, loop, avoided_zones)
     if m.name in getattr(world, "roster", ()):
         return None
     if _cooling(m, guildlevel.INN_ACTION, recent):
@@ -9273,7 +9848,9 @@ def inn_step(m, world, recent, cap, loop=None):
         m.name,
         guildlevel.INN_ACTION,
         int(inn.spawn),
-        guildlevel.bind_said(m.name, m.level, inn, hub, home),
+        guildlevel.bind_said(
+            m.name, m.level, inn, hub, home, leaves=leaves, across=across
+        ),
         rows=(guildcorps.Row("bind", "here", "", source),),
         walk=guildcorps.Row(
             "job",
@@ -9286,9 +9863,9 @@ def inn_step(m, world, recent, cap, loop=None):
     )
 
 
-def _inn_first(m, world, recent, cap, loop=None):
+def _inn_first(m, world, recent, cap, loop=None, avoided_zones=()):
     """The inn walk (inn_step) as a _member_step rung."""
-    step = inn_step(m, world, recent, cap, loop)
+    step = inn_step(m, world, recent, cap, loop, avoided_zones)
     if step is None:
         return None, "", ""
     return step, step.said, ""
@@ -9363,7 +9940,7 @@ def level_cross_step(m, choice, why, recent):
         to_map = int(choice.cross_to)
         command = classquest.cross_command(to_map)
         goal = classquest.CONTINENTS.get(to_map, "")
-    wall = class_walls(m.name, recent).get(to_map)
+    wall = crossing_walls(m, recent).get(to_map)
     if wall:
         return None, "", guildlevel.walled_note(m.name, m.level, why, choice, wall)
     said = guildlevel.crossing_said(m.name, m.level, why, choice)
@@ -9640,6 +10217,13 @@ JOB_WALK_WALLS = (
     classquest.BOT_BUDGET_REASON,
     classquest.HELD_REASON,
 )
+# A LOOPER'S HOLD IS TIMED FROM ITS DEATH, NOT FROM THE REFUSAL (#3844). The
+# hold a member is under after a revival ends about this long after the death
+# that led to it. The walk out of a death loop is asked while the member lies in
+# that hold, and HELD_BACKOFF_MINUTES counted from the refusal ran on for up to
+# that long after the member was free: it wandered back into the loop's ground
+# and died there before it was asked again.
+REVIVAL_HOLD_MINUTES = 13
 _WALK_PREFIX = "walk-to-"
 _WALK_CAP = re.compile(r"\bmax:(\d+)\b")
 _WALK_SPAWN = re.compile(r"walk-to-spawn (creature|gameobject):(\d+)\b")
@@ -9651,12 +10235,26 @@ def _is_walk_row(r) -> bool:
     return bool(r.walk) or str(r.command or "").startswith(_WALK_PREFIX)
 
 
-def job_walk_backoff(name, recent) -> tuple:
+def _revival_hold_left(refused_age, loop) -> int | None:
+    """Minutes left of the revival hold that refused a looper's walk, or None
+    when the refusal was not made in one: no loop, or its newest death is
+    younger than the refusal or was over REVIVAL_HOLD_MINUTES old at it. A hold
+    that outlasts the time is some other hold and keeps the plain wait."""
+    if loop is None:
+        return None
+    died = int(loop.last_age) // 60
+    if not 0 <= died - refused_age < REVIVAL_HOLD_MINUTES:
+        return None
+    return max(0, REVIVAL_HOLD_MINUTES - died)
+
+
+def job_walk_backoff(name, recent, loop=None) -> tuple:
     """(the wall's words, minutes still to wait) when this member's newest
     guild jobs walk row, of any action, was refused for a far walk wall
     (JOB_WALK_WALLS) younger than its classquest.BACKOFF_MINUTES; ("", 0)
     otherwise. A walk row of the same minute that was not refused for a wall
-    lifts it."""
+    lifts it. A member in a death loop (`loop`) whose walk was refused in the
+    hold after a revival waits only for the end of that hold."""
     walks = [r for r in recent or () if r.name == name and _is_walk_row(r)]
     if not walks:
         return "", 0
@@ -9667,6 +10265,9 @@ def job_walk_backoff(name, recent) -> tuple:
         return "", 0
     (wall,) = words
     wait = classquest.BACKOFF_MINUTES[wall] - age
+    if wall == classquest.HELD_REASON:
+        left = _revival_hold_left(age, loop)
+        wait = wait if left is None else min(wait, left)
     return (wall, wait) if wait > 0 else ("", 0)
 
 
@@ -9808,19 +10409,67 @@ def _gate_row(r) -> dict:
     }
 
 
-def job_walk_held(m, step, recent) -> str:
+_FAILED_ROAD_MINUTES = classquest.DEATH_BACKOFF_MINUTES
+_FAILED_ROAD_REASONS = frozenset(
+    {classquest.DEATH_REASON, STALLED_WALK_REASON, "did not reach the spawn in time"}
+)
+
+
+def _failed_road_note(m, step, walks, recent) -> str:
+    """Back off a long spawn walk from the same approach after a real failure.
+
+    An arrival clears the evidence for that spawn. Nearby work, a different
+    starting area, and transient refusals do not inherit a failed road's wait.
+    """
+    targets = {_walk_spawn_key(c) for c in walks if _far_walk_command(c)} - {None}
+    if not targets or m.map_id is None or None in (m.x, m.y, m.z):
+        return ""
+    at = (m.x, m.y, m.z)
+    near = guildroute.TRAINER_WALK_YARDS
+    history = (
+        (r, _walk_spawn_key(r.command)) for r in recent or () if r.name == m.name
+    )
+    matching = [(r, key) for r, key in history if key in targets]
+    for r, key in sorted(matching, key=lambda pair: pair[0].row_id, reverse=True):
+        if key not in targets:
+            continue
+        if r.status == "applied":
+            targets.remove(key)
+            continue
+        if (
+            r.reason not in _FAILED_ROAD_REASONS
+            or r.walk_route is None
+            or r.end_age is None
+            or not 0 <= r.end_age < _FAILED_ROAD_MINUTES
+        ):
+            continue
+        map_id, origin, goal = r.walk_route
+        if map_id == m.map_id and math.dist(at, origin) <= near < math.dist(at, goal):
+            left = _FAILED_ROAD_MINUTES - r.end_age
+            return "%s leaves %s for %d more minute%s after a walk from nearby: %s" % (
+                m.name,
+                step.goal or "the spawn",
+                left,
+                "" if left == 1 else "s",
+                r.reason,
+            )
+    return ""
+
+
+def job_walk_held(m, step, recent, loop=None) -> str:
     """The plan note for a member whose step must wait, "" when it may start:
     the shared retry gate holds it (retry_held), its newest walk was refused
     for a far walk wall (job_walk_backoff; the ceiling and the budget hold
-    only a far walk), or, for a step other than a class quest's, the walk goes
-    to a spawn a walk was lately refused for good (job_refused_spawns)."""
+    only a far walk), the same long road recently failed, or a non-class
+    walk goes to a spawn recently refused for good (job_refused_spawns).
+    `loop` is the member's death loop, None when it is in none."""
     held = retry_held(m, step, recent)
     if held:
         return held
     walks = _step_walks(step)
     if not walks:
         return ""
-    wall, wait = job_walk_backoff(m.name, recent)
+    wall, wait = job_walk_backoff(m.name, recent, loop)
     if wall and (wall == classquest.HELD_REASON or any(map(_far_walk_command, walks))):
         return "%s waits %d more minute%s to walk: %s" % (
             m.name,
@@ -9828,8 +10477,9 @@ def job_walk_held(m, step, recent) -> str:
             "" if wait == 1 else "s",
             wall,
         )
-    if getattr(step, "action", "") == classquest.ACTION:
-        return ""
+    road = _failed_road_note(m, step, walks, recent)
+    if road or getattr(step, "action", "") == classquest.ACTION:
+        return road
     refused = job_refused_spawns(m.name, recent)
     for command in walks:
         key = _walk_spawn_key(command)
@@ -9975,17 +10625,18 @@ def _far_class_walk(m, spot, cap) -> bool:
     return _yards(m.x, m.y, spot.x, spot.y) > guildroute.TRAINER_WALK_YARDS
 
 
-def refused_marks(name, recent) -> dict:
+def refused_marks(name, recent, action=classquest.ACTION) -> dict:
     """spawn id -> minutes since the newest evidence that the spawn is out of
     reach of this member: a walk to it that the module refused or that ended
     short (classquest.SPAWN_REFUSALS), still inside its hold (a stall or a death
     SPAWN_SHORT_MINUTES, the rest SPAWN_REFUSED_MINUTES) and written after
-    classquest.TRIED_EPOCH."""
+    classquest.TRIED_EPOCH. Only the walk rows of `action` count, as in
+    deadly_ways."""
     marks = {}
     for r in recent or ():
         if (
             r.name != name
-            or r.action != classquest.ACTION
+            or r.action != action
             or not r.spawn
             or r.reason not in classquest.SPAWN_REFUSALS
             or _before_epoch(r)
@@ -10001,7 +10652,7 @@ def refused_marks(name, recent) -> dict:
         if age < hold:
             marks[r.spawn] = min(age, marks.get(r.spawn, age))
     # A spawn the member has died on the way to more than once is left long.
-    for spawn, (_deaths, newest) in deadly_ways(name, recent).items():
+    for spawn, (_deaths, newest) in deadly_ways(name, recent, action).items():
         marks[spawn] = min(newest, marks.get(spawn, newest))
     return marks
 
@@ -10635,9 +11286,15 @@ def class_walls(name, recent) -> dict:
     }
 
 
+def crossing_walls(m, recent) -> dict:
+    """map id -> why `m` is not crossed there: the module refused it for good
+    (class_walls), or it is off a raid seat's continent (raid_walls)."""
+    return {**raid_walls(m), **class_walls(m.name, recent)}
+
+
 def with_walls(m, recent):
-    """The member with the crossings the module refused for good (class_walls)."""
-    walls = class_walls(m.name, recent)
+    """The member with the crossings it is not asked for (crossing_walls)."""
+    walls = crossing_walls(m, recent)
     return replace(m, no_crossing=walls) if walls else m
 
 
@@ -10732,20 +11389,26 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
 # more. So the crossing for a finished quest carries the walk to its ender and the
 # hand-in, and the bridge writes them when it lands (bridge._class_cross_row).
 def _landing_rows(m, move, book, recent, cap) -> tuple:
-    """The rows after a crossing that hands in a finished quest: the walk to its
-    ender on the other side, then the hand-in when the bags have room for what
-    the quest gives. Without room the walk alone: it takes the member off the
-    dock and to where the next pass makes room. () for any other crossing, and
-    for a delivery still in the bank or a lethal walk (deadly_way_note)."""
+    """Walk to the orb quest's starter or a finished boat quest's ender.
+    Walk alone if the bags cannot hold the quest items. Skip a lethal way
+    or a hand-in that still needs a bank withdrawal."""
     quest = book.quest(move.quest) if book is not None else None
-    if quest is None or (m.quest_log or {}).get(quest.id) != classquest.STATUS_COMPLETE:
+    if quest is None:
         return ()
-    enders = classquest.own_side(m, quest.enders)
-    ender = next((s for s in enders if int(s.map_id) == int(move.to_map)), None)
-    if ender is None:
+    if move.kind == classquest.ISLE_ORB:
+        kind, givers = classquest.TAKE, quest.starters
+    elif (m.quest_log or {}).get(quest.id) == classquest.STATUS_COMPLETE:
+        if m.quest_withdrawals.get(quest.id):
+            return ()
+        kind, givers = classquest.TURN_IN, quest.enders
+    else:
         return ()
-    ashore = replace(move, kind=classquest.TURN_IN, spot=ender)
-    if m.quest_withdrawals.get(quest.id) or deadly_way_note(m, ashore, recent):
+    spots = classquest.own_side(m, givers)
+    giver = next((s for s in spots if int(s.map_id) == int(move.to_map)), None)
+    if giver is None:
+        return ()
+    ashore = replace(move, kind=kind, spot=giver)
+    if deadly_way_note(m, ashore, recent):
         return ()
     walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
     need = class_room_needed(m, ashore, book)
@@ -10772,9 +11435,37 @@ def _quest_rows(m, move, spot, cap) -> tuple:
     )
 
 
+def _rows_after_take(m, move, book, cap) -> tuple:
+    """The walk and the use that follow a take in its own step, () for most
+    quests. A circle a script summons on the take is gone about two minutes
+    later (classquest.use_after_take), long before the next pass."""
+    quest = book.quest(move.quest) if book is not None else None
+    use = None
+    if move.kind == classquest.TAKE and quest is not None:
+        use = classquest.use_after_take(quest)
+    if use is None:
+        return ()
+    after = replace(move, kind=classquest.USE, use=use, spot=use.spots[0])
+    # Its walk is always written: the member stands at the giver by then.
+    return (
+        guildcorps.Row(
+            "job",
+            _class_spot(after).command + _cap_word(cap),
+            "",
+            source_for(classquest.ACTION + "-walk", m.name),
+        ),
+        guildcorps.Row(
+            "quest",
+            classquest.use_command(use, after.spot),
+            "",
+            source_for(classquest.ACTION, m.name),
+        ),
+    )
+
+
 def landing_step(step, rows):
-    """The step of a member that came ashore: `rows` are what its crossing's step
-    left, the walk first."""
+    """The step of a member that came ashore, or took its quest: `rows` are what
+    its crossing's or its take's step left, the walk first."""
     return replace(step, walk=rows[0], rows=tuple(rows[1:]), goal="")
 
 
@@ -11271,6 +11962,8 @@ def class_step(
     master="",
     loop=None,
     avoid_zones=(),
+    *,
+    yield_waits=False,
 ):
     """(step or None, what it does, a note): the member's next move toward a
     class quest it may do now, from classquest.next_move.
@@ -11296,6 +11989,10 @@ def class_step(
     (_death_ground_hold): every other rung already honors the loop's zone
     avoidance, and this one was the way a member was walked back into the
     ground it keeps dying in.
+
+    With `yield_waits`, a travel or quest retry wait goes into the note so the
+    caller can offer levelling. A hunt at its pack or bag-room work keeps its
+    hold.
     """
     early = _class_early(m, book, recent)
     if early is not None:
@@ -11319,7 +12016,19 @@ def class_step(
         if held:
             return None, "", _join(note, held)
     step, doing, note = _class_move_step(
-        m, move, note, book, recent, cap, hunts, now, far, kept, crafters, master
+        m,
+        move,
+        note,
+        book,
+        recent,
+        cap,
+        hunts,
+        now,
+        far,
+        kept,
+        crafters,
+        master,
+        yield_waits=yield_waits,
     )
     if step is not None:
         # The move rides on the step so the bridge can set the step executor's
@@ -11366,20 +12075,54 @@ def _class_bank_step(m, move, spot, cap):
 
 
 def _class_move_step(
-    m, move, note, book, recent, cap, hunts, now, far, kept, crafters, master
+    m,
+    move,
+    note,
+    book,
+    recent,
+    cap,
+    hunts,
+    now,
+    far,
+    kept,
+    crafters,
+    master,
+    *,
+    yield_waits=False,
 ):
     """(step or None, what it does, note) for the move class_step chose."""
+
+    def waiting(step, doing, why):
+        if yield_waits and step is None and doing:
+            return None, "", why or "class quest waits this pass: " + doing
+        return step, doing, why
+
     if move.kind == classquest.ISLE_ORB:
         if not m.alive:
             return None, move.said, _held_note(m, 0)
         if class_crossing_cooling(m.name, recent):
-            return None, move.said, ""
+            return waiting(None, move.said, note)
+        # What the giver over there hands over needs a free slot. A full member
+        # went, could not take the quest, came home and went again.
+        full = class_room_step(
+            m,
+            replace(move, kind=classquest.TAKE),
+            book,
+            recent,
+            cap,
+            kept,
+            crafters,
+            master,
+        )
+        if full is not None:
+            step, doing, why = full
+            return waiting(step, doing, _join(note, why))
         spot = _class_spot(move)
         held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
         if held is not None:
-            return None, move.said, _join(note, held)
+            return waiting(None, move.said, _join(note, held))
         walk = None
-        if not _near(m, spot, classquest.USE_NEAR):
+        if not _stands_at(m, move, spot):
             walk = guildcorps.Row(
                 "job",
                 spot.command + _cap_word(cap),
@@ -11393,11 +12136,9 @@ def _class_move_step(
             move.said,
             rows=(
                 guildcorps.Row(
-                    "quest",
-                    "%s %d" % (classquest.USE_OBJECT, int(move.spot.entry)),
-                    "",
-                    source_for(classquest.CROSS_ACTION, m.name),
+                    "quest", ISLE_CLICK, "", source_for(classquest.CROSS_ACTION, m.name)
                 ),
+                *_landing_rows(m, move, book, recent, cap),
             ),
             walk=walk,
             goal=spot.name,
@@ -11406,15 +12147,17 @@ def _class_move_step(
     first = _no_walk_step(m, move, book, recent, cap, kept, crafters, master)
     if first is not None:
         step, doing, why = first
+        if move.kind == classquest.CROSS:
+            return waiting(step, doing, _join(note, why))
         return step, doing, _join(note, why)
     if move.kind == classquest.ABANDON:
-        return _abandon_step(m, move, recent, note)
+        return waiting(*_abandon_step(m, move, recent, note))
     if move.kind == classquest.TAKE and move.spot is None:
         # A take with no giver to walk to is held like every other take: a dead
         # member, the walk backoff and the class cooldown (#2325).
         held = _class_held(m, move, None, cap, recent, hunts, now, far, book)
         if held is not None:
-            return None, move.said, _join(note, held)
+            return waiting(None, move.said, _join(note, held))
         return _item_take_step(m, move, note)
     fetch = move.kind == classquest.TURN_IN and m.quest_withdrawals.get(move.quest)
     if fetch and (move.spot is None or not _near(m, move.spot, cap)):
@@ -11427,7 +12170,7 @@ def _class_move_step(
     boat = class_boat_step(m, move, spot, recent, hunts, now)
     if boat is not None:
         step, said, why = boat
-        return step, said, _join(note, why)
+        return waiting(step, said, _join(note, why))
     # A pack tried without progress is left, so a member is "at" the next one
     # only within a pack's width, not the whole field's.
     tried = class_avoid(m, book, recent, hunts, now)[0].get(move.quest)
@@ -11438,12 +12181,13 @@ def _class_move_step(
         return None, move.said, note
     held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
     if held is not None:
-        return None, move.said, _join(note, held)
+        return waiting(None, move.said, _join(note, held))
     if move.kind == classquest.HUNT:
         step, wait = _hunt_step(m, move, spot, book, cap, hunts, arrived)
         if step is None:
             if hunts:
                 hunts.pause(m.name, move.quest, now)
+            # It is already at the pack and can hunt using its own AI.
             return None, move.said, _join(note, wait)
         return step, move.said, note
     if move.kind == classquest.USE:
@@ -11456,7 +12200,7 @@ def _class_move_step(
         classquest.ACTION,
         int(move.quest),
         move.said,
-        rows=(row,),
+        rows=(row, *_rows_after_take(m, move, book, cap)),
         walk=walk,
         goal=spot.name,
     )
@@ -11722,6 +12466,13 @@ def is_reach_row(command) -> bool:
     return re.match(r"(take|turnin) quest:\d+\b", str(command or "")) is not None
 
 
+def waits_for_focus(command) -> bool:
+    """Whether a row uses an item at a spell focus a script summons, which may
+    come a moment later (classquest.waits_for_focus)."""
+    found = re.match(r"use-item-here item:(\d+)\b", str(command or ""))
+    return found is not None and classquest.waits_for_focus(int(found.group(1)))
+
+
 def quest_walk_short(step, answer) -> bool:
     """Whether a step's walk arrived, by its own result, farther from its goal
     than a take or hand-in reaches, and the step's first row is one. An arrival
@@ -11865,12 +12616,12 @@ def _hunt_step(m, move, spot, book, cap, hunts, arrived):
 
 def _abandon_step(m, move, recent, note):
     """The one quest row that drops a quest to take it again, unless this
-    member dropped that quest lately (classquest.ABANDON_HOLD_MINUTES)."""
+    member dropped that quest lately (classquest.drop_hold_minutes)."""
     for r in recent or ():
         if (
             r.name == m.name
             and r.abandoned == int(move.quest)
-            and int(r.age_minutes) < classquest.ABANDON_HOLD_MINUTES
+            and int(r.age_minutes) < classquest.drop_hold_minutes(move)
         ):
             return None, move.said, _join(note, "%s was dropped lately" % move.quest)
         # THE StartItem A TAKE HANDS OVER IS NOT IN THE SAVED BAGS FOR A WHILE
@@ -11937,14 +12688,20 @@ def _use_in_reach(m, move, spot) -> bool:
     if move.use.verb == classquest.USE_HERE and spot.kind == "creature" and spot.near:
         # Use the walk's 3D radius at a scripted stand; the focus is offset
         # from the marker, so the ordinary four-yard skip could miss it.
-        z = move.spot.z
-        return (
-            m.z is not None
-            and z is not None
-            and _near(m, spot, spot.near)
-            and math.dist((m.x, m.y, m.z), (spot.x, spot.y, z)) <= spot.near
-        )
+        return _stands_at(m, move, spot)
     return _near(m, spot, classquest.USE_NEAR)
+
+
+def _stands_at(m, move, spot) -> bool:
+    """Whether the member already stands inside the walk's own radius of the
+    spot, height counted: a member one floor below it does not."""
+    z = move.spot.z
+    return (
+        m.z is not None
+        and z is not None
+        and _near(m, spot, spot.near)
+        and math.dist((m.x, m.y, m.z), (spot.x, spot.y, z)) <= spot.near
+    )
 
 
 def _use_step(m, move, spot, cap):
@@ -12099,6 +12856,14 @@ def _pvp_room(m, aim, recent, cap, kept, book, crafters, master):
     return step, (aim.line + ": " + step.said) if step else note, False
 
 
+def queue_leave_row(name, aim):
+    """The row that takes a member out of its battleground queue. It asks for
+    no walk, so the PvP pass writes it beside whatever step the member is on."""
+    return guildcorps.Row(
+        "guild", pvpgear.leave_command(aim), "", source_for("pvp", name)
+    )
+
+
 def _pvp_first(
     m,
     pvp,
@@ -12123,8 +12888,7 @@ def _pvp_first(
     a leave queues nobody and the member goes about its ordinary job. A queue or a buy whose last row failed inside the
     PvP cooldown waits it out doing its ordinary job, and so does a buy whose
     walks to the vendor failed, for pvp_walk_cooldown. A bought item still in
-    the bags is the equip drive's, and the member goes about its job. A buy
-    with no bag slot for the item (buy_room_short) makes room first; with no
+    the bags is the equip drive's, and the member goes about its job. A buy with no bag slot for the item (buy_room_short) makes room first; with no
     room step it returns no step, not held, and `doing` the reason, which
     _member_step keeps as a note while the member goes about its job.
     """
@@ -12555,8 +13319,9 @@ def hearth_lands_where_it_stands(m) -> bool:
 def stone_step(m, said, onward=()):
     """The step in which a member uses its own hearthstone, then makes the
     `onward` walk rows, or None when it is bound where it stands
-    (hearth_lands_where_it_stands)."""
-    if hearth_lands_where_it_stands(m):
+    (hearth_lands_where_it_stands) or off its raid's continent
+    (hearth_leaves_raid)."""
+    if hearth_lands_where_it_stands(m) or hearth_leaves_raid(m):
         return None
     row = guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
     return guildcorps.Step(m.name, "hearth", 0, said, rows=(row, *onward))
@@ -13112,11 +13877,27 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                 dest=_cross_dest_of(command),
                 row_id=_int(row.get("id"), 0),
                 map_id=map_id,
+                walk_route=_walk_route(row.get("walk_route")),
+                end_age=_int(row.get("end_age"), None),
                 **_hunt_of(row),
                 **_refusal_of(row),
             )
         )
     return tuple(out)
+
+
+def _walk_route(value) -> tuple[int, tuple, tuple] | None:
+    """Read the module's far-walk map and two 3D points from the SQL projection."""
+    if not value:
+        return None
+    try:
+        map_id, origin, goal, far = json.loads(value)
+        if type(map_id) is not int or far is not True:
+            return None
+        start, end = [tuple(float(point[a]) for a in "xyz") for point in (origin, goal)]
+    except (TypeError, ValueError, KeyError):
+        return None
+    return (map_id, start, end) if all(map(math.isfinite, start + end)) else None
 
 
 def with_recent_takes(m, recent):
@@ -13141,7 +13922,11 @@ def with_recent_takes(m, recent):
         if quest in log or quest in m.quests_done or _dropped_since_take(mine, quest):
             continue
         log[quest] = classquest.STATUS_INCOMPLETE
-    return replace(m, recently_taken=taken, quest_log=log)
+    ages = {
+        quest: min(int(r.age_minutes) for r in mine if r.taken == quest)
+        for quest in taken
+    }
+    return replace(m, recently_taken=taken, take_minutes=ages, quest_log=log)
 
 
 def _dropped_since_take(rows, quest) -> bool:

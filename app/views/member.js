@@ -6,12 +6,17 @@
 //              bags, the level line of the last week and the latest commands
 //              (/api/v2/activity, /api/armory/member, /api/client/bags,
 //              /api/v2/series for XP per hour), and the achievements the
-//              announcer has handed out (/api/v2/achievements)
-//   Gear       the paperdoll card (/api/armory/member) and Standing
-//              (/api/v2/training); Upgrades is /api/v2/upgrades
+//              announcer has handed out (/api/v2/achievements); and the
+//              member's own Molten Core readiness (/api/v2/raidteams of
+//              its guild and its class quest chains, /api/v2/classchain)
+//   Gear       the Character page (_character.js): the worn gear around the
+//              turntable (/api/armory/member), the Molten Core readiness, the
+//              live run (/api/v3/now), then Standing (/api/v2/training);
+//              Upgrades is /api/v2/upgrades
 //   Quests     the class quest chains (/api/v2/classchain) and the quest log
 //              (/api/client/quests)
-//   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
+//   Inventory  the Bags and Bank pages (_inventory.js): 44px cells, the items
+//              by kind (/api/client/bags, /api/client/bank) and the live run
 //   Activity   every command and the realm's answer (/api/v2/activity)
 
 import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status, filterField, announceStatus } from "../ui.js";
@@ -26,12 +31,22 @@ import { nowSeconds } from "../models/time.js";
 import { handoffFocus } from "../focus.js";
 import { guildSlug } from "../families.js";
 import { badgesCard, CSS as ACH_CSS } from "./_achievements.js";
+import { characterGrid, runOf } from "./_character.js";
+import { inventoryPage } from "./_inventory.js";
+import { questPage } from "./_questpage.js";
 import { changesPath, pageKey } from "../models/gearchanges.js";
 import { bindMarkSeen, renderFeed } from "./gearchanges.js";
 import { spellName, wowheadSpellUrl } from "../models/spelllookup.js";
+import { CORE_LEVEL, coreReady } from "../models/core.js";
 
-const TABS = [["overview", "Overview"], ["gear", "Gear"], ["quests", "Quests"], ["bags", "Inventory"], ["activity", "Activity"]];
+const TABS = [["overview", "Overview"], ["gear", "Character"], ["quests", "Quests"], ["bags", "Inventory"], ["activity", "Activity"]];
+const NOW_READ = "/api/v3/now";
 const TAB_OF = { upgrades: "gear", bank: "bags" };
+
+// The raid lineup of a member's guild, or "" for a guild that raises none.
+function teamsPath(roster, guild) {
+  return (roster.raid_guilds || []).includes(guild) ? "/api/v2/raidteams?guild=" + encodeURIComponent(guild.toLowerCase()) : "";
+}
 
 function q(name) { return "?name=" + encodeURIComponent(name); }
 
@@ -45,7 +60,7 @@ export function readsFor(name, tab) {
     case "bags": return ["/api/client/bags" + n];
     case "bank": return ["/api/client/bank" + n];
     case "activity": return ["/api/v2/activity" + n];
-    default: return ["/api/v2/activity" + n, "/api/armory/member" + n, "/api/client/bags" + n, "/api/v2/series" + n, "/api/v2/achievements" + n];
+    default: return ["/api/v2/activity" + n, "/api/armory/member" + n, "/api/client/bags" + n, "/api/v2/series" + n, "/api/v2/achievements" + n, "/api/v2/classchain" + n];
   }
 }
 
@@ -133,6 +148,35 @@ function numbers(arm, bags, ser) {
   return html`<div class="card pf-nums">${cellOf("XP per hour", xpRate(ser))}${cellOf("Item level", ilvl)}${cellOf("Gold", money === null ? null : gold(money))}${cellOf("Bags", fill)}</div>`;
 }
 
+// How far this member is from Molten Core, by the four things the goal asks:
+// level 60, the class quests done, the attunement done, and the fire
+// resistance measured. `team` is the member's row of its guild's lineup, null
+// without a seat and undefined when the lineup was not read; `chains` its class
+// quest chains, null when not read.
+export function coreCard(m, team, chains) {
+  const done = chains ? chains.filter((c) => c.done).length : 0;
+  const quests = chains ? done === chains.length : null;
+  const attuned = team && typeof team.attuned === "boolean" ? team.attuned : null;
+  const fire = team && team.fire_resistance !== undefined ? team.fire_resistance : null;
+  const ready = coreReady({ level: m.level, class_quests: quests, attuned, fire_resistance: fire });
+  const fact = (k, v, ok) => html`<div class="pf-num"><span class="dim mb-s">${k}</span><span class="${"mb-b num" + (ok ? " ok" : "")}">${v}</span></div>`;
+  const tag = !team ? html`<span class="tag tag-neutral">${team === undefined ? "raid seat not measured" : "no raid seat"}</span>`
+    : ready ? html`<span class="tag tag-accent">ready</span>` : html`<span class="tag tag-warn">not ready yet</span>`;
+  return html`<section class="card pf-core" aria-labelledby="pf-core-h"><div class="row mb-between"><h2 id="pf-core-h" class="pf-h">Molten Core</h2>${tag}</div><div class="pf-nums">${fact("Level", m.level + " of " + CORE_LEVEL, m.level >= CORE_LEVEL)}${fact("Class quests", chains === null ? notMeasured() : chains.length ? done + " of " + chains.length + " done" : "none to do", quests)}${fact("Attunement", attuned === null ? notMeasured() : attuned ? "done" : "not yet", attuned)}${fact("Fire resistance", fire === null ? notMeasured() : fire)}</div></section>`;
+}
+
+function coreOf(ctx, m, roster) {
+  const chain = read(ctx, "/api/v2/classchain" + q(m.name)).data;
+  const lineup = teamsPath(roster, m.guild) ? read(ctx, teamsPath(roster, m.guild)).data : {};
+  const team = lineup ? (lineup.members && lineup.members[m.name]) || null : undefined;
+  return coreCard(m, team, chain ? chain.chains || [] : null);
+}
+
+// A member at the level cap for the whole window has no line to draw.
+function levelled(m, act) {
+  return m.level >= CORE_LEVEL && !!act && act.start_level === act.level;
+}
+
 function levelLine(act, ser) {
   if (!act) return pendingRead({ data: undefined }, 1);
   const start = act.start_level ?? act.level;
@@ -176,7 +220,7 @@ function overview(ctx, m, roster) {
   const bags = read(ctx, "/api/client/bags" + n);
   const ser = read(ctx, "/api/v2/series" + n).data;
   const cmds = act.data ? (act.data.commands || []).slice(0, 3) : [];
-  return html`<div class="pf-grid"><div class="pf-col">${stepCard(m, roster.checked_at)}${numbers(arm.data, bags.data, ser)}</div><div class="pf-col">${levelLine(act.data, ser)}<div class="card"><span class="dim mb-s">Recent commands and answers</span>${act.data ? (cmds.length ? commandRows(cmds) : notMeasured("no commands recorded")) : pendingRead(act, 1)}<a href="${href(m.name, "activity")}">All activity</a></div></div></div>${badgesCard(read(ctx, "/api/v2/achievements" + n), m.name)}${family(m, roster)}`;
+  return html`<div class="pf-grid pf-over"><div class="pf-col">${stepCard(m, roster.checked_at)}${numbers(arm.data, bags.data, ser)}${levelled(m, act.data) ? "" : levelLine(act.data, ser)}${family(m, roster)}</div><div class="pf-col">${coreOf(ctx, m, roster)}<div class="card"><span class="dim mb-s">Recent commands and answers</span>${act.data ? (cmds.length ? commandRows(cmds) : notMeasured("no commands recorded")) : pendingRead(act, 1)}<a href="${href(m.name, "activity")}">All activity</a></div></div></div>${badgesCard(read(ctx, "/api/v2/achievements" + n), m.name)}`;
 }
 
 // ---- Gear and Standing --------------------------------------------------------------------
@@ -230,7 +274,9 @@ function gearSummary(arm, tr) {
   return html`<p class="muted pf-gear-summary">${joinParts(parts, " | ")}</p>`;
 }
 
-export function gearTab(ctx, m) {
+// With the roster it is the Character page; without it, the compact card of
+// Now's panel, which reads only readsFor's paths.
+export function gearTab(ctx, m, roster) {
   const n = q(m.name);
   const arm = read(ctx, "/api/armory/member" + n);
   const tr = read(ctx, "/api/v2/training" + n);
@@ -238,8 +284,11 @@ export function gearTab(ctx, m) {
   const changes = read(ctx, changesPath(key, m.name));
   const wait = pendingRead(arm, 3);
   const data = arm.data || {};
-  const card = wait || paperdoll(data.member, data.doll, { bare: true });
-  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}${gearSummary(arm, tr)}<div class="pf-gear">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
+  const whole = !wait && roster && data.member && data.member.present;
+  const card = wait || (whole
+    ? characterGrid({ m, d: data, roster, run: runOf(read(ctx, NOW_READ).data, m.name), progress: coreOf(ctx, m, roster), step: stepCard(m, roster.checked_at) })
+    : paperdoll(data.member, data.doll, { bare: true }));
+  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}${gearSummary(arm, tr)}<div class="${whole ? "pf-gear ch-page" : "pf-gear"}">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
 }
 
 function upgradesTab(ctx, m) {
@@ -304,11 +353,14 @@ function questSummary(chain, cq) {
   return parts.length ? html`<p class="muted qs-summary">${parts.join(" | ")}</p>` : "";
 }
 
-export function questsTab(ctx, m) {
+// With the roster it is the Quests page (_questpage.js); without it, the two
+// columns of Now's panel.
+export function questsTab(ctx, m, roster) {
   const n = q(m.name);
   const chain = read(ctx, "/api/v2/classchain" + n);
   const cq = read(ctx, "/api/client/quests" + n);
   const chains = chain.data ? ((chain.data.chains || []).length ? html`<span class="muted mb-s">${chain.data.line}</span>${chain.data.chains.map((c) => chainCard(c, m))}` : state("empty", "No class quest chain", "The class quest book has no reward chain for this class and race.")) : pendingRead(chain, 2);
+  if (roster && cq.data) return html`${questSummary(chain.data, cq.data)}${questPage({ m, mem: cq.data.member, chains: chain.data ? chain.data.chains || [] : null, chainCards: chains, progress: coreOf(ctx, m, roster), roster, run: runOf(read(ctx, NOW_READ).data, m.name) })}`;
   return html`${questSummary(chain.data, cq.data)}<div class="pf-grid"><div class="pf-col qs-chains">${chains}</div><div class="pf-col qs-logcol">${cq.data ? questLog(cq.data) : pendingRead(cq, 2)}</div></div>`;
 }
 
@@ -339,7 +391,9 @@ function coarsePointer() {
   return typeof window !== "undefined" && !!window.matchMedia && !!window.matchMedia("(pointer: coarse)").matches;
 }
 
-export function inventoryTab(ctx, m, tab) {
+// With the roster it is the Bags or Bank page (_inventory.js); without it, the
+// plain grids of Now's panels.
+export function inventoryTab(ctx, m, tab, roster) {
   const bank = tab === "bank";
   const r = read(ctx, (bank ? "/api/client/bank" : "/api/client/bags") + q(m.name));
   const s = seg("Inventory", [{ label: "Bags", href: href(m.name, "bags"), current: !bank }, { label: "Bank", href: href(m.name, "bank"), current: bank }]);
@@ -351,7 +405,7 @@ export function inventoryTab(ctx, m, tab) {
   // the cells and the money. The hint follows the pointer, not the width:
   // a touch screen is not told to hover, whatever size it is.
   const hint = coarsePointer() ? "tap an item" : "hover or tap an item";
-  return html`${s}<div class="inv-head"><h2 class="inv-title mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</h2><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><div class="row inv-filter-row">${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}<span class="dim mb-s inv-count" data-bag-count></span></div>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
+  return html`${s}<div class="inv-head"><h2 class="inv-title mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</h2><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><div class="row inv-filter-row">${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}<span class="dim mb-s inv-count" data-bag-count></span></div>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${roster ? inventoryPage({ m, f, bank, roster, grid: invCells, run: runOf(read(ctx, NOW_READ).data, m.name) }) : invBags(f)}`;
 }
 
 // The bag name filter (#3372): what does not match dims in place, and the
@@ -373,6 +427,9 @@ function bindBagFilter(root) {
       const hit = !needle || name.includes(needle);
       if (name && hit) matched += 1;
       c.classList.toggle("inv-dim", !!needle && !name.includes(needle));
+    });
+    root.querySelectorAll("[data-item-row]").forEach((r) => {
+      r.classList.toggle("inv-dim", !!needle && !(r.getAttribute("data-item-row") || "").toLowerCase().includes(needle));
     });
     if (countEl) countEl.textContent = needle ? matched + " of " + total + " items match" : "";
     if (announce) {
@@ -482,23 +539,26 @@ function bindActivity(root) {
 
 function body(ctx, m, roster) {
   const tab = ctx.params.tab;
-  if (tab === "gear") return gearTab(ctx, m);
+  if (tab === "gear") return gearTab(ctx, m, roster);
   if (tab === "upgrades") return upgradesTab(ctx, m);
-  if (tab === "quests") return questsTab(ctx, m);
-  if (tab === "bags" || tab === "bank") return inventoryTab(ctx, m, tab);
+  if (tab === "quests") return questsTab(ctx, m, roster);
+  if (tab === "bags" || tab === "bank") return inventoryTab(ctx, m, tab, roster);
   if (tab === "activity") return activityTab(ctx, m);
   return overview(ctx, m, roster);
 }
 
 export default {
-  css: ["views/members.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
+  css: ["views/members.css", "views/character.css", "views/inventory.css", "views/questpage.css", "views/gearchanges.css", ACH_CSS, WATCH_CSS],
   // The roster first: a name it does not hold is not a guild member, and that
   // member's own reads would only be refused. Once the roster is in and holds
   // the name, main.js widens the reads to the tab's.
   reads: (ctx) => {
     const roster = ctx.get("/api/v2/roster").data;
     if (!roster || !byName(roster.members).has(ctx.params.name)) return ["/api/v2/roster"];
-    return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab));
+    const tab = ctx.params.tab || "overview";
+    const teams = tab === "overview" || tab === "gear" || tab === "quests" ? teamsPath(roster, byName(roster.members).get(ctx.params.name).guild) : "";
+    const page = tab === "gear" ? [NOW_READ, "/api/v2/classchain" + q(ctx.params.name)] : tab === "bags" || tab === "bank" || tab === "quests" ? [NOW_READ] : [];
+    return ["/api/v2/roster", WATCH_READ, WATCH_OPERATOR].concat(readsFor(ctx.params.name, ctx.params.tab), page, teams || []);
   },
   every: 30000,
   title: (ctx) => ctx.params.name,

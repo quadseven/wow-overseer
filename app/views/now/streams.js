@@ -587,16 +587,9 @@ function capActs(name) {
   return html`<div class="st-acts" role="group" aria-label="${name + "'s frames"}">${ACTIONS.map(([key, label, icon]) => html`<button type="button" class="st-act" data-panel="${key}" data-name="${name}" data-focus="${"act-" + key + "-" + name}" aria-haspopup="dialog" aria-label="${label + ", " + name}"><i class="${"ph " + icon}" aria-hidden="true"></i><span>${label}</span></button>`)}</div>`;
 }
 
-// On a phone the picture is on the stage (stage.js), not in the page. The
-// caption comes in two parts so the agenda card can sit between them: the
-// name, Doing line and Hear (`hear` false for a family not on stage, whose
-// stream is not connected), then the frame buttons.
-export function captionTop(m, t, hear) {
-  return html`<div class="st-cap st-cap-top" data-class="${m["class"] || ""}">${capHead(m, t)}${hear ? capHear(m.name) : ""}</div>`;
-}
-
-export function captionActs(m) {
-  return html`<div class="st-cap st-cap-acts">${capActs(m.name)}</div>`;
+// The featured player's quiet buttons, in the info bar under the picture.
+export function playerActs(name) {
+  return html`${capHear(name)}${ACTIONS.map(([key, label]) => html`<button type="button" class="ib-btn" data-panel="${key}" data-name="${name}" data-focus="${"act-" + key + "-" + name}" aria-haspopup="dialog" aria-label="${label + ", " + name}">${label}</button>`)}`;
 }
 
 // Bind the Hear buttons and the frame buttons under `root`. A frame button

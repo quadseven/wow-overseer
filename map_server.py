@@ -6339,7 +6339,9 @@ def _apply_order(order) -> int:
 _CLIENT_INVENTORY = (
     "SELECT ci.bag, ci.slot, ci.item AS item_guid, ii.itemEntry AS entry, "
     "ii.count, it.name AS item_name, it.Quality AS quality, it.displayid, "
-    "it.ContainerSlots AS container_slots "
+    "it.ContainerSlots AS container_slots, "
+    # What the page groups the stacks by (vclient.item_category).
+    "it.class AS item_class, it.subclass AS item_subclass "
     "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -6545,7 +6547,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
-                    self._v2(path, parse_qs(urlsplit(self.path).query))
+                    # Keep explicit empty feed filters so validation can
+                    # refuse them before a scoped request widens.
+                    self._v2(path, parse_qs(urlsplit(self.path).query,
+                                            keep_blank_values=path == "/api/v3/feed"))
                 return
             self._send(404, "text/plain", b"not found")
             return

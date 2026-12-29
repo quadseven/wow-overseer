@@ -395,7 +395,8 @@ def _casts(points: int) -> int:
 
 def _eats(spell: int) -> tuple:
     """(entry, units per cast) for everything one cast of `spell` eats, the
-    rung's own earlier output and what that output was made of included."""
+    rung's own earlier output, what that output was made of and the vendor
+    reagents included."""
     out = [
         (int(r.entry), int(r.per_cast)) for r in craft_rhythm.GATHERED.get(spell, ())
     ]
@@ -407,6 +408,9 @@ def _eats(spell: int) -> tuple:
             (int(r.entry), int(r.per_cast) * int(bolt.per_cast))
             for r in craft_rhythm.GATHERED.get(weave, ())
         ]
+    # The bought half too (a vial, a thread, a flux): a member that sold it
+    # would walk to a vendor and buy it back for the next cast.
+    out += guildjobs.bought_reagents(spell)
     return tuple(out)
 
 

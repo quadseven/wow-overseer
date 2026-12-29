@@ -78,7 +78,8 @@ export function around(shape, points, compact) {
   if (!points.length) return null;
   const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const w = Math.max(compact ? 420 : 600, Math.max(...xs) - Math.min(...xs) + 160);
+  const tall = compact ? (Math.max(...ys) - Math.min(...ys) + 160) / 0.7 : 0;
+  const w = Math.max(compact ? 420 : 600, Math.max(...xs) - Math.min(...xs) + 160, tall);
   const h = w * (compact ? 0.7 : 1.1);
   return clamp([cx - w / 2, cy - h / 2, w, h], H);
 }

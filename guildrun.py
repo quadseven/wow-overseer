@@ -522,6 +522,10 @@ def keys_of(text) -> frozenset:
 # why_not's word for a member already in a party. A class quest party's own
 # members read it too (classparty.py) and stay free to their ask.
 GROUPED = "already in a group"
+# why_not's word for a member of a run that is queued or inside.
+IN_A_RUN = "in a guild run"
+# why_not's word for a member inside its cooldown; seatlift ends it early.
+RESTING = "resting after a run"
 # why_not's word for a member that owes a class quest (classquest.owed).
 OWES_CLASS_QUEST = "owes a class quest"
 # why_not's word for a family member; familyseat.release lends one of an idle
@@ -719,9 +723,9 @@ def why_not(
     if not member.online:
         return "offline"
     if member.name in busy:
-        return "in a guild run"
+        return IN_A_RUN
     if member.name in resting:
-        return "resting after a run"
+        return RESTING
     if member.name in benched:
         return "refused a run just now"
     if member.name in owed:
@@ -965,10 +969,9 @@ def benched(recent: list) -> set:
 
 
 # A SEAT IN A BATTLEGROUND QUEUE IS NOT PROPOSED (#2654). The module refuses a
-# run over one named member waiting in a battleground queue, and nothing can
-# leave a queue: mod-overseer has no `bg-leave` verb, and the playerbots
-# `bg leave` action reads a value only its own join sets. A queue the pvp rung
-# opened before levelling came first (#2583) therefore stands until the
+# run over one named member waiting in a battleground queue. Only a raid seat
+# that owes the attunement is sent out of one (pvpgear.leaves); a queue the pvp
+# rung opened before levelling came first (#2583) stands until the
 # worldserver restarts, and each seat in one cost a run's whole minute as a
 # refusal while the run was formed again without it. The module's own answers
 # say who is queued: a `bg-queue` row it answered "queued" or "already", newer
@@ -977,13 +980,19 @@ def benched(recent: list) -> set:
 # Below the cap a queue is held for as long as the worldserver has been up (a
 # restart empties every queue), at the cap only while the row is fresh: the pvp
 # rung asks again inside QUEUED_FRESH_MINUTES (pvpgear.WAITING_MINUTES).
+#
+# A `bg-leave` the core did not carry out (STILL_IN_QUEUE) says the seat is in
+# the queue now: the core lets nobody out in a fight. The pvp pass asks again
+# (pvpgear.LEAVE_RETRY_MINUTES), so it too holds only while fresh.
+STILL_IN_QUEUE = "the core did not remove the character from the queue"
 QUEUED_FRESH_MINUTES = 45
 QUEUED_LEVEL_CAP = 60
 QUEUED_LOOKBACK_HOURS = 24
 QUEUED_SEATS_SQL = (
     "SELECT o.target_name AS name, c.level AS level, "
     "IF(o.command LIKE 'bg-leave %%', 'bg-leave', 'bg-queue') AS verb, "
-    "CASE WHEN o.status = 'error' THEN '' "
+    "CASE WHEN o.result LIKE '%%" + STILL_IN_QUEUE + "%%' THEN 'still in' "
+    "WHEN o.status = 'error' THEN '' "
     "WHEN o.result LIKE '%%\"outcome\":\"queued\"%%' THEN 'queued' "
     "WHEN o.result LIKE '%%\"outcome\":\"already\"%%' THEN 'already' "
     "WHEN o.result LIKE '%%\"outcome\":\"left\"%%' THEN 'left' "
@@ -1008,13 +1017,17 @@ def queued_seats(rows, uptime_minutes) -> set:
     for row in sorted(rows or (), key=lambda r: int(r.get("age_minutes") or 0)):
         name = str(row.get("name") or "")
         verb, said = str(row.get("verb") or ""), str(row.get("answer") or "")
+        age = int(row.get("age_minutes") or 0)
         if not name or name in decided:
             continue
         if verb == "bg-leave" and said in ("left", "already"):
             decided.add(name)
+        elif verb == "bg-leave" and said == "still in":
+            decided.add(name)
+            if age <= QUEUED_FRESH_MINUTES:
+                held.add(name)
         elif verb == "bg-queue" and said in ("queued", "already"):
             decided.add(name)
-            age = int(row.get("age_minutes") or 0)
             level = row.get("level")
             below = level is not None and int(level) < QUEUED_LEVEL_CAP
             window = (
@@ -3046,6 +3059,8 @@ def _minutes(seconds) -> str:
 # A run formed from a guild-chat ask (guildsocial) records who chose instead
 # of a Jev judgment: the proposer chose the dungeon, the yeses the group.
 ASKED, ANSWERED = "ask", "answers"
+# A run formed for the raid seats below 60 (seatlift) records this for both.
+LIFTED = "seatlift"
 
 
 def _asked_lines(view: dict) -> list:
@@ -3128,6 +3143,14 @@ def _prior_cleared(view: dict) -> int:
 def _run_lines(view: dict) -> list:
     if view["dungeon"]["by"] == ASKED:
         return _asked_lines(view) + _prior_lines(view) + _outcome_lines(view)
+    if view["dungeon"]["by"] == LIFTED:
+        return [
+            "dungeon: the most experience for its raid seats below level %d"
+            % SEAT_LEVEL_TARGET,
+            "group: %s" % composition_words(view["composition"]),
+            *_prior_lines(view),
+            *_outcome_lines(view),
+        ]
     lines = [
         _choice_line(
             "dungeon",

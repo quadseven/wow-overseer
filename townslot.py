@@ -430,6 +430,20 @@ AWAY_CLAIMANTS = frozenset({"gather", "flight", "level", "attunement"})
 # keeps the column past its lease; one that stopped closing still yields.
 YIELDS_TO_BAG_ROOM = frozenset({"gather"})
 
+# THE WALK NOBODY CUTS SHORT WHILE IT CLOSES (#4714). The attunement's walk
+# crosses a zone of lava, waits for its followers on the way, and is worth
+# nothing until the family stands beside the quest giver. Cut 131 yards short
+# for a vendor trip, it starts again from a capital. So while it gained ground
+# inside STALL_SECONDS no pass takes its column, an urgent or a starved one
+# included; once it stops closing the ordinary rules apply, and
+# attunestep.HOLD_LIMIT_SECONDS bounds the whole of it.
+KEEPS_WHILE_CLOSING = frozenset({"attunement"})
+# Carried off by this much, such a walk is measured again from where it is. Its
+# ground gained was read against the nearest it had ever been, so a leader a
+# town trip had flown back from 1,461 yards out was closing again from 9,300
+# and read as standing still, and the next errand took the column.
+SET_BACK_YARDS = 500.0
+
 
 def is_town_stop(claimant: str, distance: float | None) -> bool:
     """Whether this ask is a short town stop rather than an ordinary trip."""
@@ -654,6 +668,31 @@ def stranded_nonleader_aims(aims, leader: str, *, ground, releasable) -> tuple:
             for name, aim in (aims or {}).items()
             if name != leader and str(aim or "") and ground(aim) and releasable(aim)
         )
+    )
+
+
+# HOW LONG A FOLLOWER'S GROUND AIM MUST STAND UNCHANGED BEFORE IT IS STALE
+# (#4736). mod-overseer writes the same kind of aim on a member that fell far
+# behind: the place where its leader stands. The column does not say who wrote
+# it, and a sweep that took every such aim for a leftover ended the walk back a
+# minute after it began. The module gives up a walk that gains no ground after
+# twenty minutes (TRAVEL_BACKSTOP_SECONDS), so an aim older than this is nobody's.
+STALE_AIM_SECONDS = 25 * 60.0
+
+
+def aims_that_stood(seen: dict, aims: dict, names, now: float) -> tuple:
+    """(what to remember, who may be swept) of the followers' aims in `names`.
+
+    `seen` is what the last sweep of this family remembered, name -> (aim,
+    since). An aim that changed starts anew, and a name not in `names` is
+    forgotten, so the count never spans two errands."""
+    kept = {}
+    for name in names:
+        aim = aims.get(name, "")
+        before = seen.get(name)
+        kept[name] = before if before and before[0] == aim else (aim, now)
+    return kept, tuple(
+        name for name in names if now - kept[name][1] >= STALE_AIM_SECONDS
     )
 
 
@@ -2152,6 +2191,7 @@ class Slot:
         distance: float | None = None,
         trainer_route: bool = False,
         closing_yards: float | None = None,
+        walk_held: bool = False,
     ) -> Decision:
         """Decide, and register the wait if the answer is no.
 
@@ -2262,9 +2302,8 @@ class Slot:
         if decision.verdict == SLOT_PREEMPT and self._closing_holds(claimant, now):
             decision = Decision(
                 verdict=SLOT_WAIT,
-                reason="%s waits: %s's %r on %s is past its lease but still "
-                "closing on its counter, and %s yields the column to that trip "
-                "anyway (#4185)"
+                reason="%s waits: %s's %r on %s may be past its lease but is "
+                "still closing on its aim, and %s lets that walk finish (#4185)"
                 % (
                     claimant,
                     self.holder.claimant,
@@ -2277,31 +2316,63 @@ class Slot:
                 character=character,
             )
         if decision.granted and closing_yards is not None:
-            self._note_closing(decision, float(closing_yards), now)
+            self._note_closing(decision, float(closing_yards), now, walk_held)
         if decision.verdict == SLOT_WAIT and decision.aim:
             self._note_wait(claimant, now)
         if decision.verdict == SLOT_HOLD and distance is not None:
             return self._measure(decision, float(distance), now)
         return decision
 
-    def _note_closing(self, decision: Decision, yards: float, now: float) -> None:
-        """Keep the nearest reading of a granted walk and when it was (#4185)."""
+    def _note_closing(
+        self, decision: Decision, yards: float, now: float, held: bool = False
+    ) -> None:
+        """Keep the nearest reading of a granted walk and when it was (#4185).
+
+        `held`: the module has the leader stand still for a member who is
+        walking back. He can gain no ground then, so a walk nobody cuts short
+        is measured from where he stands when he is let go (#4714)."""
         key = (decision.claimant, decision.aim)
         best = self._closing.get(key)
-        if decision.writes or best is None or yards <= best[0] - PROGRESS_YARDS:
+        waits = held and decision.claimant in KEEPS_WHILE_CLOSING
+        if (
+            decision.writes
+            or best is None
+            or waits
+            or yards <= best[0] - PROGRESS_YARDS
+        ):
             self._closing[key] = (yards, now)
+        elif (
+            decision.claimant in KEEPS_WHILE_CLOSING
+            and yards >= best[0] + SET_BACK_YARDS
+        ):
+            # The mark moves, its clock does not: going away gains no ground.
+            self._closing[key] = (yards, best[1])
 
     def _closing_holds(self, claimant: str, now: float) -> bool:
-        """Whether the holder's bag-room walk still keeps the column from
-        `claimant`: it yields to that trip, and the walk gained ground inside
-        STALL_SECONDS (#4185)."""
+        """Whether the holder's walk still keeps the column from `claimant`:
+        it gained ground inside STALL_SECONDS, and either nobody cuts that
+        walk short (KEEPS_WHILE_CLOSING) or it is a bag-room trip that
+        `claimant` yields to (#4185)."""
         holder = self.holder
-        if claimant not in YIELDS_TO_BAG_ROOM or holder is None:
+        if holder is None:
             return False
-        if holder_rank(holder) != 0:
+        if holder.claimant not in KEEPS_WHILE_CLOSING and (
+            claimant not in YIELDS_TO_BAG_ROOM or holder_rank(holder) != 0
+        ):
             return False
         best = self._closing.get((holder.claimant, holder.aim))
         return best is not None and now - best[1] < STALL_SECONDS
+
+    def walk_kept(self, aim: str, now: float) -> bool:
+        """Whether `aim` is a KEEPS_WHILE_CLOSING walk that bag pressure may
+        not hand back: inside its lease, or past it and still closing."""
+        holder = self.holder
+        if holder is None or holder.aim != aim:
+            return False
+        if holder.claimant not in KEEPS_WHILE_CLOSING:
+            return False
+        lease = lease_for(holder, self.lease, self.orphan_lease, self.long_leases)
+        return now - holder.since < lease or self._closing_holds("", now)
 
     def _earned(self, claimant: str, priority_after: float | None, now: float) -> bool:
         """Whether `claimant` has waited its `priority_after` bound (#1452)."""
@@ -2530,6 +2601,15 @@ class Slot:
             want_fresh=self.want_fresh,
             releasable=self.releasable,
         )
+        if decision.verdict == SLOT_CLEAR and self._closing_holds("", now):
+            decision = Decision(
+                verdict=SLOT_WAIT,
+                reason="%s waits: %s's %r on %s is still closing on its aim"
+                % (claimant, self.holder.claimant, self.holder.aim, character),
+                claimant=claimant,
+                aim=decision.aim,
+                character=character,
+            )
         if decision.verdict == SLOT_WAIT:
             self._note_wait(claimant, now)
         return decision

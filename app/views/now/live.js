@@ -15,7 +15,7 @@ function bossPips(done, total) {
 }
 
 function runRow(r) {
-  const label = r.guild ? r.guild + " | " + (r.place || r.keyword || "A dungeon") : (r.place || r.keyword || "A dungeon");
+  const label = r.place || r.keyword || "A dungeon";
   const title = r.id !== null && r.id !== undefined
     ? html`<a class="b g-name" href="#/runs/${encodeURIComponent(r.id)}">${label}</a>`
     : html`<span class="b g-name">${label}</span>`;
@@ -30,7 +30,7 @@ function runRow(r) {
     ? seatChips({ members: r.party })
     : html`<span class="dim small">no seats read</span>`;
   return html`<div class="card sp-live-group" data-live-kind="run">
-<div class="sp-live-row">${title}${dur ? html`<span class="dim small">${dur}</span>` : ""}</div>
+<div class="sp-live-row">${title}${r.guild ? html`<span class="lr-guild">${r.guild}</span>` : ""}${dur ? html`<span class="dim small">${dur}</span>` : ""}</div>
 ${measured ? bossPips(r.bosses_done, r.bosses_total) : ""}
 ${meta}
 ${seats}

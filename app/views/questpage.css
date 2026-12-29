@@ -1,0 +1,13 @@
+/* The Quests page: the log by what can be done with it, then the class chains. */
+.qp-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 8px; }
+.qp-q { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px; border: 1px solid var(--color-divider); border-radius: 8px; background: var(--color-surface-low); overflow-wrap: anywhere; }
+.qp-q .row { flex-wrap: nowrap; align-items: baseline; }
+.qp-q .num { white-space: nowrap; }
+.qp-q a { color: var(--color-text); text-decoration: none; }
+.qp-q a:hover { text-decoration: underline; }
+@media (pointer: coarse) { .qp-q a { display: inline-flex; align-items: center; min-height: 44px; } }
+.qp-ready { box-shadow: inset 0 0 0 1px var(--color-accent); }
+.qp-bar { height: 5px; border-radius: 3px; overflow: hidden; background: var(--color-chart-track); }
+.qp-bar > span { display: block; height: 100%; background: var(--color-accent); }
+.qp-chains { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 12px; align-items: start; }
+.qp-chains > .muted { grid-column: 1 / -1; }

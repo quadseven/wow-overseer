@@ -338,6 +338,7 @@ GUILD_WALK_SOURCES: tuple[tuple[str, str], ...] = (
     ("post walk", "_post_walks"),
     ("class trainer walk", "_train_walks"),
     ("gear fetch walk", "_gear_fetch_walks"),
+    ("raid ferry", "_raid_ferry_names"),
 )
 _GUILD_WALK_LABELS = frozenset(label for label, _attr in GUILD_WALK_SOURCES)
 

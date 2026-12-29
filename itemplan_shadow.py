@@ -449,6 +449,23 @@ def sold_from_bank(plan_, stack_rows) -> dict:
     return out
 
 
+def stays_banked(plan_, stack_rows) -> frozenset:
+    """Guids of banked stacks the plan leaves in their holder's own bank.
+
+    A stack the plan would rather see carried is not one of them, although no
+    route fetches it (`itemplan._banked_stays` marks it): the bank pass may
+    still bring that one out.
+    """
+    by_key = {stack.key: row for stack, row in stack_rows}
+    guids = {
+        _int((by_key.get(decision.key) or {}).get("item_guid"))
+        for decision in plan_.decisions
+        if decision.route == itemplan.BANK_PERSONAL
+        and "; stays banked" not in decision.reason
+    }
+    return frozenset(guid for guid in guids if guid > 0)
+
+
 def _learnable_class9(decision, stack) -> bool:
     return (
         stack is not None

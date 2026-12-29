@@ -7,7 +7,7 @@
 
 import { isFamily, isGuild, firstFamily, firstGuild } from "./families.js";
 
-export const SECTIONS = ["now", "guilds", "members", "quests", "raid", "economy", "gaming"];
+export const SECTIONS = ["now", "guilds", "runs", "members", "quests", "raid", "economy", "gaming"];
 
 // The default family's or guild's page under `prefix`, or the Now page while
 // the realm has not said which families and guilds there are.
@@ -103,15 +103,16 @@ export function resolve(route) {
     return { view: "now", section: "now", params: {} };
   }
   if (top === "guilds") {
-    const g = (p[1] || "").toLowerCase();
+    if (!p[1]) return { view: "guilds", section: "guilds", params: {} };
+    const g = p[1].toLowerCase();
     if (!isGuild(g)) return { redirect: guildHome("#/guilds/") };
     const tab = p[2] === "runs" || p[2] === "chronicle" ? p[2] : "progress";
     if (p[2] && tab === "progress" && p[2] !== "progress") return { redirect: "#/guilds/" + g };
-    return { view: "guild", section: "guilds", params: { guild: g, tab } };
+    return { view: "guild", section: tab === "runs" ? "runs" : "guilds", params: { guild: g, tab } };
   }
   if (top === "runs") {
-    if (!p[1]) return { redirect: guildHome("#/guilds/", "/runs") };
-    return { view: "run", section: "guilds", params: { id: p[1] } };
+    if (!p[1]) return { view: "runs", section: "runs", params: {} };
+    return { view: "run", section: "runs", params: { id: p[1] } };
   }
   if (top === "members") {
     if (p[1] === "gear") {
@@ -136,6 +137,7 @@ export function resolve(route) {
     if (p[1] !== "mc" || !isGuild(g)) return { redirect: guildHome("#/raid/mc/") };
     return { view: "raid", section: "raid", params: { guild: g } };
   }
+  if (top === "attention") return { view: "attention", section: "now", params: {} };
   if (top === "economy") {
     const tab = ["auction", "trades", "professions", "bank"].includes(p[1]) ? p[1] : "gold";
     return { view: "economy", section: "economy", params: { tab } };

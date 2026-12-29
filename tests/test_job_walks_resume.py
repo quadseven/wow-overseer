@@ -123,7 +123,7 @@ class Realm:
         self.db.script(
             "CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, kind,"
             " command, source, status, detail, result, updated_at);"
-            "CREATE TABLE overseer_snapshot (name, map_id, pos_x, pos_y, health,"
+            "CREATE TABLE overseer_snapshot (name, map_id, pos_x, pos_y, health, in_combat,"
             " updated_at);"
         )
         # What a row other than a walk answers at once.
@@ -190,11 +190,11 @@ class Realm:
             (status, body or result(), detail, self.now, WALKING),
         )
 
-    def stand(self, x, y, continent=0, health=100, age=0):
+    def stand(self, x, y, continent=0, health=100, age=0, combat=0):
         self.db.execute("DELETE FROM overseer_snapshot")
         self.db.execute(
-            "INSERT INTO overseer_snapshot VALUES (?, ?, ?, ?, ?, ?)",
-            (NAME, continent, x, y, health, self.now - age),
+            "INSERT INTO overseer_snapshot VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (NAME, continent, x, y, health, combat, self.now - age),
         )
 
     def commands(self):

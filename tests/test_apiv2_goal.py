@@ -404,6 +404,20 @@ class TheGoal(unittest.TestCase):
         self.assertEqual(goal.goal({}, ctx)[0], 400)
         self.assertEqual(goal.goal({"guild": ["nowhere"]}, ctx)[0], 404)
 
+    def test_a_guild_with_no_lineup_asks_about_nobody(self):
+        """`IN ()` is a syntax error, so an empty list must still be SQL."""
+        asked = []
+
+        class Reader(realmread.Memory):
+            def _run(self, sql, params):
+                asked.append(sql)
+                return super()._run(sql, params)
+
+        body = goal.build(Reader(_base_answers("Cave")), "Hollow")
+        self.assertEqual(body["seats"], [])
+        self.assertTrue(asked)
+        self.assertEqual([q for q in asked if "IN ()" in q], [])
+
     def test_handler_answers_through_apiv2(self):
         ctx = Ctx(_base_answers("Cave"))
         code, body = apiv2.handle("/api/v2/goal", {"guild": ["cave"]}, ctx)

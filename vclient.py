@@ -208,7 +208,8 @@ def build_inventory(
     held = {r["slot"]: r for r in top if r["slot"] in holders}
     for row in top:
         if row["slot"] in built_in:
-            _place(base, row["slot"] - built_in.start, item_cell(row, icons))
+            cell = item_cell(row, icons) | item_category(row)
+            _place(base, row["slot"] - built_in.start, cell)
     bar, bags = _hang_bags(held, holders, key, icons)
     by_guid = {
         held[slot]["item_guid"]: bag
@@ -219,7 +220,7 @@ def build_inventory(
         # Inside a container this frame does not draw (a bank bag seen from
         # the Bags frame, or the other way round) is skipped.
         if bag is not None:
-            _place(bag, row["slot"], item_cell(row, icons))
+            _place(bag, row["slot"], item_cell(row, icons) | item_category(row))
     containers = [base, *bags]
     total = sum(len(c["cells"]) for c in containers)
     used = sum(1 for c in containers for cell in c["cells"] if cell is not None)

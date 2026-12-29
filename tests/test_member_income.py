@@ -740,6 +740,7 @@ class TheBridgeLaysThemOn(unittest.TestCase):
         forecast = bf.Forecast(judged=frozenset({2589, 23676}), over_target={23676: ""})
         due = {"Bonk": classtrain.Due(37600, 9, 100)}
         with (
+            mock.patch.object(bridge, "_roster_cohort_rows", return_value=[]),
             mock.patch.object(bridge, "_bank_forecast", return_value=forecast),
             mock.patch.object(bridge, "_class_training_due", return_value=due) as read,
         ):
@@ -757,6 +758,7 @@ class TheBridgeLaysThemOn(unittest.TestCase):
         from test_guildsocial_bridge import bridge
 
         with (
+            mock.patch.object(bridge, "_roster_cohort_rows", return_value=[]),
             mock.patch.object(bridge, "_bank_forecast", return_value=bf.Forecast()),
             mock.patch.object(bridge, "_class_training_due", return_value={}),
         ):

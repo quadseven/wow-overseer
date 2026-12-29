@@ -73,9 +73,11 @@ WANTED = stack(5, 504, TRADE_GOODS, subclass=MEAT, price=3)
 RESERVED = stack(6, 505, ARMOR, quality=0, price=50)
 
 
-def catalogue():
+def catalogue(level=18):
+    """The world with one quest of `level` that asks for WANTED; by default one
+    a level 20 quester still takes (questers.WORTH_BELOW)."""
     wants = dict(
-        quest(40, ELWYNN, 4, title="Goretusk Liver Pie"), item1=504, item_count1=4
+        quest(40, ELWYNN, level, title="Goretusk Liver Pie"), item1=504, item_count1=4
     )
     return world(
         extra_quests=[wants],
@@ -190,6 +192,54 @@ class WhatAQuesterKeeps(unittest.TestCase):
         )
 
 
+class AnItemAQuestNamesInVain(unittest.TestCase):
+    """#1813: a quest the quester is done with, or never takes, holds no stack.
+
+    Read live on 2026-12-28: of 79 gray and white stacks thirteen full questers
+    could have sold but for a quest's name on the item, 18 were for a quest in
+    the quester's own log."""
+
+    def test_a_quest_too_low_for_the_quester_to_take_holds_nothing(self):
+        step = sale(quester(level=20), (WANTED,), cat=catalogue(level=4))
+        self.assertEqual(sold(step), ["guid:5"])
+
+    def test_the_line_is_the_one_the_take_is_judged_by(self):
+        cat = catalogue(level=16)
+        self.assertIsNone(sale(quester(level=20), (WANTED,), cat=cat))
+        self.assertEqual(sold(sale(quester(level=21), (WANTED,), cat=cat)), ["guid:5"])
+
+    def test_a_low_quest_in_the_log_holds_its_items(self):
+        who = quester(level=20, quest_log={40: questers.STATUS_INCOMPLETE})
+        self.assertIsNone(sale(who, (WANTED,), cat=catalogue(level=4)))
+
+    def test_a_low_quest_just_taken_holds_its_items_before_the_log_is_saved(self):
+        took = questers.Attempt("Mirra", "take quest:40", "applied", age_minutes=1)
+        step = questers.sell_step(
+            quester(level=20),
+            (GREY, WANTED),
+            worn(),
+            kept(),
+            catalogue(level=4),
+            (),
+            0,
+            tried=(took,),
+        )
+        self.assertEqual(sold(step), ["guid:1"])
+
+    def test_a_quest_handed_in_holds_nothing(self):
+        who = quester(level=20, quests_done=frozenset({40}))
+        self.assertEqual(sold(sale(who, (WANTED,))), ["guid:5"])
+
+    def test_a_quest_above_the_quester_holds_its_items(self):
+        self.assertIsNone(sale(quester(level=20), (WANTED,), cat=catalogue(level=45)))
+
+    def test_a_low_quest_met_only_at_elites_holds_its_items(self):
+        # `open_to` still takes such a quest under the line (#1094).
+        with mock.patch.object(questers.classquest, "elite_only", return_value=True):
+            step = sale(quester(level=20), (WANTED,), cat=catalogue(level=4))
+        self.assertIsNone(step)
+
+
 def item_facts(c, quest_needed=None, **kw):
     """The loot policy's facts for a carried stack (bridge._fetch_epic_facts'
     row): unbound, every class may use it, and no quest in the log names it
@@ -219,15 +269,18 @@ def item_facts(c, quest_needed=None, **kw):
     return row
 
 
-def run_pass(member, carried, facts=None, retry_rows=()):
+def run_pass(member, carried, facts=None, retry_rows=(), relief=None):
     """The bridge's quester pass over one quester, its bags read as `carried`,
     with the REAL loot-policy guard over `facts` (item guid -> facts row;
     unset, each stack's own `item_facts`). `retry_rows` are its sale walk's
-    newest rows, as the shared retry gate reads them."""
+    newest rows, as the shared retry gate reads them, and `relief` stands for
+    bridge._quester_floor_relief."""
     from test_questers_bridge import Pass, bridge
 
     run = Pass([member])
     run.retry_rows = list(retry_rows)
+    if relief is not None:
+        run.relief = relief
     asked = []
     by_guid = facts if facts is not None else {c.guid: item_facts(c) for c in carried}
 

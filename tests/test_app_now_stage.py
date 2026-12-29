@@ -446,24 +446,22 @@ class TheNowMarkup(unittest.TestCase):
 
 
 class TheStageOwnsTheTopEdge(unittest.TestCase):
-    """On a phone the picture is the first thing on the page at load: the
-    stage precedes the top bar in the shell, and the top bar scrolls away
-    beneath it."""
+    """On a phone the picture sits right under the header, before the page. The
+    header scrolls away and the picture stays at the top edge."""
 
-    def test_the_shell_draws_the_stage_before_the_top_bar_and_the_page(self):
+    def test_the_shell_draws_the_stage_under_the_header_and_before_the_page(self):
         shell = (APP / "shell.js").read_text(encoding="utf-8")
         stage = shell.index('<section class="stage" id="stage"')
-        self.assertLess(stage, shell.index('<header class="topbar">'))
-        self.assertLess(shell.index('<header class="topbar">'), shell.index("<main "))
+        self.assertLess(shell.index('<header class="topbar">'), stage)
+        self.assertLess(stage, shell.index("<main "))
 
-    def test_the_top_bar_is_dropped_only_under_a_shown_stage(self):
-        css = (APP / "views" / "now.css").read_text(encoding="utf-8")
+    def test_the_header_scrolls_away_only_over_a_shown_stage(self):
+        css = (APP / "app.css").read_text(encoding="utf-8")
+        self.assertIn(".topbar:has(+ .stage:not([hidden])) { position: static; }", css)
+        now_css = (APP / "views" / "now.css").read_text(encoding="utf-8")
         self.assertIn(
-            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", css
-        )
-        self.assertIn(
-            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
-            css,
+            ".stage:not([hidden]) {\n    position: sticky",
+            now_css.replace("display: block; ", ""),
         )
         self.assertNotIn('.app[data-view="now"] .topbar', css)
 
@@ -778,18 +776,14 @@ class PhoneStageCompactAndReservedLayoutTests(unittest.TestCase):
     def test_css_reserves_stage_height_and_shares_skeleton_heights(self):
         css = (APP / "views" / "now.css").read_text(encoding="utf-8")
         self.assertIn("--now-agenda-h:", css)
-        self.assertIn("--now-cap-top-h:", css)
-        self.assertIn("--now-cap-acts-h:", css)
+        self.assertIn("--now-acts-h:", css)
         self.assertIn(".stage[data-compact]", css)
         self.assertIn(".stage-strip", css)
         self.assertIn("min-height: var(--now-agenda-h)", css)
         self.assertIn("height: var(--now-agenda-h)", css)
-        self.assertIn("min-height: var(--now-cap-top-h)", css)
-        self.assertIn("height: var(--now-cap-top-h)", css)
-        self.assertIn("min-height: var(--now-cap-acts-h)", css)
-        self.assertIn("height: var(--now-cap-acts-h)", css)
+        self.assertIn("height: var(--now-acts-h)", css)
 
-    def test_narrow_loading_reserves_caption_and_action_skeletons(self):
+    def test_narrow_loading_holds_the_place_of_the_action_buttons(self):
         script = r"""
 globalThis.document = {
   addEventListener() {},
@@ -837,9 +831,9 @@ console.log(JSON.stringify({ loadingHtml, errHtml }));
             if out.returncode != 0:
                 self.fail(out.stderr or out.stdout)
             got = json.loads(out.stdout.strip().splitlines()[-1])
-        self.assertIn("st-cap-wait", got["loadingHtml"])
-        self.assertIn("st-acts-wait", got["loadingHtml"])
-        self.assertNotIn("st-cap-wait", got["errHtml"])
+        self.assertIn("ib-wait", got["loadingHtml"])
+        self.assertIn("ib-wait", got["loadingHtml"])
+        self.assertNotIn("ib-wait", got["errHtml"])
 
     def test_stage_starts_as_compact_strip_retries_and_scroll_anchors_on_expand(self):
         script = r"""

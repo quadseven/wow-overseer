@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass
 
 import classic
+import classquest
 import dungeonplan
 import travel
 
@@ -236,6 +237,14 @@ def far_slots_free(open_rows, at_once=FAR_WALKS_AT_ONCE):
     if open_rows is None:
         return None
     return max(0, int(at_once) - int(open_rows))
+
+
+def refused_far_full(words) -> bool:
+    """Whether a walk was refused because the realm has as many far walks
+    under way as it allows (classquest.REALM_FULL_REASON): the one refusal a
+    guild job's step waits out in the step (Bridge._wait_far_turn) instead of
+    ending on it (#4431)."""
+    return classquest.REALM_FULL_REASON in str(words or "")
 
 
 def walk_cap(far_supported) -> float:

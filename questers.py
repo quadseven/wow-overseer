@@ -156,9 +156,9 @@ A quester at SELL_FLOOR free general bag slots or fewer walks to any vendor
 that buys (`walk-to-vendor any`) and sells what it has no use for, the guild
 members' own sale (guildjobs.vendor_stacks, vendorsale.py): grey, junk,
 outgrown gear and gear that is no upgrade over what it wears, and trade goods
-no quest of the catalogue asks for (a quester has no guild bank to keep them
-for). Kept: every item a catalogue quest needs, hands over or uses, quest
-items, an upgrade, a piece judged while its worn gear is unread, and a stack
+no quest of its own asks for (a quester has no guild bank to keep them for).
+Kept: every item a quest in its log, or one it may still take, needs, hands
+over or uses (`_sale_quest_entries`), quest items, an upgrade, a piece judged while its worn gear is unread, and a stack
 reserved in overseer_keep (keep.py; unread reservations sell nothing). The
 sale is asked at most once in SELL_COOLDOWN_MINUTES, and before the move.
 
@@ -784,6 +784,58 @@ def lifted_scripted_events(cat: Catalogue, name, reasons) -> frozenset:
         and int(q) in cat.facts
         and not cat.facts[int(q)].scripted_event
         and questledger.classify_reason(reason) == questledger.BrokenKind.SCRIPTED_EVENT
+    )
+
+
+# The unsourced verdicts a ledger row holds a quest broken for: today's kinds
+# (questledger.BrokenKind, #3767).
+UNSOURCED_HOLD_KINDS = frozenset(
+    {
+        questledger.BrokenKind.STALLED_UNSOURCED,
+        questledger.BrokenKind.STALLED_UNSOURCED_ITEM,
+        questledger.BrokenKind.UNSOURCED_ITEM,
+    }
+)
+# The verdict's older sentence, which named no spawned creature where today's
+# names no huntable source; the ledger still holds rows of that wording.
+UNSOURCED_STALL_OLD = (
+    questledger.STALLED + ", and no spawned creature is or drops what it asks for"
+)
+
+
+def _unsourced_hold(reason) -> bool:
+    """True for a ledger reason that holds a quest broken because the world
+    rows supplied nothing it asks for: an unsourced verdict, or the verdict's
+    older sentence (#4624)."""
+    return (
+        questledger.classify_reason(reason) in UNSOURCED_HOLD_KINDS
+        or str(reason) == UNSOURCED_STALL_OLD
+    )
+
+
+def lifted_unsourced(cat: Catalogue, name, reasons) -> frozenset:
+    """The quests the ledger holds broken for this quester because no source
+    in the world rows supplied what they ask for that the catalogue's world
+    rows now supply: a chest that stands, a creature that spawns, the take's
+    own hand (#4624). The verdict was a reading of the world rows, so the
+    quest is taken again; `reasons` is the ledger reason map keyed by
+    (name, quest)."""
+    return frozenset(
+        int(q)
+        for (who, q), reason in (reasons or {}).items()
+        if who == name
+        and int(q) in cat.facts
+        and _unsourced_hold(reason)
+        and _sourced_now(cat.quest(int(q)))
+    )
+
+
+def _sourced_now(quest) -> bool:
+    """True when nothing the quest requires lacks a source a quester can work:
+    the book finds nothing unmet (classquest.unmet), and the take's own gate
+    (`open_to`) no longer refuses it for want of a chest that stands."""
+    return not classquest.unmet(quest) and not (
+        (quest.kills or quest.items) and not quest.fields and not _chested(quest)
     )
 
 
@@ -3814,7 +3866,7 @@ def _seller(member, carried, worn) -> guildjobs.Member:
     )
 
 
-def _selling_lately(name, recent) -> bool:
+def selling_lately(name, recent) -> bool:
     """A sale row of this quester's younger than SELL_COOLDOWN_MINUTES."""
     return any(
         r.name == name
@@ -3841,8 +3893,48 @@ def policy_may_sell(stack) -> bool:
     return int(stack.quality) <= lootpolicy.COMMON
 
 
+def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
+    """Every item entry a sale leaves in the bags for a quest: one a catalogue
+    quest in the quester's log names, or one it may still take.
+
+    A QUEST'S NAME ON AN ITEM IS NOT A USE FOR IT (#1813). The sale used to keep
+    every item any catalogue quest names. Read live on 2026-12-28: of 79 gray
+    and white stacks thirteen full questers kept for a quest's name, 18 were
+    for a quest in the quester's own log. A quest it has handed in holds
+    nothing, nor does one `open_to` never lets it take for being too low
+    (`under_worth`, elite quests excepted)."""
+    seen = settled(member, tried)
+    out = set()
+    for qid, q in cat.book.quests.items():
+        if qid in seen.quests_done:
+            continue
+        facts = cat.facts.get(qid)
+        if (
+            qid not in seen.quest_log
+            and facts is not None
+            and under_worth(seen, facts)
+            and not classquest.elite_only(q)
+        ):
+            continue
+        out.update(i for i, _n in q.items)
+        out.update(q.provided)
+        out.update(q.sources)
+        out.update(i for i, _from in q.item_from)
+        out.update(u.item for u in q.uses if u.item)
+    return frozenset(out)
+
+
 def sell_step(
-    member, carried, worn, kept, cat: Catalogue, recent, cap, tried=(), guard=None
+    member,
+    carried,
+    worn,
+    kept,
+    cat: Catalogue,
+    recent,
+    cap,
+    tried=(),
+    guard=None,
+    relief=frozenset(),
 ):
     """The guildcorps.Step that sends a quester with full bags to a vendor, or
     None: its bags have room or are unread, it is offline, dead or unplaced,
@@ -3853,7 +3945,8 @@ def sell_step(
     (None unread: no weapon or armor short of outgrown is sold), `kept` the
     keep.py reservations, `recent` guildjobs.Recent rows of the questers' own
     sources. What it sells is guildjobs.vendor_stacks with every item a quest
-    of the catalogue needs, hands over or uses protected. `tried` is its
+    in its log, or one it may still take, needs, hands over or uses protected
+    (`_sale_quest_entries`). `tried` is its
     Attempt rows: a take refused for bag room sends it too (#1992).
 
     ONLY WHAT THE LOOT POLICY LETS GO (#1813). Every sell row passes the guild
@@ -3861,22 +3954,30 @@ def sell_step(
     the first row it refuses ends the step. The sale used to plan the
     priciest stacks first, an uncommon gem or a green piece the policy keeps,
     so from 2026-11-16 every walk arrived and sold nothing while the white
-    goods behind them stayed. A stack above common quality is never planned
-    (`policy_may_sell`), and `guard(stack)`, the bridge's read of the same
-    policy for a `sell` row, drops the rest it refuses before the MAX_SALES
-    cut. Unset, nothing more is dropped here; the row writer asks again."""
+    goods behind them stayed. A stack above common quality is planned only when
+    `relief` names it (`policy_may_sell`): the guids of the gear the families'
+    bag floor relief lets a full member sell (bridge._quester_floor_relief).
+    `guard(stack)`, the bridge's read of the same policy for a `sell` row, drops
+    what it refuses before the MAX_SALES cut, a relief piece too. Unset, nothing
+    more is dropped here; the row writer asks again."""
     if not needs_sale(member, tried) or kept is None:
         return None
     if not member.online or not member.alive or not member.placed:
         return None
-    if _selling_lately(member.name, recent):
+    if selling_lately(member.name, recent):
         return None
-    seller = _seller(member, carried, worn)
+    seller = replace(
+        _seller(member, carried, worn),
+        plan_sales=tuple(c for c in carried or () if int(c.guid) in relief),
+    )
     stacks = guildjobs.vendor_stacks(
         seller,
         kept,
-        guildjobs._protected_entries(cat.book),
-        allow=lambda c: policy_may_sell(c) and (guard is None or guard(c)),
+        guildjobs._protected_entries(None) | _sale_quest_entries(cat, member, tried),
+        allow=lambda c: (
+            (policy_may_sell(c) or int(c.guid) in relief)
+            and (guard is None or guard(c))
+        ),
     )
     if not stacks:
         return None

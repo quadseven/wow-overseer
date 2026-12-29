@@ -136,6 +136,21 @@ class FirstRouteStartup(unittest.TestCase):
             got["after"], ["#/now/family/cave", "#/guilds/cave", "#/gaming"]
         )
 
+    def test_a_raid_link_without_a_guild_waits_for_the_realm_read(self):
+        got = run(
+            "const events = [];"
+            "const realm = M.load('/api/realm');"
+            "const routes = ['#/raid/mc', '#/raid/mc?tab=x', '#raid'].map((hash) => "
+            "S.waitForRouteRealm(hash, false, realm).then(() => { events.push(hash); }));"
+            "await new Promise((resolve) => setTimeout(resolve, 0));"
+            "const before = events.slice();"
+            "globalThis.__releaseRealm();"
+            "await Promise.all([realm, ...routes]);"
+            "console.log(JSON.stringify({before, after: events}));"
+        )
+        self.assertEqual(got["before"], [])
+        self.assertEqual(got["after"], ["#/raid/mc", "#/raid/mc?tab=x", "#raid"])
+
     def test_saved_realm_lists_let_family_routes_start_during_refresh(self):
         got = run(
             "const events = [];"
@@ -204,6 +219,20 @@ class MainStartupWiring(unittest.TestCase):
         self.assertLess(draw, view_reads)
         self.assertLess(view_reads, badges)
         self.assertIn("afterFirstDraw(refreshBadges, 60000", main)
+
+
+class TheFirstViewLeavesFocusAlone(unittest.TestCase):
+    def test_only_a_later_view_moves_focus_to_the_page(self):
+        """A script's focus before any click counts as a keyboard's, so moving it
+        on arrival drew the focus ring round the whole page. A later view still
+        moves it, for a reader that follows the page by focus."""
+        main = (HERE / "app" / "main.js").read_text(encoding="utf-8")
+        route = main[main.index("async function route()") :]
+        route = route[: route.index("\n}\n")]
+        moved = route.index("if (entered) main.focus({ preventScroll: true });")
+        self.assertLess(moved, route.index("entered = true;"))
+        self.assertEqual(route.count("main.focus("), 1)
+        self.assertIn("let entered = false;", main)
 
 
 if __name__ == "__main__":

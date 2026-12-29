@@ -6,6 +6,7 @@ module's door is on map 0: the way-out landing of areatrigger_teleport 2890,
 which is also the captured anchor `moltencore-raid-staging`.
 """
 
+import itertools
 import pathlib
 import unittest
 
@@ -152,6 +153,106 @@ class TheRankUpDecreeNamesATrainer(unittest.TestCase):
         doc = loads((DECREES / "profession-rank-up-at-75.yaml").read_text("utf-8"))
         name = doc["cast"][0]["set"]["at"]["creature"]
         self.assertEqual(name, "Therum Deepforge")
+
+
+class StoneSummonDecree(unittest.TestCase):
+    """The Blackrock Mountain stone is asked for the summon itself (#1570)."""
+
+    ID = "raid-straggler-summon-at-spawned-brm-stone"
+
+    def setUp(self):
+        self.doc = loads((DECREES / (self.ID + ".yaml")).read_text(encoding="utf-8"))
+
+    def test_the_rows_are_judged_by_who_clicks_the_stone(self):
+        # The summon row's target_name is the clicker; its command names the
+        # raider that is brought over.
+        order = self.doc["act"][0]["command"]
+        judged = [
+            o["sql"]
+            for o in self.doc["observe"]
+            if "kind = 'summon'" in o.get("sql", "")
+        ]
+        self.assertEqual(len(judged), 2)
+        for sql in judged:
+            self.assertIn(f"target_name = '{order['who']}'", sql)
+            self.assertIn(f"command = '{order['text']}'", sql)
+
+    def test_two_stand_at_the_stone_and_a_third_is_overseas(self):
+        world = World()
+        world.chars.update({"Grumpzug": 11, "Frostymon": 12, "Fleshless": 13})
+        plan = compile_seed(self.doc, world, SCHEMA, anchors_mod.Anchors.load())
+        moved = [
+            s.sql
+            for s in plan.statements
+            if s.sql.startswith("UPDATE `acore_characters`.`characters`")
+        ]
+        self.assertEqual(len(moved), 3)
+        self.assertEqual(sum("`map` = 0" in sql for sql in moved), 2)
+        self.assertEqual(sum("`map` = 1" in sql for sql in moved), 1)
+
+
+class LineupByOneStoneDecree(unittest.TestCase):
+    """Two seats at the stone bring a whole lineup, the head first (issue 3734)."""
+
+    def setUp(self):
+        name = "raid-lineup-summoned-leader-asked-again.yaml"
+        self.doc = loads((DECREES / name).read_text(encoding="utf-8"))
+        self.at_stone = {
+            entry["who"]
+            for entry in self.doc["cast"]
+            if entry["set"]["at"] == {"captured": "brm-meeting-stone"}
+        }
+        orders = [step for step in self.doc["act"] if "command" in step]
+        self.summons = [s for s in orders if s["command"]["kind"] == "summon"]
+        self.stays = [s["command"] for s in orders if s["command"]["kind"] == "job"]
+
+    def test_every_member_of_the_cast_has_one_seat(self):
+        cast = [entry["who"] for entry in self.doc["cast"]]
+        seats = self.doc["arrange"][0]["raid_seats"]["seats"]
+        self.assertEqual(sorted(seat["who"] for seat in seats), sorted(cast))
+        self.assertEqual(len(set(cast)), 36)
+        roles = [seat["role"] for seat in seats]
+        quorum = self.doc["world"]["config"]
+        self.assertGreaterEqual(len(seats), quorum["Overseer.Raid.QuorumSeats"])
+        self.assertGreaterEqual(
+            roles.count("tank"), quorum["Overseer.Raid.QuorumTanks"]
+        )
+        self.assertGreaterEqual(
+            roles.count("healer"), quorum["Overseer.Raid.QuorumHealers"]
+        )
+
+    def test_the_head_is_asked_for_first_and_five_times(self):
+        texts = [step["command"]["text"] for step in self.summons]
+        self.assertEqual(texts[:5], ["use Zug"] * 5)
+        self.assertNotIn("use Zug", texts[5:])
+
+    def test_each_far_seat_is_summoned_once_and_the_head_first(self):
+        self.assertEqual(len(self.at_stone), 2)
+        texts = [step["command"]["text"] for step in self.summons]
+        far = {entry["who"] for entry in self.doc["cast"]} - self.at_stone
+        self.assertEqual(texts[0], "use Zug")
+        others = [text for text in texts if text != "use Zug"]
+        self.assertEqual(
+            sorted(others), sorted("use %s" % name for name in far - {"Zug"})
+        )
+        self.assertEqual(len(set(texts)) + len(self.stays), 36)
+        self.assertEqual(len({step["command"]["who"] for step in self.summons}), 1)
+        self.assertIn(self.summons[0]["command"]["who"], self.at_stone)
+
+    def test_both_clickers_are_told_to_stay_at_the_stone(self):
+        self.assertEqual({order["who"] for order in self.stays}, self.at_stone)
+        for order in self.stays:
+            self.assertIn("gameobject:427", order["text"])
+            self.assertIn("stay:2400", order["text"])
+
+    def test_no_summon_before_the_bag_wait_is_over(self):
+        # The order waits 300 seconds for seats with full bags, then forms.
+        self.assertGreater(int(self.summons[0]["at"].rstrip("s")), 300)
+
+    def test_a_summon_ends_before_the_next_one(self):
+        times = [int(step["at"].rstrip("s")) for step in self.summons]
+        gaps = {later - sooner for sooner, later in itertools.pairwise(times)}
+        self.assertEqual(gaps, {20})
 
 
 if __name__ == "__main__":

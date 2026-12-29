@@ -3,11 +3,14 @@
 function needsRealmLists(hash) {
   const parts = String(hash || "")
     .replace(/^#\/?/, "")
-    .split(/[/?]/)
+    .replace(/\?.*$/, "")
+    .split("/")
     .filter(Boolean)
     .map((part) => part.toLowerCase());
-  const [section, page] = parts;
+  const [section, page, guild] = parts;
   return (
+    // "#/raid/mc" names no guild: it opens on the realm's first one.
+    (section === "raid" && !(page && guild)) ||
     section === "guilds" ||
     section === "gaming" ||
     (section === "now" && page === "family") ||

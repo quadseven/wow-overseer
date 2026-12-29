@@ -1,8 +1,7 @@
 """A battleground is queued as a full cohort (#959): members who want PvP for
 an upgrade queue only when each side reaches the world's minimum per team,
 together, in one pass; idle fillers close a small gap; a queue that did not pop
-stays queued, because the module has no `bg-leave` verb (#967), and only a leave
-the module accepted cools a member down."""
+stays queued, and only a leave the module accepted cools a member down."""
 
 import unittest
 
@@ -60,8 +59,7 @@ def recent_row(name, command, age, status="queued", result=""):
     return guildjobs.Recent(name, "pvp", age, status, command=command, result=result)
 
 
-# How the module answers a `bg-leave` today (DoGuild: no such verb), how a row
-# nobody claimed reads, and how a module that handled the verb would answer.
+# A refused `bg-leave`, a row nobody claimed, and an accepted one.
 REFUSED = ("error", '{"outcome":"refused","reason":"unknown guild verb"}')
 UNDELIVERED = ("pending", "")
 ACCEPTED = ("delivered", '{"outcome":"left","reason":""}')

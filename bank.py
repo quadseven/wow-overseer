@@ -66,7 +66,7 @@ here is arithmetic over rows somebody else fetched.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import bag_pressure
 import bankpolicy
@@ -78,6 +78,7 @@ import itemplan
 import materials
 import reagentplan
 import recipebook
+import townerrand
 
 # The two verbs this module emits. `buy slot` is the third the executor takes
 # and is argued about in the docstring.
@@ -639,6 +640,10 @@ class Storage:
     # rule then stores nothing new (`_stored`), because a deposit the plan
     # would have sold is a deposit nobody asked for.
     plan_unread: bool = False
+    # guids of banked stacks the item plan leaves in the holder's own bank
+    # (`itemplan_shadow.stays_banked`). The plan put them there, so the bags,
+    # the spare-copy sale and the guild vault do not fetch them back out.
+    plan_stays: frozenset = frozenset()
 
 
 def _craft_wanted(holding, storage):
@@ -743,6 +748,7 @@ def storage_from(
     plan_leaves=None,
     plan_unread=False,
     gift_books=None,
+    plan_stays=(),
 ):
     """The Storage this family is today, from what the bridge already reads.
 
@@ -782,6 +788,7 @@ def storage_from(
         plan_leaves=dict(plan_leaves or {}),
         plan_unread=bool(plan_unread),
         gift_books=dict(gift_books or {}),
+        plan_stays=frozenset(plan_stays or ()),
     )
 
 
@@ -1240,13 +1247,18 @@ def _wanted_back(holding, member, family, totals, storage):
     A stack the keeper rule stores is never wanted back, so the two halves
     cannot undo each other, and neither is a Darkmoon card, which the item plan
     stores. A recipe its holder can now learn is.
+
+    A stack the item plan leaves in the bank (`Storage.plan_stays`) comes out
+    only for a hand-off, a craft errand or a recipe to learn: the plan
+    deposits it, so any other fetch is undone by the next trip.
     """
     verdict = _verdict(holding, family, member.level, totals)
     if storage is None:
         return verdict.why if verdict.route in WITHDRAW_ROUTES else ""
     if holding.guid in storage.routed and not disposition.recipe(holding.item):
         return "%s is for %s" % (holding.item.name, storage.routed[holding.guid])
-    if holding.guid in storage.spare:
+    stays = holding.guid in storage.plan_stays
+    if holding.guid in storage.spare and not stays:
         return "%s is a spare copy, sold from the bags" % holding.item.name
     if holding.guid in storage.dropped_second_sets:
         return ""
@@ -1265,6 +1277,8 @@ def _wanted_back(holding, member, family, totals, storage):
             holding.item.name,
             storage.routed[holding.guid],
         )
+    if stays:
+        return ""
     if bag_pressure.is_darkmoon(holding.item.name):
         # THE ITEM PLAN BANKS A DARKMOON CARD FOR ITS DECK (#4485), and to
         # disposition it is a quest item, which belongs in the bags. Each trip
@@ -1338,6 +1352,31 @@ def _plan_withdrawals(
     return withdrawals
 
 
+def _without_swaps(member, deposits, storage):
+    """`member` without the banked stacks this visit's deposits would merge into.
+
+    THE COUNTER JOINS STACKS OF ONE ITEM (#4710). Twenty flasks deposited on
+    top of five fill the banked stack to twenty and leave five under the
+    carried stack's guid, so the fetch of "the five to sell" took the twenty
+    out again: the bags gained nothing, and the next visit swapped them back.
+    The next visit reads the counts as they are then and fetches what it wants.
+    Gear and recipes never join, and a class book for a gift goes on its own
+    rule, so those are left in.
+    """
+    put_in = {m.guid for m in deposits}
+    joined = {h.template_id for h in member.carried if h.guid in put_in} - {0}
+    gifts = storage.gift_books if storage is not None else {}
+    kept = tuple(
+        h
+        for h in member.banked
+        if h.template_id not in joined
+        or h.item.equipment
+        or h.item.item_class == itemplan.C_RECIPE
+        or h.guid in gifts
+    )
+    return replace(member, banked=kept)
+
+
 def _relocatable(holding, storage) -> bool:
     """Whether a banked stack may come out for a guild tab."""
     if (
@@ -1345,6 +1384,7 @@ def _relocatable(holding, storage) -> bool:
         or holding.bound
         or holding.guid in storage.routed
         or holding.guid in storage.spare
+        or holding.guid in storage.plan_stays
     ):
         return False
     placed = storage.policy.get(holding.guid)
@@ -1533,8 +1573,9 @@ def plan(
         # Every deposit hands a bag slot back, so the room to receive a
         # withdrawal is larger than it was measured. A guild deposit does not
         # count: it is written on a different trip, to a different place.
+        fetchable = _without_swaps(member, deposits, storage)
         withdrawals = _plan_withdrawals(
-            member,
+            fetchable,
             family,
             totals,
             storage,
@@ -1548,7 +1589,7 @@ def plan(
             m.guid in storage.gift_books for m in withdrawals
         )
         withdrawals += _plan_relocations(
-            member,
+            fetchable,
             storage,
             guild_room,
             proved - len(withdrawals) - (itemplan.BAG_FLOOR if gift_fetched else 0),
@@ -1594,6 +1635,19 @@ BANK_ERRAND_HOLD = "hold"
 BANK_ERRAND_RELEASE = "release"
 BANK_ERRAND_DEFER = "defer"
 BANK_SPLIT_RECOVERY_SECONDS = 20 * 60
+
+
+def past_town_walk(yards: float | None) -> str:
+    """Why the `banker` keyword cannot land from here, or "".
+
+    The module resolves a counter keyword only inside its town walk. A distance
+    that could not be read is not a refusal."""
+    if yards is None or float(yards) <= townerrand.TOWN_SERVICE_YARDS:
+        return ""
+    return "the nearest one is %d yards away, past the %d yards of a town walk" % (
+        int(yards),
+        int(townerrand.TOWN_SERVICE_YARDS),
+    )
 
 
 def errand_step(
