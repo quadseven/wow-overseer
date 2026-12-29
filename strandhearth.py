@@ -242,6 +242,28 @@ def fetch_first(
     return ""
 
 
+# THE WALKS THAT WAIT WHILE EVERY FULL MEMBER IS FAR OFF (#2117), by claimant:
+# the sale, the letters and the clearance pass's mailbox. Each serves whoever
+# stands with the leader, so none makes the room the family's run waits for.
+FULL_AWAY_WALKS = frozenset({"economy", "mail", "clearance"})
+
+
+def full_away_hold(holds: dict, leader: str, full, away, now: float) -> bool:
+    """Whether `leader` leaves such a walk and goes back for a full member.
+
+    `full` are the members at the bag floor and `away` those of them out of the
+    leader's reach. The leader holds only while every one is away: one in reach
+    is reason enough to walk to a counter. `holds` is leader -> when the hold
+    began. It is one clock for the hold and not one for each member, because a
+    member's split starts again each time it is read near its leader, and a hold
+    on those clocks need not end. Past FETCH_FIRST_SECONDS the walks go on
+    until a pass finds a full member in reach, or nobody full."""
+    if not full or set(full) != set(away):
+        holds.pop(leader, None)
+        return False
+    return now - holds.setdefault(leader, now) < FETCH_FIRST_SECONDS
+
+
 def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
     """How long the watch has seen `name` not closing on `leader`; 0 when unwatched."""
     seen = watch.get((leader, name))
