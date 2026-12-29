@@ -49072,40 +49072,49 @@ _CLASS_BOOK_NO_CONDITIONS = False
 
 def _class_book_reads(cur) -> tuple:
     """The rows classquest.build takes, or None when the realm has no quests."""
-    ids = lambda values: ",".join(str(int(v)) for v in values) or "0"  # noqa: E731
-    quests = _job_read(cur, "class quests", classquest.QUESTS_SQL)
-    if not quests:
+    loaded = questworld.load_class_book(
+        lambda what, sql, params=(): _job_read(cur, what, sql, params),
+        lambda what, sql, key, values: _class_rows(cur, what, sql, key, values),
+        quests_sql=classquest.QUESTS_SQL,
+        late_sql=classquest.LATE_QUESTS_SQL,
+        givers_sql=classquest.GIVERS_SQL,
+        gameobject_givers_sql=classquest.GAMEOBJECT_GIVERS_SQL,
+        drop_sql=questworld.DROP_SQL,
+        trained_sql=classquest.TRAINED_SQL,
+        spawns_sql=classquest.SPAWNS_SQL,
+        starters_sql=classquest.STARTERS_SQL,
+        conditions_sql=classquest.CONDITIONS_SQL,
+        isle_orb_sql=classquest.ISLE_ORB_SQL,
+        use_items_sql=classquest.USE_ITEMS_SQL,
+        object_loot_sql=questworld.OBJECT_LOOT_SQL,
+        focus_objects_sql=classquest.FOCUS_OBJECTS_SQL,
+        summoners_sql=classquest.SUMMONERS_SQL,
+        held_sql=classquest.HELD_SQL,
+        object_spawns_sql=classquest.OBJECT_SPAWNS_SQL,
+        focus_items=classquest.FOCUS_ITEMS,
+        mainhand_casts=classquest.MAINHAND_CASTS,
+        scripted_entries=lambda: classquest.scripted_entries(),
+        released_objects=classquest.released_objects,
+    )
+    if loaded is None:
         return None
-    # The quests past the classic cap a member may hold complete (#4400): their
-    # givers are read with the rest, but none of their loot, spawns or uses.
-    late = _job_read(cur, "late class quests", classquest.LATE_QUESTS_SQL)
-    givers = _job_read(cur, "class quest givers", classquest.GIVERS_SQL.format(
-        quests=ids(r["id"] for r in [*quests, *late])))
-    givers.extend(_job_read(
-        cur,
-        "class quest gameobject givers",
-        classquest.GAMEOBJECT_GIVERS_SQL.format(
-            quests=ids(r["id"] for r in quests)),
-    ))
-    items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
-    loot = _class_rows(cur, "class quest loot", questworld.DROP_SQL, "ids", items)
-    entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-               if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot}
-    spells = {int(r[k]) for r in quests for k in ("reward", "display") if r.get(k)}
-    trained = _class_rows(cur, "class quest spells trained", classquest.TRAINED_SQL,
-                          "spells", spells)
-    use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows = (
-        _class_use_reads(cur, quests, items, entries))
-    entries |= {int(r["target"]) for r in use_rows}
-    # The spawns that mark ground a script watches (The Affray's grate, the
-    # felhunter's summoning circle): classquest.SCRIPTED_KILLS, SCRIPTED_FOCI.
-    entries |= classquest.scripted_entries()
-    spawns = _class_rows(cur, "class quest spawns", classquest.SPAWNS_SQL, "entries", entries)
-    started = _job_read(cur, "class quest other starters", classquest.STARTERS_SQL.format(
-        quests=ids(r["id"] for r in quests)))
-    conditions = _job_read(cur, "class quest conditions", classquest.CONDITIONS_SQL.format(
-        quests=ids(r["id"] for r in quests)))
-    isle_orbs = _job_read(cur, "class quest Undercity orb", classquest.ISLE_ORB_SQL)
+    (
+        quests,
+        givers,
+        spawns,
+        loot,
+        trained,
+        use_rows,
+        chest_rows,
+        object_rows,
+        focus_rows,
+        started,
+        summon_rows,
+        held_rows,
+        conditions,
+        isle_orbs,
+        late,
+    ) = (list(part) for part in loaded.as_rows())
     return (
         quests,
         givers,
@@ -49132,35 +49141,21 @@ def _class_use_reads(cur, quests, items, objectives=()) -> tuple:
     take does not hand over, gameobject objectives, the gameobjects whose use summons an
     objective creature (classquest.SUMMONERS_SQL over `objectives`), and what the items
     the takes hand over hold (classquest.HELD_SQL)."""
-    # The take hands over the StartItem only; ItemDrop1-4 (source1-4) are the
-    # quest's source items, never given, so a chest is read for them (2026-10-09).
-    provided = {int(r["provided0"]) for r in quests if r.get("provided0")}
-    sources = {int(r[f"source{i}"]) for r in quests for i in range(1, 5)
-               if r.get(f"source{i}")}
-    used = items | provided | sources
-    use_rows = _class_rows(cur, "class quest use items", classquest.USE_ITEMS_SQL,
-                           "items", used)
-    chest_rows = _class_rows(cur, "class quest chests", questworld.OBJECT_LOOT_SQL,
-                             "ids", items | sources | set(classquest.FOCUS_ITEMS))
-    foci = {focus for item, focus in classquest.FOCUS_ITEMS.items() if item in used}
-    # A cast quest on the list needs its forge read too (classquest.MAINHAND_CASTS).
-    foci |= {focus for qid, (_spell, focus) in classquest.MAINHAND_CASTS.items()
-             if any(int(r["id"]) == qid for r in quests)}
-    focus_rows = _class_rows(cur, "class quest focus objects",
-                             classquest.FOCUS_OBJECTS_SQL, "focus", foci)
-    summon_rows = _class_rows(cur, "class quest summoners",
-                              classquest.SUMMONERS_SQL, "entries", objectives)
-    held_rows = _class_rows(cur, "class quest held items", classquest.HELD_SQL,
-                            "items", provided)
-    objects = ({int(r["entry"]) for r in chest_rows}
-               | {int(r["entry"]) for r in focus_rows}
-               | {int(r["entry"]) for r in summon_rows}
-               | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                  if (r.get(f"npc{i}") or 0) < 0}
-               | classquest.released_objects(objectives))
-    object_rows = _class_rows(cur, "class quest object spawns",
-                              classquest.OBJECT_SPAWNS_SQL, "entries", objects)
-    return use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows
+    return questworld.load_class_uses(
+        lambda what, sql, key, values: _class_rows(cur, what, sql, key, values),
+        quests,
+        items,
+        objectives,
+        use_items_sql=classquest.USE_ITEMS_SQL,
+        object_loot_sql=questworld.OBJECT_LOOT_SQL,
+        focus_objects_sql=classquest.FOCUS_OBJECTS_SQL,
+        summoners_sql=classquest.SUMMONERS_SQL,
+        held_sql=classquest.HELD_SQL,
+        object_spawns_sql=classquest.OBJECT_SPAWNS_SQL,
+        focus_items=classquest.FOCUS_ITEMS,
+        mainhand_casts=classquest.MAINHAND_CASTS,
+        released_objects=classquest.released_objects,
+    )
 
 
 def _class_rows(cur, what: str, sql: str, key: str, values) -> list:
@@ -55505,48 +55500,61 @@ def _quester_catalogue():
     global _QUESTER_CATALOGUE
     if _QUESTER_CATALOGUE is not None:
         return _QUESTER_CATALOGUE
-    ids = lambda values: ",".join(str(int(v)) for v in values) or "0"  # noqa: E731
     with _connect() as conn, conn.cursor() as cur:
-        quests = _job_read(cur, "quester quests", questers.QUESTS_SQL)
-        if not quests:
-            return None
-        qids = ids(r["id"] for r in quests)
-        givers = _job_read(cur, "quester quest givers", classquest.GIVERS_SQL.format(quests=qids))
-        givers.extend(_job_read(
-            cur,
-            "quester quest gameobject givers",
-            classquest.GAMEOBJECT_GIVERS_SQL.format(quests=qids),
-        ))
-        items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
-        loot = _class_rows(cur, "quester quest loot", questworld.DROP_SQL, "ids", items)
-        entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                   if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot}
-        spawns = _class_rows(cur, "quester quest spawns", classquest.SPAWNS_SQL, "entries",
-                             entries)
-        starts = _job_read(cur, "quester quest starters", questers.STARTERS_SQL.format(quests=qids))
-        ends = _job_read(cur, "quester quest enders", questers.ENDERS_SQL.format(quests=qids))
-        summoners = _class_rows(cur, "quester summoned npcs", questers.SUMMONED_NPCS_SQL,
-                                "entries", questers.creature_npc_entries(starts, ends))
-        triggers = _job_read(cur, "quester quest triggers",
-                             questers.TRIGGER_SPOTS_SQL.format(quests=qids))
-        links = _job_read(cur, "quester quest links", questers.LINKS_SQL)
-        conditions = _job_read(cur, "quester quest conditions",
-                                classquest.CONDITIONS_SQL.format(quests=qids))
-        # An item no creature drops may sit in a chest: read the chests that
-        # hold a required item and where they stand, so the questers open them.
-        # An item no chest holds may be handed over by a gameobject whose use
-        # gives it (classquest.GIVING_OBJECTS): read those stones too.
-        chests = _class_rows(cur, "quester quest chests", questworld.OBJECT_LOOT_SQL, "ids", items)
-        objects = ({int(r["entry"]) for r in chests}
-                   | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                      if (r.get(f"npc{i}") or 0) < 0}
-                   | classquest.giving_objects(items))
-        object_rows = _class_rows(cur, "quester quest object spawns",
-                                  classquest.OBJECT_SPAWNS_SQL, "entries", objects)
-    _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
-                                            links, chests, object_rows, conditions,
-                                            summoner_rows=summoners,
-                                            trigger_rows=triggers)
+        loaded = questworld.load_quester_world(
+            lambda what, sql, params=(): _job_read(cur, what, sql, params),
+            lambda what, sql, key, values: _class_rows(cur, what, sql, key, values),
+            quests_sql=questers.QUESTS_SQL,
+            givers_sql=classquest.GIVERS_SQL,
+            gameobject_givers_sql=classquest.GAMEOBJECT_GIVERS_SQL,
+            drop_sql=questworld.DROP_SQL,
+            spawns_sql=classquest.SPAWNS_SQL,
+            starters_sql=questers.STARTERS_SQL,
+            enders_sql=questers.ENDERS_SQL,
+            summoned_sql=questers.SUMMONED_NPCS_SQL,
+            triggers_sql=questers.TRIGGER_SPOTS_SQL,
+            links_sql=questers.LINKS_SQL,
+            conditions_sql=classquest.CONDITIONS_SQL,
+            object_loot_sql=questworld.OBJECT_LOOT_SQL,
+            object_spawns_sql=classquest.OBJECT_SPAWNS_SQL,
+            creature_npc_entries=questers.creature_npc_entries,
+            giving_objects=classquest.giving_objects,
+        )
+    if loaded is None:
+        return None
+    (
+        quests,
+        givers,
+        spawns,
+        loot,
+        starts,
+        ends,
+        links,
+        chests,
+        object_rows,
+        conditions,
+        summoners,
+        triggers,
+    ) = (
+        list(loaded.quests),
+        list(loaded.givers),
+        list(loaded.spawns),
+        list(loaded.drops),
+        list(loaded.starters),
+        list(loaded.enders),
+        list(loaded.links),
+        list(loaded.chests),
+        list(loaded.objects),
+        list(loaded.conditions),
+        list(loaded.summoners),
+        list(loaded.triggers),
+    )
+    _QUESTER_CATALOGUE = questers.catalogue(
+        quests, givers, spawns, loot, starts, ends,
+        links, chests, object_rows, conditions,
+        summoner_rows=summoners,
+        trigger_rows=triggers,
+    )
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE

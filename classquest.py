@@ -150,6 +150,7 @@ import math
 import zlib
 from dataclasses import dataclass, field, replace
 
+import questworld
 import situation
 
 # The class a class QuestSortID names, and the class bit AllowableClasses holds.
@@ -835,227 +836,25 @@ POOR_DROP_PERCENT = 0.1
 # A creature of this rank or above (elite, rare elite, boss) is a group kill.
 ELITE_RANK = 1
 
-_SORTS = ", ".join(str(s) for s in sorted(CLASS_OF_SORT))
-_MASKS = ", ".join(str(m) for m in SINGLE_CLASS_MASKS)
-
-_NPCS = "".join(
-    "q.RequiredNpcOrGo%d AS npc%d, q.RequiredNpcOrGoCount%d AS npc_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 5)
+# Canonical acore_world text lives in questworld (#3768). These names are that text.
+QUESTS_SQL, LATE_QUESTS_SQL = questworld.bind_class_range(
+    sorts=", ".join(str(s) for s in sorted(CLASS_OF_SORT)),
+    masks=", ".join(str(m) for m in SINGLE_CLASS_MASKS),
+    death_knight=DEATH_KNIGHT,
+    max_death_knight_quest_level=MAX_DEATH_KNIGHT_QUEST_LEVEL,
+    max_quest_level=MAX_QUEST_LEVEL,
+    max_handin_level=MAX_HANDIN_LEVEL,
 )
-_ITEMS = "".join(
-    "q.RequiredItemId%d AS item%d, q.RequiredItemCount%d AS item_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 7)
-)
-# The item a quest hands over when it is taken: StartItem, and nothing else
-# (Player::AddQuest -> GiveQuestSourceItem). ItemDrop1-4 are its source items:
-# the quest uses them and takes them back when it is abandoned, never gives them.
-_PROVIDED = "q.StartItem AS provided0, " + "".join(
-    "q.ItemDrop%d AS source%d, " % (i, i) for i in range(1, 5)
-)
-
-# The items a quest hands over when it is rewarded (RewardItem1-4): an item that
-# starts a later quest of the chain is found here (wow-overseer#2297).
-_REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
-
-# The items a quest lets the member choose one of when it is rewarded.
-_REWARD_CHOICES = "".join(
-    "q.RewardChoiceItemID%d AS choice%d, " % (i, i) for i in range(1, 7)
-)
-
-# The columns and the class filter of every class quest read.
-# Built from this module's own integer constants only (S608 does not apply).
-_CLASS_QUESTS = (
-    "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
-    "q.MinLevel AS min_level, q.AllowableRaces AS races, "
-    "COALESCE(a.AllowableClasses, 0) AS classes, "
-    "COALESCE(a.PrevQuestID, 0) AS prev, "
-    "COALESCE(a.NextQuestID, 0) AS next, "
-    "COALESCE(a.ExclusiveGroup, 0) AS exclusive, q.RewardSpell AS reward, "
-    "q.RewardDisplaySpell AS display, q.SuggestedGroupNum AS grp, "
-    + _NPCS
-    + _ITEMS
-    + _PROVIDED
-    + _REWARD_ITEMS
-    + _REWARD_CHOICES
-    + "0 AS pad FROM acore_world.quest_template q "
-    "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
-    "WHERE (a.AllowableClasses IN ("
-    + _MASKS
-    + ") OR q.QuestSortID IN ("
-    + _SORTS
-    + ")) "
-    "AND q.LogTitle NOT LIKE '<%%' "
-    "AND q.LogTitle NOT LIKE 'NOT A QUEST%%' "
-)
-
-# Every class quest of the classic range, one row each.
-QUESTS_SQL = (
-    _CLASS_QUESTS
-    + "AND q.MinLevel <= CASE WHEN COALESCE(a.AllowableClasses, 0) = "
-    + str(1 << (DEATH_KNIGHT - 1))
-    + " OR q.QuestSortID = -372 THEN "
-    + str(MAX_DEATH_KNIGHT_QUEST_LEVEL)
-    + " ELSE "
-    + str(MAX_QUEST_LEVEL)
-    + " END"
-)
-
-# Every class quest past the classic range that a member at the level cap may
-# hold complete (Book.late). A death knight quest QUESTS_SQL read already is
-# left to it by `build`.
-LATE_QUESTS_SQL = _CLASS_QUESTS + "AND q.MinLevel BETWEEN %d AND %d" % (
-    MAX_QUEST_LEVEL + 1,
-    MAX_HANDIN_LEVEL,
-)
-
-# The creatures that start and end each quest, with every spawn of them, and
-# the creature's FactionGroup and EnemyGroup bits (factiontemplate_dbc, 0 when
-# the template is not there): a giver of the other side, or one hostile to the
-# member's side, offers it nothing (questers.hostile_givers, #1998). Each
-# spawn's spawntimesecs is read too: a take refused at a giver that waits to
-# respawn is held for the wait, not asked every pass through it
-# (questers.take_held, #3906).
-GIVERS_SQL = (
-    "SELECT s.quest AS quest, 'start' AS role, c.guid AS guid, c.id AS entry, "
-    "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name, "
-    "c.position_z AS z, COALESCE(ft.FactionGroup, 0) AS faction_group, "
-    "COALESCE(ft.EnemyGroup, 0) AS enemy_group, c.spawntimesecs AS respawn "
-    "FROM acore_world.creature_queststarter s "
-    "JOIN acore_world.creature c ON c.id = s.id "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
-    "WHERE s.quest IN ({quests}) "
-    "UNION ALL "
-    "SELECT e.quest, 'end', c.guid, c.id, c.map, c.position_x, c.position_y, ct.name, "
-    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0), "
-    "c.spawntimesecs "
-    "FROM acore_world.creature_questender e "
-    "JOIN acore_world.creature c ON c.id = e.id "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
-    "WHERE e.quest IN ({quests})"
-)
-
-GAMEOBJECT_GIVERS_SQL = (
-    "SELECT s.quest AS quest, 'start' AS role, g.guid AS guid, g.id AS entry, "
-    "g.map AS map_id, g.position_x AS x, g.position_y AS y, gt.name AS name, "
-    "g.position_z AS z, 0 AS faction_group, 0 AS enemy_group, 0 AS creature "
-    "FROM acore_world.gameobject_queststarter s "
-    "JOIN acore_world.gameobject g ON g.id = s.id "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = g.id "
-    "WHERE s.quest IN ({quests})"
-)
-
-# The other ways a quest starts: a gameobject offers it, or an item starts it
-# when used. Neither has a verb, but the blocker names which one it is.
-STARTERS_SQL = (
-    "SELECT s.quest AS quest, 'gameobject' AS kind, s.id AS entry "
-    "FROM acore_world.gameobject_queststarter s WHERE s.quest IN ({quests}) "
-    "UNION ALL "
-    "SELECT it.startquest, 'item', it.entry FROM acore_world.item_template it "
-    "WHERE it.startquest IN ({quests})"
-)
-
-# What the world says a quest needs before it is offered: acore_world.conditions
-# rows of SourceTypeOrReferenceId 19 (quest available), one ElseGroup per way in.
-# The book models the rows that ask for a quest REWARDED (ConditionTypeOrReference
-# 8, or 47 with state 64); see Quest.needs (wow-overseer#2297).
-CONDITIONS_SQL = (
-    "SELECT c.SourceEntry AS quest, c.ElseGroup AS grp, "
-    "c.ConditionTypeOrReference AS kind, c.ConditionValue1 AS value1, "
-    "c.ConditionValue2 AS value2, c.NegativeCondition AS negative "
-    "FROM acore_world.conditions c "
-    "WHERE c.SourceTypeOrReferenceId = 19 AND c.SourceEntry IN ({quests})"
-)
-
-# The reward spells a trainer teaches for coin: not a class quest's to give.
-TRAINED_SQL = (
-    "SELECT DISTINCT SpellId AS spell FROM acore_world.trainer_spell "
-    "WHERE SpellId IN ({spells})"
-)
-
-# The items whose on-use spell is bound to named creatures, in either of the
-# two ways a spell condition (source type 17) names them:
-#   type 31 "object entry", value1 3 = a creature, on the spell's target
-#     (value2 is the entry): the Taming Rods;
-#   type 29 "near creature", on the caster, value3 0 = a living creature
-#     (value1 is the entry): the Symbol of Life (6866, spell 8593), which may
-#     be cast only within 40 yards of a Young Furbolg Shaman (17542), Henze
-#     Faulk (6172) or Narm Faulk (6177), and whose spell hit is the credit
-#     (smart_scripts 17542: "On Spellhit 'Symbol of Life' - Quest Credit").
-# Read with type 31 only, the draenei Redemption (9600) had no use, and the
-# member hunted the furbolg it should resurrect until the hunt stalled and it
-# asked the guild for help (#781). A spell with no such row (a self cast, a
-# spell focus, a corpse nearby) is not a use-item-on.
-USE_ITEMS_SQL = (
-    "SELECT it.entry AS item, CASE c.ConditionTypeOrReference "
-    "WHEN 31 THEN c.ConditionValue2 ELSE c.ConditionValue1 END AS target "
-    "FROM acore_world.item_template it "
-    "JOIN acore_world.conditions c ON c.SourceTypeOrReferenceId = 17 "
-    "AND c.SourceEntry = it.spellid_1 AND c.NegativeCondition = 0 "
-    "AND ((c.ConditionTypeOrReference = 31 AND c.ConditionValue1 = 3 "
-    "AND c.ConditionTarget = 1) OR (c.ConditionTypeOrReference = 29 "
-    "AND c.ConditionTarget = 0 AND c.ConditionValue3 = 0)) "
-    "WHERE it.spelltrigger_1 = 0 AND it.entry IN ({items})"
-)
-
-# The spell-focus gameobjects (type 8) of the foci FOCUS_ITEMS names.
-FOCUS_OBJECTS_SQL = (
-    "SELECT g.Data0 AS focus, g.entry AS entry FROM acore_world.gameobject_template g "
-    "WHERE g.type = 8 AND g.Data0 IN ({focus})"
-)
-
-# The goobers (gameobject type 10) whose use summons an objective creature, with
-# the creature's rank (THE TARGET IS SUMMONED): the goober's event (Data2) runs
-# an event_scripts row that summons it (command 10, datalong the entry), or its
-# smart script does when the goober is activated (source type 1, event 70 with
-# loot state 2), by a summon (action 12) or a timed action list (action 80,
-# source type 9) holding one. GameObject::Use runs both for a CMSG_GAMEOBJ_USE,
-# the packet `use-gameobject` sends.
-SUMMONERS_SQL = (
-    "SELECT e.datalong AS creature, g.entry AS entry, ct.`rank` AS `rank` "
-    "FROM acore_world.event_scripts e "
-    "JOIN acore_world.gameobject_template g ON g.type = 10 AND g.Data2 = e.id "
-    "JOIN acore_world.creature_template ct ON ct.entry = e.datalong "
-    "WHERE e.command = 10 AND e.datalong IN ({entries}) "
-    "UNION "
-    "SELECT s.action_param1, g.entry, ct.`rank` FROM acore_world.smart_scripts s "
-    "JOIN acore_world.gameobject_template g ON g.type = 10 AND g.entry = s.entryorguid "
-    "JOIN acore_world.creature_template ct ON ct.entry = s.action_param1 "
-    "WHERE s.source_type = 1 AND s.event_type = 70 AND s.event_param1 = 2 "
-    "AND s.action_type = 12 AND s.action_param1 IN ({entries}) "
-    "UNION "
-    "SELECT a.action_param1, g.entry, ct.`rank` FROM acore_world.smart_scripts s "
-    "JOIN acore_world.gameobject_template g ON g.type = 10 AND g.entry = s.entryorguid "
-    "JOIN acore_world.smart_scripts a ON a.source_type = 9 "
-    "AND a.entryorguid = s.action_param1 AND a.action_type = 12 "
-    "JOIN acore_world.creature_template ct ON ct.entry = a.action_param1 "
-    "WHERE s.source_type = 1 AND s.event_type = 70 AND s.event_param1 = 2 "
-    "AND s.action_type = 80 AND a.action_param1 IN ({entries})"
-)
-
-# What an item the take hands over holds when the member opens it
-# (item_loot_template): the draenei Call of Fire (9467) hands over a Fireproof
-# Satchel (24336) that holds the Ritual Torch (23682) the quest asks back.
-HELD_SQL = (
-    "SELECT l.Entry AS container, l.Item AS item "
-    "FROM acore_world.item_loot_template l WHERE l.Entry IN ({items})"
-)
-
-# Every spawn of the gameobjects a quest uses (a chest, an objective, a spell
-# focus), with its height: a death knight on the ground below Acherus is told
-# from one beside the sword chest or the Runeforge by height alone
-# (guildjobs.below_its_giver).
-OBJECT_SPAWNS_SQL = (
-    "SELECT o.guid AS guid, o.id AS entry, o.map AS map_id, o.position_x AS x, "
-    "o.position_y AS y, gt.name AS name, 0 AS `rank`, 0 AS level, "
-    "o.position_z AS z "
-    "FROM acore_world.gameobject o "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = o.id "
-    "WHERE o.id IN ({entries})"
-)
+GIVERS_SQL = questworld.GIVERS_SQL
+GAMEOBJECT_GIVERS_SQL = questworld.GAMEOBJECT_GIVERS_SQL
+STARTERS_SQL = questworld.STARTERS_SQL
+CONDITIONS_SQL = questworld.CONDITIONS_SQL
+TRAINED_SQL = questworld.TRAINED_SQL
+USE_ITEMS_SQL = questworld.USE_ITEMS_SQL
+FOCUS_OBJECTS_SQL = questworld.FOCUS_OBJECTS_SQL
+SUMMONERS_SQL = questworld.SUMMONERS_SQL
+HELD_SQL = questworld.HELD_SQL
+OBJECT_SPAWNS_SQL = questworld.OBJECT_SPAWNS_SQL
 
 # The Undercity Orb of Translocation that carries Blood Elves to map 530.
 ISLE_ORB_ENTRY = 184503
@@ -1064,28 +863,8 @@ ISLE_ORB_RACE = 10
 # place radius of a spawn walk is 20: members "arrived" 9 to 19 yards off, one
 # of them on the floor below, and every use was refused as too far.
 ISLE_ORB_NEAR = 3
-# S608 is a false positive here: the interpolated value is a fixed module constant.
-ISLE_ORB_SQL = (
-    "SELECT g.guid AS guid, g.id AS entry, g.map AS map_id, "  # noqa: S608
-    "g.position_x AS x, g.position_y AS y, gt.name AS name, "
-    "g.position_z AS z "
-    "FROM acore_world.gameobject g "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = g.id "
-    "WHERE g.id = %d AND g.map = 0" % ISLE_ORB_ENTRY
-)
-
-# Every spawn of the creatures an objective names.
-SPAWNS_SQL = (
-    "SELECT c.guid AS guid, c.id AS entry, c.map AS map_id, c.position_x AS x, "
-    "c.position_y AS y, ct.name AS name, ct.`rank` AS `rank`, "
-    "ct.maxlevel AS level, c.spawntimesecs AS respawn, c.position_z AS z, "
-    "(EXISTS (SELECT 1 FROM acore_world.creature_queststarter qs WHERE qs.id = c.id) "
-    "OR EXISTS (SELECT 1 FROM acore_world.creature_questender qe WHERE qe.id = c.id)) "
-    "AS quest_holder "
-    "FROM acore_world.creature c "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "WHERE c.id IN ({entries})"
-)
+ISLE_ORB_SQL = questworld.isle_orb_sql(ISLE_ORB_ENTRY)
+SPAWNS_SQL = questworld.SPAWNS_SQL
 
 # What one member holds: the quests in its log, the quests it has been
 # rewarded, and the spells it knows (guildjobs reads the last already). A
@@ -2398,8 +2177,7 @@ def _use_blocker(quest: Quest, member) -> tuple:
 
 
 def _all_elite(spawns) -> bool:
-    spawns = list(spawns)
-    return bool(spawns) and all(s.rank >= ELITE_RANK for s in spawns)
+    return questworld.all_spawns_elite(spawns, ELITE_RANK)
 
 
 def elite_only(quest: Quest) -> bool:
@@ -2812,8 +2590,7 @@ def within_level(member, spawns) -> tuple:
     """The spawns whose creature is fewer than OVERLEVEL_MAX levels over the
     member, the ones the module's hunt does not refuse; a spawn whose level
     the world data does not give (0) is kept."""
-    gap = int(member.level) + OVERLEVEL_MAX
-    return tuple(s for s in spawns if int(s.level) < gap)
+    return questworld.spawns_within_level(spawns, member.level, OVERLEVEL_MAX)
 
 
 def outlevels_for_solo(member, quest) -> bool:
