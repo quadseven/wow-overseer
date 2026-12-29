@@ -1226,7 +1226,12 @@ def retry_passing(source) -> frozenset:
 # hours. Read on 2026-12-22: refused at 09:41, stopped at 10:48 on the way to
 # another banker, with 293 minutes left.
 TARGETED_ACTIONS = frozenset(
-    {classquest.ACTION, classquest.ACTION + "-walk", SEAT_BANK_ACTION + "-walk"}
+    {
+        classquest.ACTION,
+        classquest.ACTION + "-walk",
+        SEAT_BANK_ACTION + "-walk",
+        guildlevel.ACTION,
+    }
 )
 
 
@@ -1237,8 +1242,9 @@ def retry_targeted(source) -> frozenset:
     hunt and walk rows: the spawn refusals (classquest.SPAWN_REFUSALS) the
     planner itself moves to another pack on (refused_marks), so the moved
     hunt is asked at once. A raid seat's walk to a banker: the same words, so
-    another banker is asked at once. Empty for every other source, which the
-    gate keys on the source alone."""
+    another banker is asked at once. A level walk's too: the way out of a death
+    loop then goes to another hub (death_loop_onward). Empty for every other
+    source, which the gate keys on the source alone."""
     if action_of(source) in TARGETED_ACTIONS:
         return classquest.SPAWN_REFUSALS
     return frozenset()
@@ -9093,8 +9099,9 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     None without a world read, for a roster family member (levelroute walks
     those), with the home unread, when the hub is reached only by a crossing or
     an orb, when the member's home is already at the hub, or when a level walk
-    to that hub has killed it (deadly_hub_note). A member at the level cap
-    whose chooser refuses falls back to a capped hub choice (_capped_hub_choice).
+    to that hub has killed it (deadly_hub_note) or was refused lately
+    (refused_marks). A member at the level cap whose chooser refuses, or names
+    such a hub, falls back to a capped hub choice (_capped_hub_choice).
     The row is written as a level walk (guildlevel.ACTION), so the level
     cooldown and the deadly-way read see it."""
     if world is None or (loop is None and not _avoid_ids(avoided_zones)):
@@ -9127,12 +9134,13 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         roamers=_roamers(world, m),
         easier=_undergeared_for_escape(m, loop),
     )
-    if choice.refused or choice.orb is not None or choice.crosses:
+    closed = refused_marks(m.name, recent, guildlevel.ACTION)
+    if _no_walk_to(choice, closed):
         if int(m.level) >= guildlevel.LEVEL_CAP:
             choice = _capped_hub_choice(
                 m, loop, world, bands, opens, home_zone, avoided_zones, recent
             )
-        if choice is None or choice.refused or choice.orb is not None or choice.crosses:
+        if choice is None or _no_walk_to(choice, closed):
             return None
     master = choice.master
     if master is None or guildlevel.there(home_map, home_x, home_y, master):
@@ -9156,51 +9164,73 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     return row, choice.place or master.name
 
 
+def _way_refused(r) -> bool:
+    """Whether a level walk row was refused for its hub, before a step was
+    taken: the lasting spawn refusals."""
+    return (
+        r.action == guildlevel.ACTION
+        and r.status == "error"
+        and r.reason in classquest.SPAWN_REFUSALS
+        and r.reason not in classquest.SPAWN_SHORT_REFUSALS
+    )
+
+
+def _no_walk_to(choice, closed) -> bool:
+    """Whether no walk goes to this hub: the choice is refused, needs an orb or
+    a crossing, or its flight master is in `closed` (refused_marks)."""
+    return bool(
+        choice.refused
+        or choice.orb is not None
+        or choice.crosses
+        or (choice.master is not None and int(choice.master.spawn) in closed)
+    )
+
+
 def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
-    """A capped member's side's fitting hubs, home's map and ground first then
-    any other fitting hub, outside the loop's zone and the avoided zones, not
-    roamer-blocked and not one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    """A capped member's side's fitting hubs on the map of its home, that
+    ground first, outside the loop's zone and the avoided zones, not
+    roamer-blocked and not one whose way has killed it (deadly_hub_note) or was
+    refused (refused_marks), taxi node first; or None. An easier hub, with
+    open quests when they are read, comes first, then any whose band fits the
+    cap: the walk is a way out, not a quest errand.
     Both paths build the same walk row: this returns a Choice the existing tail
-    below turns into a `walk-to-spawn` row."""
+    below turns into a `walk-to-spawn` row, which reaches no other map."""
     team = guildlevel.side_of(m.race)
     home_map = getattr(m, "home_map", None)
     if home_map is None:
         return None
     ground = guildlevel.ground_of(team, home_map, home_zone)
     nodes = getattr(m, "taxi_nodes", None) or ()
-    fitting = guildlevel._fitting(
-        team,
-        guildlevel.LEVEL_CAP,
-        home_map,
-        home_zone,
-        bands,
-        world.masters,
-        opens,
-        nodes,
-        easier=True,
-    )
     avoided = _level_avoid(loop, avoided_zones)
     roamers = _roamers(world, m)
-    fitting = [
-        f
-        for f in fitting
-        if f.hub.zone_id not in avoided
-        and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, f.hub.zone_id, roamers)
-    ]
-    home = [
-        f
-        for f in fitting
-        if f.master.map_id == int(home_map)
-        and guildlevel._ground(team, f.hub) == ground
-    ]
-    rest = [f for f in fitting if f not in home]
-    for fit in home + rest:
-        choice = fit.choice()
-        if choice.refused or choice.orb is not None or choice.crosses:
-            continue
-        if deadly_hub_note(m, choice.master, choice, recent):
-            continue
-        return choice
+    closed = refused_marks(m.name, recent, guildlevel.ACTION)
+    for quests, easier in ((opens, True), (None, False)):
+        fitting = guildlevel._fitting(
+            team,
+            guildlevel.LEVEL_CAP,
+            home_map,
+            home_zone,
+            bands,
+            world.masters,
+            quests,
+            nodes,
+            easier=easier,
+        )
+        fitting = [
+            f
+            for f in fitting
+            if f.master.map_id == int(home_map)
+            and f.hub.zone_id not in avoided
+            and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, f.hub.zone_id, roamers)
+        ]
+        home = [f for f in fitting if guildlevel._ground(team, f.hub) == ground]
+        for fit in home + [f for f in fitting if f not in home]:
+            choice = fit.choice()
+            if _no_walk_to(choice, closed):
+                continue
+            if deadly_hub_note(m, choice.master, choice, recent):
+                continue
+            return choice
     return None
 
 
@@ -9297,7 +9327,8 @@ def death_loop_resume(m, loop, recent, world, cap, *, avoided_zones=()):
     Only a member out of the loop's zone, online, alive and out of combat, in
     the open world, whose newest hearth row applied (it landed) within
     RESUME_MINUTES, with no level walk running or cooling (`_cooling` counts a
-    passing refusal as five minutes). The walk is death_loop_onward's: from the
+    passing refusal as five minutes, and one of the way to a hub is not
+    counted, _way_refused). The walk is death_loop_onward's: from the
     home, never the loop's zone, written as a level walk."""
     if loop is None or world is None or _in_loop_zone(m, loop):
         return None
@@ -9310,7 +9341,8 @@ def death_loop_resume(m, loop, recent, world, cap, *, avoided_zones=()):
     ]
     if not hearths or min(int(r.age_minutes) for r in hearths) > RESUME_MINUTES:
         return None
-    if _cooling(m, guildlevel.ACTION, recent):
+    # A refusal of the way to one hub cost no step: the next hub is asked now.
+    if _cooling(m, guildlevel.ACTION, [r for r in recent or () if not _way_refused(r)]):
         return None
     if _held_since_hearth(m, hearths, recent) >= RESUME_HELD_RETRIES:
         return None
@@ -10520,17 +10552,18 @@ def _far_class_walk(m, spot, cap) -> bool:
     return _yards(m.x, m.y, spot.x, spot.y) > guildroute.TRAINER_WALK_YARDS
 
 
-def refused_marks(name, recent) -> dict:
+def refused_marks(name, recent, action=classquest.ACTION) -> dict:
     """spawn id -> minutes since the newest evidence that the spawn is out of
     reach of this member: a walk to it that the module refused or that ended
     short (classquest.SPAWN_REFUSALS), still inside its hold (a stall or a death
     SPAWN_SHORT_MINUTES, the rest SPAWN_REFUSED_MINUTES) and written after
-    classquest.TRIED_EPOCH."""
+    classquest.TRIED_EPOCH. Only the walk rows of `action` count, as in
+    deadly_ways."""
     marks = {}
     for r in recent or ():
         if (
             r.name != name
-            or r.action != classquest.ACTION
+            or r.action != action
             or not r.spawn
             or r.reason not in classquest.SPAWN_REFUSALS
             or _before_epoch(r)
@@ -10546,7 +10579,7 @@ def refused_marks(name, recent) -> dict:
         if age < hold:
             marks[r.spawn] = min(age, marks.get(r.spawn, age))
     # A spawn the member has died on the way to more than once is left long.
-    for spawn, (_deaths, newest) in deadly_ways(name, recent).items():
+    for spawn, (_deaths, newest) in deadly_ways(name, recent, action).items():
         marks[spawn] = min(newest, marks.get(spawn, newest))
     return marks
 
