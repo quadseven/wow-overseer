@@ -1163,8 +1163,9 @@ class EveryFamilysGuild(unittest.TestCase):
         )
         once = self.body("_guild_corps_once")
         self.assertIn("_names_of, cohort", once)
+        # The raid's supply is planned for the other families' guilds too.
         self.assertLess(
-            once.index("if cohort is not None:"), once.index("self._raid_supply_once(")
+            once.index("self._raid_supply_once("), once.index("if cohort is not None:")
         )
 
     def test_every_guildmates_letters_and_bags_are_read(self):

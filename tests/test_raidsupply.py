@@ -1173,12 +1173,18 @@ class TheBridgePassRuns(unittest.TestCase):
     )
 
     def run_pass(
-        self, at_vault=True, at_counter=True, listings=(), farm=None, extra_over=None
+        self,
+        at_vault=True,
+        at_counter=True,
+        listings=(),
+        farm=None,
+        extra_over=None,
+        night=None,
     ):
         """`farm` adds to the Cave: "members" and "posts" beside the
         alchemist, "recent" farmassign rows, "tasks" standing from a pass."""
         farm = farm or {}
-        world = {"rows": [], "auction": [], "judgments": [], "steps": []}
+        world = {"rows": [], "auction": [], "judgments": [], "steps": [], "orders": []}
         log = _Log()
         oden = alchemist(
             carried=(held(1, 13464, 6), held(2, 13465, 3), held(3, VIAL, 3))
@@ -1227,7 +1233,9 @@ class TheBridgePassRuns(unittest.TestCase):
                 log.info("%s: %s", prefix, n) for n in notes
             ],
             "_fetch_raid_supply_facts": lambda m: extra,
-            "_request_fire_potion_order": lambda lines: None,
+            "_request_fire_potion_order": lambda lines: world["orders"].append(
+                tuple(lines)
+            ),
             "_insert_jev_judgment": lambda j: world["judgments"].append(j),
             "_fetch_teams": lambda names: {n: "alliance" for n in names},
             "_fetch_auction_listings": lambda entries, house: list(listings),
@@ -1247,6 +1255,7 @@ class TheBridgePassRuns(unittest.TestCase):
         class Self:
             _corps_steps = {}
             _raid_supply_said = {}
+            _raid_supply_night = dict(night or {})
             _farm_tasks = dict(farm.get("tasks") or {})
             _mail_walk_tasks = set()
             _jev = types.SimpleNamespace(
@@ -1282,6 +1291,16 @@ class TheBridgePassRuns(unittest.TestCase):
         )
         self.assertIn("raid supply: started 1 step(s)", log.lines)
         self.assertIn("Cave", me._raid_supply_said)
+
+    def test_the_fire_potion_order_carries_the_other_guilds_last_shortfall(self):
+        other = types.SimpleNamespace(name="kept from the other family's pass")
+        old = types.SimpleNamespace(name="this guild's line of the pass before")
+        world, _, me = self.run_pass(night={"Bonkers": (other,), "Cave": (old,)})
+        self.assertEqual(len(world["orders"]), 1)
+        self.assertIn(other, world["orders"][0])
+        self.assertNotIn(old, world["orders"][0])
+        self.assertEqual(world["orders"][0], (other, *me._raid_supply_night["Cave"]))
+        self.assertTrue(me._raid_supply_night["Cave"])
 
     def test_the_bridge_pass_logs_short_reagent_and_drink_seats_from_seat_facts(self):
         _, default_log, _ = self.run_pass()
