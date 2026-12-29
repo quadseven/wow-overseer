@@ -3520,42 +3520,63 @@ def _explore(cat: Catalogue, member, skip, left):
     return _move(EXPLORE, member, quest, spot, said)
 
 
-def _reward_source_takes(cat: Catalogue, member, skip, already) -> list:
-    """Take rows for a quest that hands over an item a quest of this zone still
-    needs (Quest.rewarded_by). The source may sit in another zone, and it stays
-    worth doing past the grey line: nothing else hands the item over, so the
-    zone's quest waits until it is rewarded."""
-    wanted = []
+def _quests_waiting_on_a_reward(cat: Catalogue, member, skip) -> list:
+    """Quests of this zone whose only closed gate is an unearned reward."""
+    waiting = []
     for qid, facts in cat.facts.items():
         if facts.zone != int(member.zone) or qid in skip:
             continue
         quest = cat.quest(qid)
         if quest is None or not _reward_unearned(member, quest):
             continue
-        if not open_to(cat, member, qid, skip, ignore_reward=True):
+        if open_to(cat, member, qid, skip, ignore_reward=True):
+            waiting.append(quest)
+    return waiting
+
+
+def _unearned_sources(quest, member, seen, skip) -> list:
+    """Source quests that still owe `quest` an item, skipping ones already
+    chosen or already rewarded."""
+    done = set(member.quests_done)
+    wanted = []
+    for item, src in quest.rewarded_by:
+        if src in seen or src in skip or src in wanted:
             continue
-        for item, src in quest.rewarded_by:
-            if src in already or src in skip or src in wanted:
-                continue
-            sources = {s for it, s in quest.rewarded_by if it == item}
-            if sources & set(member.quests_done):
-                continue
-            wanted.append(src)
+        sources = {s for it, s in quest.rewarded_by if it == item}
+        if sources & done:
+            continue
+        wanted.append(src)
+    return wanted
+
+
+def _source_take(cat: Catalogue, member, src, skip):
+    """One take row for `src`, or None when it cannot be taken now. The grey
+    line is skipped: the item has no other source."""
+    if src in member.quest_log or src in member.quests_done:
+        return None
+    src_quest = cat.quest(src)
+    if src_quest is None or not open_to(cat, member, src, skip, ignore_worth=True):
+        return None
+    spot = _nearest(member, friendly_starters(cat, member, src_quest))
+    if spot is None:
+        return None
+    return (_yards(member, spot), src, src_quest, spot)
+
+
+def _reward_source_takes(cat: Catalogue, member, skip, already) -> list:
+    """Take rows for a quest that hands over an item a quest of this zone still
+    needs (Quest.rewarded_by). The source may sit in another zone, and it stays
+    worth doing past the grey line: nothing else hands the item over, so the
+    zone's quest waits until it is rewarded."""
     out = []
     seen = set(already)
-    for src in wanted:
-        if src in seen or src in member.quest_log or src in member.quests_done:
-            continue
-        src_quest = cat.quest(src)
-        if src_quest is None:
-            continue
-        if not open_to(cat, member, src, skip, ignore_worth=True):
-            continue
-        spot = _nearest(member, friendly_starters(cat, member, src_quest))
-        if spot is None:
-            continue
-        out.append((_yards(member, spot), src, src_quest, spot))
-        seen.add(src)
+    for quest in _quests_waiting_on_a_reward(cat, member, skip):
+        for src in _unearned_sources(quest, member, seen, skip):
+            row = _source_take(cat, member, src, skip)
+            if row is None:
+                continue
+            out.append(row)
+            seen.add(src)
     return out
 
 
