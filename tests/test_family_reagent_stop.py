@@ -147,7 +147,7 @@ class TheErrandMakesTheStop(unittest.TestCase):
     def setUp(self):
         self.client = object.__new__(self.bridge.Bridge)
         self.written, self.aims = [], []
-        self.standing = {}
+        self.standing, self.x = {}, {}
         self.free = {"Lead": 20, "Mage": 20}
         self.marks = {}
 
@@ -158,8 +158,15 @@ class TheErrandMakesTheStop(unittest.TestCase):
         self.client._town_errand_aim = aim
         self.members = [_buyer()]
         patches = {
-            "_fetch_family_reagent_buyers": lambda names: (self.members, SPELLS),
+            "_fetch_family_reagent_buyers": lambda names: (
+                [m for m in self.members if m.name in names],
+                SPELLS,
+            ),
             "_fetch_class_reagent_vendors": self._vendors,
+            "_fetch_positions": lambda names: {
+                n: {"map_id": 0, "pos_x": self.x.get(n, -8815.0), "pos_y": 653.0}
+                for n in names
+            },
             "_fetch_free_slots": lambda names: dict(self.free),
             "_fetch_town": lambda name: towntrip.Town(
                 vendor=name in self.standing,
@@ -229,6 +236,15 @@ class TheErrandMakesTheStop(unittest.TestCase):
             self.assertFalse(self.tick(301.0))
         self.assertIn("Mage did not reach", said.output[0])
         self.assertEqual([], self.written)
+
+    def test_nobody_waits_for_a_buyer_that_is_far_away(self):
+        reach = self.bridge.TOWN_ERRAND_VENDOR_YARDS
+        self.x["Mage"] = -8815.0 + reach + 1.0
+        self.assertTrue(self.tick(0.0))
+        self.assertEqual([], self.aims)
+        self.marks.clear()
+        self.x["Mage"] = -8815.0 + reach
+        self.assertFalse(self.tick(0.0))
 
     def test_another_vendor_on_the_way_is_not_the_seller(self):
         self.tick(0.0)

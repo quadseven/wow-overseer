@@ -29444,6 +29444,11 @@ class Bridge(discord.Client):
             except Exception:
                 log.exception("town errand: pass failed; retrying next cycle")
             await self._for_other_families("town errand", self._town_errand_once)
+            try:
+                await self._rune_walks_once()
+            except Exception:
+                log.exception("rune walk: pass failed; retrying next cycle")
+            await self._for_other_families("rune walk", self._rune_walks_once)
             said = _town_errand_heartbeat(said, time.monotonic())
             await asyncio.sleep(TOWN_ERRAND_CYCLE_SECONDS)
 
@@ -30540,8 +30545,13 @@ class Bridge(discord.Client):
                 and now - marks["reagent settle"] >= TOWN_ERRAND_SETTLE_SECONDS)
 
     async def _town_errand_reagent_stop(self, state, names, leader):
-        """classreagents.errand_stop measured from the hub. A purchase leaves
-        each member the free slots a run needs (guildrun.BAG_ROOM_FREE_SLOTS)."""
+        """classreagents.errand_stop measured from the hub, for the members near
+        it: nobody waits for one that is far away (_rune_walks_once). A purchase
+        leaves each member the free slots a run needs
+        (guildrun.BAG_ROOM_FREE_SLOTS)."""
+        at = await asyncio.to_thread(_fetch_positions, names)
+        names = [name for name in names if townerrand.in_range(
+            state.hub, at.get(name), TOWN_ERRAND_VENDOR_YARDS)]
         members, spell_reagents = await asyncio.to_thread(
             _fetch_family_reagent_buyers, names)
         short = {entry for member in members for entry in classreagents.wanted(
@@ -30558,6 +30568,183 @@ class Bridge(discord.Client):
             members, spell_reagents, rows, craft=guildjobs.CRAFT_SPELLS,
             rooms={name: max(0, slots - guildrun.BAG_ROOM_FREE_SLOTS)
                    for name, slots in free.items()})
+
+    async def _rune_walks_once(self, cohort=None) -> None:
+        """Each mage of an individual family fetches its own runes (#2622).
+
+        THE INDIVIDUAL HALF OF `_town_errand_reagents`, as the mail and the bank
+        have one (#2406). Such a family does not travel together, so its mage
+        never stood near the errand's stop. It is aimed at the nearest seller
+        on its own ground (classreagents.own_walk), into an empty column only,
+        and buys there with its own gold. The walk is given back as soon as the
+        family runs, stages, holds a raid seat or starts a town errand.
+        """
+        names, leader = await asyncio.to_thread(_family_of, cohort)
+        if not names or not leader or not _pass_completed("campaign_queue"):
+            return
+        kept = await asyncio.to_thread(
+            _memo_read, classreagents.OWN_WALK_KIND, strict=True)
+        walks = {n: kept[n][0] for n in names if n in kept}
+        rows = await self._rune_walk_rows(names, leader, cohort)
+        if rows is None:
+            for name, walk in sorted(walks.items()):
+                if not walk["ended"]:
+                    await self._end_rune_walk(
+                        name, walk, "its family acts together again", rest=False)
+            return
+        for name, walk in sorted(walks.items()):
+            if not walk["ended"]:
+                await self._rune_walk_on(name, walk, rows[name])
+        now = time.time()
+        idle = [n for n in names
+                if not rows[n]["travel_npc"] and not rows[n]["in_combat"]
+                and (n not in walks or walks[n]["ended"] and now - walks[n]["ended"]
+                     >= classreagents.OWN_WALK_REST_SECONDS)]
+        if tuple(sorted(names)) not in _TRADE_TURN_NO_TOWN:
+            await self._rune_walks_start(idle, walks, rows, cohort)
+
+    async def _rune_walk_rows(self, names, leader, cohort):
+        """The family's fresh rows while its mage may walk alone, else None."""
+        if not await self._town_pass_alone(names, cohort):
+            return None
+        if _TOWN_ERRANDS.get(tuple(sorted(names)), townerrand.State()).active:
+            return None
+        rows, _recent, busy = await asyncio.to_thread(_solo_bank_rows, names)
+        # A fight is each member's own: a sibling's does not end a walk.
+        calm = {name: dict(row, in_combat=0) for name, row in rows.items()}
+        if leader not in rows or not await asyncio.to_thread(
+                _solo_bank_idle, names, leader, calm, busy, time.monotonic()):
+            return None
+        return rows
+
+    async def _rune_walks_start(self, idle, walks, rows, cohort) -> None:
+        """Send each of `idle` that is short of a rune and may buy one."""
+        members, spell_reagents = await asyncio.to_thread(
+            _fetch_family_reagent_buyers, idle)
+        members = [m for m in members if set(classreagents.BOUGHT_FIRST).intersection(
+            classreagents.wanted(m, spell_reagents, guildjobs.CRAFT_SPELLS))]
+        if not members:
+            return
+        free = await asyncio.to_thread(_fetch_free_slots, [m.name for m in members])
+        for member in members:
+            name, at = member.name, rows[member.name]
+            if await asyncio.to_thread(_craft_window_open_for, [name]):
+                continue
+            sellers = await asyncio.to_thread(_fetch_rune_sellers, at["map_id"])
+            spot = classreagents.own_walk(
+                member, spell_reagents, sellers, at, craft=guildjobs.CRAFT_SPELLS,
+                room=max(0, free.get(name, 0) - guildrun.BAG_ROOM_FREE_SLOTS),
+                missed=walks.get(name, {}).get("missed", 0))
+            if not spot:
+                continue
+            walk = {"aim": "", "vendor": int(spot["vendor"]),
+                    "name": str(spot["vendor_name"] or ""),
+                    "place": [int(spot["map_id"]), float(spot["x"]),
+                              float(spot["y"]), float(spot["z"])],
+                    "started": time.time(), "bought": 0, "ended": 0, "missed": 0}
+            if await self._aim_rune_walk(name, walk, at):
+                log.info("rune walk (individual): %s walks to %s, %d yards away, "
+                         "for its own runes%s", name, walk["name"],
+                         spot["yards"], _family_label(cohort))
+
+    async def _aim_rune_walk(self, name, walk, at) -> bool:
+        """Put the walk's aim into the member's column; whether it landed.
+
+        The module walks to a named creature only within
+        townerrand.TOWN_SERVICE_YARDS and holds a member there, and walks to a
+        place from anywhere on its map but holds nobody. So the place comes
+        first and the name takes over, as on the way to a far banker.
+        """
+        map_id, x, y, z = walk["place"]
+        near = townerrand.in_range({"map_id": map_id, "x": x, "y": y}, at,
+                                   townerrand.TOWN_SERVICE_YARDS)
+        aim = str(walk["vendor"]) if near else travel.ground_aim(map_id, x, y, z)
+        column = at["travel_npc"]
+        if not aim or column == aim:
+            return False
+        # A named creature is no place the death checks can read.
+        place = travel.ground_aim(map_id, x, y, z) or ""
+        deaths = await asyncio.to_thread(_fetch_recent_deaths, [name])
+        why = _deadly_walks(deaths, {name: at}, [name], place)
+        if why:
+            log.warning("rune walk (individual): %s is not sent: %s", name, why[name])
+        if why or not await self._aimable_alone("reagents", [name], place):
+            return False
+        # Written down first: a walk without its record would never be ended.
+        old, walk["aim"] = walk["aim"], aim
+        if not await asyncio.to_thread(_keep_rune_walk, name, walk):
+            return False
+        if column and column == old:
+            await asyncio.to_thread(_release_trade_errand, name, old)
+        return bool(await asyncio.to_thread(_aim_members_alone, [name], aim))
+
+    async def _rune_walk_on(self, name, walk, at) -> None:
+        """Move one mage's walk on: buy at the seller, or end what is over."""
+        now = time.time()
+        if walk["bought"]:
+            if now - walk["bought"] >= TOWN_ERRAND_SETTLE_SECONDS:
+                await self._end_rune_walk(name, walk, "it has bought")
+            return
+        if at["travel_npc"] not in ("", walk["aim"]):
+            await self._end_rune_walk(name, walk, "it has another errand")
+            return
+        if now - walk["started"] >= classreagents.OWN_WALK_SECONDS:
+            walk["missed"] = walk["vendor"]
+            await self._end_rune_walk(name, walk, "it did not arrive in time")
+            return
+        town = await asyncio.to_thread(_fetch_town, name)
+        if not town.stocks.intersection(classreagents.BOUGHT_FIRST):
+            await self._aim_rune_walk(name, walk, at)
+            return
+        # Named now, so that the module holds it at the counter.
+        await self._aim_rune_walk(name, walk, at)
+        buys = await self._rune_walk_buys(name, at, town.stocks)
+        if not buys:
+            await self._end_rune_walk(name, walk, "it can buy nothing there")
+            return
+        walk["bought"] = now
+        if not await asyncio.to_thread(_keep_rune_walk, name, walk):
+            return
+        seen = await asyncio.to_thread(_recent_town_keys, GIVE_RETRY_MINUTES)
+        for buy in buys:
+            if (name, buy.command) in seen:
+                continue
+            await asyncio.to_thread(_insert_town_errand, towntrip.Errand(
+                name, towntrip.BUY_KIND, buy.command,
+                "a class reagent it is short of", buy.ceiling))
+            log.info("rune walk (individual): %s buys %d of %s for up to %d copper",
+                     name, buy.units, buy.name, buy.ceiling)
+
+    async def _rune_walk_buys(self, name, at, stocks) -> tuple:
+        """What `name` buys of the class reagents sold where it stands."""
+        members, spell_reagents = await asyncio.to_thread(
+            _fetch_family_reagent_buyers, [name])
+        members = [member for member in members if member.name == name]
+        short = {entry for member in members for entry in classreagents.wanted(
+            member, spell_reagents, guildjobs.CRAFT_SPELLS)} & set(stocks)
+        if not short:
+            return ()
+        here = bag_pressure.Standing(name=name, map_id=int(at["map_id"]),
+                                     x=float(at["pos_x"]), y=float(at["pos_y"]))
+        offered = await asyncio.to_thread(
+            _fetch_class_reagent_vendors, here, short, TOWN_ERRAND_VENDOR_YARDS)
+        free = await asyncio.to_thread(_fetch_free_slots, [name])
+        stop = classreagents.errand_stop(
+            members, spell_reagents, offered, craft=guildjobs.CRAFT_SPELLS,
+            rooms={name: max(0, free.get(name, 0) - guildrun.BAG_ROOM_FREE_SLOTS)})
+        return stop.buys.get(name, ())
+
+    async def _end_rune_walk(self, name, walk, why, rest=True) -> None:
+        """Give the walk's own aim back, and nobody else's, then rest or forget."""
+        if walk["aim"]:
+            await asyncio.to_thread(_release_trade_errand, name, walk["aim"])
+        log.info("rune walk (individual): %s's walk to %s ends, because %s",
+                 name, walk["name"], why)
+        if rest:
+            walk["ended"] = time.time()
+            await asyncio.to_thread(_keep_rune_walk, name, walk)
+        else:
+            await asyncio.to_thread(_memo_delete, classreagents.OWN_WALK_KIND, name)
 
     async def _town_errand_vendor(self, state, names, leader, positions,
                                   cohort, now, marks) -> bool:
@@ -51325,6 +51512,40 @@ def _fetch_class_reagent_vendors(here, entries, cap_yards) -> list:
                 return []
             raise
         return [dict(row) for row in cur.fetchall()]
+
+
+_RUNE_SELLERS_SQL = (
+    "SELECT cr.id AS vendor, ct.name AS vendor_name, cr.map AS map_id, "
+    "cr.position_x AS x, cr.position_y AS y, cr.position_z AS z, "
+    "it.entry AS entry, it.name AS item_name, it.BuyPrice AS price, "
+    "it.BuyCount AS buy_count, ft.EnemyGroup AS enemy_group "
+    "FROM acore_world.npc_vendor nv "
+    "JOIN acore_world.creature cr ON cr.id = nv.entry "
+    "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
+    "JOIN acore_world.item_template it ON it.entry = nv.item "
+    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
+    "WHERE cr.map = %s AND (ct.npcflag & %s) <> 0 AND "
+    + towntrip.REAL_SPAWN_SQL + " AND nv.maxcount = 0 "
+    "AND it.entry IN (%s, %s) AND it.BuyPrice > 0"
+)
+
+
+def _fetch_rune_sellers(map_id) -> list:
+    """Every spawn on `map_id` that sells a mage's runes, of both sides
+    (classreagents.own_walk leaves the other side's out)."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_RUNE_SELLERS_SQL, (
+            int(map_id), towntrip.NPC_FLAG_VENDOR, *classreagents.BOUGHT_FIRST))
+        return [dict(row) for row in cur.fetchall()]
+
+
+def _keep_rune_walk(name: str, walk: dict) -> bool:
+    """Record a mage's own walk so that a restart still ends it, and read it
+    back: an aim nobody remembers would hold the column for good."""
+    _memo_upsert(classreagents.OWN_WALK_KIND, name, walk, walk["started"],
+                 walk["started"] + 24 * 3600)
+    kept = _memo_read(classreagents.OWN_WALK_KIND).get(name)
+    return bool(kept) and kept[0] == walk
 
 
 def _fetch_unpetted(names) -> set:
