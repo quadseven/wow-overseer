@@ -2992,11 +2992,50 @@ def _lost_item_move(member, quest: Quest, using, block: str, why: str):
     return None
 
 
+def _summoned_focus(using) -> bool:
+    """Whether a use's spell focus stands only after its quest is taken
+    (SCRIPTED_FOCI): a script summons it on the take and it is gone later."""
+    return (
+        using is not None
+        and using.verb == USE_HERE
+        and using.provided
+        and FOCUS_ITEMS.get(using.item) in SCRIPTED_FOCI
+    )
+
+
+def _gone_focus_move(member, quest: Quest, using, why: str):
+    """The ABANDON move for a quest whose item found no spell focus, else None.
+
+    THE CIRCLE STANDS ONLY AFTER THE TAKE. The Binding (1795) has its circle
+    summoned when the quest is taken, for about 15 minutes. A member that came
+    later used its tome on bare ground again and again, and the quest stayed in
+    its log for weeks. Taken anew from the giver beside the circle, it brings
+    the circle and the tome back. The use is tried first: another member's take
+    may have the circle standing."""
+    if (
+        _summoned_focus(using)
+        and using.item in getattr(member, "used_in_vain", ())
+        and _status(member, quest.id) == STATUS_INCOMPLETE
+    ):
+        said = "%s drops %s to take it again: its circle stands only after the take" % (
+            member.name,
+            quest.title,
+        )
+        return Move(ABANDON, quest.id, quest.klass, None, said, "", why)
+    return None
+
+
 def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
     """The member's work on an incomplete quest (a hunt, or a use), or why it
     is blocked."""
     quest = remaining(quest, member)
     using = _pending_use(quest, member)
+    gone = _gone_focus_move(member, quest, using, why)
+    if gone is not None:
+        return gone
+    if _summoned_focus(using) and quest.id in getattr(member, "recently_taken", ()):
+        # The take summoned the focus anew, so the uses before it do not count.
+        tried, held_off = (), frozenset()
     if quest.id in held_off:
         if using is not None:
             said = "%s: using it changed nothing through %d target(s)" % (
