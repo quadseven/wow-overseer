@@ -178,5 +178,44 @@ class AQuesterGoesForTheGumThenFinishes(unittest.TestCase):
         )
 
 
+def covered(**kw):
+    """A quest whose one item gap is another quest's reward, and one kill."""
+    base = dict(
+        id=1,
+        title="Fixture",
+        klass=0,
+        min_level=1,
+        races=0,
+        prev=0,
+        reward=0,
+        display=0,
+        group=0,
+        items=((1, 1),),
+        rewarded_by=((1, 99),),
+        kills=((555, 1),),
+    )
+    base.update(kw)
+    return classquest.Quest(**base)
+
+
+class AUseExcusesOnlyTheKillItFeeds(unittest.TestCase):
+    def test_a_use_does_not_clear_a_kill_it_does_not_summon(self):
+        quest = covered(uses=(classquest.Use(verb=classquest.USE_ITEM),))
+        self.assertFalse(questers._reward_covers(quest))
+
+    def test_a_use_clears_the_kill_it_summons(self):
+        quest = covered(
+            uses=(classquest.Use(verb=classquest.USE_ITEM, summons=(555,)),)
+        )
+        self.assertTrue(questers._reward_covers(quest))
+
+    def test_a_spawned_kill_stays_covered_beside_an_unrelated_use(self):
+        quest = covered(
+            fields=(classquest.Spawn(1, 555, 0, 0.0, 0.0),),
+            uses=(classquest.Use(verb=classquest.USE_ITEM, summons=(777,)),),
+        )
+        self.assertTrue(questers._reward_covers(quest))
+
+
 if __name__ == "__main__":
     unittest.main()

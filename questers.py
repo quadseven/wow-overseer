@@ -840,8 +840,13 @@ def _reward_covers(quest) -> bool:
         return False
     spawned = {s.entry for s in quest.fields}
     spawned.update(e for u in quest.uses for e in u.summons)
-    fed = any(u.verb in (classquest.USE_ITEM, classquest.USE_HERE) for u in quest.uses)
-    return all(entry in spawned or fed for entry, _count in quest.kills)
+    fed = {
+        e
+        for u in quest.uses
+        if u.verb in (classquest.USE_ITEM, classquest.USE_HERE)
+        for e in u.summons
+    }
+    return all(entry in spawned or entry in fed for entry, _count in quest.kills)
 
 
 def _sourced_now(quest) -> bool:
