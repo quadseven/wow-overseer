@@ -304,6 +304,35 @@ class AWalkUnderWayIsGivenBack(unittest.TestCase):
             change(p)
             self.assertEqual("", p.tick(1030))
 
+    def test_one_that_has_bought_rests_as_after_any_purchase(self):
+        p = _Pass()
+        p.tick(1000)
+        p.x["Og"], p.stocks["Og"] = 2000.0, (*RUNES, 17020)
+        p.tick(1030)
+        p.world.in_run = True
+        p.tick(1060)
+        p.world.in_run, p.x["Og"], p.stocks = False, 0.0, {}
+        rest = classreagents.OWN_WALK_REST_SECONDS
+        self.assertEqual("", p.tick(1060 + rest - 1))
+        self.assertEqual(PLACE, p.tick(1060 + rest))
+
+    def test_one_that_has_not_bought_rests_for_a_short_time(self):
+        p = _Pass()
+        p.tick(1000)
+        p.world.in_run = True
+        p.tick(1030)
+        p.world.in_run = False
+        rest = classreagents.OWN_WALK_SHORT_REST_SECONDS
+        self.assertEqual("", p.tick(1030 + rest - 1))
+        self.assertEqual(PLACE, p.tick(1030 + rest))
+
+    def test_a_record_of_the_version_before_rests_as_it_did(self):
+        p = _Pass()
+        p.memos["Og"] = ({"ended": 1000, "missed": 0}, 1000)
+        rest = classreagents.OWN_WALK_REST_SECONDS
+        self.assertEqual("", p.tick(1000 + rest - 1))
+        self.assertEqual(PLACE, p.tick(1000 + rest))
+
     def test_a_fight_on_the_way_does_not_end_it(self):
         p = _Pass()
         p.tick(1000)
