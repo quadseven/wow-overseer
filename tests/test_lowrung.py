@@ -1,4 +1,4 @@
-"""The low rungs of cloth, leather and stone have a feed (#2502).
+"""The low rungs of cloth, leather, stone and herbs have a feed (#2502).
 
 Read from the dev realm on 2026-11-15: a guild vault held 35 Rough Stone
 against a target of 62, and the guild's miners and skinners at level 60 were
@@ -18,6 +18,7 @@ import lowrung
 from test_guildsocial_bridge import bridge
 
 ROUGH_STONE, COARSE_STONE = 2835, 2836
+PEACEBLOOM, SILVERLEAF, BRIARTHORN = 2447, 765, 2450
 LIGHT_LEATHER, LINEN, WOOL = 2318, 2589, 2592
 SILK, MAGEWEAVE = 4306, 4338
 WOOL_ITEM = bf.Item(WOOL, "Wool Cloth", 7, 5, 1, 20, 33)
@@ -105,6 +106,33 @@ class AMemberWhoOutgrewARungIsSentBackToIt(unittest.TestCase):
         self.assertEqual(
             (39,), feed_plan([ready], {"Cave": {COARSE_STONE: 10}})["Ready"].locks
         )
+
+    def test_a_herbalist_is_sent_to_the_herb_an_alchemist_is_short_of(self):
+        picker = member("Pick", 60, {gj.HERBALISM: 123})
+        feed = feed_plan(
+            [picker], {"Cave": {BRIARTHORN: 30}}, crafters={BRIARTHORN: ("Brew",)}
+        )["Pick"]
+        self.assertEqual((lowrung.HERB, (31,)), (feed.kind, feed.locks))
+        self.assertIn("Pick picks the nodes it grows on", lowrung.line(feed))
+
+    def test_a_herb_needs_the_skill_to_open_its_node(self):
+        green = member("Green", 60, {gj.HERBALISM: 69})
+        self.assertEqual({}, feed_plan([green], {"Cave": {BRIARTHORN: 30}}))
+        ready = member("Ready", 60, {gj.HERBALISM: 70})
+        self.assertIn("Ready", feed_plan([ready], {"Cave": {BRIARTHORN: 30}}))
+        miner = member("Digz", 60, {gj.MINING: 300})
+        self.assertEqual({}, feed_plan([miner], {"Cave": {BRIARTHORN: 30}}))
+
+    def test_herbs_of_the_same_nodes_share_their_two_pickers(self):
+        crew = [member("H%d" % i, 60, {gj.HERBALISM: 100}) for i in range(4)]
+        short = {"Cave": {PEACEBLOOM: 90, SILVERLEAF: 80, BRIARTHORN: 5}}
+        got = [f.entry for f in feed_plan(crew, short).values()]
+        self.assertEqual([PEACEBLOOM] * 2 + [BRIARTHORN] * 2, got)
+        self.assertEqual([], feed_unfed(crew, short))
+
+    def test_every_herb_rung_is_eaten_by_the_alchemy_ladder(self):
+        herbs = {r.entry for r in lowrung.RUNGS.values() if r.kind == lowrung.HERB}
+        self.assertLessEqual(herbs, bf.LADDER_ENTRIES)
 
     def test_cloth_goes_to_a_member_with_no_gathering_field_of_its_own(self):
         free = member("Free", 60, {})
