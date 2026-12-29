@@ -722,6 +722,10 @@ class Member:
     # them yet; the planner trusts the take for it, and for nothing else
     # (classquest._missing_item_blocker).
     recently_taken: frozenset = frozenset()
+    # The items whose `use-item-here` changed nothing since the member last took a
+    # quest: a spell focus that stands only after the take is gone
+    # (classquest._gone_focus_move).
+    used_in_vain: frozenset = frozenset()
     # The crafting trades this member is its guild's guinea pig for
     # (guineapig.py, #2398), set by `plan`: a new craft path staged CORPS
     # reaches only these.
@@ -13755,14 +13759,29 @@ def with_recent_takes(m, recent):
         for r in mine
         if r.taken and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
     )
+    vain = _used_in_vain(mine)
     if not taken:
-        return m
+        return replace(m, used_in_vain=vain) if vain else m
     log = dict(m.quest_log or {})
     for quest in taken:
         if quest in log or quest in m.quests_done or _dropped_since_take(mine, quest):
             continue
         log[quest] = classquest.STATUS_INCOMPLETE
-    return replace(m, recently_taken=taken, quest_log=log)
+    return replace(m, recently_taken=taken, quest_log=log, used_in_vain=vain)
+
+
+def _used_in_vain(rows) -> frozenset:
+    """The items of the `use-item-here` rows that changed nothing and are newer
+    than the member's newest take."""
+    took = min((int(r.age_minutes) for r in rows if r.taken), default=None)
+    out = set()
+    for r in rows:
+        found = re.match(r"use-item-here item:(\d+)\b", str(r.command or ""))
+        if not found or r.status != "unchanged":
+            continue
+        if took is None or int(r.age_minutes) < took:
+            out.add(int(found.group(1)))
+    return frozenset(out)
 
 
 def _dropped_since_take(rows, quest) -> bool:
