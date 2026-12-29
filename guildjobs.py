@@ -11389,27 +11389,28 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
 # more. So the crossing for a finished quest carries the walk to its ender and the
 # hand-in, and the bridge writes them when it lands (bridge._class_cross_row).
 def _landing_rows(m, move, book, recent, cap) -> tuple:
-    """Walk to the orb quest's starter or a finished boat quest's ender.
-    Walk alone if the bags cannot hold the quest items. Skip a lethal way
-    or a hand-in that still needs a bank withdrawal."""
+    """Walk to the orb quest's starter, or to the use it is left at, or to a
+    finished quest's ender. Walk alone if the bags cannot hold the quest items.
+    Skip a lethal way or a hand-in that still needs a bank withdrawal."""
     quest = book.quest(move.quest) if book is not None else None
     if quest is None:
         return ()
-    if move.kind == classquest.ISLE_ORB:
-        kind, givers = classquest.TAKE, quest.starters
-    elif (m.quest_log or {}).get(quest.id) == classquest.STATUS_COMPLETE:
-        if m.quest_withdrawals.get(quest.id):
-            return ()
-        kind, givers = classquest.TURN_IN, quest.enders
-    else:
+    kind, spawns, use = classquest.next_work(quest, m)
+    if kind == classquest.HUNT:
         return ()
-    spots = classquest.own_side(m, givers)
-    giver = next((s for s in spots if int(s.map_id) == int(move.to_map)), None)
-    if giver is None:
+    if kind != classquest.TURN_IN and move.kind != classquest.ISLE_ORB:
         return ()
-    ashore = replace(move, kind=kind, spot=giver)
+    if kind == classquest.TURN_IN and m.quest_withdrawals.get(quest.id):
+        return ()
+    spots = spawns if use is not None else classquest.own_side(m, spawns)
+    spot = next((s for s in spots if int(s.map_id) == int(move.to_map)), None)
+    if spot is None:
+        return ()
+    ashore = replace(move, kind=kind, spot=spot, use=use)
     if deadly_way_note(m, ashore, recent):
         return ()
+    if use is not None:
+        return _use_rows(m, ashore, cap)
     walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
     need = class_room_needed(m, ashore, book)
     room = m.free_slots is None or int(m.free_slots) >= need
@@ -11445,18 +11446,24 @@ def _rows_after_take(m, move, book, cap) -> tuple:
         use = classquest.use_after_take(quest)
     if use is None:
         return ()
-    after = replace(move, kind=classquest.USE, use=use, spot=use.spots[0])
     # Its walk is always written: the member stands at the giver by then.
+    return _use_rows(
+        m, replace(move, kind=classquest.USE, use=use, spot=use.spots[0]), cap
+    )
+
+
+def _use_rows(m, move, cap) -> tuple:
+    """(the walk to a USE move's spot, the use made there)."""
     return (
         guildcorps.Row(
             "job",
-            _class_spot(after).command + _cap_word(cap),
+            _class_spot(move).command + _cap_word(cap),
             "",
             source_for(classquest.ACTION + "-walk", m.name),
         ),
         guildcorps.Row(
             "quest",
-            classquest.use_command(use, after.spot),
+            classquest.use_command(move.use, move.spot),
             "",
             source_for(classquest.ACTION, m.name),
         ),
@@ -12104,9 +12111,10 @@ def _class_move_step(
             return waiting(None, move.said, note)
         # What the giver over there hands over needs a free slot. A full member
         # went, could not take the quest, came home and went again.
+        quest = book.quest(move.quest)
         full = class_room_step(
             m,
-            replace(move, kind=classquest.TAKE),
+            replace(move, kind=classquest.next_work(quest, m)[0]),
             book,
             recent,
             cap,

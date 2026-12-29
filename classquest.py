@@ -3350,20 +3350,34 @@ def _isle_boat_leg(book: Book, member, blocked: Move) -> Move:
     )
 
 
+def next_work(quest: Quest, member) -> tuple:
+    """(kind, spawns, use): the step the quest wants of the member now and where
+    it is: the take at its givers, the hand-in at its enders, the use at its
+    targets or the hunt at its creatures."""
+    status = _status(member, quest.id)
+    if not status:
+        return TAKE, quest.starters, None
+    if status == STATUS_COMPLETE:
+        return TURN_IN, quest.enders, None
+    use = _pending_use(quest, member)
+    return (HUNT, quest.fields, None) if use is None else (USE, use.spots, use)
+
+
 def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
     """Reach a map 530 class quest through the Horde orb.
 
     The giver may be a creature or a gameobject. The Horde has no boat to the
     isles, and the orb is the walk a Blood Elf already uses when the only
     giver is a gameobject there. A creature giver that stands only there is
-    the same walk. A quest already in the log is left to its own step.
+    the same walk, and so is the rest of a quest a member took there and left
+    with: its work or its ender (next_work).
     """
     if blocked.blocker != MAP or int(getattr(member, "race", 0) or 0) != ISLE_ORB_RACE:
         return blocked
     quest = book.quests.get(int(blocked.quest))
-    if quest is None or not _isle_only(member, quest.starters) or not book.isle_orbs:
+    if quest is None or not book.isle_orbs:
         return blocked
-    if _status(member, quest.id):
+    if not _isle_only(member, next_work(quest, member)[1]):
         return blocked
     here = int(member.map_id)
     if here == getattr(member, "raid_map", None):
