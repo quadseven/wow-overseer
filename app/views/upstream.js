@@ -8,7 +8,7 @@
 // first, then most behind; when nothing is measured at all, the steady
 // state is one compact card, not a screen of identical full cards.
 
-import { html, raw, isHttps, ago, notMeasured, plural, sectionHead, state } from "../ui.js";
+import { html, raw, isHttps, ago, notMeasured, plural, sectionHead, state, unmeasuredSection } from "../ui.js";
 import { ageOf, since } from "../models/time.js";
 
 export const READ = "/api/v2/upstream";
@@ -129,7 +129,10 @@ export function upstreamSection(read, now) {
     return html`<section class="section" id="sv-upstream">${head}${read && read.error ? state("error", "Upstream did not answer", "Nothing is shown as current.") : html`<div class="skeletons" aria-busy="true"><div class="skeleton"></div></div>`}</section>`;
   }
   const d = read.data;
-  if (!isRow(d) || d.error || !Array.isArray(d.rows)) return html`<section class="section" id="sv-upstream">${head}${state("error", "Upstream did not answer", "Nothing is shown as current.")}</section>`;
+  // Null, and a payload that is not an object, are open and not measured.
+  // An object with an error field, or without a row list, stays the refusal.
+  if (!isRow(d)) return unmeasuredSection("sv-upstream", "Upstream");
+  if (d.error || !Array.isArray(d.rows)) return html`<section class="section" id="sv-upstream">${head}${state("error", "Upstream did not answer", "Nothing is shown as current.")}</section>`;
   const banner = d.state === "checking"
     ? state("empty", "Checking GitHub", "The first reading takes a few seconds. It will appear here without a reload.")
     : d.state === "limited"
