@@ -817,9 +817,9 @@ def lifted_unsourced(cat: Catalogue, name, reasons) -> frozenset:
     """The quests the ledger holds broken for this quester because no source
     in the world rows supplied what they ask for that the catalogue's world
     rows now supply: a chest that stands, a creature that spawns, the take's
-    own hand (#4624). The verdict was a reading of the world rows, so the
-    quest is taken again; `reasons` is the ledger reason map keyed by
-    (name, quest)."""
+    own hand (#4624), or another quest's reward (#3469). The verdict was a
+    reading of the world rows, so the quest is taken again; `reasons` is the
+    ledger reason map keyed by (name, quest)."""
     return frozenset(
         int(q)
         for (who, q), reason in (reasons or {}).items()
@@ -830,11 +830,27 @@ def lifted_unsourced(cat: Catalogue, name, reasons) -> frozenset:
     )
 
 
+def _reward_covers(quest) -> bool:
+    """True when every item with no drop, chest or hand-over is one another
+    quest's reward hands over (Quest.rewarded_by), and no kill lacks a spawn.
+    The unsourced verdict then names a world the rows do not."""
+    rewarded = {item for item, _src in quest.rewarded_by}
+    gaps = classquest.unsourced_items(quest)
+    if not gaps or any(item not in rewarded for item, _count in gaps):
+        return False
+    spawned = {s.entry for s in quest.fields}
+    spawned.update(e for u in quest.uses for e in u.summons)
+    fed = any(u.verb in (classquest.USE_ITEM, classquest.USE_HERE) for u in quest.uses)
+    return all(entry in spawned or fed for entry, _count in quest.kills)
+
+
 def _sourced_now(quest) -> bool:
     """True when nothing the quest requires lacks a source a quester can work:
-    the book finds nothing unmet (classquest.unmet), and the take's own gate
+    the book finds nothing unmet (classquest.unmet), except an item another
+    quest's reward hands over (`_reward_covers`), and the take's own gate
     (`open_to`) no longer refuses it for want of a chest that stands."""
-    return not classquest.unmet(quest) and not (
+    unmet = classquest.unmet(quest) and not _reward_covers(quest)
+    return not unmet and not (
         (quest.kills or quest.items) and not quest.fields and not _chested(quest)
     )
 
@@ -2208,10 +2224,22 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
     )
 
 
-def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
+def open_to(
+    cat: Catalogue,
+    member,
+    quest_id,
+    broken=frozenset(),
+    *,
+    ignore_reward=False,
+    ignore_worth=False,
+) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
     quest before it, its exclusive group, required skill, the reward a required
-    item comes from (`_reward_unearned`), and not done, held or broken."""
+    item comes from (`_reward_unearned`), and not done, held or broken.
+
+    `ignore_reward` skips only the reward wait, so a caller can see that the
+    wait is the one gate still shut. `ignore_worth` skips only the grey-quest
+    line, for a quest whose reward is the item that wait needs."""
     qid = int(quest_id)
     quest, facts = cat.quest(qid), cat.facts.get(qid)
     if quest is None or facts is None:
@@ -2228,7 +2256,11 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.level > int(member.level) + levelroute.ABOVE:
         return False
-    if under_worth(member, facts) and not classquest.elite_only(quest):
+    if (
+        not ignore_worth
+        and under_worth(member, facts)
+        and not classquest.elite_only(quest)
+    ):
         return False
     if quest.needs:
         if not any(all(p in member.quests_done for p in way) for way in quest.needs):
@@ -2252,7 +2284,9 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
-    if _reward_unearned(member, quest) or _group_only(member, quest):
+    if _group_only(member, quest):
+        return False
+    if not ignore_reward and _reward_unearned(member, quest):
         return False
     return not _exclusive_closed(cat, member, quest)
 
@@ -3302,6 +3336,17 @@ def next_move(
     else:
         takes, never_held = _takes(cat, member, take_skip, left, tried)
     skip |= {b.quest for b in never_held}
+    # A due hunt, a full log, or an avoided zone is not a take. Leaving the
+    # source rows off `takes` keeps the later "log is full" line for a real
+    # take that had to wait.
+    if (
+        due == 0
+        and len(member.quest_log) < LOG_SLOTS
+        and not (avoid and int(member.zone) in avoid)
+    ):
+        takes = list(takes) + _reward_source_takes(
+            cat, member, skip, {qid for _yards, qid, _quest, _spot in takes}
+        )
     if takes and len(member.quest_log) < LOG_SLOTS and due == 0:
         _d, _q, quest, spot = min(takes, key=_by_yards)
         said = "%s walks to %s and takes %s" % (
@@ -3473,6 +3518,45 @@ def _explore(cat: Catalogue, member, skip, left):
         spot.name or "its trigger",
     )
     return _move(EXPLORE, member, quest, spot, said)
+
+
+def _reward_source_takes(cat: Catalogue, member, skip, already) -> list:
+    """Take rows for a quest that hands over an item a quest of this zone still
+    needs (Quest.rewarded_by). The source may sit in another zone, and it stays
+    worth doing past the grey line: nothing else hands the item over, so the
+    zone's quest waits until it is rewarded."""
+    wanted = []
+    for qid, facts in cat.facts.items():
+        if facts.zone != int(member.zone) or qid in skip:
+            continue
+        quest = cat.quest(qid)
+        if quest is None or not _reward_unearned(member, quest):
+            continue
+        if not open_to(cat, member, qid, skip, ignore_reward=True):
+            continue
+        for item, src in quest.rewarded_by:
+            if src in already or src in skip or src in wanted:
+                continue
+            sources = {s for it, s in quest.rewarded_by if it == item}
+            if sources & set(member.quests_done):
+                continue
+            wanted.append(src)
+    out = []
+    seen = set(already)
+    for src in wanted:
+        if src in seen or src in member.quest_log or src in member.quests_done:
+            continue
+        src_quest = cat.quest(src)
+        if src_quest is None:
+            continue
+        if not open_to(cat, member, src, skip, ignore_worth=True):
+            continue
+        spot = _nearest(member, friendly_starters(cat, member, src_quest))
+        if spot is None:
+            continue
+        out.append((_yards(member, spot), src, src_quest, spot))
+        seen.add(src)
+    return out
 
 
 def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
