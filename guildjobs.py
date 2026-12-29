@@ -722,10 +722,6 @@ class Member:
     # them yet; the planner trusts the take for it, and for nothing else
     # (classquest._missing_item_blocker).
     recently_taken: frozenset = frozenset()
-    # The items whose `use-item-here` changed nothing since the member last took a
-    # quest: a spell focus that stands only after the take is gone
-    # (classquest._gone_focus_move).
-    used_in_vain: frozenset = frozenset()
     # The crafting trades this member is its guild's guinea pig for
     # (guineapig.py, #2398), set by `plan`: a new craft path staged CORPS
     # reaches only these.
@@ -11329,9 +11325,37 @@ def _quest_rows(m, move, spot, cap) -> tuple:
     )
 
 
+def _rows_after_take(m, move, book, cap) -> tuple:
+    """The walk and the use that follow a take in its own step, () for most
+    quests. A circle a script summons on the take is gone about two minutes
+    later (classquest.use_after_take), long before the next pass."""
+    quest = book.quest(move.quest) if book is not None else None
+    use = None
+    if move.kind == classquest.TAKE and quest is not None:
+        use = classquest.use_after_take(quest)
+    if use is None:
+        return ()
+    after = replace(move, kind=classquest.USE, use=use, spot=use.spots[0])
+    # Its walk is always written: the member stands at the giver by then.
+    return (
+        guildcorps.Row(
+            "job",
+            _class_spot(after).command + _cap_word(cap),
+            "",
+            source_for(classquest.ACTION + "-walk", m.name),
+        ),
+        guildcorps.Row(
+            "quest",
+            classquest.use_command(use, after.spot),
+            "",
+            source_for(classquest.ACTION, m.name),
+        ),
+    )
+
+
 def landing_step(step, rows):
-    """The step of a member that came ashore: `rows` are what its crossing's step
-    left, the walk first."""
+    """The step of a member that came ashore, or took its quest: `rows` are what
+    its crossing's or its take's step left, the walk first."""
     return replace(step, walk=rows[0], rows=tuple(rows[1:]), goal="")
 
 
@@ -12051,7 +12075,7 @@ def _class_move_step(
         classquest.ACTION,
         int(move.quest),
         move.said,
-        rows=(row,),
+        rows=(row, *_rows_after_take(m, move, book, cap)),
         walk=walk,
         goal=spot.name,
     )
@@ -12315,6 +12339,13 @@ def is_reach_row(command) -> bool:
     """Whether a row is a `take quest:` or `turnin quest:`, which the module
     answers only with the quest's giver or taker in reach."""
     return re.match(r"(take|turnin) quest:\d+\b", str(command or "")) is not None
+
+
+def waits_for_focus(command) -> bool:
+    """Whether a row uses an item at a spell focus a script summons, which may
+    come a moment later (classquest.waits_for_focus)."""
+    found = re.match(r"use-item-here item:(\d+)\b", str(command or ""))
+    return found is not None and classquest.waits_for_focus(int(found.group(1)))
 
 
 def quest_walk_short(step, answer) -> bool:
@@ -13759,29 +13790,14 @@ def with_recent_takes(m, recent):
         for r in mine
         if r.taken and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
     )
-    vain = _used_in_vain(mine)
     if not taken:
-        return replace(m, used_in_vain=vain) if vain else m
+        return m
     log = dict(m.quest_log or {})
     for quest in taken:
         if quest in log or quest in m.quests_done or _dropped_since_take(mine, quest):
             continue
         log[quest] = classquest.STATUS_INCOMPLETE
-    return replace(m, recently_taken=taken, quest_log=log, used_in_vain=vain)
-
-
-def _used_in_vain(rows) -> frozenset:
-    """The items of the `use-item-here` rows that changed nothing and are newer
-    than the member's newest take."""
-    took = min((int(r.age_minutes) for r in rows if r.taken), default=None)
-    out = set()
-    for r in rows:
-        found = re.match(r"use-item-here item:(\d+)\b", str(r.command or ""))
-        if not found or r.status != "unchanged":
-            continue
-        if took is None or int(r.age_minutes) < took:
-            out.add(int(found.group(1)))
-    return frozenset(out)
+    return replace(m, recently_taken=taken, quest_log=log)
 
 
 def _dropped_since_take(rows, quest) -> bool:

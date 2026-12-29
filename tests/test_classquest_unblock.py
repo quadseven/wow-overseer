@@ -605,22 +605,6 @@ def felhunter_book(spawns):
     )
 
 
-def tome_row(command, age, status):
-    return {
-        "target_name": "Mok",
-        "source": "guildjobs:classquest:Mok",
-        "command": command,
-        "status": status,
-        "age": age,
-    }
-
-
-def recent_tome(age, status="unchanged"):
-    return guildjobs.recent_from_rows(
-        [tome_row("use-item-here item:%d" % TOME, age, status)]
-    )
-
-
 def warlock(**over):
     base = dict(
         name="Mok",
@@ -633,6 +617,7 @@ def warlock(**over):
         zone_id=17,
         quest_log={1795: 3},
         carried=carried((TOME, 1)),
+        recently_taken=frozenset({1795}),
     )
     base.update(over)
     return member(**base)
@@ -667,33 +652,45 @@ class TheFelhunter(unittest.TestCase):
                 step = guildjobs._use_step(m, move, guildjobs._class_spot(move), 20000)
                 self.assertEqual(step.walk is not None, needs_walk)
 
-    def test_a_tome_that_found_no_circle_drops_the_quest_to_take_it_again(self):
+    def test_a_quest_taken_long_ago_is_dropped_because_its_circle_is_gone(self):
         book = felhunter_book([CIRCLE_MARKER])
-        m = guildjobs.with_recent_takes(warlock(), recent_tome(5))
+        m = warlock(recently_taken=frozenset())
         # Also once the use was given up: the hold-off is for the old circle.
         for held in (frozenset(), frozenset({1795})):
             with self.subTest(held=held):
                 move, blocked = classquest.next_move(book, m, held_off=held)
                 self.assertEqual(blocked, [])
                 self.assertEqual((move.kind, move.quest), (classquest.ABANDON, 1795))
-        dropped = replace(m, quest_log={}, carried=())
-        move, _ = classquest.next_move(book, dropped)
-        self.assertEqual(
-            (move.kind, move.spot.name), (classquest.TAKE, "Strahad Farsan")
-        )
 
-    def test_after_the_new_take_the_tome_is_used_and_not_dropped(self):
-        rows = recent_tome(30) + guildjobs.recent_from_rows(
-            [tome_row("take quest:1795", 10, "delivered")]
-        )
-        m = guildjobs.with_recent_takes(warlock(), rows)
-        self.assertEqual(m.used_in_vain, frozenset())
+    def test_after_a_new_take_the_quest_is_kept_and_old_uses_do_not_count(self):
         spot = (KALIMDOR, CIRCLE_MARKER["x"], CIRCLE_MARKER["y"])
         move, blocked = classquest.next_move(
-            felhunter_book([CIRCLE_MARKER]), m, {1795: (spot,)}, frozenset({1795})
+            felhunter_book([CIRCLE_MARKER]),
+            warlock(),
+            {1795: (spot,)},
+            frozenset({1795}),
         )
         self.assertEqual(blocked, [])
         self.assertEqual(move.kind, classquest.USE)
+
+    def test_the_take_walks_to_the_circle_and_uses_the_tome_in_one_step(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        m = warlock(quest_log={}, carried=(), recently_taken=frozenset())
+        (step,) = class_steps(class_plan([m], b=book))
+        self.assertIn("creature:14366", step.walk.command)
+        self.assertEqual(
+            [r.command.split(" max:")[0] for r in step.rows],
+            [
+                "take quest:1795",
+                "walk-to-spawn creature:14384 near:1",
+                "use-item-here item:6999",
+            ],
+        )
+
+    def test_without_ground_for_the_use_the_take_stands_alone(self):
+        m = warlock(quest_log={}, carried=(), recently_taken=frozenset())
+        (step,) = class_steps(class_plan([m], b=felhunter_book([])))
+        self.assertEqual([r.command for r in step.rows], ["take quest:1795"])
 
     def test_an_item_whose_focus_always_stands_is_not_dropped_for_a_failed_use(self):
         circle = spawn(1, 92015, -8973.0, 1043.7, "Summoning Circle")

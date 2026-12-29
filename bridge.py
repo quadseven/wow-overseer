@@ -28002,7 +28002,14 @@ class Bridge(discord.Client):
         # out of reach (#3150).
         if row.kind == "quest" and step.walk is not None and guildjobs.is_reach_row(
                 row.command):
-            return await self._quest_reach_row(step, row, cap)
+            went = await self._quest_reach_row(step, row, cap)
+            rest = jobwalks.rows_after(step, row)
+            if not went or not rest:
+                return went
+            # What the take summoned is gone long before the next pass
+            # (guildjobs._rows_after_take).
+            await self._run_rest(step, rest, cap, "has taken its quest")
+            return False
         # A craft batch is one cast row written `repeat` times, one at a time,
         # as the corps' runner writes it.
         casts = max(1, int(step.repeat))
@@ -28078,7 +28085,7 @@ class Bridge(discord.Client):
             log.info("guild jobs: %s did not land (crossing row %d): %s", step.holder,
                      row_id, str((answer or {}).get("detail") or "no answer"))
             return
-        await self._run_ashore(step, rest, cap)
+        await self._run_rest(step, rest, cap)
 
     async def _orb_ashore(self, step, row_id: int, rest, cap: float) -> None:
         """Follow one click, including a click found at restart. Never click twice."""
@@ -28097,12 +28104,12 @@ class Bridge(discord.Client):
                      step.holder, row_id, why)
             return
         if rest:
-            await self._run_ashore(step, rest, cap)
+            await self._run_rest(step, rest, cap)
 
-    async def _run_ashore(self, step, rest, cap: float) -> None:
-        """Keep the member through the giver walk and quest row."""
+    async def _run_rest(self, step, rest, cap: float, why="is ashore") -> None:
+        """Keep the member through the walk and the row after it."""
         ashore = guildjobs.landing_step(step, rest)
-        log.info("guild jobs: %s is ashore and goes on at once: %s", step.holder,
+        log.info("guild jobs: %s %s and goes on at once: %s", step.holder, why,
                  ", ".join(r.command for r in rest))
         # A new walk, so a new hold: the crossing may have used most of the old.
         self._job_steps[step.holder] = time.monotonic()
@@ -28158,6 +28165,11 @@ class Bridge(discord.Client):
             # in to changes no counter; the take or hand-in still follows (#3611).
             if verdict.state == classuse.NOTHING and questers.summons_npc(step):
                 return True
+            if (verdict.state == classuse.NOTHING and attempt < classuse.MAX_ATTEMPTS
+                    and guildjobs.waits_for_focus(row.command)):
+                # The circle comes about 20 seconds after the take.
+                await asyncio.sleep(classuse.LATER_WAIT_SECONDS)
+                continue
             if verdict.state not in (classuse.RETRY, classuse.ELSEWHERE):
                 return False
             if (step.action == classquest.ACTION

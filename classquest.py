@@ -344,7 +344,7 @@ ENDPOINT_USE_ITEMS = {15877}
 #   The Binding (1795): Acolyte Magaz (6252) summons the Barrens Summoning
 #     Circle (gameobject 92388, spell focus 103) at (-770.5, -3720.4) when the
 #     quest is taken from Strahad Farsan (smart_scripts 6251 and 625200), and it
-#     lasts until the felhunter dies or Strahad walks on, about 15 minutes. The
+#     lasts until the felhunter dies or Strahad walks on, about two minutes. The
 #     static spawn was deleted upstream (2021_06_11_01.sql). Use the ground at
 #     Fenrick's spawn (7.59 yards from the 10-yard focus): unlike Magaz, Fenrick
 #     starts and ends no quests, so the walk releases its hold before the use.
@@ -2999,22 +2999,33 @@ def _summoned_focus(using) -> bool:
         using is not None
         and using.verb == USE_HERE
         and using.provided
-        and FOCUS_ITEMS.get(using.item) in SCRIPTED_FOCI
+        and waits_for_focus(using.item)
     )
 
 
-def _gone_focus_move(member, quest: Quest, using, why: str):
-    """The ABANDON move for a quest whose item found no spell focus, else None.
+def waits_for_focus(item) -> bool:
+    """Whether item `item` works at a spell focus a script summons."""
+    return FOCUS_ITEMS.get(item) in SCRIPTED_FOCI
 
-    THE CIRCLE STANDS ONLY AFTER THE TAKE. The Binding (1795) has its circle
-    summoned when the quest is taken, for about 15 minutes. A member that came
-    later used its tome on bare ground again and again, and the quest stayed in
-    its log for weeks. Taken anew from the giver beside the circle, it brings
-    the circle and the tome back. The use is tried first: another member's take
-    may have the circle standing."""
+
+def use_after_take(quest: Quest):
+    """The Use a member makes at once after taking `quest`, None for none: its
+    spell focus is gone again about two minutes after the take."""
+    return next((u for u in quest.uses if _summoned_focus(u) and u.spots), None)
+
+
+def _gone_focus_move(member, quest: Quest, using, why: str):
+    """The ABANDON move for a quest whose spell focus is gone, else None.
+
+    THE CIRCLE STANDS FOR ABOUT TWO MINUTES AFTER THE TAKE. The Binding (1795)
+    has its circle summoned when the quest is taken, and the giver takes it away
+    when he walks on. A member that came later used its tome on bare ground again
+    and again. Taken anew from the giver beside the circle, it brings the circle
+    and the tome back, and the take's own step uses the tome (use_after_take)."""
     if (
         _summoned_focus(using)
-        and using.item in getattr(member, "used_in_vain", ())
+        and using.spots
+        and quest.id not in getattr(member, "recently_taken", ())
         and _status(member, quest.id) == STATUS_INCOMPLETE
     ):
         said = "%s drops %s to take it again: its circle stands only after the take" % (
