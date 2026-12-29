@@ -833,9 +833,9 @@ def lifted_unsourced(cat: Catalogue, name, reasons) -> frozenset:
 def _sourced_now(quest) -> bool:
     """True when nothing the quest requires lacks a source a quester can work:
     the book finds nothing unmet (classquest.unmet), and the take's own gate
-    (`open_to`) no longer refuses it for want of a chest that stands."""
+    (`open_to`) no longer refuses it for want of a creature or item-producing use."""
     return not classquest.unmet(quest) and not (
-        (quest.kills or quest.items) and not quest.fields and not _chested(quest)
+        (quest.kills or quest.items) and not quest.fields and not _spawned_use(quest)
     )
 
 
@@ -2250,7 +2250,7 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
-    if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
+    if (quest.kills or quest.items) and not quest.fields and not _spawned_use(quest):
         return False
     if _reward_unearned(member, quest) or _group_only(member, quest):
         return False
@@ -2492,6 +2492,18 @@ def _chested(quest) -> bool:
     """True when a spawned chest holds an item the quest asks for."""
     return any(
         u.verb == classquest.USE_OBJECT and u.item and u.spots for u in quest.uses
+    )
+
+
+def _spawned_use(quest) -> bool:
+    """True when a spawned use makes or supplies an item a quester can work."""
+    return any(
+        use.spots
+        and (
+            use.verb == classquest.USE_HERE
+            or (use.verb == classquest.USE_OBJECT and use.item)
+        )
+        for use in quest.uses
     )
 
 
@@ -2911,10 +2923,10 @@ def _broken_reason(
         return AREA_TRIGGER if _trigger_quest(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
-    # A chest that holds the item is a source: its quest is worked, not unsourced.
+    # A creature or item-producing use is a source: its quest is worked, not unsourced.
     # A vendor-only item is unsourced whatever the quest's other objectives are.
     unsourced = bool(vendor_item) or (
-        (quest.kills or quest.items) and not quest.fields and not _chested(quest)
+        (quest.kills or quest.items) and not quest.fields and not _spawned_use(quest)
     )
     if vendor_item:
         return questledger.format_reason(

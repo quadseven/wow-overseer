@@ -333,6 +333,9 @@ FOCUS_ITEMS = {
     23749: 223,
     # QUEST 746 BROKEN TOOLS: Prospector's Pick (4702) works at the Forge, focus 3.
     4702: 3,
+    # QUEST 3883 ALIEN ECOLOGY (#4538): the Unused Scraping Vial (11132) works
+    # beside a Gorishi Hive Hatchery, spell focus 463 (gameobject 174793).
+    11132: 463,
 }
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
