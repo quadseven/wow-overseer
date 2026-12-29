@@ -3,9 +3,11 @@
 The start asked the bags of the whole family, while the counter is chosen only
 from the members near the leader. With the one full member a continent away the
 leader walked to town, waited for the family, and nothing of that member's was
-ever sold.
+ever sold. The errand for letters of bought gear did the same: the mail step
+serves only who stands at the mailbox with room for the letter.
 """
 
+import ast
 import asyncio
 import dataclasses
 import types
@@ -70,6 +72,8 @@ class TheStart(unittest.TestCase):
         self.h = harness.TheAdapter("test_a_waiting_sale_starts_after_half_an_hour")
         self.h.setUp()
         self.said, self.aimed, self.missed = [], [], []
+        # The bridge's own judgement; most tests here answer in its place.
+        self.needs_room = self.h.ns["_bag_errand_needed"]
         self.stops = [{"map_id": 0, "x": 300.0, "y": 0.0, "name": "Near Vendor"}]
         self.h.ns.update(
             dataclasses=dataclasses,
@@ -179,9 +183,103 @@ class TheStart(unittest.TestCase):
 
     def test_an_errand_for_another_reason_is_not_judged_by_bags(self):
         self.h.ns["_bag_errand_needed"] = lambda *a: False
-        self.h.ns["_mail_gear_holders"] = lambda names: {"Bork": 1}
+        self.h.ns["_mail_gear_holders"] = lambda names: {"Grug": 1}
         self.assertTrue(self.start(at(5000)).active)
         self.assertEqual([], self.aimed)
+
+    def only_letters(self, facts=None, **letters):
+        """Letters of bought gear are the only reason to go, past `facts`."""
+        self.notes = []
+        self.h.ns.update(
+            _bag_errand_needed=lambda *a: False,
+            _campaign_waiting=lambda names: False,
+            _fetch_gearup_facts=lambda names: facts or {},
+            _mail_gear_holders=lambda names: dict(letters),
+            # No shortage of food and drink, the reason asked for last.
+            towntrip=types.SimpleNamespace(
+                members_from_rows=lambda *a: [], shop_supply_gaps=lambda members: ()
+            ),
+            _log_changed=lambda prefix, notes, key=(), capped=True: self.notes.extend(
+                notes
+            ),
+        )
+        module = ast.Module(
+            body=harness._functions("_letters_the_errand_serves"), type_ignores=[]
+        )
+        exec(compile(module, "bridge.py", "exec"), self.h.ns)  # noqa: S102 - bridge.py's own source
+
+    def test_an_away_members_letters_alone_start_nothing(self):
+        self.only_letters(Bork=1)
+        state = self.start(at(5000))
+        self.assertFalse(state.active)
+        self.assertEqual([], self.h.jobs)
+        # Not a missed errand: another reason may start one on the next pass.
+        self.assertEqual(0.0, state.ended)
+        self.assertEqual(1, len(self.notes))
+        self.assertIn("Bork, who is too far from Grug", self.notes[0])
+
+    def test_letters_of_a_member_on_another_map_start_nothing(self):
+        self.only_letters(Bork=1)
+        self.assertFalse(self.start(at(0, map_id=1)).active)
+
+    def test_one_member_in_reach_starts_it_and_only_its_letters_are_named(self):
+        self.only_letters(Bork=1, Grug=2)
+        self.assertEqual(te.MAIL_WHY + "Grug", self.start(at(5000)).why)
+        self.assertEqual(te.MAIL_WHY + "Bork, Grug", self.start(at(30)).why)
+
+    def test_a_member_whose_stone_lands_at_the_mailbox_starts_it(self):
+        self.only_letters(Bork=1)
+        home = dict(harness.STORMWIND_BIND)
+        self.h.home = home
+        self.h.ns["_fetch_capital_hub"] = lambda *a: {}
+        bind = situation.Point(home["map_id"], home["x"], home["y"], 96.0)
+        self.h.binds = {"Bork": bind}
+        self.assertEqual(te.MAIL_WHY + "Bork", self.start(at(5000)).why)
+        self.h.hearthed = {"Bork"}
+        self.assertFalse(self.start(at(5000)).active)
+
+    def test_a_member_with_no_reading_starts_it_as_before(self):
+        self.only_letters(Bork=1)
+        self.h.positions = {"Grug": at(0)}
+        state = asyncio.run(
+            self.h.ns["_town_errand_start"](
+                self.h.fam, te.State(), NAMES, "Grug", False, self.h.now, ""
+            )
+        )
+        self.assertEqual(te.MAIL_WHY + "Bork", state.why)
+
+    def test_a_letter_for_a_member_with_no_free_slot_starts_nothing(self):
+        self.only_letters(Bork=1)
+        self.h.ns["_fetch_free_slots"] = lambda names: {"Bork": 0, "Grug": 9}
+        state = self.start(at(30))
+        self.assertFalse(state.active)
+        self.assertIn("Bork, who has no free bag slot", self.notes[0])
+        # The letter is not forgotten: one free slot, and the errand goes.
+        self.h.ns["_fetch_free_slots"] = lambda names: {"Bork": 1, "Grug": 9}
+        self.assertEqual(te.MAIL_WHY + "Bork", self.start(at(30), state).why)
+
+    def test_an_unread_bag_count_holds_nothing_back(self):
+        self.only_letters(Bork=1)
+        self.h.ns["_fetch_free_slots"] = lambda names: {"Grug": 9}
+        self.assertEqual(te.MAIL_WHY + "Bork", self.start(at(30)).why)
+
+    def test_a_waiting_campaign_sends_the_full_member_for_room_then_its_mail(self):
+        self.only_letters(Bork=1)
+        self.h.ns.update(
+            _campaign_waiting=lambda names: True,
+            _bag_errand_needed=self.needs_room,
+            _bag_hold_stuck=lambda *a: (),
+            _fetch_free_slots=lambda names: {"Bork": 0, "Grug": 9},
+        )
+        state = self.start(at(30))
+        self.assertEqual(ROOM, state.why)
+        steps = te.steps_for(state.why)
+        self.assertLess(steps.index(te.VENDOR), steps.index(te.MAIL))
+
+    def test_the_next_reason_is_asked_for(self):
+        self.only_letters(facts=harness.FACTS, Bork=1)
+        why = self.start(at(5000)).why
+        self.assertTrue(why.endswith("short of gear with gold to spend"), why)
 
 
 if __name__ == "__main__":
