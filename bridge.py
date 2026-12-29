@@ -32611,7 +32611,9 @@ class Bridge(discord.Client):
             self._guild_run_formed_at = now
             self._guild_run_names |= set(social.form.composition.names)
             _note_riders(social.form, needs)
-        self._guild_social_names = await asyncio.to_thread(_guild_social_names)
+        looping = frozenset(facts.get("death_loops") or ())
+        self._guild_social_names = await asyncio.to_thread(
+            _guild_social_names, *((looping,) if looping else ()))
         # A keyed wing's run names the member who carries the key (#785).
         key_said = (guildrun.key_words(social.form.composition.members, social.form.door)
                     if run_id else "")
@@ -42440,14 +42442,15 @@ _GUILD_SOCIAL_NAMES_SQL = (
 )
 
 
-def _guild_social_names() -> set:
+def _guild_social_names(looping=()) -> set:
     """Members spoken for, whom no guild job or walk should take meanwhile: the
     askers of live asks a yes stands on, dungeon or class quest, and their
     yeses, with the class quest ask's helpers (classask.gathering, #1001). An
     ask nobody has answered holds nobody from a job (#470): its asker may take
     one of the pass's own walks meanwhile, and once a yes lands the asker and
     the yes are held again. The members of a class quest party are held while
-    the party is up (_class_party_names)."""
+    the party is up (_class_party_names). `looping` names the members in a death
+    loop: a dungeon ask does not hold them (_spoken_for)."""
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(_GUILD_SOCIAL_NAMES_SQL)
@@ -42455,22 +42458,30 @@ def _guild_social_names() -> set:
             if exc.args and exc.args[0] == 1146:
                 return set()
             raise
-        return _spoken_for(cur.fetchall())
+        return _spoken_for(cur.fetchall(), looping)
 
 
-def _spoken_for(rows) -> set:
+def _spoken_for(rows, looping=()) -> set:
     """The names _GUILD_SOCIAL_NAMES_SQL's rows hold: every yes and the asker
     of the ask it stands on, a dungeon ask included. An ask nobody has answered
     holds nobody, so the guild jobs pass may reach its asker meanwhile (#470):
     the steps it is given are the pass's own walks, which end again, and a
     group still forms only when the asker is free (guildsocial.seat), so an ask
     that draws its first yes while the asker walks waits that walk out
-    (guildsocial._ending) instead of losing it."""
+    (guildsocial._ending) instead of losing it.
+
+    A DEATH LOOP'S WAY OUT COMES BEFORE A DUNGEON PROMISE (#3844): a member of
+    `looping` is not held by a dungeon ask, neither its own nor one it said yes
+    to. It asks and answers in guild chat all day, each promise held it for the
+    ask's ten minutes, and the pass that walks it off the ground that kills it
+    comes every quarter of an hour. The other members of the ask stay held, and
+    so does everybody on a class quest ask."""
     names = set()
     for r in rows:
         member = r.get("member")
         if member:
-            names.update((str(r["asker"]), str(member)))
+            pair = {str(r["asker"]), str(member)}
+            names |= pair - set(looping) if r.get("kind") == guildsocial.KIND_DUNGEON else pair
     return names
 
 

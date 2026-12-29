@@ -119,6 +119,28 @@ class TheHearthIsAbroad(unittest.TestCase):
         self.assertNotEqual(after[0].key, first)
         self.assertIn("for shelter", after[0].said)
 
+    def test_a_walk_refused_because_it_was_dead_is_asked_again_soon(self):
+        def refused(why, age):
+            return guildjobs.Recent(
+                NAME,
+                guildlevel.ACTION,
+                age,
+                "error",
+                refusal=why,
+                retryable=True,
+                reason=why,
+            )
+
+        soon = guildjobs.LEVEL_TRANSIENT_RETRY_MINUTES
+        for why, age, walked in (
+            ("character is dead", soon, 1),
+            ("character is dead", soon - 1, 0),
+            ("the nearest is beyond the cap", soon, 0),
+        ):
+            with self.subTest(why=why, age=age):
+                after = walks(self.abroad, self.closed, [refused(why, age)])
+                self.assertEqual(len(after), walked)
+
     def test_a_seat_of_no_raid_uses_its_hearth(self):
         free = dataclasses.replace(self.abroad, raid_map=None)
         result = plan(free, self.closed)

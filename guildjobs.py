@@ -1283,7 +1283,9 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
 
     A temporary level-walk refusal learned nothing about the destination;
     retry after a short wait once the member becomes available again. So does
-    a hearth that a fight, a move or a cast in flight stopped.
+    a hearth that a fight, a move or a cast in flight stopped. A member dead when
+    its row was served is one of them: it is the member in a death loop, and a
+    two hour wait kept it on the ground that kills it (#3844).
     """
     if passing_hearth_row(r) or hunterpet.passing_walk(r):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
@@ -1291,7 +1293,7 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
         r.action == guildlevel.ACTION
         and r.status == "error"
         and r.retryable
-        and (r.refusal or r.reason) in PASSING_TRAIN_REASONS
+        and (r.refusal or r.reason) in PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
     ):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     if r.action == "collect" and not r.walk and _refused_for_room(r):
