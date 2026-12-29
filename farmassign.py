@@ -41,6 +41,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import classic
+import gatherband
 import guildcorps as gc
 import guildroute
 import raidsupply
@@ -134,6 +135,21 @@ NODES: dict[int, tuple] = {
         "Rich Thorium Vein",
         "Ooze Covered Rich Thorium Vein",
     ),
+}
+
+# The lock of each material's lowest node, as the world's templates carry it.
+# A gatherer whose skill does not open it would walk there for nothing.
+NODE_LOCKS: dict[int, int] = {
+    13463: 1120,
+    13464: 1119,
+    13465: 1121,
+    13466: 1122,
+    13467: 1123,
+    13468: 1124,
+    8846: 444,
+    3818: 47,
+    7912: 379,
+    12365: 400,
 }
 
 # The row kind a gather errand is written as: the guild jobs' own field walk.
@@ -240,13 +256,27 @@ def _held_in(held, name, place) -> bool:
     return held.get(name) == (place.map_id, ZONE_IDS.get(place.zone))
 
 
+def _opens(member, material) -> bool:
+    """Can `member` open the lowest node of `material`? A material without a
+    node of its own (it drops from creatures) asks no skill."""
+    lock = NODE_LOCKS.get(material.entry)
+    if lock is None:
+        return True
+    value = member.skill(material.skill)[0]
+    return bool(gatherband.in_band(lock, material.skill_name, value))
+
+
 def _gatherer_for(posts, members, material, busy, held):
     """The best eligible gatherer, with candidates excluded by map or hold.
 
     mod-overseer's walk-to-spawn refuses a spawn on another map than the
     walker outright, so a gatherer elsewhere would be refused, its task
     dropped, and the same node given back to it on the next pass (#3357)."""
-    cands = _online_gatherers(posts, members, material.skill, busy)
+    cands = [
+        m
+        for m in _online_gatherers(posts, members, material.skill, busy)
+        if _opens(m, material)
+    ]
     here = [m for m in cands if _on_map(m, material.map_id)]
     away = [m for m in cands if not _on_map(m, material.map_id)]
     stopped = [m.name for m in here if _held_in(held, m.name, material)]

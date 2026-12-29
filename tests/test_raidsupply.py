@@ -1353,9 +1353,9 @@ class TheBridgePassRuns(unittest.TestCase):
     def test_a_pass_mails_only_what_the_assigned_gatherer_collected(self):
         # Hebus is the herbalist; Anneve already carries Dreamfoil, stock
         # that was in the guild before anyone farmed.
-        hebus = member("Hebus", skills={gc.HERBALISM: (250, 300)}, maintenance=True)
+        hebus = member("Hebus", skills={gc.HERBALISM: (300, 300)}, maintenance=True)
         anneve = member("Anneve", maintenance=False, carried=(held(30, 13463, 4),))
-        herbalist = gc.Post("Hebus", "herbalist", gc.HERBALISM, 250, 300)
+        herbalist = gc.Post("Hebus", "herbalist", gc.HERBALISM, 300, 300)
         farm = {"members": [hebus], "posts": [herbalist]}
         world, log, me = self.run_pass(farm={**farm, "members": [hebus, anneve]})
         # The task stands and its gather errand is started (#1833); the
@@ -1389,7 +1389,7 @@ class TheBridgePassRuns(unittest.TestCase):
         )
         farm = {
             "members": [gatherer],
-            "posts": [gc.Post("Hebus", "herbalist", gc.HERBALISM, 250, 300)],
+            "posts": [gc.Post("Hebus", "herbalist", gc.HERBALISM, 300, 300)],
             "tasks": {"Cave": {13463: (task, 100.0)}},
         }
         holds = {"farm_held": {"Hebus": (0, 139)}}
@@ -1418,7 +1418,7 @@ class TheBridgePassRuns(unittest.TestCase):
             skills={gc.HERBALISM: (250, 300)},
             carried=(held(50, 13463, 7),),
         )
-        herbalist = gc.Post("Hebus", "herbalist", gc.HERBALISM, 250, 300)
+        herbalist = gc.Post("Hebus", "herbalist", gc.HERBALISM, 300, 300)
         farm = {
             "members": [hebus],
             "posts": [herbalist],
