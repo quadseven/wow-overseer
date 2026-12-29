@@ -362,6 +362,7 @@ class TheRoute(unittest.TestCase):
                 "/api/v3/loot",
                 "/api/v3/map",
                 "/api/v3/now",
+                "/api/v3/server",
             ],
         )
 
@@ -1232,6 +1233,7 @@ class Dispatch(unittest.TestCase):
                 "/api/v3/loot",
                 "/api/v3/map",
                 "/api/v3/now",
+                "/api/v3/server",
             ],
         )
 
