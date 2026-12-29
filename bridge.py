@@ -28178,7 +28178,9 @@ class Bridge(discord.Client):
         is not asked again for WALK_UNSUPPORTED_SECONDS.
         """
         rewalks = 0
-        for attempt in range(1, classuse.MAX_ATTEMPTS + 1):
+        circle = guildjobs.waits_for_focus(row.command)
+        attempts = classuse.FOCUS_ATTEMPTS if circle else classuse.MAX_ATTEMPTS
+        for attempt in range(1, attempts + 1):
             row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
             if not row_id:
                 return False
@@ -28186,6 +28188,11 @@ class Bridge(discord.Client):
             verdict = classuse.judge(
                 step.holder, answer.get("status"), answer.get("detail"),
                 answer.get("result"))
+            if (circle and verdict.state == classuse.PROGRESSED
+                    and classuse.only_a_pet(answer.get("result"))):
+                verdict = classuse.UseAnswer(
+                    classuse.NOTHING, "%s's own pet came back and no demon did"
+                    % step.holder)
             log.info("guild jobs: quest use row %d for %s (%s): %s", row_id,
                      step.holder, row.command, verdict.said)
             if verdict.state in classuse.DONE:
@@ -28194,6 +28201,11 @@ class Bridge(discord.Client):
                 self._class_use_streaks.done(step.holder, step.key)
                 if step.action == classquest.ACTION:
                     self._class_hunts.used(step.holder, int(step.key), time.time())
+                if circle:
+                    # The demon attacks seconds later and only its death counts,
+                    # but the module lets the member go when the use is read. A
+                    # walk back keeps it there; one that fights is refused it.
+                    await self._class_rewalk(step, cap)
                 return True
             if verdict.state == classuse.UNSUPPORTED:
                 self._class_use_unsupported_until = (
@@ -28212,10 +28224,13 @@ class Bridge(discord.Client):
             # in to changes no counter; the take or hand-in still follows (#3611).
             if verdict.state == classuse.NOTHING and questers.summons_npc(step):
                 return True
-            if (verdict.state == classuse.NOTHING and attempt < classuse.MAX_ATTEMPTS
-                    and guildjobs.waits_for_focus(row.command)):
-                # The circle comes about 20 seconds after the take.
+            if circle and attempt < attempts and verdict.state in (
+                    classuse.NOTHING, classuse.RETRY):
+                # The circle comes about 20 seconds after the take and reaches 10
+                # yards. Between two asks the member is free and walks off, so it
+                # walks back first.
                 await asyncio.sleep(classuse.LATER_WAIT_SECONDS)
+                await self._class_rewalk(step, cap)
                 continue
             if verdict.state not in (classuse.RETRY, classuse.ELSEWHERE):
                 return False
@@ -28230,7 +28245,7 @@ class Bridge(discord.Client):
                             str(answer.get("detail") or ""))
                 self._class_hunts.give_up(step.holder, step.key, time.time())
                 return False
-            if attempt == classuse.MAX_ATTEMPTS:
+            if attempt == attempts:
                 return False
             if verdict.rewalk:
                 if rewalks >= classuse.REWALKS or not await self._class_rewalk(step, cap):

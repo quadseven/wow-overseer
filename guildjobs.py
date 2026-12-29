@@ -722,6 +722,8 @@ class Member:
     # them yet; the planner trusts the take for it, and for nothing else
     # (classquest._missing_item_blocker).
     recently_taken: frozenset = frozenset()
+    # quest id -> minutes since that take, for the same quests.
+    take_minutes: dict = field(default_factory=dict)
     # The crafting trades this member is its guild's guinea pig for
     # (guineapig.py, #2398), set by `plan`: a new craft path staged CORPS
     # reaches only these.
@@ -12524,12 +12526,12 @@ def _hunt_step(m, move, spot, book, cap, hunts, arrived):
 
 def _abandon_step(m, move, recent, note):
     """The one quest row that drops a quest to take it again, unless this
-    member dropped that quest lately (classquest.ABANDON_HOLD_MINUTES)."""
+    member dropped that quest lately (classquest.drop_hold_minutes)."""
     for r in recent or ():
         if (
             r.name == m.name
             and r.abandoned == int(move.quest)
-            and int(r.age_minutes) < classquest.ABANDON_HOLD_MINUTES
+            and int(r.age_minutes) < classquest.drop_hold_minutes(move)
         ):
             return None, move.said, _join(note, "%s was dropped lately" % move.quest)
         # THE StartItem A TAKE HANDS OVER IS NOT IN THE SAVED BAGS FOR A WHILE
@@ -13830,7 +13832,11 @@ def with_recent_takes(m, recent):
         if quest in log or quest in m.quests_done or _dropped_since_take(mine, quest):
             continue
         log[quest] = classquest.STATUS_INCOMPLETE
-    return replace(m, recently_taken=taken, quest_log=log)
+    ages = {
+        quest: min(int(r.age_minutes) for r in mine if r.taken == quest)
+        for quest in taken
+    }
+    return replace(m, recently_taken=taken, take_minutes=ages, quest_log=log)
 
 
 def _dropped_since_take(rows, quest) -> bool:

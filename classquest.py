@@ -236,6 +236,13 @@ ABANDON_HOLD_MINUTES = 240
 # A quest taken this recently is not judged by the saved bags: the database trails
 # the live game, and the StartItem the take handed over may not be in it yet.
 TAKE_SETTLE_MINUTES = 45
+# A circle a script summons on the take is gone after about two minutes
+# (SCRIPTED_FOCI). Past this the use is not asked for again: the quest is dropped
+# and taken anew once the saved log can be trusted (TAKE_SETTLE_MINUTES).
+FOCUS_STANDS_MINUTES = 3
+# Such a quest is dropped again after this long, not ABANDON_HOLD_MINUTES: its
+# item is not lost, the member came too late or stood too far from the circle.
+FOCUS_DROP_HOLD_MINUTES = 60
 # CROSS carries the member to the continent its quest is on (a `cross-to-map`
 # row); it is the move in place of a MAP blocker while a crossing may be asked.
 CROSS = "cross"
@@ -3032,8 +3039,21 @@ def _gone_focus_move(member, quest: Quest, using, why: str):
             member.name,
             quest.title,
         )
-        return Move(ABANDON, quest.id, quest.klass, None, said, "", why)
+        return Move(ABANDON, quest.id, quest.klass, None, said, "", why, use=using)
     return None
+
+
+def drop_hold_minutes(move) -> int:
+    """How long after a drop of the same quest an ABANDON move waits."""
+    if _summoned_focus(move.use):
+        return FOCUS_DROP_HOLD_MINUTES
+    return ABANDON_HOLD_MINUTES
+
+
+def _circle_gone(member, quest: Quest, using) -> bool:
+    """Whether the circle the member's own take summoned is gone by now."""
+    age = getattr(member, "take_minutes", {}).get(quest.id)
+    return _summoned_focus(using) and age is not None and age > FOCUS_STANDS_MINUTES
 
 
 def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
@@ -3044,6 +3064,11 @@ def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
     gone = _gone_focus_move(member, quest, using, why)
     if gone is not None:
         return gone
+    if _circle_gone(member, quest, using):
+        said = "%s: its circle is gone; the quest log has not caught up" % quest.title
+        return Move(
+            BLOCKED, quest.id, quest.klass, None, said, UNKNOWN, why, 0, quest.title
+        )
     if _summoned_focus(using) and quest.id in getattr(member, "recently_taken", ()):
         # The take summoned the focus anew, so the uses before it do not count.
         tried, held_off = (), frozenset()
