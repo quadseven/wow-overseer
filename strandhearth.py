@@ -243,9 +243,10 @@ def fetch_first(
 
 
 # THE WALKS THAT WAIT WHILE EVERY FULL MEMBER IS FAR OFF (#2117), by claimant:
-# the sale, the letters and the clearance pass's mailbox. Each serves whoever
-# stands with the leader, so none makes the room the family's run waits for.
-FULL_AWAY_WALKS = frozenset({"economy", "mail", "clearance"})
+# the sale, the letters, the clearance pass's mailbox, the auction house and the
+# craft supplies. Each serves whoever comes with the leader, so none makes the
+# room the family's run waits for.
+FULL_AWAY_WALKS = frozenset({"auction", "clearance", "craft_supply", "economy", "mail"})
 
 
 def full_away_hold(holds: dict, leader: str, full, away, now: float) -> bool:

@@ -9,6 +9,7 @@ import asyncio
 import unittest
 
 import claims
+import craft_supply
 import guildjobs
 import strandhearth as sh
 import townerrand
@@ -83,8 +84,10 @@ class TheDoor(unittest.TestCase):
     def held_lines(self):
         return [line for line in self.world.logs if "#2117" in str(line[0])]
 
-    def test_every_full_member_away_holds_the_three_walks(self):
+    def test_every_full_member_away_holds_the_walks_to_a_counter(self):
         for claimant, aim in (
+            ("auction", "auctioneer"),
+            ("craft_supply", "12958"),
             ("economy", "vendor"),
             ("mail", MAILBOX),
             ("clearance", MAILBOX),
@@ -136,6 +139,22 @@ class TheDoor(unittest.TestCase):
         self.assertTrue(got)
         self.assertEqual(self.world.writes, [("Bork", "vendor")])
 
+    def test_a_walk_asked_for_a_member_who_does_not_lead_is_never_written(self):
+        """The hold measures from the head, and the slot aims nobody else: with
+        no `traveller=` it refuses such a walk, held or not."""
+        self.world.positions["Bork"] = at(4000)
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting):
+                self.waiting = waiting
+                got = asyncio.run(
+                    self.ns["_claim_town_slot"](
+                        self.adapter, "craft_supply", "Bork", "12958"
+                    )
+                )
+                self.assertFalse(got)
+        self.assertEqual(self.world.writes, [])
+        self.assertIn("who is not the leader", str(self.world.logs[-1]))
+
     def test_past_the_limit_the_leader_walks_again(self):
         start = self.world.clock[0]
         self.assertFalse(self.ask())
@@ -154,6 +173,26 @@ class TheDoor(unittest.TestCase):
         self.places["Bork"] = at(4000)
         self.world.clock[0] = start + sh.FETCH_FIRST_SECONDS
         self.assertFalse(self.ask(), "a new hold has its own hour")
+
+
+class TheSupplyTrip(unittest.TestCase):
+    """The supply pass asks the door for `trip.traveller` and names no
+    `traveller=`: it is the head on every way out of supply_trip."""
+
+    def test_its_traveller_is_the_head_whatever_it_finds(self):
+        need = craft_supply.Need("Bork", 3371, "Empty Vial")
+        sells = {3371: [craft_supply.VendorSpawn(12958, "A vendor", yards=300.0)]}
+        for name, needs, spawns, maps, target in (
+            ("nothing needed", [], {}, {}, ""),
+            ("nobody sells it", [need], {}, {"Bork": 0}, ""),
+            ("the shopper on another map", [need], sells, {"Bork": 1}, ""),
+            ("a vendor in reach", [need], sells, {"Bork": 0}, "12958"),
+        ):
+            with self.subTest(name):
+                trip = craft_supply.supply_trip(
+                    needs, spawns, "Grug", 0, shopper_maps=maps
+                )
+                self.assertEqual((trip.traveller, trip.target), ("Grug", target))
 
 
 class TheHelper(unittest.TestCase):
