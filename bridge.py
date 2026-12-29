@@ -30590,16 +30590,20 @@ class Bridge(discord.Client):
             for name, walk in sorted(walks.items()):
                 if not walk["ended"]:
                     await self._end_rune_walk(
-                        name, walk, "its family acts together again", rest=False)
+                        name, walk, "its family acts together again",
+                        classreagents.OWN_WALK_SHORT_REST_SECONDS)
             return
         for name, walk in sorted(walks.items()):
             if not walk["ended"]:
                 await self._rune_walk_on(name, walk, rows[name])
         now = time.time()
-        idle = [n for n in names
-                if not rows[n]["travel_npc"] and not rows[n]["in_combat"]
-                and (n not in walks or walks[n]["ended"] and now - walks[n]["ended"]
-                     >= classreagents.OWN_WALK_REST_SECONDS)]
+        # A record of the version before names no end of its rest.
+        resting = {n for n, walk in walks.items()
+                   if not walk["ended"] or now < walk.get(
+                       "rests_until",
+                       walk["ended"] + classreagents.OWN_WALK_REST_SECONDS)}
+        idle = [n for n in names if n not in resting
+                and not rows[n]["travel_npc"] and not rows[n]["in_combat"]]
         if tuple(sorted(names)) not in _TRADE_TURN_NO_TOWN:
             await self._rune_walks_start(idle, walks, rows, cohort)
 
@@ -30734,17 +30738,20 @@ class Bridge(discord.Client):
             rooms={name: max(0, free.get(name, 0) - guildrun.BAG_ROOM_FREE_SLOTS)})
         return stop.buys.get(name, ())
 
-    async def _end_rune_walk(self, name, walk, why, rest=True) -> None:
-        """Give the walk's own aim back, and nobody else's, then rest or forget."""
+    async def _end_rune_walk(self, name, walk, why,
+                             rest=classreagents.OWN_WALK_REST_SECONDS) -> None:
+        """Give the walk's own aim back, and nobody else's, then rest. One that
+        has bought takes the whole rest: the bags read here are saved late, so
+        the member still looks short of what it carries."""
+        if walk["bought"]:
+            rest = classreagents.OWN_WALK_REST_SECONDS
         if walk["aim"]:
             await asyncio.to_thread(_release_trade_errand, name, walk["aim"])
         log.info("rune walk (individual): %s's walk to %s ends, because %s",
                  name, walk["name"], why)
-        if rest:
-            walk["ended"] = time.time()
-            await asyncio.to_thread(_keep_rune_walk, name, walk)
-        else:
-            await asyncio.to_thread(_memo_delete, classreagents.OWN_WALK_KIND, name)
+        walk["ended"] = time.time()
+        walk["rests_until"] = walk["ended"] + rest
+        await asyncio.to_thread(_keep_rune_walk, name, walk)
 
     async def _town_errand_vendor(self, state, names, leader, positions,
                                   cohort, now, marks) -> bool:

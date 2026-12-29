@@ -48,6 +48,8 @@ OWN_WALK_KIND = "rune_walk"
 OWN_WALK_SECONDS = 24 * 60
 OWN_WALK_YARDS = 6000.0
 OWN_WALK_REST_SECONDS = 2 * 3600
+# After a walk given back before it bought, because the family acts together.
+OWN_WALK_SHORT_REST_SECONDS = 20 * 60
 
 # 3.3.5a Spell.dbc field indices (tools/craftbook_from_dbc.py).
 F_ID = 0
