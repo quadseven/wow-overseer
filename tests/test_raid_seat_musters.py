@@ -280,11 +280,44 @@ class AFewLeaveForTheirClassQuest(unittest.TestCase):
         here = self.owing(quests_done=DONE, quest_log={})
         self.assertEqual(self.away([here]), [])
 
-    def test_the_orb_goes_before_a_boat(self):
+    def test_the_orb_is_a_reason(self):
         elf = replace(isle.paladin(isle.BLOOD_ELF), raid_map=EASTERN)
         left = guildjobs.with_class_leave([elf], isle.book())
         self.assertIsNone(left[0].raid_map)
-        self.assertEqual(guildjobs._leaves_for_class(elf, isle.book(), (), 0.0), 1)
+
+    def crossing(self, name, age, **over):
+        return row(name, age, **{**dict(refusal="", status="applied"), **over})
+
+    def test_one_on_its_way_to_the_boat_counts(self):
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 1)]
+        crew = [self.owing(n) for n in names]
+        out = tuple(self.crossing(n, 3, status="verifying") for n in names[1:])
+        self.assertEqual(self.away(crew, out), names[1:])
+
+    def test_the_one_that_went_longest_ago_goes_first(self):
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 1)]
+        went = (self.crossing("S0", 300),)
+        self.assertEqual(self.away([self.owing(n) for n in names], went), names[1:])
+
+    def test_a_place_is_lost_when_the_quest_makes_no_progress_for_hours(self):
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        crew = [*(self.owing(n) for n in names), there]
+        late = guildjobs.RAID_CLASS_AWAY_MINUTES * 60.0 + 1
+        for landed, stalled, stays in (
+            (400, True, False),
+            (30, True, True),
+            (400, False, True),
+        ):
+            clock = classquest.Owing()
+            clock.idle(
+                "Zz", guildjobs.progress_mark(there), 0.0 if stalled else late - 60
+            )
+            left = guildjobs.with_class_leave(
+                crew, book(), (self.crossing("Zz", landed),), late, clock
+            )
+            kept = next(m for m in left if m.name == "Zz").raid_map is None
+            self.assertEqual(kept, stays, (landed, stalled))
 
 
 class TheBridgeMusters(unittest.TestCase):

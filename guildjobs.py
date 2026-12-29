@@ -2434,42 +2434,61 @@ def hearth_leaves_raid(m) -> bool:
 # stone at its door summons a raid member from any map (stonegather). The bound
 # keeps the quorum of a first kill on the raid's continent all the same.
 RAID_CLASS_AWAY = 4
+# A seat away keeps its place this long after its crossing, and after that while
+# its class quest makes progress (classquest.Owing). Then it is another's turn.
+RAID_CLASS_AWAY_MINUTES = 360
 
 
-def _leaves_for_class(m, classes, recent, now) -> int | None:
+def _newest_crossing(name, recent):
+    """The member's newest crossing row, or None (CROSS_ACTIONS)."""
+    rows = [r for r in recent or () if r.name == name and r.action in CROSS_ACTIONS]
+    return min(rows, key=lambda r: int(r.age_minutes), default=None)
+
+
+def _leaves_for_class(m, classes, recent, now, owing=None) -> tuple | None:
     """The turn of a raid seat that would leave its raid's continent for its
-    class quest, or None for one that stays: 0 when it is off that continent
-    with class quest work there or further on, 1 for the orb, which needs no
-    boat, 2 for a crossing. One with its attunement to do stays, and so does
-    one whose last crossing is too young to be asked again."""
+    class quest, the lowest first, or None for one that stays.
+
+    First the seats away or on their way (RAID_CLASS_AWAY_MINUTES), then those
+    with no class quest work on the raid's continent, then the others; among
+    equals the one whose last crossing is longest ago, and the orb, which needs
+    no boat, before a crossing. One with its attunement to do stays, and so does
+    one whose last crossing was just refused."""
     if m.raid_map is None or m.map_id is None or m.attune is not None:
         return None
-    move, _blocked = _class_move(
-        replace(with_recent_takes(m, recent), raid_map=None), classes, recent, None, now
-    )
+    probe = with_recent_takes(m, recent)
+    move, _ = _class_move(replace(probe, raid_map=None), classes, recent, None, now)
     if move is None:
         return None
+    last = _newest_crossing(m.name, recent)
+    ago = int(last.age_minutes) if last is not None else float("inf")
+    boat = move.kind == classquest.CROSS
     if int(m.map_id) != int(m.raid_map):
-        return 0
-    if move.kind == classquest.ISLE_ORB:
-        return 1
-    if move.kind == classquest.CROSS and not crossing_cooling(m.name, recent):
-        return 2
-    return None
+        stalled = owing is not None and owing.expired(
+            m.name, progress_mark(m), now, RAID_CLASS_AWAY_MINUTES / 60
+        )
+        turn = 2 if stalled and ago > RAID_CLASS_AWAY_MINUTES else 0
+        return turn, -ago, boat, m.name
+    if move.kind not in (classquest.ISLE_ORB, classquest.CROSS):
+        return None
+    if crossing_cooling(m.name, recent):
+        return None if last.refusal else (0, -ago, boat, m.name)
+    here, _ = _class_move(probe, classes, recent, None, now)
+    return 1 if here is None else 2, -ago, boat, m.name
 
 
-def with_class_leave(members, classes, recent=(), now=0.0) -> list:
+def with_class_leave(members, classes, recent=(), now=0.0, owing=None) -> list:
     """The members, with at most RAID_CLASS_AWAY raid seats of each guild let
-    off the raid's continent (raid_map None) for their class quest, those already
-    away first (_leaves_for_class)."""
+    off the raid's continent (raid_map None) for their class quest, in the order
+    of _leaves_for_class."""
     if classes is None:
         return list(members)
     turns: dict = {}
     for m in members:
-        turn = _leaves_for_class(m, classes, recent, now)
+        turn = _leaves_for_class(m, classes, recent, now, owing)
         if turn is not None:
-            turns.setdefault(m.guild, []).append((turn, m.name))
-    away = {n for asked in turns.values() for _, n in sorted(asked)[:RAID_CLASS_AWAY]}
+            turns.setdefault(m.guild, []).append(turn)
+    away = {t[-1] for asked in turns.values() for t in sorted(asked)[:RAID_CLASS_AWAY]}
     return [replace(m, raid_map=None) if m.name in away else m for m in members]
 
 
@@ -5936,7 +5955,7 @@ def _plan(
         )
         for m in members
     ]
-    members = with_class_leave(members, classes, recent, now)
+    members = with_class_leave(members, classes, recent, now, owing)
     inputs = _PlanInputs(
         members=members,
         pigs=pigs,
@@ -12081,6 +12100,21 @@ def _class_move_step(
             return None, move.said, _held_note(m, 0)
         if class_crossing_cooling(m.name, recent):
             return waiting(None, move.said, note)
+        # What the giver over there hands over needs a free slot. A full member
+        # went, could not take the quest, came home and went again.
+        full = class_room_step(
+            m,
+            replace(move, kind=classquest.TAKE),
+            book,
+            recent,
+            cap,
+            kept,
+            crafters,
+            master,
+        )
+        if full is not None:
+            step, doing, why = full
+            return waiting(step, doing, _join(note, why))
         spot = _class_spot(move)
         held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
         if held is not None:
