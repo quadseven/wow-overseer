@@ -149,6 +149,7 @@ def _run_quester_once_with_delay(
             _retry_rows=lambda _holder, _source: list(run.retry_rows),
             _death_avoid_memos=lambda: dict(run.avoid_memos),
             _quester_freed_quests=lambda: frozenset(),
+            _quester_floor_relief=run.relief,
             _memo_upsert=run._avoid_upsert,
             _memo_delete=run._avoid_delete,
             _fetch_quester_bags=bags,
