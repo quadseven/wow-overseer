@@ -2402,6 +2402,7 @@ def with_attunement(members, moves, spot, mustered=()) -> list:
 #   * is asked no crossing off that continent (raid_walls);
 #   * uses no hearthstone that would take it off (hearth_leaves_raid), and binds
 #     at the next friendly inn there (inn_step).
+# A few seats at a time are let off all of it for a class quest (with_class_leave).
 RAID_KEEPS = "it keeps to its raid's continent until its guild has cleared the raid"
 
 
@@ -2424,6 +2425,52 @@ def hearth_leaves_raid(m) -> bool:
     if m.raid_map is None or m.map_id is None or m.home_map is None:
         return False
     return int(m.map_id) == int(m.raid_map) != int(m.home_map)
+
+
+# A SEAT MAY LEAVE FOR ITS CLASS QUEST, A FEW OF A GUILD AT ONCE. A class quest
+# is part of being ready for the raid, and with the hold above a seat whose quest
+# lies over the sea could never finish it before the raid, nor could the raid be
+# ready before it did. The raid does not lose a seat that is away: the meeting
+# stone at its door summons a raid member from any map (stonegather). The bound
+# keeps the quorum of a first kill on the raid's continent all the same.
+RAID_CLASS_AWAY = 4
+
+
+def _leaves_for_class(m, classes, recent, now) -> int | None:
+    """The turn of a raid seat that would leave its raid's continent for its
+    class quest, or None for one that stays: 0 when it is off that continent
+    with class quest work there or further on, 1 for the orb, which needs no
+    boat, 2 for a crossing. One with its attunement to do stays, and so does
+    one whose last crossing is too young to be asked again."""
+    if m.raid_map is None or m.map_id is None or m.attune is not None:
+        return None
+    move, _blocked = _class_move(
+        replace(with_recent_takes(m, recent), raid_map=None), classes, recent, None, now
+    )
+    if move is None:
+        return None
+    if int(m.map_id) != int(m.raid_map):
+        return 0
+    if move.kind == classquest.ISLE_ORB:
+        return 1
+    if move.kind == classquest.CROSS and not crossing_cooling(m.name, recent):
+        return 2
+    return None
+
+
+def with_class_leave(members, classes, recent=(), now=0.0) -> list:
+    """The members, with at most RAID_CLASS_AWAY raid seats of each guild let
+    off the raid's continent (raid_map None) for their class quest, those already
+    away first (_leaves_for_class)."""
+    if classes is None:
+        return list(members)
+    turns: dict = {}
+    for m in members:
+        turn = _leaves_for_class(m, classes, recent, now)
+        if turn is not None:
+            turns.setdefault(m.guild, []).append((turn, m.name))
+    away = {n for asked in turns.values() for _, n in sorted(asked)[:RAID_CLASS_AWAY]}
+    return [replace(m, raid_map=None) if m.name in away else m for m in members]
 
 
 def _attune_free(m) -> bool:
@@ -5889,6 +5936,7 @@ def _plan(
         )
         for m in members
     ]
+    members = with_class_leave(members, classes, recent, now)
     inputs = _PlanInputs(
         members=members,
         pigs=pigs,

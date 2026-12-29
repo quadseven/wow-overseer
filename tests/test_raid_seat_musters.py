@@ -227,6 +227,66 @@ class ItStaysThere(unittest.TestCase):
         self.assertIsNone(guildjobs.inn_step(m, ground, (), 20000.0))
 
 
+class AFewLeaveForTheirClassQuest(unittest.TestCase):
+    """Each seat stands on its raid's continent, attuned, its class quest's
+    hand-in on Kalimdor."""
+
+    def owing(self, name="Brug", **over):
+        base = dict(
+            race=UNDEAD,
+            attune="",
+            quests_done=frozenset({1505, 1818}),
+            quest_log={1498: classquest.STATUS_COMPLETE},
+        )
+        return ashore(name, **{**base, **over})
+
+    def away(self, members, recent=()):
+        left = guildjobs.with_class_leave(members, book(), recent, 0.0)
+        return [m.name for m in left if m.raid_map is None]
+
+    def test_its_crossing_is_asked(self):
+        self.assertEqual(boats(plan([self.owing()], 1)), ["Brug"])
+
+    def test_no_more_than_the_bound_of_one_guild(self):
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 2)]
+        crew = [self.owing(n) for n in names]
+        self.assertEqual(self.away(crew), names[: guildjobs.RAID_CLASS_AWAY])
+        others = [replace(m, name=m.name + "b", guild="Oaks") for m in crew]
+        self.assertEqual(len(self.away(crew + others)), 2 * guildjobs.RAID_CLASS_AWAY)
+
+    def test_a_seat_already_over_there_keeps_its_place(self):
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        away = self.away([*(self.owing(n) for n in names), there])
+        self.assertIn("Zz", away)
+        self.assertEqual(len(away), guildjobs.RAID_CLASS_AWAY)
+        self.assertEqual(boats(plan([there], 1)), [])
+
+    def test_a_seat_done_over_there_is_brought_back(self):
+        done = self.owing(
+            map_id=KALIMDOR, x=-600.0, y=-4200.0, quests_done=DONE, quest_log={}
+        )
+        self.assertEqual(self.away([done]), [])
+        self.assertEqual(boats(plan([done], 1)), ["Brug"])
+
+    def test_the_attunement_comes_first(self):
+        self.assertEqual(self.away([self.owing(attune="take quest:7848")]), [])
+
+    def test_a_crossing_just_turned_down_gives_the_place_to_another(self):
+        refused = row("Brug", 3, refusal="the character is in flight")
+        self.assertEqual(self.away([self.owing()], (refused,)), [])
+
+    def test_a_quest_on_its_raid_s_continent_is_no_reason(self):
+        here = self.owing(quests_done=DONE, quest_log={})
+        self.assertEqual(self.away([here]), [])
+
+    def test_the_orb_goes_before_a_boat(self):
+        elf = replace(isle.paladin(isle.BLOOD_ELF), raid_map=EASTERN)
+        left = guildjobs.with_class_leave([elf], isle.book())
+        self.assertIsNone(left[0].raid_map)
+        self.assertEqual(guildjobs._leaves_for_class(elf, isle.book(), (), 0.0), 1)
+
+
 class TheBridgeMusters(unittest.TestCase):
     def mustered(self, level=60, rows=None, connect=None):
         found = world(**(rows or {}))
