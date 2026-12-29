@@ -5,6 +5,7 @@ it on such ground again, and then walks to a hub whose quests fit its level.
 With no such hub it stayed, and died there all day.
 """
 
+import dataclasses
 import unittest
 
 import guildjobs
@@ -73,6 +74,56 @@ class TheShelter(unittest.TestCase):
         steps = walks(self.member, [SILITHUS])
         self.assertEqual(len(steps), 1)
         self.assertNotIn("for shelter", steps[0].said)
+
+
+class TheHearthIsAbroad(unittest.TestCase):
+    """A raid seat's hearthstone bound off its raid's continent is never used,
+    so on death ground the seat needs the walk as much as one bound there."""
+
+    def setUp(self):
+        home = hub("westfall")
+        self.abroad = at(
+            "silithus",
+            level=LEVEL,
+            home_map=home.point[0],
+            home_x=home.point[1],
+            home_y=home.point[2],
+            home_zone=home.zone_id,
+            raid_map=1,
+        )
+        self.closed = zones_that_fit(self.abroad) | {SILITHUS}
+        self.assertNotIn(home.zone_id, self.closed)
+
+    def test_it_walks_to_shelter(self):
+        result = plan(self.abroad, self.closed)
+        self.assertEqual(of(result, "hearth"), [])
+        steps = of(result, guildlevel.ACTION)
+        self.assertEqual(
+            [s.key for s in steps], [world().masters["stonetalon-a"].spawn]
+        )
+        self.assertIn("for shelter", steps[0].said)
+
+    def test_a_shelter_the_way_to_was_refused_is_passed_over(self):
+        first = walks(self.abroad, self.closed)[0].key
+        why = "the way to the spawn crosses the other side's ground"
+        refused = guildjobs.Recent(
+            NAME,
+            guildlevel.ACTION,
+            5,
+            "error",
+            reason=why,
+            spawn=first,
+        )
+        after = walks(self.abroad, self.closed, [refused])
+        self.assertEqual(len(after), 1)
+        self.assertNotEqual(after[0].key, first)
+        self.assertIn("for shelter", after[0].said)
+
+    def test_a_seat_of_no_raid_uses_its_hearth(self):
+        free = dataclasses.replace(self.abroad, raid_map=None)
+        result = plan(free, self.closed)
+        self.assertEqual(len(of(result, "hearth")), 1)
+        self.assertEqual(of(result, guildlevel.ACTION), [])
 
 
 class WhenThereIsNoNeed(unittest.TestCase):

@@ -8797,7 +8797,7 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused:
-        choice = _shelter(m, world, bands, loop, avoid_zones) or choice
+        choice = _shelter(m, world, bands, loop, avoid_zones, recent) or choice
     if choice.refused:
         return None, "", guildlevel.refused_note(m.name, m.level, why, choice), ""
     if choice.orb is not None:
@@ -8811,7 +8811,10 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     deadly = deadly_hub_note(m, master, choice, recent)
     if deadly:
         return None, "", deadly, ""
-    if _cooling(m, guildlevel.ACTION, recent):
+    # A shelter's way that was refused cost no step, and _shelter passes over
+    # that hub, so the next one is asked now.
+    walked = [r for r in recent or () if not (choice.shelter and _way_refused(r))]
+    if _cooling(m, guildlevel.ACTION, walked):
         return None, "", "", "its last level walk to %s is still cooling down" % place
     said = guildlevel.said(m.name, m.level, why, choice)
     spot = Spot(
@@ -8843,13 +8846,16 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     return _spot_step(m, spot, guildlevel.ACTION, cap, said), said, "", ""
 
 
-def _shelter(m, world, bands, loop, avoided_zones):
+def _shelter(m, world, bands, loop, avoided_zones, recent=()):
     """The last way off death ground (guildlevel.shelter), or None: for a
-    member standing on it whose hearthstone is bound on such ground too."""
+    member standing on it whose hearthstone is no way out, bound on such ground
+    too or off its raid's continent (hearth_leaves_raid). A hub whose way
+    killed it or was refused lately (refused_marks) is passed over."""
     if not _on_death_ground(m, loop, avoided_zones):
         return None
-    if not home_in_loop_zone(m, loop, avoided_zones):
+    if not (home_in_loop_zone(m, loop, avoided_zones) or hearth_leaves_raid(m)):
         return None
+    closed = refused_marks(m.name, recent, guildlevel.ACTION)
     return guildlevel.shelter(
         m.level,
         m.race,
@@ -8858,7 +8864,7 @@ def _shelter(m, world, bands, loop, avoided_zones):
         m.x,
         m.y,
         bands,
-        world.masters,
+        {k: h for k, h in world.masters.items() if int(h.spawn) not in closed},
         avoid=_level_avoid(loop, avoided_zones),
         roamers=_roamers(world, m),
     )
