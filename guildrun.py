@@ -601,11 +601,31 @@ def _order_is_live(row) -> bool:
     return recent_seat or recent_progress
 
 
-# A raid that gathers: called, and not yet inside. The module gives a gathering
-# about 45 minutes before it starts anew or ends, longer than a seat row counts
-# as fresh, so the phase carries the call for this long.
+# A raid that gathers: called, and not yet inside. The module ends a gathering
+# itself by writing the next phase, and one phase may last well over an hour, so
+# the bound here is only for a module that writes no more.
 RAID_GATHER_PHASES = frozenset({"FORM", "ASSEMBLE", "RESTAGE"})
-RAID_GATHER_SECONDS = 60 * 60
+RAID_GATHER_SECONDS = 3 * 60 * 60
+
+
+def _order_gathers(row) -> bool:
+    phase = str(row.get("latest_phase") or "").upper()
+    age = row.get("phase_age_seconds")
+    return (
+        phase in RAID_GATHER_PHASES
+        and age is not None
+        and int(age) < RAID_GATHER_SECONDS
+    )
+
+
+def gathering_raids(rows) -> dict:
+    """(family, keyword) -> the seats of every raid that is called and not yet
+    inside."""
+    return {
+        key: frozenset(order["names"])
+        for key, order in _group_seat_orders(rows).items()
+        if _order_gathers(order["row"])
+    }
 
 
 def called_raid_seats(rows) -> frozenset:
@@ -614,14 +634,7 @@ def called_raid_seats(rows) -> frozenset:
     called = set()
     for order in _group_seat_orders(rows).values():
         row = order["row"]
-        phase = str(row.get("latest_phase") or "").upper()
-        age = row.get("phase_age_seconds")
-        gathers = (
-            phase in RAID_GATHER_PHASES
-            and age is not None
-            and int(age) < RAID_GATHER_SECONDS
-        )
-        if gathers or _order_is_live(row):
+        if _order_gathers(row) or _order_is_live(row):
             called.update(order["names"])
     return frozenset(called)
 
