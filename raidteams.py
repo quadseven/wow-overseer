@@ -377,6 +377,18 @@ def seats(guild: str) -> list:
     return [s for group in GROUPS.get(guild, ()) for s in group]
 
 
+def seat_names(guild: str = "") -> set:
+    """Approved raid seat names in `guild` (or every guild), including `was`."""
+    guilds = (guild,) if guild else tuple(GROUPS)
+    out = set()
+    for g in guilds:
+        for s in seats(g):
+            out.add(s.name)
+            if s.was:
+                out.add(s.was)
+    return out
+
+
 def names_of(guild: str) -> set:
     """Every name, old and approved, the guild's teams know a member by."""
     out = set()

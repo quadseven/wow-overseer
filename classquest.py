@@ -150,6 +150,7 @@ import math
 import zlib
 from dataclasses import dataclass, field, replace
 
+import questworld
 import situation
 
 # The class a class QuestSortID names, and the class bit AllowableClasses holds.
@@ -236,6 +237,13 @@ ABANDON_HOLD_MINUTES = 240
 # A quest taken this recently is not judged by the saved bags: the database trails
 # the live game, and the StartItem the take handed over may not be in it yet.
 TAKE_SETTLE_MINUTES = 45
+# A circle a script summons on the take is gone after about two minutes
+# (SCRIPTED_FOCI). Past this the use is not asked for again: the quest is dropped
+# and taken anew once the saved log can be trusted (TAKE_SETTLE_MINUTES).
+FOCUS_STANDS_MINUTES = 3
+# Such a quest is dropped again after this long, not ABANDON_HOLD_MINUTES: its
+# item is not lost, the member came too late or stood too far from the circle.
+FOCUS_DROP_HOLD_MINUTES = 60
 # CROSS carries the member to the continent its quest is on (a `cross-to-map`
 # row); it is the move in place of a MAP blocker while a crossing may be asked.
 CROSS = "cross"
@@ -344,7 +352,7 @@ ENDPOINT_USE_ITEMS = {15877}
 #   The Binding (1795): Acolyte Magaz (6252) summons the Barrens Summoning
 #     Circle (gameobject 92388, spell focus 103) at (-770.5, -3720.4) when the
 #     quest is taken from Strahad Farsan (smart_scripts 6251 and 625200), and it
-#     lasts until the felhunter dies or Strahad walks on, about 15 minutes. The
+#     lasts until the felhunter dies or Strahad walks on, about two minutes. The
 #     static spawn was deleted upstream (2021_06_11_01.sql). Use the ground at
 #     Fenrick's spawn (7.59 yards from the 10-yard focus): unlike Magaz, Fenrick
 #     starts and ends no quests, so the walk releases its hold before the use.
@@ -368,7 +376,26 @@ SCRIPTED_FOCUS_NEAR = 1
 # action 21 to its initiate, which stands, turns faction 14 and attacks the
 # user. Its death credits 29519. Each names the objective creature and the
 # gameobjects whose use frees one (one spawn each, in a ring at z 417).
-RELEASED_KILLS = {29519: (191577, *range(191580, 191591))}
+#
+# The Blood Elf paladin's The First Trial (9678) asks for Sangrias Stillblade
+# (17716), who has no spawn row: the Gilded Brazier (181956) summons him from a
+# core script (go_gilded_brazier in go_scripts.cpp), which no world table names,
+# so SUMMONERS_SQL cannot find it. His death credits the quest.
+RELEASED_KILLS = {
+    29519: (191577, *range(191580, 191591)),
+    17716: (181956,),
+}
+
+
+# A REWARD THAT TEACHES NOTHING IS NO CLASS REWARD. Relic of the Earthen Ring
+# (14100 Horde, 14111 Alliance) asks a shaman for the four totems the Calls of
+# Earth, Fire, Water and Air hand over and gives one relic that stands for them.
+# Its RewardSpell is 0; the spell it displays (66747) only makes that item. It read
+# as a reward every shaman owed: those that lacked a totem, or kept them in the
+# bank, took it over and over, ahead of the Call they still owed, and could never
+# hand it in. It is neither owed nor taken. The four Calls stay, and one a log
+# holds complete is still handed in (handins).
+NO_CLASS_REWARD = frozenset({14100, 14111})
 
 
 def released_objects(objectives) -> frozenset:
@@ -828,227 +855,25 @@ POOR_DROP_PERCENT = 0.1
 # A creature of this rank or above (elite, rare elite, boss) is a group kill.
 ELITE_RANK = 1
 
-_SORTS = ", ".join(str(s) for s in sorted(CLASS_OF_SORT))
-_MASKS = ", ".join(str(m) for m in SINGLE_CLASS_MASKS)
-
-_NPCS = "".join(
-    "q.RequiredNpcOrGo%d AS npc%d, q.RequiredNpcOrGoCount%d AS npc_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 5)
+# Canonical acore_world text lives in questworld (#3768). These names are that text.
+QUESTS_SQL, LATE_QUESTS_SQL = questworld.bind_class_range(
+    sorts=", ".join(str(s) for s in sorted(CLASS_OF_SORT)),
+    masks=", ".join(str(m) for m in SINGLE_CLASS_MASKS),
+    death_knight=DEATH_KNIGHT,
+    max_death_knight_quest_level=MAX_DEATH_KNIGHT_QUEST_LEVEL,
+    max_quest_level=MAX_QUEST_LEVEL,
+    max_handin_level=MAX_HANDIN_LEVEL,
 )
-_ITEMS = "".join(
-    "q.RequiredItemId%d AS item%d, q.RequiredItemCount%d AS item_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 7)
-)
-# The item a quest hands over when it is taken: StartItem, and nothing else
-# (Player::AddQuest -> GiveQuestSourceItem). ItemDrop1-4 are its source items:
-# the quest uses them and takes them back when it is abandoned, never gives them.
-_PROVIDED = "q.StartItem AS provided0, " + "".join(
-    "q.ItemDrop%d AS source%d, " % (i, i) for i in range(1, 5)
-)
-
-# The items a quest hands over when it is rewarded (RewardItem1-4): an item that
-# starts a later quest of the chain is found here (wow-overseer#2297).
-_REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
-
-# The items a quest lets the member choose one of when it is rewarded.
-_REWARD_CHOICES = "".join(
-    "q.RewardChoiceItemID%d AS choice%d, " % (i, i) for i in range(1, 7)
-)
-
-# The columns and the class filter of every class quest read.
-# Built from this module's own integer constants only (S608 does not apply).
-_CLASS_QUESTS = (
-    "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
-    "q.MinLevel AS min_level, q.AllowableRaces AS races, "
-    "COALESCE(a.AllowableClasses, 0) AS classes, "
-    "COALESCE(a.PrevQuestID, 0) AS prev, "
-    "COALESCE(a.NextQuestID, 0) AS next, "
-    "COALESCE(a.ExclusiveGroup, 0) AS exclusive, q.RewardSpell AS reward, "
-    "q.RewardDisplaySpell AS display, q.SuggestedGroupNum AS grp, "
-    + _NPCS
-    + _ITEMS
-    + _PROVIDED
-    + _REWARD_ITEMS
-    + _REWARD_CHOICES
-    + "0 AS pad FROM acore_world.quest_template q "
-    "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
-    "WHERE (a.AllowableClasses IN ("
-    + _MASKS
-    + ") OR q.QuestSortID IN ("
-    + _SORTS
-    + ")) "
-    "AND q.LogTitle NOT LIKE '<%%' "
-    "AND q.LogTitle NOT LIKE 'NOT A QUEST%%' "
-)
-
-# Every class quest of the classic range, one row each.
-QUESTS_SQL = (
-    _CLASS_QUESTS
-    + "AND q.MinLevel <= CASE WHEN COALESCE(a.AllowableClasses, 0) = "
-    + str(1 << (DEATH_KNIGHT - 1))
-    + " OR q.QuestSortID = -372 THEN "
-    + str(MAX_DEATH_KNIGHT_QUEST_LEVEL)
-    + " ELSE "
-    + str(MAX_QUEST_LEVEL)
-    + " END"
-)
-
-# Every class quest past the classic range that a member at the level cap may
-# hold complete (Book.late). A death knight quest QUESTS_SQL read already is
-# left to it by `build`.
-LATE_QUESTS_SQL = _CLASS_QUESTS + "AND q.MinLevel BETWEEN %d AND %d" % (
-    MAX_QUEST_LEVEL + 1,
-    MAX_HANDIN_LEVEL,
-)
-
-# The creatures that start and end each quest, with every spawn of them, and
-# the creature's FactionGroup and EnemyGroup bits (factiontemplate_dbc, 0 when
-# the template is not there): a giver of the other side, or one hostile to the
-# member's side, offers it nothing (questers.hostile_givers, #1998). Each
-# spawn's spawntimesecs is read too: a take refused at a giver that waits to
-# respawn is held for the wait, not asked every pass through it
-# (questers.take_held, #3906).
-GIVERS_SQL = (
-    "SELECT s.quest AS quest, 'start' AS role, c.guid AS guid, c.id AS entry, "
-    "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name, "
-    "c.position_z AS z, COALESCE(ft.FactionGroup, 0) AS faction_group, "
-    "COALESCE(ft.EnemyGroup, 0) AS enemy_group, c.spawntimesecs AS respawn "
-    "FROM acore_world.creature_queststarter s "
-    "JOIN acore_world.creature c ON c.id = s.id "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
-    "WHERE s.quest IN ({quests}) "
-    "UNION ALL "
-    "SELECT e.quest, 'end', c.guid, c.id, c.map, c.position_x, c.position_y, ct.name, "
-    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0), "
-    "c.spawntimesecs "
-    "FROM acore_world.creature_questender e "
-    "JOIN acore_world.creature c ON c.id = e.id "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
-    "WHERE e.quest IN ({quests})"
-)
-
-GAMEOBJECT_GIVERS_SQL = (
-    "SELECT s.quest AS quest, 'start' AS role, g.guid AS guid, g.id AS entry, "
-    "g.map AS map_id, g.position_x AS x, g.position_y AS y, gt.name AS name, "
-    "g.position_z AS z, 0 AS faction_group, 0 AS enemy_group, 0 AS creature "
-    "FROM acore_world.gameobject_queststarter s "
-    "JOIN acore_world.gameobject g ON g.id = s.id "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = g.id "
-    "WHERE s.quest IN ({quests})"
-)
-
-# The other ways a quest starts: a gameobject offers it, or an item starts it
-# when used. Neither has a verb, but the blocker names which one it is.
-STARTERS_SQL = (
-    "SELECT s.quest AS quest, 'gameobject' AS kind, s.id AS entry "
-    "FROM acore_world.gameobject_queststarter s WHERE s.quest IN ({quests}) "
-    "UNION ALL "
-    "SELECT it.startquest, 'item', it.entry FROM acore_world.item_template it "
-    "WHERE it.startquest IN ({quests})"
-)
-
-# What the world says a quest needs before it is offered: acore_world.conditions
-# rows of SourceTypeOrReferenceId 19 (quest available), one ElseGroup per way in.
-# The book models the rows that ask for a quest REWARDED (ConditionTypeOrReference
-# 8, or 47 with state 64); see Quest.needs (wow-overseer#2297).
-CONDITIONS_SQL = (
-    "SELECT c.SourceEntry AS quest, c.ElseGroup AS grp, "
-    "c.ConditionTypeOrReference AS kind, c.ConditionValue1 AS value1, "
-    "c.ConditionValue2 AS value2, c.NegativeCondition AS negative "
-    "FROM acore_world.conditions c "
-    "WHERE c.SourceTypeOrReferenceId = 19 AND c.SourceEntry IN ({quests})"
-)
-
-# The reward spells a trainer teaches for coin: not a class quest's to give.
-TRAINED_SQL = (
-    "SELECT DISTINCT SpellId AS spell FROM acore_world.trainer_spell "
-    "WHERE SpellId IN ({spells})"
-)
-
-# The items whose on-use spell is bound to named creatures, in either of the
-# two ways a spell condition (source type 17) names them:
-#   type 31 "object entry", value1 3 = a creature, on the spell's target
-#     (value2 is the entry): the Taming Rods;
-#   type 29 "near creature", on the caster, value3 0 = a living creature
-#     (value1 is the entry): the Symbol of Life (6866, spell 8593), which may
-#     be cast only within 40 yards of a Young Furbolg Shaman (17542), Henze
-#     Faulk (6172) or Narm Faulk (6177), and whose spell hit is the credit
-#     (smart_scripts 17542: "On Spellhit 'Symbol of Life' - Quest Credit").
-# Read with type 31 only, the draenei Redemption (9600) had no use, and the
-# member hunted the furbolg it should resurrect until the hunt stalled and it
-# asked the guild for help (#781). A spell with no such row (a self cast, a
-# spell focus, a corpse nearby) is not a use-item-on.
-USE_ITEMS_SQL = (
-    "SELECT it.entry AS item, CASE c.ConditionTypeOrReference "
-    "WHEN 31 THEN c.ConditionValue2 ELSE c.ConditionValue1 END AS target "
-    "FROM acore_world.item_template it "
-    "JOIN acore_world.conditions c ON c.SourceTypeOrReferenceId = 17 "
-    "AND c.SourceEntry = it.spellid_1 AND c.NegativeCondition = 0 "
-    "AND ((c.ConditionTypeOrReference = 31 AND c.ConditionValue1 = 3 "
-    "AND c.ConditionTarget = 1) OR (c.ConditionTypeOrReference = 29 "
-    "AND c.ConditionTarget = 0 AND c.ConditionValue3 = 0)) "
-    "WHERE it.spelltrigger_1 = 0 AND it.entry IN ({items})"
-)
-
-# The spell-focus gameobjects (type 8) of the foci FOCUS_ITEMS names.
-FOCUS_OBJECTS_SQL = (
-    "SELECT g.Data0 AS focus, g.entry AS entry FROM acore_world.gameobject_template g "
-    "WHERE g.type = 8 AND g.Data0 IN ({focus})"
-)
-
-# The goobers (gameobject type 10) whose use summons an objective creature, with
-# the creature's rank (THE TARGET IS SUMMONED): the goober's event (Data2) runs
-# an event_scripts row that summons it (command 10, datalong the entry), or its
-# smart script does when the goober is activated (source type 1, event 70 with
-# loot state 2), by a summon (action 12) or a timed action list (action 80,
-# source type 9) holding one. GameObject::Use runs both for a CMSG_GAMEOBJ_USE,
-# the packet `use-gameobject` sends.
-SUMMONERS_SQL = (
-    "SELECT e.datalong AS creature, g.entry AS entry, ct.`rank` AS `rank` "
-    "FROM acore_world.event_scripts e "
-    "JOIN acore_world.gameobject_template g ON g.type = 10 AND g.Data2 = e.id "
-    "JOIN acore_world.creature_template ct ON ct.entry = e.datalong "
-    "WHERE e.command = 10 AND e.datalong IN ({entries}) "
-    "UNION "
-    "SELECT s.action_param1, g.entry, ct.`rank` FROM acore_world.smart_scripts s "
-    "JOIN acore_world.gameobject_template g ON g.type = 10 AND g.entry = s.entryorguid "
-    "JOIN acore_world.creature_template ct ON ct.entry = s.action_param1 "
-    "WHERE s.source_type = 1 AND s.event_type = 70 AND s.event_param1 = 2 "
-    "AND s.action_type = 12 AND s.action_param1 IN ({entries}) "
-    "UNION "
-    "SELECT a.action_param1, g.entry, ct.`rank` FROM acore_world.smart_scripts s "
-    "JOIN acore_world.gameobject_template g ON g.type = 10 AND g.entry = s.entryorguid "
-    "JOIN acore_world.smart_scripts a ON a.source_type = 9 "
-    "AND a.entryorguid = s.action_param1 AND a.action_type = 12 "
-    "JOIN acore_world.creature_template ct ON ct.entry = a.action_param1 "
-    "WHERE s.source_type = 1 AND s.event_type = 70 AND s.event_param1 = 2 "
-    "AND s.action_type = 80 AND a.action_param1 IN ({entries})"
-)
-
-# What an item the take hands over holds when the member opens it
-# (item_loot_template): the draenei Call of Fire (9467) hands over a Fireproof
-# Satchel (24336) that holds the Ritual Torch (23682) the quest asks back.
-HELD_SQL = (
-    "SELECT l.Entry AS container, l.Item AS item "
-    "FROM acore_world.item_loot_template l WHERE l.Entry IN ({items})"
-)
-
-# Every spawn of the gameobjects a quest uses (a chest, an objective, a spell
-# focus), with its height: a death knight on the ground below Acherus is told
-# from one beside the sword chest or the Runeforge by height alone
-# (guildjobs.below_its_giver).
-OBJECT_SPAWNS_SQL = (
-    "SELECT o.guid AS guid, o.id AS entry, o.map AS map_id, o.position_x AS x, "
-    "o.position_y AS y, gt.name AS name, 0 AS `rank`, 0 AS level, "
-    "o.position_z AS z "
-    "FROM acore_world.gameobject o "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = o.id "
-    "WHERE o.id IN ({entries})"
-)
+GIVERS_SQL = questworld.GIVERS_SQL
+GAMEOBJECT_GIVERS_SQL = questworld.GAMEOBJECT_GIVERS_SQL
+STARTERS_SQL = questworld.STARTERS_SQL
+CONDITIONS_SQL = questworld.CONDITIONS_SQL
+TRAINED_SQL = questworld.TRAINED_SQL
+USE_ITEMS_SQL = questworld.USE_ITEMS_SQL
+FOCUS_OBJECTS_SQL = questworld.FOCUS_OBJECTS_SQL
+SUMMONERS_SQL = questworld.SUMMONERS_SQL
+HELD_SQL = questworld.HELD_SQL
+OBJECT_SPAWNS_SQL = questworld.OBJECT_SPAWNS_SQL
 
 # The Undercity Orb of Translocation that carries Blood Elves to map 530.
 ISLE_ORB_ENTRY = 184503
@@ -1057,28 +882,8 @@ ISLE_ORB_RACE = 10
 # place radius of a spawn walk is 20: members "arrived" 9 to 19 yards off, one
 # of them on the floor below, and every use was refused as too far.
 ISLE_ORB_NEAR = 3
-# S608 is a false positive here: the interpolated value is a fixed module constant.
-ISLE_ORB_SQL = (
-    "SELECT g.guid AS guid, g.id AS entry, g.map AS map_id, "  # noqa: S608
-    "g.position_x AS x, g.position_y AS y, gt.name AS name, "
-    "g.position_z AS z "
-    "FROM acore_world.gameobject g "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = g.id "
-    "WHERE g.id = %d AND g.map = 0" % ISLE_ORB_ENTRY
-)
-
-# Every spawn of the creatures an objective names.
-SPAWNS_SQL = (
-    "SELECT c.guid AS guid, c.id AS entry, c.map AS map_id, c.position_x AS x, "
-    "c.position_y AS y, ct.name AS name, ct.`rank` AS `rank`, "
-    "ct.maxlevel AS level, c.spawntimesecs AS respawn, c.position_z AS z, "
-    "(EXISTS (SELECT 1 FROM acore_world.creature_queststarter qs WHERE qs.id = c.id) "
-    "OR EXISTS (SELECT 1 FROM acore_world.creature_questender qe WHERE qe.id = c.id)) "
-    "AS quest_holder "
-    "FROM acore_world.creature c "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "WHERE c.id IN ({entries})"
-)
+ISLE_ORB_SQL = questworld.isle_orb_sql(ISLE_ORB_ENTRY)
+SPAWNS_SQL = questworld.SPAWNS_SQL
 
 # What one member holds: the quests in its log, the quests it has been
 # rewarded, and the spells it knows (guildjobs reads the last already). A
@@ -1233,10 +1038,40 @@ class Quest:
 
     @property
     def rewards(self) -> bool:
-        return bool(self.spells)
+        return bool(self.spells) and self.id not in NO_CLASS_REWARD
 
     def admits(self, race: int) -> bool:
         return not self.races or bool(int(self.races) & (1 << (int(race) - 1)))
+
+
+# LORD BANEHOLLOW (7623) AND SHADOWY POTION (18802 / SPELL 23179) (#4431).
+# Lord Banehollow (entry 9516, map 1 Felwood Shadow Hold) has faction 1434,
+# hostile to both Alliance and Horde, so own_side rightly keeps handins shut
+# for any undisguised member. Drinking Shadowy Potion (item 18802, 6 gold at
+# Gorzeeki Wildeyes 14437 on map 0) grants Taint of Shadow (spell 23179, 20m),
+# opening the hand-in of 7623 and immediate take of 7624 in one trip.
+BANEHOLLOW_QUEST = 7623
+BANEHOLLOW_FOLLOWUP = 7624
+SHADOWY_POTION_ITEM = 18802
+TAINT_OF_SHADOW_SPELL = 23179
+TAINT_OF_SHADOW_MINUTES = 20
+SHADOWY_POTION_COPPER = 6 * 100 * 100
+SHADOWY_POTION_DAILY_CAP = 2
+# Niby the Almighty (14469) at (5414, -738, 345) stands above ground outside
+# Shadow Hold, beyond the Jaedenar spawns. Never search by distance: entry
+# 11020 ("Remains of Trey Lightforge") is faction 35 and nearer, but lies deep
+# inside the cave surrounded by hostile faction 1434 spawns.
+SHADOW_HOLD_SAFE_ENTRY = 14469
+SHADOW_HOLD_SAFE_SQL = (
+    "SELECT c.guid, c.id AS entry, c.map AS map_id, "
+    "c.position_x AS x, c.position_y AS y, c.position_z AS z, "
+    "ct.name AS name, 0 AS enemy_group "
+    "FROM acore_world.creature c "
+    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
+    "WHERE c.id = 14469 AND c.map = 1 "
+    "ORDER BY c.guid "
+    "LIMIT 1"
+)
 
 
 @dataclass(frozen=True)
@@ -1253,6 +1088,9 @@ class Book:
     # Quests past the classic cap, for the hand-in of a complete one alone
     # (`handins`): no move takes, hunts or owes one.
     late: dict = field(default_factory=dict)
+    # Nearest neutral spawn outside Shadow Hold on map 1 where a warlock drinks
+    # Shadowy Potion (18802) before walking in to Lord Banehollow (7623).
+    banehollow_safe: Spawn | None = None
 
     def quest_ids(self) -> list:
         return sorted({*self.quests, *self.late})
@@ -1302,6 +1140,8 @@ class Book:
                 out.update(q.provided)
                 out.update(i for i, _n in q.items)
                 out.update(u.item for u in q.uses if u.item)
+        if self.quest(BANEHOLLOW_QUEST) is not None:
+            out.add(SHADOWY_POTION_ITEM)
         return sorted(out)
 
     def use_entries(self) -> tuple:
@@ -1786,6 +1626,7 @@ def build(
     condition_rows=(),
     isle_orb_rows=(),
     late_rows=(),
+    banehollow_safe=None,
 ) -> Book:
     """The Book from the world's rows.
 
@@ -1841,13 +1682,27 @@ def build(
         for r in isle_orb_rows or ()
         if _int(r.get("entry")) == ISLE_ORB_ENTRY and _int(r.get("map_id")) == 0
     )
+    safe_spot = _banehollow_safe(banehollow_safe)
     return Book(
         quests,
         {k: sorted(v) for k, v in groups.items()},
         trained,
         isle_orbs,
         _late(late_rows, quests, ends),
+        safe_spot,
     )
+
+
+def _banehollow_safe(rows) -> Spawn | None:
+    """Pick Niby the Almighty (SHADOW_HOLD_SAFE_ENTRY) on map 1, or None."""
+    if rows is None:
+        return None
+    items = (rows,) if isinstance(rows, (dict, Spawn)) else rows
+    for item in items:
+        spot = _spawn(item) if isinstance(item, dict) else item
+        if int(spot.entry) == SHADOW_HOLD_SAFE_ENTRY and int(spot.map_id) == 1:
+            return spot
+    return None
 
 
 def _late(rows, quests, ends) -> dict:
@@ -2224,6 +2079,13 @@ def unsourced_items(quest: Quest) -> tuple:
     )
 
 
+def unmet(quest: Quest) -> bool:
+    """`_unmet` by its public name: the questers free a quest the ledger holds
+    broken for no source when the world rows now supply everything it asks
+    for (#4624)."""
+    return _unmet(quest)
+
+
 def _unmet(quest: Quest) -> bool:
     """True when something the quest requires has no source at all: an item
     unsourced_items names, or a kill with no spawn that no item use credits. A
@@ -2384,8 +2246,7 @@ def _use_blocker(quest: Quest, member) -> tuple:
 
 
 def _all_elite(spawns) -> bool:
-    spawns = list(spawns)
-    return bool(spawns) and all(s.rank >= ELITE_RANK for s in spawns)
+    return questworld.all_spawns_elite(spawns, ELITE_RANK)
 
 
 def elite_only(quest: Quest) -> bool:
@@ -2692,7 +2553,7 @@ def owed(book: Book, member, avoid=None, held_off=frozenset(), yielded=frozenset
         if live.kind == BLOCKED:
             # The way next_move takes: without it a member on its way to the orb
             # is named as one no boat takes there.
-            live = _isle_orb_route(book, member, live)
+            live = _isle_route(book, member, live)
         quest = book.quests.get(int(live.quest))
         title = live.title or (quest.title if quest else "")
         there = live.to_map if live.kind in (CROSS, ISLE_ORB) else -1
@@ -2798,8 +2659,7 @@ def within_level(member, spawns) -> tuple:
     """The spawns whose creature is fewer than OVERLEVEL_MAX levels over the
     member, the ones the module's hunt does not refuse; a spawn whose level
     the world data does not give (0) is kept."""
-    gap = int(member.level) + OVERLEVEL_MAX
-    return tuple(s for s in spawns if int(s.level) < gap)
+    return questworld.spawns_within_level(spawns, member.level, OVERLEVEL_MAX)
 
 
 def outlevels_for_solo(member, quest) -> bool:
@@ -2896,6 +2756,24 @@ def giver_wait(quest) -> int:
     return min(RESPAWN_CAP_MINUTES, soonest)
 
 
+def giver_dead_wait(quest) -> int:
+    """Minutes to wait before a take refused at a dead giver is asked again:
+    its givers' soonest starter respawn, rounded up, at most RESPAWN_CAP_MINUTES
+    (questers.take_held, #4627). Unlike giver_wait it has no wait floor and no
+    cap on the spawn count: the ask found every spawn of the giver dead, and a
+    world that brings any of them back spawntimesecs after it died is worth
+    waiting for however soon that is - a pass is longer than most respawns
+    anyway. 0 when the quest has no creature starter spawn with a respawn time
+    read: there is nothing to wait out, so the ask is retried next pass and
+    questers.DEAD_GIVER_ASKS_PER_DAY bounds the day."""
+    if not quest.starters:
+        return 0
+    times = [int(s.respawn) for s in quest.starters]
+    if not times or min(times) <= 0:
+        return 0
+    return min(RESPAWN_CAP_MINUTES, -(-min(times) // 60))
+
+
 def spawn_entries(book: Book) -> dict:
     """See _spawn_entries; computed once per book, not once per member."""
     return _per_book("spawn_entries", book, _spawn_entries)
@@ -2985,11 +2863,114 @@ def _lost_item_move(member, quest: Quest, using, block: str, why: str):
     return None
 
 
+def _items_gone(member, quest: Quest) -> tuple:
+    """The required items of `quest` the member does not carry enough of."""
+    return tuple(i for i, n in quest.items if member.count(i) < n)
+
+
+def _handed_over(member, quest: Quest, gone) -> bool:
+    """Whether taking `quest` anew brings every item of `gone`: the take hands it
+    over, or a container it hands over holds it and the member has none of those
+    left to open. (A torch out of its satchel was lost, no use made a new one, and
+    the quest waited for its log for ever.)"""
+    given = set(quest.provided) | set(quest.held)
+    return set(gone) <= given and not any(map(member.carries, quest.provided))
+
+
+def _summoned_focus(using) -> bool:
+    """Whether a use's spell focus stands only after its quest is taken
+    (SCRIPTED_FOCI): a script summons it on the take and it is gone later."""
+    return (
+        using is not None
+        and using.verb == USE_HERE
+        and using.provided
+        and waits_for_focus(using.item)
+    )
+
+
+def waits_for_focus(item) -> bool:
+    """Whether item `item` works at a spell focus a script summons."""
+    return FOCUS_ITEMS.get(item) in SCRIPTED_FOCI
+
+
+def use_after_take(quest: Quest):
+    """The Use a member makes at once after taking `quest`, None for none: its
+    spell focus is gone again about two minutes after the take."""
+    return next((u for u in quest.uses if _summoned_focus(u) and u.spots), None)
+
+
+def work_after_take(quest: Quest, member, move):
+    """The USE move a member can make on the giver's map once `move` has taken
+    `quest`, None for none. The next pass comes minutes later, and a sale or a
+    battleground came first. A hunt is left to it, and so is a use of an item
+    that is still in a container the take hands over."""
+    giver = move.spot
+    there = replace(
+        member,
+        map_id=giver.map_id,
+        x=giver.x,
+        y=giver.y,
+        quest_log={**(member.quest_log or {}), quest.id: STATUS_INCOMPLETE},
+        recently_taken=frozenset({*member.recently_taken, quest.id}),
+    )
+    work = _hunt_move(there, quest, move.why, (), frozenset())
+    if work.kind != USE or int(work.spot.map_id) != int(giver.map_id):
+        return None
+    inside = work.use.item in quest.held and not member.carries(work.use.item)
+    return None if inside else work
+
+
+def _gone_focus_move(member, quest: Quest, using, why: str):
+    """The ABANDON move for a quest whose spell focus is gone, else None.
+
+    THE CIRCLE STANDS FOR ABOUT TWO MINUTES AFTER THE TAKE. The Binding (1795)
+    has its circle summoned when the quest is taken, and the giver takes it away
+    when he walks on. A member that came later used its tome on bare ground again
+    and again. Taken anew from the giver beside the circle, it brings the circle
+    and the tome back, and the take's own step uses the tome (use_after_take)."""
+    if (
+        _summoned_focus(using)
+        and using.spots
+        and quest.id not in getattr(member, "recently_taken", ())
+        and _status(member, quest.id) == STATUS_INCOMPLETE
+    ):
+        said = "%s drops %s to take it again: its circle stands only after the take" % (
+            member.name,
+            quest.title,
+        )
+        return Move(ABANDON, quest.id, quest.klass, None, said, "", why, use=using)
+    return None
+
+
+def drop_hold_minutes(move) -> int:
+    """How long after a drop of the same quest an ABANDON move waits."""
+    if _summoned_focus(move.use):
+        return FOCUS_DROP_HOLD_MINUTES
+    return ABANDON_HOLD_MINUTES
+
+
+def _circle_gone(member, quest: Quest, using) -> bool:
+    """Whether the circle the member's own take summoned is gone by now."""
+    age = getattr(member, "take_minutes", {}).get(quest.id)
+    return _summoned_focus(using) and age is not None and age > FOCUS_STANDS_MINUTES
+
+
 def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
     """The member's work on an incomplete quest (a hunt, or a use), or why it
     is blocked."""
     quest = remaining(quest, member)
     using = _pending_use(quest, member)
+    gone = _gone_focus_move(member, quest, using, why)
+    if gone is not None:
+        return gone
+    if _circle_gone(member, quest, using):
+        said = "%s: its circle is gone; the quest log has not caught up" % quest.title
+        return Move(
+            BLOCKED, quest.id, quest.klass, None, said, UNKNOWN, why, 0, quest.title
+        )
+    if _summoned_focus(using) and quest.id in getattr(member, "recently_taken", ()):
+        # The take summoned the focus anew, so the uses before it do not count.
+        tried, held_off = (), frozenset()
     if quest.id in held_off:
         if using is not None:
             said = "%s: using it changed nothing through %d target(s)" % (
@@ -3033,7 +3014,20 @@ def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
     if using is not None:
         return _use_move(member, quest, using, why, tried)
     if quest.uses and not quest.fields:
-        # Everything its uses need is carried; the quest log has not caught up.
+        gone = _items_gone(member, quest)
+        if gone and _handed_over(member, quest, gone):
+            said = "%s drops %s to take it again and be handed what it lost (item %d)"
+            said %= (member.name, quest.title, gone[0])
+            return Move(ABANDON, quest.id, quest.klass, None, said, "", why)
+        if gone:
+            said = "%s: the member does not carry item %d, which the quest asks for" % (
+                quest.title,
+                gone[0],
+            )
+            return Move(
+                BLOCKED, quest.id, quest.klass, None, said, ITEM, why, 0, quest.title
+            )
+        # Everything the quest asks for is carried; its log has not caught up.
         said = (
             "%s: the member carries what its uses need; the quest log has not caught up"
             % quest.title
@@ -3180,7 +3174,13 @@ def handins(book: Book, member) -> list:
             continue
         if _status(member, qid) != STATUS_COMPLETE:
             continue
-        option = (TURN_IN, quest, _nearest(member, own_side(member, quest.enders)), qid)
+        if qid == BANEHOLLOW_QUEST and TAINT_OF_SHADOW_SPELL in getattr(
+            member, "auras", ()
+        ):
+            enders = list(quest.enders)
+        else:
+            enders = own_side(member, quest.enders)
+        option = (TURN_IN, quest, _nearest(member, enders), qid)
         out.append(_move_of(member, option, (quest.klass, ())))
     return sorted(out, key=lambda m: m.kind != TURN_IN)
 
@@ -3202,7 +3202,7 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     chain = moves(book, member, avoid, held_off)
     for move in ready + [m for m in chain if m.quest not in complete]:
         if move.kind == BLOCKED:
-            move = _isle_orb_route(book, member, move)
+            move = _isle_route(book, member, move)
         if move.kind == BLOCKED:
             blocked.append(blocked_sentence(member, move))
             if held is None and _held_here(book, member, move):
@@ -3215,22 +3215,93 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     return None, blocked
 
 
+def _isle_route(book: Book, member, blocked: Move) -> Move:
+    """The first leg to a class quest that lies on map 530 only, for a member
+    whose next leg is not that map's own boat: the Horde's orb
+    (_isle_orb_route) or the Alliance's crossing to the boat (_isle_boat_leg)."""
+    return _isle_boat_leg(book, member, _isle_orb_route(book, member, blocked))
+
+
+def _isle_boat_leg(book: Book, member, blocked: Move) -> Move:
+    """Cross to the continent the member's boat to map 530 sails from.
+
+    The boat of the Alliance sails from Kalimdor. A member on the Eastern
+    Kingdoms was told so and stayed for good; from Kalimdor cross_map asks the
+    second crossing. A quest in the log is judged by where it is handed in, one
+    not yet taken by where it starts."""
+    if blocked.kind != BLOCKED or blocked.blocker != MAP:
+        return blocked
+    quest = book.quests.get(int(blocked.quest))
+    boat = _isle_boat(member)
+    if quest is None or boat is None or member.map_id is None:
+        return blocked
+    ends = quest.enders if _status(member, quest.id) else quest.starters
+    if not _isle_only(member, ends) or int(member.map_id) == boat:
+        return blocked
+    if _walled(member, boat):
+        return blocked
+    said = "%s crosses to %s for the boat to map 530, for %s" % (
+        member.name,
+        MAP_WORDS[boat],
+        blocked.title or quest.title,
+    )
+    return Move(
+        CROSS,
+        quest.id,
+        quest.klass,
+        None,
+        said,
+        "",
+        blocked.why,
+        0,
+        quest.title,
+        None,
+        boat,
+    )
+
+
+def boat_on_landing(book: Book, member, move) -> int:
+    """The map of the second crossing after `move`, the leg _isle_boat_leg made,
+    or -1. cross_map answers it from the dock, as it will for the next pass."""
+    quest = book.quests.get(int(move.quest)) if book is not None else None
+    if quest is None or move.kind != CROSS or int(move.to_map) != _isle_boat(member):
+        return -1
+    ends = quest.enders if _status(member, quest.id) else quest.starters
+    return cross_map(replace(member, map_id=int(move.to_map)), ends)
+
+
+def next_work(quest: Quest, member) -> tuple:
+    """(kind, spawns, use): the step the quest wants of the member now and where
+    it is: the take at its givers, the hand-in at its enders, the use at its
+    targets or the hunt at its creatures."""
+    status = _status(member, quest.id)
+    if not status:
+        return TAKE, quest.starters, None
+    if status == STATUS_COMPLETE:
+        return TURN_IN, quest.enders, None
+    use = _pending_use(quest, member)
+    return (HUNT, quest.fields, None) if use is None else (USE, use.spots, use)
+
+
 def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
     """Reach a map 530 class quest through the Horde orb.
 
     The giver may be a creature or a gameobject. The Horde has no boat to the
     isles, and the orb is the walk a Blood Elf already uses when the only
     giver is a gameobject there. A creature giver that stands only there is
-    the same walk. A quest already in the log is left to its own step.
+    the same walk, and so is the rest of a quest a member took there and left
+    with: its work or its ender (next_work).
     """
     if blocked.blocker != MAP or int(getattr(member, "race", 0) or 0) != ISLE_ORB_RACE:
         return blocked
     quest = book.quests.get(int(blocked.quest))
-    if quest is None or not _isle_only(member, quest.starters) or not book.isle_orbs:
+    if quest is None or not book.isle_orbs:
         return blocked
-    if _status(member, quest.id):
+    if not _isle_only(member, next_work(quest, member)[1]):
         return blocked
     here = int(member.map_id)
+    if here == getattr(member, "raid_map", None):
+        return blocked  # a raid seat keeps to its raid's continent
     if here == 0:
         orb = _nearest(
             member,
@@ -3454,6 +3525,13 @@ class Owing:
     def expired(self, name, mark, now, hours=OWED_HOURS) -> bool:
         """Whether the member has made no progress for `hours`."""
         return self.idle(name, mark, now) >= hours * 3600
+
+    def copy(self) -> "Owing":
+        """A plain copy to judge by in another thread: what is asked of it
+        starts no clock here and saves none."""
+        plain = Owing()
+        plain._by = dict(self._by)
+        return plain
 
     def forget_unowed(self, seen, owing) -> None:
         """Forget every member of `seen` (the members one pass read) that is not

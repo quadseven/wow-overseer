@@ -338,6 +338,7 @@ GUILD_WALK_SOURCES: tuple[tuple[str, str], ...] = (
     ("post walk", "_post_walks"),
     ("class trainer walk", "_train_walks"),
     ("gear fetch walk", "_gear_fetch_walks"),
+    ("raid ferry", "_raid_ferry_names"),
 )
 _GUILD_WALK_LABELS = frozenset(label for label, _attr in GUILD_WALK_SOURCES)
 
@@ -348,6 +349,10 @@ def _names_of(source) -> set:
     if not source:
         return set()
     return set(source.keys() if hasattr(source, "keys") else source)
+
+
+# The label of the seats a raid has called. They are on the raid's own way.
+RAID_ORDER = "raid order"
 
 
 class WalkLedger:
@@ -528,6 +533,8 @@ class Claims:
         self._slots: dict = {}
         self.members = MemberClaims()
         self.walks = WalkLedger()
+        # Who a raid has called (guildrun.called_raid_seats), empty until read.
+        self.walks.register(RAID_ORDER, frozenset())
 
     @staticmethod
     def _slot_key(cohort=None) -> str:

@@ -475,7 +475,7 @@ class RareReadCache(unittest.TestCase):
     def test_failed_read_retries_and_holder_misses_do_not_hide_the_piece(self):
         row = _piece("Brakk", 9, 5)
         ns = _load({9: row}, [row])
-        wearers = [object()]
+        wearers = [{"name": "Haggo"}]
         ns["_guild_wearers"] = mock.Mock(
             side_effect=[OSError("read failed"), (wearers, [])]
         )

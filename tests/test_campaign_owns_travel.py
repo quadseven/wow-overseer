@@ -1339,9 +1339,13 @@ class TheRaidersBehindTheHeadKeepTheirDoorAim(unittest.TestCase):
     DOOR = ARaidAtItsDoorKeepsItsHead.DOOR
     MAIL = ARaidAtItsDoorKeepsItsHead.MAIL
 
-    def sweep(self, phase, **aims):
-        """The aims left after one sweep of Grug's family, and the phase reads."""
+    def sweep(self, phase, age=townslot.STALE_AIM_SECONDS, seen=None, **aims):
+        """The aims left after one sweep of Grug's family, and the phase reads.
+
+        The members' aims have stood for `age` seconds; `seen` replaces what the
+        sweep before this one read."""
         world, reads = dict(Grug=self.DOOR, **aims), []
+        clock = types.SimpleNamespace(monotonic=lambda: 0.0)
 
         def release(name, aim):
             if world.get(name) != aim:
@@ -1368,15 +1372,33 @@ class TheRaidersBehindTheHeadKeepTheirDoorAim(unittest.TestCase):
                 "_standing_travel_aims": lambda: dict(world),
                 "_is_economy_aim": economy,
                 "_release_trade_errand": release,
+                "time": clock,
                 "_staging_phase": staging_phase,
             },
         )
+        stood = -age
         me = types.SimpleNamespace(
             _claims=claims.Claims(lease=townslot.LEASE_SECONDS, releasable=economy),
             _release_deadly_standing_aims=no_deadly_aims,
+            _stranded_aims_seen={
+                "Grug": {n: (aim, stood) for n, aim in (seen or world).items()}
+            },
         )
         asyncio.run(ns["_release_stranded_ground_errands"](me, list(world), "Grug"))
+        self.seen = me._stranded_aims_seen["Grug"]
         return world, reads
+
+    def test_the_aim_that_walks_a_straggler_back_is_kept(self):
+        """#4736: the module wrote it a moment ago, or has moved it since."""
+        young = townslot.STALE_AIM_SECONDS - 1
+        left, _reads = self.sweep("", age=young, Bork=self.MAIL)
+        self.assertEqual(self.MAIL, left["Bork"])
+        left, _reads = self.sweep("", seen={"Bork": self.DOOR}, Bork=self.MAIL)
+        self.assertEqual((self.MAIL, 0.0), (left["Bork"], self.seen["Bork"][1]))
+        left, _reads = self.sweep("", seen={"Ugga": self.MAIL}, Bork=self.MAIL)
+        self.assertEqual((self.MAIL, ["Bork"]), (left["Bork"], list(self.seen)))
+        left, _reads = self.sweep("", Bork=self.MAIL)
+        self.assertEqual("", left["Bork"])
 
     def test_the_door_aims_stay_while_the_raid_is_at_its_door(self):
         for phase in ("ASSEMBLE", "RESTAGE", "ENTER"):

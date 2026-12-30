@@ -14,9 +14,9 @@ import {
   kpi,
   notMeasured,
   pendingRead,
-  readState,
   sectionHead,
   state,
+  unmeasuredSection,
 } from "../ui.js";
 import { since } from "../models/time.js";
 
@@ -183,11 +183,12 @@ export function whatsLiveSection(read, now) {
     return html`<section class="section" id="sv-live">${sectionHead("", "What's live")}${wait}</section>`;
   }
   const data = read && read.data;
-  const malformed = data != null && !isRow(data);
-  if (readState(read) === "refused" || malformed) {
-    const err = isRow(data) && data.error ? data.error : "";
-    return html`<section class="section" id="sv-live">${sectionHead("", "What's live")}${state("error", "What's live failed", err)}</section>`;
+  // An object with an error field is the refused read. Null, and a payload
+  // that is not an object, are open and not measured.
+  if (isRow(data) && data.error) {
+    return html`<section class="section" id="sv-live">${sectionHead("", "What's live")}${state("error", "What's live failed", data.error)}</section>`;
   }
+  if (!isRow(data)) return unmeasuredSection("sv-live", "What's live");
   const prs = Array.isArray(data.prs) ? data.prs : [];
   const prReason = (data.unmeasured && data.unmeasured.prs) || "";
   let prsBody;

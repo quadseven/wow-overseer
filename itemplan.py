@@ -103,6 +103,7 @@ import disposition
 import guildbank
 import guildshare
 import raidsupply
+import raidteams
 
 log = logging.getLogger("wow-overseer.itemplan")
 
@@ -1860,8 +1861,17 @@ def _outside_class_book_route(w: _World, s: Stack, future_taker: bool):
     """Route a class book via outside guildmates, banking when roster or spells are unread."""
     if w.ctx.guild_class_members is None:
         return [_opt(BANK_PERSONAL, RECIPE, "class book, guild roster unread", "R9")]
+    guild = raidteams.guild_of(w.members) or raidteams.guild_of(
+        m[0] for m in w.ctx.guild_class_members
+    )
+    raid_seats = (
+        frozenset(seat.name for seat in raidteams.seats(guild))
+        if guild
+        else frozenset()
+    )
     for name, cls_id, level, _online in sorted(
-        w.ctx.guild_class_members, key=lambda m: (not m[3], m[0])
+        w.ctx.guild_class_members,
+        key=lambda m: (m[0] not in raid_seats, not m[3], m[0]),
     ):
         if not _matches_class(cls_id, s.allowable_class) or _member_knows(w, name, s):
             continue

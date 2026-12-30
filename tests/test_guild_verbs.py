@@ -111,6 +111,9 @@ WRITERS = {
     ("bridge.py", "_craft_trip_close", "classparty.DISBAND"): lambda: [
         classparty.DISBAND
     ],
+    ("bridge.py", "_raid_ferry_disband", "classparty.DISBAND"): lambda: [
+        classparty.DISBAND
+    ],
     ("bridge.py", "_start_guild_run", "comp.command(door.keyword)"): lambda: [
         _composition().command("dm")
     ],
@@ -124,11 +127,19 @@ WRITERS = {
         "_start_social_run",
         "comp.command(door.keyword) + guildpug.pug_tail(form.pugs)",
     ): lambda: [_composition().command("dm")],
+    (
+        "bridge.py",
+        "_start_lift_run",
+        "comp.command(door.keyword)",
+    ): lambda: [_composition().command("dm")],
     ("bridge.py", "_tabard_once", "design.command()"): lambda: [
         tabard.Design({f.name: 1 for f in tabard.FIELDS}, {}, "MemberA").command()
     ],
     ("bridge.py", "_fund_withdraw", "guildfund.withdraw_command(plan.withdraw)"): (
         lambda: [guildfund.withdraw_command(5000)]
+    ),
+    ("bridge.py", "_fund_buy_tab", "guildfund.buy_tab_command(plan.buy_tab)"): (
+        lambda: [guildfund.buy_tab_command(2)]
     ),
     ("bridge.py", "_raid_supply_market", "'bank withdraw %d' % copper"): lambda: [
         "bank withdraw %d" % 5000

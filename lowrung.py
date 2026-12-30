@@ -1,4 +1,4 @@
-"""A feed for the low rungs of cloth, leather and stone (#2502).
+"""A feed for the low rungs of cloth, leather, stone and herbs (#2502).
 
 WHY IT EXISTS. A crafter at the bottom of a ladder eats Rough Stone, Light
 Leather, Linen and Wool Cloth, and the guild that should supply them did not.
@@ -23,6 +23,9 @@ rung and can work it are sent back to where it drops:
             rung's band that carry the cloth
     NODE    a miner goes to the Copper Vein (Rough Stone) or the Tin Vein
             (Coarse Stone), the locks `gameobject_loot_template` lists
+    HERB    a herbalist goes to the nodes of the herb an alchemist's rung
+            eats (#2410): its own band sends it to herbs of its own skill,
+            which no alchemist below 200 can use
 
 What the member loots reaches the crafters by the paths that already exist: the
 keeper rule deposits a stack a family trade claims into the guild vault, and
@@ -54,7 +57,13 @@ import gatherband
 import guildjobs
 import guildledger
 
-SKIN, CLOTH, NODE = "skin", "cloth", "node"
+SKIN, CLOTH, NODE, HERB = "skin", "cloth", "node", "herb"
+
+# The trade that opens a node rung's locks, and gatherband's name for it.
+GATHERED_BY = {
+    NODE: (guildjobs.MINING, "mining"),
+    HERB: (guildjobs.HERBALISM, "herbalism"),
+}
 
 # At most this many members of a guild chase one starved material, so a short
 # stack never empties a guild's other jobs.
@@ -105,7 +114,8 @@ class Rung:
     """One low-rung material and where it drops.
 
     `band` is the creature level band that carries it (SKIN, CLOTH), read from
-    the world's loot tables; `locks` are the node locks that carry it (NODE).
+    the world's loot tables; `locks` are the node locks that carry it (NODE,
+    HERB), with `band` then the levels of the zones it grows in.
     """
 
     entry: int
@@ -127,6 +137,17 @@ RUNGS = {
         Rung(4338, "Mageweave Cloth", CLOTH, (31, 50)),
         Rung(2835, "Rough Stone", NODE, (1, 20), (38,)),
         Rung(2836, "Coarse Stone", NODE, (1, 20), (39,)),
+        # The herbs of the alchemy ladder up to skill 184. Stranglekelp grows
+        # under water and is left to the alchemist's own gathering.
+        Rung(2447, "Peacebloom", HERB, (1, 20), (29,)),
+        Rung(765, "Silverleaf", HERB, (1, 20), (29,)),
+        Rung(2450, "Briarthorn", HERB, (10, 30), (31,)),
+        Rung(2453, "Bruiseweed", HERB, (15, 35), (11,)),
+        Rung(785, "Mageroyal", HERB, (10, 30), (9,)),
+        Rung(3357, "Liferoot", HERB, (25, 40), (27,)),
+        Rung(3356, "Kingsblood", HERB, (20, 40), (45,)),
+        Rung(3355, "Wild Steelbloom", HERB, (20, 40), (32,)),
+        Rung(3821, "Goldthorn", HERB, (30, 40), (521,)),
     )
 }
 
@@ -150,7 +171,7 @@ def outgrown(rung: Rung, level) -> bool:
     """Whether a member of `level`'s own field no longer reaches the rung."""
     level = int(level or 0)
     high = rung.band[1]
-    if rung.kind == NODE:
+    if rung.kind in GATHERED_BY:
         return level >= high + gatheraim.LEVEL_FLOOR_BELOW
     return level - guildjobs.SKIN_BELOW > high
 
@@ -161,10 +182,11 @@ def can_feed(rung: Rung, m) -> bool:
         return False
     if rung.kind == SKIN:
         return m.holds(guildjobs.SKINNING)
-    if rung.kind == NODE:
-        value = m.skill(guildjobs.MINING)[0]
-        return m.holds(guildjobs.MINING) and all(
-            gatherband.in_band(lock, "mining", value) for lock in rung.locks
+    if rung.kind in GATHERED_BY:
+        trade, name = GATHERED_BY[rung.kind]
+        value = m.skill(trade)[0]
+        return m.holds(trade) and all(
+            gatherband.in_band(lock, name, value) for lock in rung.locks
         )
     # CLOTH: the member `guildjobs.farms_cloth` already sends to the humanoids.
     return not any(m.holds(s) for s in guildjobs.GATHERING) or m.holds(
@@ -185,7 +207,8 @@ def plan(members, starved, crafters=None, focus=None, room=None) -> dict:
     `starved` is guild -> {entry: units short guild-wide}
     (`bankforecast.Forecast.starved`); `crafters` is entry -> the crafters
     short of it. The biggest shortfall is fed first, a member takes one rung,
-    and a guild sends at most FEEDERS_PER_RUNG members to each.
+    and a guild sends at most FEEDERS_PER_RUNG members to each; two herbs that
+    grow behind the same locks share those members.
 
     `room` is guild -> Room. A guild with no room read, or without MIN_LANDING
     free stacks to land the loot in, sends nobody.
@@ -202,8 +225,10 @@ def plan(members, starved, crafters=None, focus=None, room=None) -> dict:
             ),
             key=lambda m: m.name,
         )
+        at_locks: dict = {}
         for rung, units in _ordered(short):
-            sent = 0
+            source = rung.locks or rung.entry
+            sent = at_locks.get(source, 0)
             for m in pool:
                 if sent >= FEEDERS_PER_RUNG:
                     break
@@ -221,19 +246,20 @@ def plan(members, starved, crafters=None, focus=None, room=None) -> dict:
                     tuple((crafters or {}).get(rung.entry, ())),
                 )
                 sent += 1
+            at_locks[source] = sent
     return out
 
 
 def unfed(members, starved, crafters=None, focus=None, room=None) -> list:
     """One sentence per starved rung that no member can be sent to."""
     fed = {
-        (f.guild, f.entry)
+        (f.guild, f.locks or f.entry)
         for f in plan(members, starved, crafters, focus, room).values()
     }
     notes = []
     for guild, short in sorted((starved or {}).items()):
         for rung, units in _ordered(short):
-            if (guild, rung.entry) in fed:
+            if (guild, rung.locks or rung.entry) in fed:
                 continue
             here = (room or {}).get(guild, Room())
             if not here.enough:
@@ -276,6 +302,8 @@ def line(feed: Feed) -> str:
     """One plain sentence: the crafters, the material and the source chosen."""
     if feed.kind == NODE:
         where = "mines the veins that drop it"
+    elif feed.kind == HERB:
+        where = "picks the nodes it grows on"
     elif feed.kind == SKIN:
         where = "skins beasts of levels %d to %d" % feed.band
     else:

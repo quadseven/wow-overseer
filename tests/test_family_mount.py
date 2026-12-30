@@ -2,13 +2,14 @@
 
 `mountbuy.py` and `guildjobs.mount_step` serve guild members off the roster
 whose purses carry purchase orders. The roster path uses the same mount
-decision in the gap between dungeon runs (familyclass.py), but can only use a
-carried mount. It keeps `FAMILY_RIDING_FLOAT` over the price when reporting why
+decision in the gap between dungeon runs (familyclass.py), but walks nowhere: a
+carried mount is used, and one is bought only beside the seller. It keeps `FAMILY_RIDING_FLOAT` over the price when reporting why
 a purchase waits.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import types
 import unittest
@@ -105,6 +106,31 @@ class WhoGetsAMountWalk(unittest.TestCase):
         self.assertIn("no roster character to a vendor", note)
 
 
+class BesideTheSeller(unittest.TestCase):
+    """A roster member that stands at the counter needs no walk (#2642)."""
+
+    def step(self, **over):
+        here = mount_seat(**over)
+        stock = (dataclasses.replace(PINTO, x=here.x + 2, y=here.y),)
+        return guildjobs.family_mount_step(here, mountbuy.Facts(False, stock), [])
+
+    def test_it_buys_and_uses_the_mount_where_it_stands(self):
+        for follows in (False, True):
+            with self.subTest(follows=follows):
+                step, note = self.step(follows=follows)
+                self.assertEqual(("", None), (note, step.walk))
+                self.assertEqual(
+                    ["entry:2414 count:1 max:10000", "use entry:2414"],
+                    [r.command for r in step.rows],
+                )
+
+    def test_full_bags_are_named(self):
+        junk = guildjobs.Carried(guid=11, entry=900, count=1, quality=0, sell_price=50)
+        step, note = self.step(free_slots=0, bag_slots=16, carried=(junk,))
+        self.assertIsNone(step)
+        self.assertIn("no bag slot is free", note)
+
+
 class WhenFamilyMountIsHeld(unittest.TestCase):
     def step(self, member, facts=FACTS, recent=()):
         return guildjobs.family_mount_step(member, facts, list(recent))[0]
@@ -117,11 +143,17 @@ class WhenFamilyMountIsHeld(unittest.TestCase):
         for over in (dict(online=False), dict(alive=False), dict(in_combat=True)):
             self.assertIsNone(self.step(mount_seat(**over)), over)
 
-    def test_a_follower_without_a_carried_mount_says_nothing(self):
-        for money in (PINTO.price, 20 * GOLD):
+    def test_a_follower_without_a_carried_mount_says_why(self):
+        for money, why in (
+            (PINTO.price, "saves for a mount"),
+            (20 * GOLD, "waits to buy a mount: it follows its head"),
+        ):
             with self.subTest(money=money):
                 m = mount_seat(follows=True, money=money)
-                self.assertEqual(guildjobs.family_mount_step(m, FACTS, []), (None, ""))
+                step, note = guildjobs.family_mount_step(m, FACTS, [])
+                self.assertIsNone(step)
+                self.assertIn(why, note)
+                self.assertIn(m.name, note)
 
     def test_a_follower_carrying_a_mount_still_uses_it_where_it_stands(self):
         held = guildjobs.Carried(9001, 2414, 1, 15, 5, name="Reins of the Pinto")
@@ -188,6 +220,42 @@ class InTheFamilyPlan(unittest.TestCase):
         )
         plan = self.plan([m], mounts={"Grugg": FACTS})
         self.assertEqual([s.action for s in plan.steps], [classquest.ACTION])
+
+    # The class quest of these tests is a paladin's, who learns its mount from its
+    # trainer; set that aside, so one member has both to do.
+    ANY_CLASS = mock.patch.object(mountbuy, "CLASS_MOUNT_CLASSES", frozenset())
+
+    @ANY_CLASS
+    def test_a_held_class_step_does_not_hide_the_mount(self):
+        # A class quest that waits for a hunt or a crossing is held between runs
+        # for good, and three members with the gold were never asked (#2642).
+        m = class_member(
+            name="Grugg",
+            race=3,
+            skills={RIDING: (75, 75)},
+            money=20 * GOLD,
+            carried=(CARRIED,),
+        )
+        held = "only a take or a hand-in is planned between runs"
+        with mock.patch.object(familyclass, "holds", return_value=held):
+            plan = self.plan([m], mounts={"Grugg": FACTS})
+        self.assertEqual([s.action for s in plan.steps], [mountbuy.ACTION])
+        self.assertIn(held, plan.class_holds["Grugg"])
+
+    @ANY_CLASS
+    def test_nor_does_one_held_for_its_ground(self):
+        m = class_member(
+            name="Grugg",
+            race=3,
+            skills={RIDING: (75, 75)},
+            money=20 * GOLD,
+        )
+        stock = (dataclasses.replace(PINTO, races=1101),)  # every Alliance race
+        with mock.patch.object(familyclass, "danger_hold", return_value="deadly way"):
+            plan = self.plan([m], mounts={"Grugg": mountbuy.Facts(False, stock)})
+        self.assertEqual(plan.steps, ())
+        self.assertIn("deadly way", plan.class_holds["Grugg"])
+        self.assertTrue(any("waits to buy a mount" in n for n in plan.notes))
 
     def test_busy_drive_holds_the_mount_step(self):
         plan = self.plan(

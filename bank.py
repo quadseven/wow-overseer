@@ -72,12 +72,15 @@ import bag_pressure
 import bankpolicy
 import craft
 import disposition
+import dungeonquests
 import goals
 import guildbank
 import itemplan
+import lockbox
 import materials
 import reagentplan
 import recipebook
+import townerrand
 
 # The two verbs this module emits. `buy slot` is the third the executor takes
 # and is argued about in the docstring.
@@ -220,6 +223,9 @@ class Holding:
     required_rank: int = 0
     lock_id: int = 0
     start_quest: int = 0
+    # An open quest of the holder starts from this stack or names it. The
+    # default keeps a starter in the bags.
+    quest_open: bool = True
     bound: bool = True
     container_guid: int = 0
 
@@ -444,6 +450,7 @@ def members_from_rows(rows, names):
             required_rank=_int(row.get("required_rank")),
             lock_id=_int(row.get("lock_id")),
             start_quest=_int(row.get("start_quest")),
+            quest_open=bool(_int(row.get("quest_open"), 1)),
             bound=(
                 item.binding == disposition.BIND_ON_PICKUP
                 or bool(_int(row.get("instance_flags")) & _INSTANCE_SOULBOUND)
@@ -641,8 +648,31 @@ class Storage:
     plan_unread: bool = False
     # guids of banked stacks the item plan leaves in the holder's own bank
     # (`itemplan_shadow.stays_banked`). The plan put them there, so the bags,
-    # the spare-copy sale and the guild vault do not fetch them back out.
+    # the spare-copy sale and the guild vault do not fetch them back out. A
+    # stack banked since that plan was read is among them until the next one.
     plan_stays: frozenset = frozenset()
+    # Rogue name -> Lockpicking skill, so an able rogue keeps a box it can
+    # pick in its bags rather than re-depositing it (#2261).
+    lockpickers: dict = field(default_factory=dict)
+    # item guid -> (priority, why) for full personal bank clearance (#3731).
+    clear_leaves: dict = field(default_factory=dict)
+    # item guids fetched from the personal bank within the 24h cooldown (#3731).
+    clear_cooldown: frozenset = frozenset()
+
+
+PERSONAL_BANK_CLEAR_FREE_SLOTS = 10
+PERSONAL_BANK_CLEAR_VISIT_LIMIT = 4
+PERSONAL_BANK_CLEAR_COOLDOWN_HOURS = 24
+PERSONAL_BANK_CLEAR_GRACE_SECONDS = 3600
+PERSONAL_BANK_CLEAR_PREFIX = "full bank clearance: "
+PERSONAL_BANK_CLEAR_SOURCE = "bank-clear"
+
+
+def is_personal_clear_move(move) -> bool:
+    """Whether `move` is a full personal bank clearance withdrawal (#3731)."""
+    return getattr(move, "verb", "") == WITHDRAW and str(
+        getattr(move, "why", "")
+    ).startswith(PERSONAL_BANK_CLEAR_PREFIX)
 
 
 def _craft_wanted(holding, storage):
@@ -748,6 +778,9 @@ def storage_from(
     plan_unread=False,
     gift_books=None,
     plan_stays=(),
+    lockpickers=None,
+    clear_leaves=None,
+    clear_cooldown=(),
 ):
     """The Storage this family is today, from what the bridge already reads.
 
@@ -788,6 +821,9 @@ def storage_from(
         plan_unread=bool(plan_unread),
         gift_books=dict(gift_books or {}),
         plan_stays=frozenset(plan_stays or ()),
+        lockpickers={str(k): int(v) for k, v in (lockpickers or {}).items()},
+        clear_leaves=dict(clear_leaves or {}),
+        clear_cooldown=frozenset(clear_cooldown or ()),
     )
 
 
@@ -916,6 +952,12 @@ def storage_reason(holding, storage, surplus=frozenset()):
             "in storage rather than in a bag slot" % (item.name, holding.holder)
         )
     if item.item_class == ITEM_CLASS_MISC and holding.lock_id > 0:
+        skill = (storage.lockpickers or {}).get(holding.holder)
+        needed = lockbox.LOCK_SKILL.get(
+            int(holding.lock_id), lockbox.UNKNOWN_LOCK_SKILL
+        )
+        if skill is not None and int(skill) >= needed:
+            return ""
         return "%s is a lockbox, and a closed box is not used from the bags" % item.name
     own = _claims(holding, trades, storage.named)
     if own:
@@ -1009,26 +1051,53 @@ def _deposit_candidates(member, family, totals, storage):
 # with nothing a vendor would take, the campaign was held in town for bag room
 # for over three hours, and the bank that could have taken his stock was never
 # asked to. Only goods nobody uses inside a dungeon: trade goods and gems.
-# Never food, drink, reagents, keys, quest items, gear or bags, and never the
+# Never food, drink, reagents, keys, gear, bags or a quest item other than an
+# idle starter (_idle_starter), and never the
 # hearthstone (a misc item, which is why misc is not on this list).
 ROOM_CLASSES = frozenset({ITEM_CLASS_TRADE_GOODS, ITEM_CLASS_GEM})
 
 
-def _room_stacks(member, chosen, storage, need, keep_craft=False):
-    """Carried trade goods and gems that may be put down for room.
+def _idle_starter(holding, member) -> bool:
+    """A quest starter nobody is going to use: it may wait in the bank.
 
-    Biggest stacks first (`member.carried` is already in that order), at
-    most `need`. Routed stacks, bags and quest items never qualify;
-    `keep_craft` also leaves what the holder's craft errand is short of.
+    A member at the level cap picks these up from everything it kills and no
+    pass takes the quests, which pay it no experience. They are bound and have
+    no price, so no vendor, letter or guild bank takes them, and a third of a
+    raider's bags was nothing else. Kept in the bags: a starter whose quest is
+    open or that an open quest names, one that can still be traded (a class
+    book), and an epic one, which starts a class quest.
+    """
+    return (
+        holding.start_quest > 0
+        and holding.item.quest_item
+        and not holding.quest_open
+        and holding.bound
+        and holding.item.sell_price <= 0
+        and holding.item.quality <= 2
+        and member.level >= bag_pressure.LEVEL_CAP
+    )
+
+
+def _room_stacks(member, chosen, storage, need, keep_craft=False):
+    """Carried stacks that may be put down for room, at most `need`.
+
+    Idle quest starters first (`_idle_starter`), then trade goods and gems,
+    the biggest stacks first (`member.carried` is already in that order).
+    Routed stacks, bags and any other quest item never qualify; `keep_craft`
+    also leaves what the holder's craft errand is short of.
     """
     if need <= 0:
         return []
     routed = storage.routed if storage else {}
+    leaves = storage.plan_leaves if storage else {}
     out = []
-    for holding in member.carried:
+    for holding in sorted(member.carried, key=lambda h: not _idle_starter(h, member)):
         if len(out) >= need:
             break
-        if holding.guid in chosen or holding.guid in routed:
+        if holding.guid in chosen or holding.guid in routed or holding.guid in leaves:
+            continue
+        if _idle_starter(holding, member):
+            out.append(holding)
             continue
         if keep_craft and _craft_wanted(holding, storage):
             continue
@@ -1078,12 +1147,16 @@ def _guild_tab_for(holding, storage, guild_room):
     """The tab a guild-bound stack goes into, or None when no tab has room.
 
     The policy's tab (#320) when the guild has bought it and it has room;
-    else Materials, tab 0, the tab every stored stack went to before. A BoE
-    kept for a lower-level guildmate (#194) is gear kept for later.
+    a Dire Maul or Burning Steppes libram goes to Raid Supplies, tab 2,
+    when bought (#2261); else Materials, tab 0, the tab every stored stack
+    went to before. A BoE kept for a lower-level guildmate (#194) is gear
+    kept for later.
     """
     placed = storage.policy.get(holding.guid)
     if placed is not None and placed.tab is not None:
         wanted = placed.tab
+    elif holding.template_id in dungeonquests.LIBRAM_ITEMS:
+        wanted = bankpolicy.RAID_TAB
     elif holding.guid in storage.guild_later:
         wanted = bankpolicy.GEAR_TAB
     else:
@@ -1284,6 +1357,12 @@ def _wanted_back(holding, member, family, totals, storage):
         # took the cards back out and the next one put them down again. One the
         # plan sells, lists or gives away is in `plan_leaves`, above.
         return ""
+    if _idle_starter(holding, member):
+        # Put down for room (`_room_stacks`), and to disposition a quest item
+        # like the cards: it comes back out when its quest is open.
+        return ""
+    if holding.guid in storage.clear_cooldown or holding.guid in storage.clear_leaves:
+        return ""
     return verdict.why if verdict.route in WITHDRAW_ROUTES else ""
 
 
@@ -1348,7 +1427,53 @@ def _plan_withdrawals(
                 why="%s is wanted in the bags again - %s" % (holding.item.name, why),
             )
         )
+    withdrawals.extend(
+        _plan_personal_bank_clearance(member, storage, withdrawals, space, budget)
+    )
     return withdrawals
+
+
+def _plan_personal_bank_clearance(member, storage, already, space, budget):
+    """Fetch up to PERSONAL_BANK_CLEAR_VISIT_LIMIT stacks from a near-full bank (#3731)."""
+    if (
+        storage is None
+        or not storage.clear_leaves
+        or member.bank_free >= PERSONAL_BANK_CLEAR_FREE_SLOTS
+    ):
+        return []
+    cap = min(PERSONAL_BANK_CLEAR_VISIT_LIMIT, budget - len(already))
+    if cap <= 0 or space <= itemplan.BAG_FLOOR:
+        return []
+    taken = {m.guid for m in already}
+    candidates = []
+    for holding in member.banked:
+        if (
+            holding.container_slots > 0
+            or holding.guid in taken
+            or holding.guid in storage.clear_cooldown
+            or holding.guid in storage.dropped_second_sets
+            or holding.guid not in storage.clear_leaves
+            or _class_reason(holding, storage)
+        ):
+            continue
+        priority, why = storage.clear_leaves[holding.guid]
+        candidates.append((int(priority), holding.guid, holding, str(why)))
+    candidates.sort(key=lambda row: (row[0], row[1]))
+    out = []
+    for _priority, _guid, holding, why in candidates:
+        if len(out) >= cap or space - len(out) <= itemplan.BAG_FLOOR:
+            break
+        out.append(
+            Move(
+                character=member.name,
+                verb=WITHDRAW,
+                guid=holding.guid,
+                item=holding.item.name,
+                count=holding.count,
+                why=PERSONAL_BANK_CLEAR_PREFIX + why,
+            )
+        )
+    return out
 
 
 def _without_swaps(member, deposits, storage):
@@ -1634,6 +1759,19 @@ BANK_ERRAND_HOLD = "hold"
 BANK_ERRAND_RELEASE = "release"
 BANK_ERRAND_DEFER = "defer"
 BANK_SPLIT_RECOVERY_SECONDS = 20 * 60
+
+
+def past_town_walk(yards: float | None) -> str:
+    """Why the `banker` keyword cannot land from here, or "".
+
+    The module resolves a counter keyword only inside its town walk. A distance
+    that could not be read is not a refusal."""
+    if yards is None or float(yards) <= townerrand.TOWN_SERVICE_YARDS:
+        return ""
+    return "the nearest one is %d yards away, past the %d yards of a town walk" % (
+        int(yards),
+        int(townerrand.TOWN_SERVICE_YARDS),
+    )
 
 
 def errand_step(

@@ -87,6 +87,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 import campaignplan
+import classquest
 import gearscore
 import gearupgrades
 import guildrun
@@ -314,11 +315,13 @@ SKILLS_SQL = (
 ATTUNEMENT_QUESTS = tuple(int(q) for q in preraid.ATTUNEMENT_QUESTS)
 ATTUNEMENT_DOOR = "blackrock-depths"
 QUESTS_SQL = (
-    "SELECT c.name, q.ID AS quest, q.LogTitle AS title, q.QuestSortID AS zone "
+    "SELECT c.name, q.ID AS quest, q.LogTitle AS title, q.QuestSortID AS zone, "
+    "COALESCE(a.AllowableClasses, 0) AS allowable_classes "
     "FROM character_queststatus s JOIN characters c ON c.guid = s.guid "
     "JOIN acore_world.quest_template q ON q.ID = s.quest "
+    "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE s.status = 3 AND c.name IN ({holes}) AND (q.QuestSortID IN ({zones}) "
-    "OR q.ID IN (%s))" % ", ".join(str(q) for q in ATTUNEMENT_QUESTS)
+    "OR q.ID IN (%s))" % ", ".join(str(q) for q in ATTUNEMENT_QUESTS)  # noqa: S608 - ATTUNEMENT_QUESTS is a tuple of integer constants
 )
 # The bosses of each door's map, and their loot (map_server's dungeon plan
 # reads, narrowed to green and better). The world does not change under a
@@ -487,13 +490,21 @@ class Need:
     node: bool = False
     # The Core Fragment for the member's Attunement to the Core (#4101).
     attunement: bool = False
+    # A class quest that needs this dungeon (#4863): exempt from the 24h
+    # bad-record door cap beside attunement.
+    class_quest: bool = False
+
+    @property
+    def exempt_bad_record(self) -> bool:
+        return self.attunement or self.class_quest
 
     @property
     def rank(self) -> tuple:
-        """Best first: the Core Fragment, a pre-raid pick, then a drop by its
-        gain, then a quest."""
+        """Best first: the Core Fragment, a class quest, a pre-raid pick, then
+        a drop by its gain, then a quest."""
         return (
             not self.attunement,
+            not self.class_quest,
             not self.preraid,
             self.quest != 0,
             -self.gain,
@@ -535,13 +546,26 @@ def gear_by_name(member_rows: list, worn_rows: list, skill_rows: list) -> dict:
 
 
 def quests_by_name(rows: list) -> dict:
-    """name -> [(quest id, title, zone)] from QUESTS_SQL rows."""
+    """name -> [(quest id, title, zone, allowable_classes)] from QUESTS_SQL rows."""
     out: dict = {}
     for row in rows:
         out.setdefault(str(row["name"]), []).append(
-            (int(row["quest"]), str(row.get("title") or ""), int(row.get("zone") or 0))
+            (
+                int(row["quest"]),
+                str(row.get("title") or ""),
+                int(row.get("zone") or 0),
+                int(row.get("allowable_classes") or 0),
+            )
         )
     return out
+
+
+def _is_class_quest(zone: int, allowable_classes: int) -> bool:
+    """Whether a quest is restricted to one class (classquest's own rule)."""
+    return (
+        int(allowable_classes) in classquest.SINGLE_CLASS_MASKS
+        or int(zone) in classquest.CLASS_OF_SORT
+    )
 
 
 def mate_from_row(row: dict, gear: dict | None = None) -> Mate | None:
@@ -757,17 +781,27 @@ def needs_for(
                     best = need
         if best is not None:
             out.append(best)
-        for quest, title, zone in dungeon_quests:
-            if zones.get(door.keyword) == int(zone):
-                out.append(
-                    Need(
-                        member=member.name,
-                        keyword=door.keyword,
-                        item=str(title),
-                        quest=int(quest),
-                    )
-                )
+        picked_quest = None
+        for qrow in dungeon_quests:
+            quest, title, zone = qrow[0], qrow[1], qrow[2]
+            allowable = int(qrow[3]) if len(qrow) > 3 else 0
+            if zones.get(door.keyword) != int(zone):
+                continue
+            is_cq = _is_class_quest(int(zone), allowable)
+            candidate = Need(
+                member=member.name,
+                keyword=door.keyword,
+                item=str(title),
+                quest=int(quest),
+                class_quest=is_cq,
+            )
+            if is_cq:
+                picked_quest = candidate
                 break
+            if picked_quest is None:
+                picked_quest = candidate
+        if picked_quest is not None:
+            out.append(picked_quest)
     fragment = attunement_need(member, all_doors, faction, quests)
     if fragment is not None:
         out.append(fragment)
@@ -1496,6 +1530,11 @@ class _Board:
     # guild -> the levels of its free members who need a door that is not
     # resting, kept for the pass (_levels_with_another_door).
     other_doors: dict = field(default_factory=dict)
+    # Every mate read for the pass and tank names held only by a waiting BG
+    # queue, so tank-needing asks are capped to available + releasable tanks
+    # without deadlocking when every tank is in a queue (#4863).
+    all_mates: tuple = ()
+    releasable_tanks: frozenset = frozenset()
 
     @property
     def free(self) -> dict:
@@ -1866,7 +1905,9 @@ def _levels_with_another_door(board: _Board, guild: str) -> list:
             if member.name not in board.lent
             and seatable(member)
             and any(
-                not _record(board, guild, need.keyword).rests(board.now)
+                not _record(board, guild, need.keyword).rests(
+                    board.now, exempt_bad_record=need.exempt_bad_record
+                )
                 and need.keyword in board.doors
                 and _may_ask_for(member, board.doors[need.keyword], faction, guildmates)
                 for need in board.needs.get(member.name, [])
@@ -1879,11 +1920,17 @@ def _record(board: _Board, guild: str, keyword: str) -> guildrun.GuildDoor:
     return board.door_runs.get((guild, keyword), guildrun.NO_GUILD_DOOR)
 
 
-def _rests(board: _Board, guild: str, mate: Mate, keyword: str) -> bool:
-    """Whether the door is resting for the guild (#4457), and somebody free
-    within BAND_SPREAD of this asker, itself included, needs another one. With
-    no other door for a party of its level, the guild still goes."""
-    return _record(board, guild, keyword).rests(board.now) and any(
+def _rests(
+    board: _Board, guild: str, mate: Mate, keyword: str, *, need: Need | None = None
+) -> bool:
+    """Whether the door is resting for the guild (#4457, #4863), and somebody
+    free within BAND_SPREAD of this asker, itself included, needs another one.
+    With no other door for a party of its level, the guild still goes. A
+    member's class quest or attunement is exempt from the 24h bad-record cap."""
+    exempt = bool(need is not None and need.exempt_bad_record)
+    return _record(board, guild, keyword).rests(
+        board.now, exempt_bad_record=exempt
+    ) and any(
         abs(level - int(mate.member.level)) <= guildrun.BAND_SPREAD
         for level in _levels_with_another_door(board, guild)
     )
@@ -1892,11 +1939,14 @@ def _rests(board: _Board, guild: str, mate: Mate, keyword: str) -> bool:
 def _rested_words(board: _Board, name: str, mate: Mate, guild: str) -> str:
     """The resting doors this asker needs and is not offered, each with the
     runs that rest it (GuildDoor.words); "" when none."""
-    keywords = dict.fromkeys(n.keyword for n in board.needs.get(name, []))
+    by_keyword: dict = {}
+    for n in board.needs.get(name, []):
+        by_keyword.setdefault(n.keyword, []).append(n)
     return "; ".join(
         _record(board, guild, k).words(guild, board.doors[k].place)
-        for k in keywords
-        if k in board.doors and _rests(board, guild, mate, k)
+        for k, k_needs in by_keyword.items()
+        if k in board.doors
+        and all(_rests(board, guild, mate, k, need=n) for n in k_needs)
     )
 
 
@@ -1965,7 +2015,7 @@ def _fragment_first(board: _Board, name: str, mate: Mate, guild: str, asked, opt
     door = board.doors.get(need.keyword)
     if door is None or (name, door.keyword) in board.recent_doors:
         return options
-    if _rests(board, guild, mate, door.keyword):
+    if _rests(board, guild, mate, door.keyword, need=need):
         return options
     faction = board.factions.get(guild, "")
     if not _may_ask_for(mate.member, door, faction, _free_guildmates(board, guild)):
@@ -1995,7 +2045,7 @@ def _tiered_options(
             continue
         if not _may_ask_for(mate.member, door, faction, guildmates):
             continue
-        if _rests(board, guild, mate, door.keyword):
+        if _rests(board, guild, mate, door.keyword, need=need):
             continue
         record = board.records.get(
             (door.keyword, band, shape), guildrun.NO_SHAPE_RECORD
@@ -2365,12 +2415,48 @@ def _turn_order(guilds, asks: list) -> list:
     return sorted(guilds, key=lambda g: (g in last, last.get(g) or 0, g))
 
 
+def _tank_supply(board: _Board, guild: str, spoken: set) -> tuple[bool, int]:
+    """(guild_has_tanks, available_tanks) for capping tank-needing asks (#4863).
+
+    Counts free tanks not already spoken for plus tanks held only by a waiting
+    battleground queue (`board.releasable_tanks`) so a guild whose tanks are
+    all queued still opens one ask to release a tank."""
+    has_tanks = any(
+        m.member.guild == guild and role_of(m.member) == TANK for m in board.all_mates
+    )
+    free_tanks = {
+        m.name
+        for m in board.free_mates.values()
+        if m.member.guild == guild
+        and role_of(m.member) == TANK
+        and m.name not in spoken
+    }
+    releasable = {
+        m.name
+        for m in board.all_mates
+        if m.member.guild == guild
+        and role_of(m.member) == TANK
+        and m.name in board.releasable_tanks
+    }
+    return has_tanks, len(free_tanks | releasable)
+
+
+def _open_needing_tank(board: _Board, still: list) -> dict:
+    """guild -> count of live asks still missing a tank seat."""
+    counts: dict = {}
+    for a in still:
+        if TANK in _open_seats(a, board.current(a)):
+            counts[a.guild] = counts.get(a.guild, 0) + 1
+    return counts
+
+
 def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) -> list:
     """The free member with the strongest need asks, per guild, while the
     realm has room for another group and its guild has room for another ask."""
     barred = spoken | _recent_askers(asks, board.now)
     asked = {(a.guild, a.target) for a in still}
     open_in = collections.Counter(a.guild for a in still)
+    needing_tank = _open_needing_tank(board, still)
     # Every live ask may become a group, so they count against the room.
     spare = max(0, int(room) - len(still))
     posts = []
@@ -2379,6 +2465,7 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
             break
         if open_in[guild] >= MAX_OPEN_ASKS_PER_GUILD:
             continue
+        has_tanks, tank_cap = _tank_supply(board, guild, spoken)
         for _rank, name, mate, options, band, shape in _pass_askers(
             board, guild, barred, asked, spoken
         ):
@@ -2386,6 +2473,9 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
                 _post(guild, name, mate, options, band, shape),
                 rested=_rested_words(board, name, mate, guild),
             )
+            needs_tank = TANK in roles_of(post.roles_needed)
+            if needs_tank and has_tanks and needing_tank.get(guild, 0) >= tank_cap:
+                continue
             # A member who has asked for this door before says it
             # differently this time (#1636): the intent is the same, the
             # sentence is not the one they used last time.
@@ -2403,6 +2493,8 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
                     ),
                 )
             posts.append(post)
+            if needs_tank:
+                needing_tank[guild] = needing_tank.get(guild, 0) + 1
             spare -= 1
     return posts
 
@@ -2447,6 +2539,7 @@ def plan_pass(
     lent=(),
     recipes=None,
     door_runs=None,
+    releasable_tanks=frozenset(),
 ) -> Pass:
     """One pass of the social layer.
 
@@ -2494,6 +2587,8 @@ def plan_pass(
     board.said = guildsaid.lately(answers, now)
     board.gone = set(withdraw)
     board.door_runs = dict(door_runs or {})
+    board.all_mates = tuple(mates)
+    board.releasable_tanks = frozenset(releasable_tanks or ())
     form, filled = _form(board, still, can_form)
     complete = set(filled) | ({form.ask.id} if form else set())
     spoken = _spoken(board, still)

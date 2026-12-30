@@ -247,6 +247,12 @@ class TheDoorDetoursAroundADisc(unittest.TestCase):
         got, _calls = self.go("crosses lava", detour="at:0:-7500.0,-500.0,40.0")
         self.assertEqual(got, "reached")
 
+    def test_a_portal_aim_walks_no_ground_and_is_not_refused(self):
+        fn, me, _calls = _door("crosses lava", detour="")
+        aim = "at:0:1.0,2.0,3.0"
+        with self.assertRaises(_Reached):
+            asyncio.run(fn(me, "town errand", "Lead", aim, by_portal=True))
+
     def test_a_refused_aim_with_no_waypoint_is_not_written(self):
         got, calls = self.go("crosses lava", detour="")
         self.assertIs(got, False)

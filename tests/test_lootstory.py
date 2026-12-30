@@ -61,6 +61,35 @@ class OneItemOneSentence(unittest.TestCase):
         self.assertEqual(story["guild"], "Cave")
         self.assertEqual(story["at"], (T0 + timedelta(minutes=6)).isoformat())
         self.assertEqual(story["since"], T0.isoformat())
+        self.assertEqual(story["id"], 9001)
+        self.assertEqual(story["id_kind"], lootstory.ID_KIND_ITEM_GUID)
+
+    def test_story_falls_back_to_anchor_event_id_when_guid_missing(self):
+        rows = [
+            row("item_loot", "Avenah", 1, id=42, item_guid=0, via="loot"),
+            row("item_equip", "Avenah", 2, id=99, item_guid=0),
+        ]
+        story = lootstory.build_loot(rows, ZONES)["stories"][0]
+        self.assertEqual(story["id"], 42)
+        self.assertEqual(story["id_kind"], lootstory.ID_KIND_EVENT)
+
+    def test_story_identity_is_none_not_a_hash_when_no_id_recorded(self):
+        rows = [row("item_loot", "Avenah", 1, id=0, item_guid=0, via="loot")]
+        story = lootstory.build_loot(rows, ZONES)["stories"][0]
+        self.assertIsNone(story["id"])
+        self.assertIsNone(story["id_kind"])
+
+    def test_build_loot_limit_none_returns_all_stories(self):
+        rows = [
+            row("item_loot", "Avenah", n, id=n + 1, item_guid=10000 + n, via="loot")
+            for n in range(lootstory.STORY_LIMIT + 5)
+        ]
+        capped = lootstory.build_loot(rows, ZONES)
+        uncapped = lootstory.build_loot(rows, ZONES, limit=None)
+        self.assertEqual(len(capped["stories"]), lootstory.STORY_LIMIT)
+        self.assertEqual(capped["more"], 5)
+        self.assertEqual(len(uncapped["stories"]), lootstory.STORY_LIMIT + 5)
+        self.assertEqual(uncapped["more"], 0)
 
     def test_rows_arriving_newest_first_still_tell_it_in_order(self):
         payload = lootstory.build_loot(list(reversed(destiny())), ZONES)

@@ -788,6 +788,104 @@ class TheAdapter(unittest.TestCase):
         self.assertTrue(state.unlanded)
         self.assertEqual([("Grug", "at:0:100,100,10")], released)
 
+    def through_the_portal(self):
+        """The family gathered at home for bag room, its bank by portal."""
+        self.start_for_room(7200.0, waits=False)
+        self.spot = {"map_id": 0, "x": 9100.0, "y": 100.0, "z": 1.0, "place": "bank"}
+        self.asked, self.handed, self.ways, self.stranded = [], [], [], 0
+
+        async def portal(state, *_a):
+            # The real one asks nothing of an errand that left its home hub.
+            if state.home:
+                return {}
+            self.asked.append(state.phase)
+            return dict(self.spot)
+
+        async def stranded(*_a):
+            self.stranded += 1
+
+        async def claim(claimant, leader, aim, by_portal=False, **_kw):
+            self.ways.append((aim, by_portal))
+            return True
+
+        async def step(*_a):
+            return False
+
+        async def release(*_a):
+            pass
+
+        self.fam._town_errand_portal = portal
+        self.fam._aim_stranded_bag_pressure_members = stranded
+        self.fam._claim_town_slot = claim
+        self.fam._town_errand_step = step
+        self.fam._town_errand_release = release
+        self.ns["_town_errand_aim"].__globals__["_hub_aim"] = lambda hub: (
+            "at:%d" % (hub["x"])
+        )
+        self.fam._town_errand_aim = lambda *a, **k: self.ns["_town_errand_aim"](
+            self.fam, *a, **k
+        )
+        self.ns["_release_trade_errand"] = lambda who, aim: self.handed.append(aim)
+        self.ns["_TOWN_ERRANDS"][("Bork", "Grug")] = te.State(
+            phase=te.GATHER,
+            started=self.now,
+            phase_since=self.now,
+            hub=dict(HUB),
+            why=te.BAG_PRESSURE_WHY,
+        )
+        self.positions = {"Grug": _at(101, 100), "Bork": _at(102, 100)}
+
+    def test_a_gathered_family_goes_on_to_the_bank_by_portal(self):
+        self.through_the_portal()
+        state = self.tick()
+        self.assertEqual((te.GO, True), (state.phase, state.crossing))
+        self.assertEqual(self.spot, state.hub)
+        self.assertEqual([te.GATHER], self.asked)
+        self.assertEqual(["at:100"], self.handed)
+        before = self.stranded
+        # The aim's straight line is walked by nobody.
+        self.tick()
+        self.assertEqual(("at:9100", True), self.ways[-1])
+        # The leader is through; the member still at the portal is left to it.
+        self.positions["Grug"] = _at(9000, 100)
+        state = self.tick()
+        self.assertFalse(state.crossing)
+        self.assertEqual(before, self.stranded)
+        self.positions = {"Grug": _at(9101, 100), "Bork": _at(9102, 100)}
+        self.assertEqual(te.GATHER, self.tick().phase)
+        self.assertEqual(("at:9100", False), self.ways[-1])
+        state = self.tick()
+        self.assertEqual(te.STEPS, state.phase)
+        self.assertEqual(te.BANK, state.current_step)
+
+    def test_a_portal_that_never_opens_leaves_the_errand_at_home(self):
+        self.through_the_portal()
+        self.tick()
+        self.tick()
+        state = self.tick(te.PORTAL_SECONDS)
+        self.assertEqual(te.STEPS, state.phase)
+        self.assertEqual(HUB, state.hub)
+        self.assertEqual(te.VENDOR, state.current_step)
+        # The capital's aim is handed back, and nobody asks twice.
+        self.assertEqual(["at:100", "at:9100"], self.handed)
+        self.tick()
+        self.assertEqual([te.GATHER], self.asked)
+
+    def test_no_portal_leaves_the_errand_as_it_was(self):
+        self.through_the_portal()
+        self.spot = {}
+        state = self.tick()
+        self.assertEqual((te.STEPS, HUB), (state.phase, state.hub))
+        self.assertEqual([], self.handed)
+
+    def test_the_portal_is_asked_when_the_wait_ends_and_not_before(self):
+        self.through_the_portal()
+        self.positions["Bork"] = _at(400, 100)
+        self.tick()
+        self.assertEqual([], self.asked)
+        self.tick(te.GATHER_SECONDS)
+        self.assertEqual([te.GATHER], self.asked)
+
     def test_a_release_during_the_pass_is_not_written_over(self):
         # #3731: the trade turn released the family's errand at 02:31:43 while
         # a pass was under way, and the pass wrote its stale errand back. The
