@@ -149,6 +149,7 @@ import mountbuy
 import places
 import purse
 import pvpgear
+import raidsupply
 import questledger
 import raidlineup
 import raidroles
@@ -500,6 +501,10 @@ SEAT_DUE_MIN_SALES = 3
 # SEAT_BANK_VISIT rows and one walk.
 SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_ACTION})
 SEAT_BAG_STEPS_PER_GUILD = 6
+# Honor-bought raid combat potions (18839 / 18841, #2425): at most 6 buyers per
+# guild per pass, only in the faction's honor-vendor capital city.
+HONOR_POTION_ACTION = "honor-potion"
+HONOR_POTION_STEPS_PER_GUILD = 6
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
 # Free slots a member keeps when it takes a gift out of its bank.
@@ -522,6 +527,7 @@ COOLDOWN_MINUTES = {
     SEAT_SELL_ACTION: 20,
     SEAT_BANK_ACTION: 30,
     SEAT_DESTROY_ACTION: 20,
+    HONOR_POTION_ACTION: 30,
     # A walk to a riding trainer (riding_step): a rank is bought once.
     "riding": 180,
     # A walk to a mount vendor, its buy and the use (mount_step).
@@ -704,6 +710,7 @@ class Member:
     # The snapshot's zone, None when no fresh snapshot was read.
     zone_id: int | None = None
     money: int = 0
+    honor: int = 0
     skills: dict = field(default_factory=dict)  # skill -> (value, max)
     # True when `skills` was read from the realm, so an empty one means "no
     # trade" and not "unread" (vendor_judge: a material no trade uses sells).
@@ -2951,6 +2958,87 @@ def flightpoint_step(m, recent, cap, far=None):
         "%s goes to %s to learn the flight point Thorium Point" % (m.name, goal),
         rows=(guildcorps.Row("job", command, "", source_for(source, m.name)),),
         goal=goal,
+    )
+
+
+def honor_potion_step(m, recent, cap):
+    """Buy Combat Healing (18839) and Combat Mana (18841) potions for honor
+    while a raid seat stands in its faction's honor-vendor capital city (#2425).
+
+    Never crosses a continent, never pulls a seat off a class quest, attunement,
+    or raid, and keeps free bag slots at or above SEAT_BAG_FLOOR.
+    """
+    if m.role != RAIDER or not m.eligible or not m.online or not m.alive or m.in_combat:
+        return None
+    if classic.stands_outside(m) or m.free_slots is None:
+        return None
+    if _cooling(m, HONOR_POTION_ACTION, recent):
+        return None
+    vendor = raidsupply.HONOR_POTION_VENDORS.get(guildlevel.side_of(m.race))
+    if not vendor:
+        return None
+    if m.map_id != vendor["map_id"] or m.zone_id != vendor["zone_id"]:
+        return None
+    have_heal = sum(m.count(e) for e in raidsupply.HEALING_POTIONS)
+    need_heal = max(0, raidsupply.HONOR_POTION_TARGET - have_heal)
+    need_mana = 0
+    if raidsupply.needs_mana_potion(m.class_id, m.tree):
+        have_mana = sum(m.count(e) for e in raidsupply.MANA_POTIONS)
+        need_mana = max(0, raidsupply.HONOR_POTION_TARGET - have_mana)
+    buys = []
+    if need_heal > 0:
+        buys.append((raidsupply.COMBAT_HEALING, need_heal))
+    if need_mana > 0:
+        buys.append((raidsupply.COMBAT_MANA, need_mana))
+    if not buys:
+        return None
+    new_slots = sum(1 for entry, _ in buys if m.count(entry) == 0)
+    if int(m.free_slots) - new_slots < SEAT_BAG_FLOOR:
+        return None
+    total_count = sum(n for _, n in buys)
+    need_honor = total_count * raidsupply.HONOR_POTION_PRICE_HONOR
+    need_copper = total_count * raidsupply.HONOR_POTION_PRICE_COPPER
+    if int(m.honor or 0) < need_honor or int(m.money or 0) < need_copper:
+        return None
+    rows = tuple(
+        guildcorps.Row(
+            "buy",
+            "entry:%d count:%d max:%d honor:%d"
+            % (
+                entry,
+                count,
+                count * raidsupply.HONOR_POTION_PRICE_COPPER,
+                count * raidsupply.HONOR_POTION_PRICE_HONOR,
+            ),
+            "",
+            source_for(HONOR_POTION_ACTION, m.name),
+        )
+        for entry, count in buys
+    )
+    walk = guildcorps.Row(
+        "buy",
+        "walk-to-vendor item:%d%s" % (buys[0][0], _cap_word(cap)),
+        "",
+        source_for(HONOR_POTION_ACTION + "-walk", m.name),
+    )
+    parts = ", ".join(
+        "%d %s"
+        % (
+            count,
+            "Combat Healing Potion"
+            if entry == raidsupply.COMBAT_HEALING
+            else "Combat Mana Potion",
+        )
+        for entry, count in buys
+    )
+    return guildcorps.Step(
+        m.name,
+        HONOR_POTION_ACTION,
+        buys[0][0],
+        "%s buys %s from %s (%d honor)" % (m.name, parts, vendor["name"], need_honor),
+        rows=rows,
+        walk=walk,
+        goal=vendor["name"],
     )
 
 
@@ -6875,6 +6963,7 @@ def _plan_counters():
             "flightpoint",
             "standing",
             "seatbag",
+            "honorpotion",
         )
     }
 
@@ -8489,6 +8578,8 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["flightpoint"], FLIGHTPOINT_STEPS_PER_GUILD
     if step.action in SEAT_BAG_ACTIONS:
         return counters["seatbag"], SEAT_BAG_STEPS_PER_GUILD
+    if step.action == HONOR_POTION_ACTION:
+        return counters["honorpotion"], HONOR_POTION_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
         return counters["room"], ROOM_STEPS_PER_GUILD
     if step.action == restsupply.ACTION:
@@ -9497,6 +9588,9 @@ def _member_step(
     # THE RAID SEAT'S WALKS (#765, #4091): after what keeps the seat playing,
     # before its trades, PvP, post and ordinary job.
     step = raid_seat_step(m, recent, cap, far)
+    if step is not None:
+        return step, step.said, _join(quest_note, supply_note), gear_note
+    step = honor_potion_step(m, recent, cap)
     if step is not None:
         return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(

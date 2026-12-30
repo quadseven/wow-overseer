@@ -1397,6 +1397,16 @@ def _rule_spell_made(w: _World, s: Stack, me: Member):
 def _rule_consumable(w: _World, s: Stack, me: Member):
     if s.item_class != C_CONSUMABLE:
         return None
+    if s.entry in raidsupply.HONOR_POTIONS and s.carried:
+        return [
+            _opt(
+                KEEP_CARRY,
+                RAID_NIGHT,
+                "raid combat potion: kept in bags for the raid",
+                "R6",
+                carry_forced=True,
+            )
+        ]
     if _food(s):
         out = [
             _opt(
