@@ -67,6 +67,34 @@ class WhoAtTheFloorIsOutOfReach(unittest.TestCase):
             self.assertEqual([], te.floor_out_of_reach(why, ["Birch"], pos, "Ash"))
 
 
+class WhoOnlyTheSharedInnReaches(unittest.TestCase):
+    HOME = harness.STORMWIND_BIND
+
+    def far(self, pos, why=ROOM, home=HOME):
+        return te.gathers_at_home(why, home, sorted(pos), pos, "Ash")
+
+    def test_a_member_across_the_sea_or_past_the_walk_back(self):
+        pos = {"Ash": at(0, map_id=1), "Birch": at(0), "Cedar": at(1600, map_id=1)}
+        self.assertEqual(("Birch", "Cedar"), self.far(pos))
+
+    def test_a_member_who_walks_back_is_no_reason(self):
+        self.assertEqual((), self.far({"Ash": at(0), "Birch": at(1400)}))
+
+    def test_only_for_bag_room_and_the_leaders_own_inn(self):
+        pos = {"Ash": at(0), "Birch": at(0, map_id=1)}
+        self.assertEqual((), self.far(pos, why=te.LOOP_WHY + "x"))
+        self.assertEqual((), self.far(pos, home={}))
+        self.assertEqual((), self.far(pos, home={"map_id": 0, "x": 0.0, "y": 0.0}))
+
+    def test_a_missing_reading_is_no_reason(self):
+        self.assertEqual(
+            (), te.gathers_at_home(ROOM, self.HOME, NAMES, {"Bork": at(0)}, "Grug")
+        )
+        self.assertEqual(
+            (), te.gathers_at_home(ROOM, self.HOME, NAMES, {"Grug": at(0)}, "Grug")
+        )
+
+
 class TheStart(unittest.TestCase):
     def setUp(self):
         self.h = harness.TheAdapter("test_a_waiting_sale_starts_after_half_an_hour")
@@ -180,6 +208,54 @@ class TheStart(unittest.TestCase):
         state = self.start(at(5000))
         self.assertTrue(state.active)
         self.assertEqual([], self.aimed)
+
+    def scattered(self, casts=True, bork_map=0):
+        """Grug across the sea from the inn both are bound at."""
+        home = dict(harness.STORMWIND_BIND)
+        self.h.home = home
+        self.h.capital = lambda standing: {
+            "map_id": 1,
+            "x": 400.0,
+            "y": 0.0,
+            "z": 0.0,
+        }
+        bind = situation.Point(home["map_id"], home["x"], home["y"], 96.0)
+        self.h.binds = {"Bork": bind, "Grug": bind}
+        self.asked = []
+
+        def kept(hub, leader, names, positions, reads):
+            self.asked.append(bool(hub.get("bind")))
+            return casts and bool(hub.get("bind"))
+
+        self.h.ns["_hearth_hub_kept"] = kept
+        return self.start(at(5000, map_id=bork_map), grug=at(0, map_id=1))
+
+    def test_a_scattered_family_gathers_at_the_inn_it_shares(self):
+        # A banker near the leader is no help to the member across the sea.
+        self.h.ns.update(
+            _fetch_errand_banker_stops=lambda *a: self.fail("no banker is asked"),
+            _bank_first_reads=lambda *a: self.fail("no bank plan is asked"),
+        )
+        state = self.scattered()
+        self.assertTrue(state.active)
+        self.assertTrue(state.hub.get("bind"))
+        self.assertEqual("", state.route)
+        self.assertEqual({"Bork", "Grug"}, set(self.h.hearths))
+        self.assertEqual([], self.aimed)
+        self.assertTrue(any("gathers at the inn" in line for line in self.said))
+
+    def test_a_stone_that_cannot_cast_keeps_the_errand_as_it_was(self):
+        state = self.scattered(casts=False)
+        self.assertFalse(state.active)
+        self.assertEqual([], self.h.hearths)
+        self.assertEqual([("Grug", 1, False)], self.aimed)
+
+    def test_an_inn_released_unlanded_lately_is_not_asked_for(self):
+        self.h.ns["_TOWN_ERRAND_RELEASED"] = {
+            tuple(NAMES): [(dict(harness.STORMWIND_BIND), self.h.now - 60)]
+        }
+        self.scattered()
+        self.assertNotIn(True, self.asked)
 
     def test_an_errand_for_another_reason_is_not_judged_by_bags(self):
         self.h.ns["_bag_errand_needed"] = lambda *a: False
