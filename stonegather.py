@@ -407,12 +407,11 @@ def _far(
         return False
     if yards(seat, stone) > NEAR_YARDS:
         return True
-    if seat.name not in stalled:
+    if seat.name not in stalled or door is None:
         return False
     if yards(seat, stone) <= AT_STONE_YARDS:
         return False
-    ref = stone if door is None else door
-    return yards(seat, ref) > STALLED_DOOR_YARDS
+    return yards(seat, door) > STALLED_DOOR_YARDS
 
 
 def summon(

@@ -104,6 +104,15 @@ class StalledSeatNearDoorCountsAsFar(unittest.TestCase):
         self.assertEqual(call.who, "Fir")
         self.assertEqual((call.clicker, call.helper), ("Ash", "Elm"))
 
+        # When door is unknown (None), stalled seats are NOT counted as far
+        # (so seats waiting at a door >60y from its stone are never pulled back).
+        self.assertTrue(
+            stonegather.gathered(seats, STONE, 229, {}, door=None, stalled=stalled)
+        )
+        self.assertIsNone(
+            stonegather.summon(seats, STONE, 229, {}, door=None, stalled=stalled)
+        )
+
         # Once Fir is spent or enters map 229, gathered becomes True even though Ash/Elm stay stalled at stone.
         asked_spent = {"Fir": stonegather.Ask(tries=stonegather.MAX_TRIES, age=90.0)}
         self.assertTrue(
