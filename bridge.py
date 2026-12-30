@@ -13603,6 +13603,8 @@ class Bridge(discord.Client):
         # no progress for classquest.OWED_HOURS (_class_owed_names).
         self._class_owed_by: dict = {}
         self._class_owing = _PersistentOwing()
+        # name -> when the plan first held a level boat back for its class quest.
+        self._class_ashore_since: dict = {}
         # The class quest book as the last job pass read it, and the class
         # quest parties up (classparty.py): their members are held out of the
         # dungeon passes and the guild jobs while they stand.
@@ -28159,6 +28161,7 @@ class Bridge(discord.Client):
             class_candidates=facts.get("class_candidates", ()),
             hunts=self._class_hunts, now=time.time(),
             owing=self._class_owing,
+            ashore_since=getattr(self, "_class_ashore_since", None),
             # The class quest walks the realm has room for (guildroute).
             far_slots=guildroute.far_slots_free(
                 facts.get("far_open"), FAR_WALKS_AT_ONCE),

@@ -787,6 +787,9 @@ class Member:
     starved_herbs: frozenset = frozenset()
     # True when this member is seated on an active raid order (#2410 Slice 3a).
     raid_called: bool = False
+    # Why its level step rides no boat this pass: its class quest has a move to
+    # make (with_class_ashore, #4431). "" for a member free to cross.
+    class_ashore: str = ""
     # Somebody else leads the group it is in (the snapshot's group leader is
     # not its own guid): it stands where its leader stands, so its standing
     # still says nothing of it (stood_still_step).
@@ -2659,6 +2662,82 @@ def with_class_leave(members, classes, recent=(), now=0.0, owing=None) -> list:
             turns.setdefault(m.guild, []).append(turn)
     away = {t[-1] for asked in turns.values() for t in sorted(asked)[:RAID_CLASS_AWAY]}
     return [replace(m, raid_map=None) if m.name in away else m for m in members]
+
+
+# A LEVEL BOAT DOES NOT UNDO A CLASS CROSSING (#4431). A seat that had crossed for
+# its class quest was shipped back by its level step. At the level cap that boat
+# comes from the way out of death ground (death_loop_first), the only place the
+# level step still moves such a member; below the cap it comes from the walk that
+# goes ahead of a failing class step (stalled_level_first) as well. The class
+# quest's own move leaves the death ground too, so it goes instead.
+#
+# BUT NOT FOR EVER. On death ground a class step that is never written, for its
+# cooldown, a retry hold or a used-up allowance, would leave the seat dying there.
+# So the boat goes once this long has passed since it was first held back and
+# since the member's newest class quest order.
+CLASS_ASHORE_MINUTES = 30
+
+
+def _class_ashore_spent(name, recent, now, since) -> bool:
+    """Whether the class quest had its CLASS_ASHORE_MINUTES to leave the death
+    ground. `since` is name -> when the boat was first held back, kept by the
+    caller between passes and started here."""
+    waited = (float(now) - since.setdefault(name, float(now))) / 60
+    orders = [
+        int(r.age_minutes)
+        for r in recent or ()
+        if r.name == name and r.action in (classquest.ACTION, classquest.CROSS_ACTION)
+    ]
+    return min([waited, *orders]) >= CLASS_ASHORE_MINUTES
+
+
+def _class_ashore_why(m, classes, recent, now, loop, avoided, shut) -> str:
+    """Why `m` takes no boat for its level step, or "".
+
+    At the level cap as long as its class quest has a move to make; below it only
+    inside its class quest leave (class_quest_away), so a class quest that never
+    moves does not end its levelling. A seat called to a raid, or with its
+    attunement still to do, is free to cross. So is a member whose next class
+    spot stands on ground it keeps dying on, and one at the cap whose class step
+    keeps failing (class_yield): the boat is then its way out."""
+    if not (m.online and m.alive) or m.raid_called or m.attune is not None:
+        return ""
+    if int(m.level or 0) >= guildlevel.LEVEL_CAP:
+        ground = _avoid_ids(avoided) | _avoid_ids(shut)
+        if not _on_death_ground(m, loop, ground) or class_yield(m, recent):
+            return ""
+    elif not class_quest_away(m.name, recent, raid_map=m.raid_map):
+        return ""
+    if not _class_readable(m, classes):
+        return ""
+    move, _ = _class_move(with_recent_takes(m, recent), classes, recent, None, now)
+    if move is None or _death_ground_hold(m, move, loop, avoided):
+        return ""
+    return "%s takes no boat to level while its class quest has a move to make" % m.name
+
+
+def with_class_ashore(m, inputs):
+    """The member with why its level step rides no boat (class_ashore), at the
+    level cap for CLASS_ASHORE_MINUTES at most without a class order. A roster
+    family member is walked by the family route, not by the level step."""
+    if m.role == FAMILY:
+        return m
+    why = _class_ashore_why(
+        m,
+        inputs.classes,
+        inputs.recent,
+        inputs.now,
+        _offer_for(inputs.loops, m.name),
+        _member_value(inputs.avoided, m.name, ()),
+        _member_value(inputs.idle_shut, m.name, ()),
+    )
+    if not why:
+        inputs.ashore_since.pop(m.name, None)
+    elif int(m.level or 0) >= guildlevel.LEVEL_CAP and _class_ashore_spent(
+        m.name, inputs.recent, inputs.now, inputs.ashore_since
+    ):
+        why = ""
+    return replace(m, class_ashore=why) if why else m
 
 
 # A CLASS QUEST COMES BEFORE A BATTLEGROUND. A queue holds a seat for up to
@@ -6492,6 +6571,7 @@ def _plan(
     cross_slots=None,
     cross_held=None,
     owing=None,
+    ashore_since=None,
     still=None,
     supply=None,
     class_reagents=None,
@@ -6619,6 +6699,7 @@ def _plan(
         now=now,
         far_slots=far_slots,
         owing=owing,
+        ashore_since={} if ashore_since is None else ashore_since,
         still=still,
         supply=supply,
         class_reagents=class_reagents,
@@ -6683,6 +6764,7 @@ class _PlanInputs:
     now: Any
     far_slots: Any
     owing: Any
+    ashore_since: Any
     still: Any
     supply: Any
     class_reagents: Any
@@ -6888,6 +6970,7 @@ def _plan_ordered_member(member, inputs, state):
     if member.role == BANKER:
         _plan_banker_member(member, inputs, state)
         return
+    member = with_class_ashore(member, inputs)
     if member.role == UNASSIGNED and _plan_unassigned_escape(member, inputs, state):
         return
     if member.role == UNASSIGNED and _plan_roamer_out(member, inputs, state):
@@ -10424,6 +10507,13 @@ def death_risk_first(
     return None, line, _join(note, line), extra
 
 
+def _goes_by_class_quest(m, note, recent) -> bool:
+    """Whether the escape's boat was held back for the class quest (`note`,
+    level_cross_step) and the class step may be asked now (class_yield)."""
+    held = bool(m.class_ashore) and note == m.class_ashore
+    return held and not class_yield(m, recent)
+
+
 def death_loop_first(
     m,
     loop,
@@ -10451,6 +10541,8 @@ def death_loop_first(
     from those rungs, so no quest or grind of that zone is planned for it,
     and the pass logs one line naming why the escape issued nothing
     (_death_loop_no_escape_line).
+    A boat held back for the class quest (class_ashore, #4431) ends the rung
+    with None: the class quest's next move leaves that ground too, so it goes.
     Off that ground, None: the pass plans as usual, and its level walk never
     chooses the loop's zone (level_step, with the loop as its avoid), so no
     rung sends the member back into that zone while the loop is listed,
@@ -10515,6 +10607,8 @@ def death_loop_first(
     step, doing, note = level_step(
         m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
     )
+    if step is None and _goes_by_class_quest(m, note, recent):
+        return None
     if home_in_loop_zone(m, loop, avoided_zones):
         where = loop.place if home_in_loop_zone(m, loop) else _home_place(m)
         note = _join(
@@ -10739,7 +10833,11 @@ def level_cross_step(m, choice, why, recent):
     next step is its hearthstone alone when ready and bound outside the zone
     it stands in (so the next crossing starts from its inn); with no usable
     stone the crossing waits CROSS_DEATH_HOLD_MINUTES and returns no doing
-    line so the member can do something where it stands."""
+    line so the member can do something where it stands.
+
+    A member whose class quest has a move to make (class_ashore, #4431) rides
+    no boat for its level: the note says so. Its hearthstone after a death on
+    the way still comes first."""
     if choice.ride_to is not None:
         to_map = int(choice.ride_to[0])
         command = classquest.ride_command(*choice.ride_to)
@@ -10773,10 +10871,13 @@ def level_cross_step(m, choice, why, recent):
         return (
             None,
             "",
-            "%s waits %d minutes before crossing to %s again: its last "
+            m.class_ashore
+            or "%s waits %d minutes before crossing to %s again: its last "
             "crossing died on the way and its hearthstone cannot move it"
             % (m.name, classquest.CROSS_DEATH_HOLD_MINUTES, goal),
         )
+    if m.class_ashore:
+        return None, "", m.class_ashore
     said = guildlevel.crossing_said(m.name, m.level, why, choice)
     if crossing_cooling(m.name, recent):
         return None, said, ""
