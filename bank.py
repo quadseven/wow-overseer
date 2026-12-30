@@ -654,6 +654,25 @@ class Storage:
     # Rogue name -> Lockpicking skill, so an able rogue keeps a box it can
     # pick in its bags rather than re-depositing it (#2261).
     lockpickers: dict = field(default_factory=dict)
+    # item guid -> (priority, why) for full personal bank clearance (#3731).
+    clear_leaves: dict = field(default_factory=dict)
+    # item guids fetched from the personal bank within the 24h cooldown (#3731).
+    clear_cooldown: frozenset = frozenset()
+
+
+PERSONAL_BANK_CLEAR_FREE_SLOTS = 10
+PERSONAL_BANK_CLEAR_VISIT_LIMIT = 4
+PERSONAL_BANK_CLEAR_COOLDOWN_HOURS = 24
+PERSONAL_BANK_CLEAR_GRACE_SECONDS = 3600
+PERSONAL_BANK_CLEAR_PREFIX = "full bank clearance: "
+PERSONAL_BANK_CLEAR_SOURCE = "bank-clear"
+
+
+def is_personal_clear_move(move) -> bool:
+    """Whether `move` is a full personal bank clearance withdrawal (#3731)."""
+    return getattr(move, "verb", "") == WITHDRAW and str(
+        getattr(move, "why", "")
+    ).startswith(PERSONAL_BANK_CLEAR_PREFIX)
 
 
 def _craft_wanted(holding, storage):
@@ -760,6 +779,8 @@ def storage_from(
     gift_books=None,
     plan_stays=(),
     lockpickers=None,
+    clear_leaves=None,
+    clear_cooldown=(),
 ):
     """The Storage this family is today, from what the bridge already reads.
 
@@ -801,6 +822,8 @@ def storage_from(
         gift_books=dict(gift_books or {}),
         plan_stays=frozenset(plan_stays or ()),
         lockpickers={str(k): int(v) for k, v in (lockpickers or {}).items()},
+        clear_leaves=dict(clear_leaves or {}),
+        clear_cooldown=frozenset(clear_cooldown or ()),
     )
 
 
@@ -1066,11 +1089,12 @@ def _room_stacks(member, chosen, storage, need, keep_craft=False):
     if need <= 0:
         return []
     routed = storage.routed if storage else {}
+    leaves = storage.plan_leaves if storage else {}
     out = []
     for holding in sorted(member.carried, key=lambda h: not _idle_starter(h, member)):
         if len(out) >= need:
             break
-        if holding.guid in chosen or holding.guid in routed:
+        if holding.guid in chosen or holding.guid in routed or holding.guid in leaves:
             continue
         if _idle_starter(holding, member):
             out.append(holding)
@@ -1337,6 +1361,8 @@ def _wanted_back(holding, member, family, totals, storage):
         # Put down for room (`_room_stacks`), and to disposition a quest item
         # like the cards: it comes back out when its quest is open.
         return ""
+    if holding.guid in storage.clear_cooldown or holding.guid in storage.clear_leaves:
+        return ""
     return verdict.why if verdict.route in WITHDRAW_ROUTES else ""
 
 
@@ -1401,7 +1427,53 @@ def _plan_withdrawals(
                 why="%s is wanted in the bags again - %s" % (holding.item.name, why),
             )
         )
+    withdrawals.extend(
+        _plan_personal_bank_clearance(member, storage, withdrawals, space, budget)
+    )
     return withdrawals
+
+
+def _plan_personal_bank_clearance(member, storage, already, space, budget):
+    """Fetch up to PERSONAL_BANK_CLEAR_VISIT_LIMIT stacks from a near-full bank (#3731)."""
+    if (
+        storage is None
+        or not storage.clear_leaves
+        or member.bank_free >= PERSONAL_BANK_CLEAR_FREE_SLOTS
+    ):
+        return []
+    cap = min(PERSONAL_BANK_CLEAR_VISIT_LIMIT, budget - len(already))
+    if cap <= 0 or space <= itemplan.BAG_FLOOR:
+        return []
+    taken = {m.guid for m in already}
+    candidates = []
+    for holding in member.banked:
+        if (
+            holding.container_slots > 0
+            or holding.guid in taken
+            or holding.guid in storage.clear_cooldown
+            or holding.guid in storage.dropped_second_sets
+            or holding.guid not in storage.clear_leaves
+            or _class_reason(holding, storage)
+        ):
+            continue
+        priority, why = storage.clear_leaves[holding.guid]
+        candidates.append((int(priority), holding.guid, holding, str(why)))
+    candidates.sort(key=lambda row: (row[0], row[1]))
+    out = []
+    for _priority, _guid, holding, why in candidates:
+        if len(out) >= cap or space - len(out) <= itemplan.BAG_FLOOR:
+            break
+        out.append(
+            Move(
+                character=member.name,
+                verb=WITHDRAW,
+                guid=holding.guid,
+                item=holding.item.name,
+                count=holding.count,
+                why=PERSONAL_BANK_CLEAR_PREFIX + why,
+            )
+        )
+    return out
 
 
 def _without_swaps(member, deposits, storage):
