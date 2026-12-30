@@ -12,9 +12,10 @@ from unittest import mock
 
 from _stub_modules import PYMYSQL, fresh_import
 
-# The loop's wait before its first pass at the default cycle, before this
-# change and after it.
-WAIT = 420.0
+# The loop's wait before its first pass at the default cycle (#4473):
+# lowered from 420.0s to 80.0s so the first guild jobs pass runs within
+# three minutes of a deploy while still fitting two class-book attempts.
+WAIT = 80.0
 
 
 def timeout():
@@ -84,6 +85,7 @@ class TheBookIsReadAhead(unittest.TestCase):
         return events
 
     def test_it_is_read_before_the_pass_and_the_pass_is_not_later(self):
+        self.assertEqual(WAIT, self.bridge.GUILD_JOBS_FIRST_WAIT_SECONDS)
         self.assertEqual(
             [("read", 0.0), ("pass", WAIT)], self.start(["the book"], cost=3.0)
         )
@@ -101,7 +103,7 @@ class TheBookIsReadAhead(unittest.TestCase):
         self.assertEqual(("pass", WAIT), events[-1])
         # A read every 70 seconds from 0 while a minute and a read still fit.
         self.assertEqual(
-            [0.0, 70.0, 140.0, 210.0, 280.0, 350.0],
+            [0.0, 70.0],
             [at for what, at in events if what == "read"],
         )
         self.assertIn("the job pass reads it", logged.output[-1])
