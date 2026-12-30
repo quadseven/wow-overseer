@@ -967,6 +967,152 @@ def still_holds(still, since: dict, now: float, exempt=frozenset()) -> tuple:
     )
 
 
+# A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT NEW 5-MAN GUILD
+# RUNS (#4431). Mirrors attune_holds (#4152) with five bounds:
+#   (a) only seats of the Molten Core list at level 60;
+#   (b) 6 hours held without a step forward on that quest, then 6 hours
+#       runnable (12-hour cycle), resetting if the quest advances;
+#   (c) a seat whose class quest itself needs that dungeon is not held out of
+#       that dungeon (class_quest_doors);
+#   (d) a run already formed is never broken;
+#   (e) tanks and healers stay held too, unless holding tanks leaves a guild
+#       with fewer than CLASS_HOLD_TANK_FLOOR runnable tanks, in which case
+#       the hold yields for tanks in that guild.
+MC_CLASS_QUEST_HOLD = "owes an actionable class quest (Molten Core seat)"
+CLASS_HOLD_SECONDS = 6 * 3600
+CLASS_HOLD_EVERY_SECONDS = 12 * 3600
+CLASS_HOLD_TANK_FLOOR = 3
+
+
+def mc_seats_at_cap(rows, seats=None) -> frozenset:
+    """Molten Core seat names at level SEAT_LEVEL_TARGET (60) or above.
+
+    A row qualifies when its level is an int >= 60 and it is either on the
+    supplied `seats` list or carries an approved raid plan `target_tree`."""
+    out = set()
+    for row in rows or ():
+        name = str(row.get("name") or "")
+        level = row.get("level")
+        if not name or isinstance(level, bool) or not isinstance(level, int):
+            continue
+        if level < SEAT_LEVEL_TARGET:
+            continue
+        if row.get("target_tree") or (seats is not None and name in seats):
+            out.add(name)
+    return frozenset(out)
+
+
+def _unpack_class_clock(prev):
+    if isinstance(prev, (tuple, list)) and len(prev) == 2:
+        return float(prev[0]), prev[1]
+    return float(prev), None
+
+
+def _runnable_tanks_by_guild(rows, already_held) -> dict:
+    """guild -> set of runnable tank names before the class-quest hold."""
+    held = set(already_held or ())
+    by_guild: dict = {}
+    for row in rows or ():
+        member = member_from_row(row)
+        if member is None or member.name in held:
+            continue
+        if not (
+            member.online
+            and member.alive
+            and not member.in_combat
+            and member.map_id in OPEN_WORLD_MAPS
+        ):
+            continue
+        if member.plays(TANK) and tank_ready(member):
+            by_guild.setdefault(member.guild, set()).add(member.name)
+    return by_guild
+
+
+def class_quest_holds(
+    due,
+    since: dict,
+    now: float,
+    *,
+    rows=(),
+    already_held=frozenset(),
+    mc_seats=None,
+    wait: float = CLASS_HOLD_SECONDS,
+    every: float = CLASS_HOLD_EVERY_SECONDS,
+    tank_floor: int = CLASS_HOLD_TANK_FLOOR,
+) -> tuple:
+    """(names held for an actionable class quest now, the clock to keep).
+
+    `due` is name -> progress token (or an iterable of names, treated as empty
+    token). `since` is name -> (start_monotonic, last_progress_token).
+    """
+    eligible = mc_seats_at_cap(rows, seats=mc_seats)
+    due_map = due if isinstance(due, dict) else {name: "" for name in (due or ())}
+    prev_map = since or {}
+    clock = {}
+    held = set()
+    for name, mark in due_map.items():
+        if name not in eligible:
+            continue
+        prev = prev_map.get(name)
+        if prev is None:
+            start = now
+        else:
+            prev_start, prev_mark = _unpack_class_clock(prev)
+            if mark != prev_mark or now - prev_start >= every:
+                start = now
+            else:
+                start = prev_start
+        clock[name] = (start, mark)
+        if now - start < wait:
+            held.add(name)
+    for tanks in _runnable_tanks_by_guild(rows, already_held).values():
+        if len(tanks - held) < tank_floor:
+            yielded = tanks & held
+            held -= yielded
+            for name in yielded:
+                if name in prev_map:
+                    clock[name] = prev_map[name]
+                else:
+                    clock.pop(name, None)
+    return frozenset(held), clock
+
+
+def _quest_spawn_maps(quest) -> set:
+    maps = set()
+    for spot in (*getattr(quest, "starters", ()), *getattr(quest, "enders", ())):
+        map_id = getattr(spot, "map_id", None)
+        if map_id is not None:
+            maps.add(int(map_id))
+    for spot in getattr(quest, "fields", ()):
+        map_id = getattr(spot, "map_id", None)
+        if map_id is not None:
+            maps.add(int(map_id))
+    return maps
+
+
+def class_quest_doors(needs, due_quests=None, book=None, doors=()) -> dict:
+    """name -> frozenset of dungeon door keywords needed by the seat's own
+    class quest (from guildsocial Needs and, when present, classquest.Book)."""
+    out: dict = {}
+    for name, items in (needs or {}).items():
+        for need in items or ():
+            if getattr(need, "class_quest", False) and getattr(need, "keyword", ""):
+                out.setdefault(name, set()).add(str(need.keyword))
+    if book is not None and due_quests and doors:
+        by_map: dict = {}
+        for door in doors:
+            by_map.setdefault(int(door.map_id), set()).add(door.keyword)
+        quests = getattr(book, "quests", {}) or {}
+        for name, qid in due_quests.items():
+            quest = quests.get(int(qid)) if qid else None
+            if quest is None:
+                continue
+            for map_id in _quest_spawn_maps(quest):
+                if map_id in by_map:
+                    out.setdefault(name, set()).update(by_map[map_id])
+    return {name: frozenset(kws) for name, kws in out.items() if kws}
+
+
 def settling(uptime_seconds, settle_seconds: int = SETTLE_SECONDS) -> bool:
     """Whether the worldserver is too newly started to pick anyone. An
     unknown uptime (no uptime table) does not hold the coordinator back."""

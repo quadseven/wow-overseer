@@ -13673,6 +13673,14 @@ class Bridge(discord.Client):
         self._still_hold_since: dict = _ClockMemo(
             "still_hold", "standing still hold", _bag_wait_memo, _bag_wait_from_memo,
             _bag_wait_clock, STILL_HOLD_MEMO_SECONDS)
+        # When each Molten Core seat's class-quest hold out of new 5-man guild
+        # runs began (guildrun.class_quest_holds, #4431), kept over a restart.
+        self._class_hold_since: dict = _ClockMemo(
+            "class_hold", "class-quest hold", _class_hold_memo,
+            _class_hold_from_memo, _class_hold_clock, CLASS_HOLD_MEMO_SECONDS)
+        # cohort key -> {name: (quest_id, progress_mark)} for seats with an
+        # actionable class quest, populated by _plan_guild_jobs (#4431).
+        self._class_hold_due_by: dict = {}
         # The seats the last guild jobs pass named due at Lothos
         # (guildjobs.attune_due), which the guild run passes hold (#4152).
         self._attune_due: frozenset = frozenset()
@@ -13988,7 +13996,7 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
-                     "_attune_hold_since", "_class_roads", "_leader_stands",
+                     "_attune_hold_since", "_class_roads", "_class_hold_since", "_leader_stands",
                      "_still_hold_since"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
@@ -28502,6 +28510,15 @@ class Bridge(discord.Client):
         # A member that OWES a class quest is held out of every dungeon
         # formation, hunting or not (guildjobs.owed_members).
         self._class_owed_by[_cohort_key(cohort)] = dict(plan.owed)
+        all_owed = {**plan.owed, **plan.released}
+        due_by = getattr(self, "_class_hold_due_by", None)
+        if due_by is None:
+            due_by = self._class_hold_due_by = {}
+        due_by[_cohort_key(cohort)] = {
+            m.name: (all_owed[m.name].quest, guildjobs.progress_mark(m))
+            for m in members
+            if m.name in all_owed
+        }
         working = guildjobs.working_class_quest_here(
             members,
             facts.get("class_book") if spawn_walks else None,
@@ -34171,6 +34188,16 @@ class Bridge(discord.Client):
         # A MEMBER THAT STANDS STILL WAITS FOR A GUILD JOB (#4431).
         members = _skip_bag_room(members, skipped, _still_held(self, facts),
                                  guildrun.STOOD_STILL)
+        # A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT (#4431).
+        already_held = (
+            {str(r["name"]) for r in facts.get("rows") or () if r.get("name")}
+            - {m.name for m in members}
+        )
+        members = _skip_bag_room(
+            members, skipped,
+            _class_quest_held(self, facts, already_held=already_held),
+            guildrun.MC_CLASS_QUEST_HOLD,
+        )
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -34263,7 +34290,10 @@ class Bridge(discord.Client):
         self._guild_run_names.update(reserved)
         # THE CLASS QUEST IS OWED BEFORE ANY DUNGEON: a member that owes one is
         # not free to any dungeon ask, run or pick-up group, hunting or not.
-        owed = _class_owed_names(self)
+        # Level-60 Molten Core seats are governed by the bounded MC class-quest
+        # hold below (_apply_class_quest_hold, #4431).
+        mc_cap = guildrun.mc_seats_at_cap(facts.get("rows"), seats=raidteams.seat_names())
+        owed = _class_owed_names(self) - mc_cap
         held, needs = _hold_owed(held, needs, owed)
         facts = dict(facts, busy=set(facts["busy"]) | owed)
         # A FAMILY'S TANK AND HEALER WHILE THE FAMILY IS IDLE (familyseat,
@@ -34290,6 +34320,12 @@ class Bridge(discord.Client):
         # spoken for by one ask after another, it was given no guild job.
         held, lent, needs = _hold_bag_room(held, lent, needs, _still_held(self, facts),
                                            guildrun.STOOD_STILL)
+        # A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT NEW 5-MAN
+        # RUNS (#4431), within a 6h/6h bound and tank floor, unless its own
+        # class quest needs that dungeon.
+        held, lent, needs, class_quest_doors = _apply_class_quest_hold(
+            self, facts, held, lent, needs, doors
+        )
         # THE RAID SEATS BELOW 60 GO FIRST (seatlift): their groups are formed
         # here, not asked for, and what is left of the guild asks as before.
         if spaced:
@@ -34338,7 +34374,8 @@ class Bridge(discord.Client):
             releasable_tanks=releasable_tanks,
             fire_asks_today=facts.get("fire_asks_today"),
             fire_askers_today=facts.get("fire_askers_today", frozenset()),
-            wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()))
+            wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()),
+            class_quest_doors=class_quest_doors)
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -43955,7 +43992,11 @@ def _drop_class_plan(owner, cohort) -> None:
     """Forget one cohort's class quest helps, holds and owed members, and set
     the bridge's _class_helps and _classquest_held to the other cohorts'."""
     key = _cohort_key(cohort)
-    for by in (*_class_plans_by(owner), getattr(owner, "_class_owed_by", {})):
+    for by in (
+        *_class_plans_by(owner),
+        getattr(owner, "_class_owed_by", {}),
+        getattr(owner, "_class_hold_due_by", {}),
+    ):
         by.pop(key, None)
     _fold_class_plans(owner)
 
@@ -44088,6 +44129,91 @@ def _still_held(owner, facts: dict) -> frozenset:
         if name not in book or book[name] != start:
             book[name] = start
     return held
+
+
+# The MC class-quest hold clock outlives one 6h-held + 6h-runnable cycle (#4431).
+CLASS_HOLD_MEMO_SECONDS = guildrun.CLASS_HOLD_EVERY_SECONDS + 3600
+
+
+def _class_hold_memo(entry, offset) -> list:
+    start, mark = entry
+    return [float(start) + offset, mark]
+
+
+def _class_hold_from_memo(value, offset) -> tuple:
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return (float(value[0]) - offset, _PersistentOwing._tuples(value[1]))
+    return (float(value) - offset, None)
+
+
+def _class_hold_clock(entry) -> float:
+    return float(entry[0]) if isinstance(entry, (list, tuple)) else float(entry)
+
+
+def _class_hold_due(owner) -> dict:
+    """name -> (quest_id, progress_mark) across every cohort's last job pass."""
+    out = {}
+    for cohort_due in (getattr(owner, "_class_hold_due_by", None) or {}).values():
+        out.update(cohort_due)
+    return out
+
+
+def _class_quest_held(owner, facts: dict, already_held=frozenset()) -> frozenset:
+    """Molten Core seats at 60 held this pass for an actionable class quest
+    (guildrun.class_quest_holds, #4431). Logs one line per pass with held names."""
+    book = getattr(owner, "_class_hold_since", None)
+    if book is None:
+        book = owner._class_hold_since = {}
+    held, clock = guildrun.class_quest_holds(
+        _class_hold_due(owner),
+        dict(book),
+        time.monotonic(),
+        rows=facts.get("rows") or (),
+        already_held=already_held,
+        mc_seats=raidteams.seat_names(),
+    )
+    for name in [n for n in book if n not in clock]:
+        del book[name]
+    for name, entry in clock.items():
+        if name not in book or book[name] != entry:
+            book[name] = entry
+    log.info("guild runs: class-quest hold (%d): %s", len(held),
+             ", ".join(sorted(held)) or "none")
+    return held
+
+
+def _apply_class_quest_hold(owner, facts: dict, held: dict, lent, needs: dict,
+                            doors) -> tuple:
+    """Apply the bounded Molten Core class-quest hold to social-pass state.
+
+    Seats whose own class quest needs a dungeon are exempted for that dungeon
+    only (returned in `door_limited`); all other held seats are placed in
+    `held` via `_hold_bag_room`."""
+    mc_held = _class_quest_held(owner, facts, already_held=held)
+    if not mc_held:
+        return held, lent, needs, {}
+    due_quests = {
+        name: entry[0]
+        for name, entry in _class_hold_due(owner).items()
+        if isinstance(entry, (tuple, list)) and entry
+    }
+    quest_doors = guildrun.class_quest_doors(
+        needs, due_quests=due_quests,
+        book=getattr(owner, "_class_book", None), doors=doors,
+    )
+    full_held = {n for n in mc_held if not quest_doors.get(n)}
+    door_limited = {n: quest_doors[n] for n in mc_held if quest_doors.get(n)}
+    held, lent, needs = _hold_bag_room(
+        held, lent, needs, full_held, guildrun.MC_CLASS_QUEST_HOLD,
+    )
+    if door_limited:
+        lent = set(lent or ()) - set(door_limited)
+        needs = dict(needs)
+        for name, allowed in door_limited.items():
+            needs[name] = [
+                need for need in needs.get(name, ()) if need.keyword in allowed
+            ]
+    return held, lent, needs, door_limited
 
 
 def _skip_bag_room(members: list, skipped: dict, short,
