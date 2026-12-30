@@ -1338,8 +1338,8 @@ def build_auctions(auction_rows: list[dict], icons: dict[int, str]) -> dict:
 # can already aim a character at an NPC by entry. Everything after arriving is
 # a packet nothing sends.
 GUILD_TICKET = {
-    "label": "infra#2831",
-    "url": "https://github.com/quadseven/infra/issues/2831",
+    "label": "mod-overseer#437",
+    "url": "https://github.com/quadseven/mod-overseer/issues/437",
 }
 WORKS = "works"
 MISSING = "missing"

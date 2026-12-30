@@ -66,8 +66,12 @@ VENDOR = "vendor"
 BANK = "bank"
 HANDDOWN = "handdown"
 TIDY = "tidy"
+REAGENTS = "reagents"
 AUCTION = "auction"
-STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
+# `reagents` is the walk to one seller of class reagents (#2622), a step with its
+# own time: inside the vendor step the gear vendors spent the time it needed. It
+# comes once the bank, or for bag room the tidy, has emptied slots to buy into.
+STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, REAGENTS, HANDDOWN, TIDY)
 # AN ERRAND FOR BAG ROOM MAKES ROOM FIRST (#986). In STEP_ORDER the counters
 # that free a slot come after a mail step of up to fifteen minutes, so a
 # family sent to town because a member sat at the bag floor reached its vendor
@@ -75,17 +79,27 @@ STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
 # window. Measured 2026-10-14: the errand ended walking to the vendor and the
 # family was held 2.4 hours. Selling, banking and the tidy go first; the mail,
 # which only adds to the bags, goes last.
-ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM THE BANK BANKS FIRST. When no stack a
 # vendor would buy is left and the item plan routes stacks to the bank, the
 # vendor step has nothing to sell and its 480 seconds are spent before the bank
 # step is reached. Same steps, bank ahead of the vendor.
-BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM LISTING goes to an auctioneer (#1261):
 # no stack a vendor would buy is left, the recipes nobody can learn are decided
 # AUCTION, and a vendor aim drained nothing for hours. The auction step runs
 # the economy pass at the counter, which lists what the plan prices.
-AUCTION_ROOM_STEP_ORDER = (AUCTION, VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+AUCTION_ROOM_STEP_ORDER = (
+    AUCTION,
+    VENDOR,
+    BANK,
+    TIDY,
+    REAGENTS,
+    EQUIP,
+    HANDDOWN,
+    FUND,
+    MAIL,
+)
 # The routes a bag-room errand can take to make room, besides the default one
 # (a vendor): the personal bank, or the guild vault when no banker will do.
 ROUTE_BANKER = "banker"
@@ -105,6 +119,7 @@ STEP_SECONDS = {
     EQUIP: 120.0,
     VENDOR: 480.0,
     BANK: 300.0,
+    REAGENTS: 300.0,
     HANDDOWN: 120.0,
     TIDY: 180.0,
     AUCTION: 240.0,
@@ -177,6 +192,8 @@ RUN_WAIT_SECONDS = _env_seconds("TOWN_ERRAND_RUN_WAIT_SECONDS", 1800.0)
 # rather than imported, as TWO_HAND_SUBCLASSES is: this module imports nothing,
 # and test_profloop pins the two spellings equal.
 LOOP_WHY = "profession loop: "
+# The reason a letter of bought gear gives; the holders' names follow it.
+MAIL_WHY = "bought gear waits in the mailbox for "
 
 
 def room_errand(why: str) -> bool:
@@ -473,7 +490,7 @@ def should_start(
         return ""
     waiting = sorted(n for n, count in (mail_gear or {}).items() if count > 0)
     if waiting:
-        return "bought gear waits in the mailbox for %s" % ", ".join(waiting)
+        return MAIL_WHY + ", ".join(waiting)
     short = short_of_gear(facts)
     if short:
         return "%s short of gear with gold to spend" % ", ".join(short)
@@ -881,6 +898,39 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
         for n in names
         if n == leader or in_range(here, (positions or {}).get(n), WALK_YARDS)
     )
+
+
+def out_of_reach(names, positions: dict, leader: str, brought=()) -> list:
+    """Those of `names` an errand's counter could not serve, sorted.
+
+    A member `with_leader` finds near the leader is in reach, and so is one
+    whose stone lands at the counter (`brought`). A leader or a member with no
+    reading holds nothing back, so it is never named.
+    """
+    if not (positions or {}).get(leader):
+        return []
+    reach = {*with_leader(names, positions, leader), *brought}
+    return sorted(n for n in names if n not in reach and positions.get(n))
+
+
+def floor_out_of_reach(
+    why: str, floor, positions: dict, leader: str, brought=()
+) -> list:
+    """The members at the bag floor, when an errand could serve none of them.
+
+    THE START ASKS WHAT THE COUNTER ASKS (#4106). The counter is chosen by the
+    members `with_leader`, but the errand started on the whole family's bags,
+    so one full member a continent away sent the leader to town for nothing,
+    again after every cooldown. One full member in reach, or one whose stone
+    lands at the counter (`brought`), is reason enough to go. A leader or a
+    member with no reading holds nothing back: [] then, and the errand starts.
+    An errand for any other reason is never judged here; letters of bought gear
+    are judged before they become a reason (bridge._letters_the_errand_serves).
+    """
+    if why != BAG_PRESSURE_WHY:
+        return []
+    away = out_of_reach(floor, positions, leader, brought)
+    return away if len(away) == len(floor) else []
 
 
 def bank_first(

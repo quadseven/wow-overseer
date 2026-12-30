@@ -253,7 +253,7 @@ class LongStrand(unittest.TestCase):
         here = pathlib.Path(__file__).resolve().parents[1]
         bridge = (here / "bridge.py").read_text(encoding="utf-8")
         self.assertIn("strandhearth.apart_seconds(", bridge)
-        self.assertIn("member, positions.get(leader), yards, stranded)", bridge)
+        self.assertIn("member, positions.get(leader), yards, stranded, still)", bridge)
         self.assertNotIn("strandhearth.long_strand(", bridge)
 
 
@@ -293,6 +293,102 @@ class AcrossTheOcean(unittest.TestCase):
         self.assertEqual(self.why(72000.0, stone=False), hc.NO_STONE)
         self.assertEqual(self.why(72000.0, alive=False), hc.DEAD)
         self.assertEqual(self.why(72000.0, cooldown=60.0), hc.ON_COOLDOWN)
+
+
+class StandsStill(unittest.TestCase):
+    """A member told to walk back that never leaves its spot cannot walk, so its
+    stone across the sea does not wait for the hours of a split (#4431)."""
+
+    KALIMDOR_BIND = situation.Point(1, -2918.0, -258.0, 53.0)
+    BACK = {"Oz": (sh.WALKING_BACK, 4600.0)}
+
+    def row(self, x=100.0, y=200.0, at_map=0):
+        return {"Oz": {"map_id": at_map, "pos_x": x, "pos_y": y, "pos_z": 90.0}}
+
+    def seen(self, *steps):
+        """Run (now, states, places) steps; how long Oz has stood at the last one."""
+        watch = {}
+        for now, states, places in steps:
+            sh.observe_still(watch, "Zug", states, places, now)
+        return sh.still_seconds(watch, "Zug", "Oz", steps[-1][0])
+
+    def why(self, still, **over):
+        member = able(bind=self.KALIMDOR_BIND, **over)
+        return sh.why_not(member, LEADER, 4600.0, still, still)
+
+    def test_a_member_that_never_moved_takes_the_far_stone(self):
+        still = self.seen((0.0, self.BACK, self.row()), (1800.0, self.BACK, self.row()))
+        self.assertLess(still, sh.ACROSS_SECONDS)
+        self.assertEqual(self.why(still), "")
+
+    def test_not_a_moment_earlier(self):
+        still = self.seen((0.0, self.BACK, self.row()), (1799.0, self.BACK, self.row()))
+        self.assertEqual(self.why(still), hc.BOUND_ELSEWHERE)
+
+    def test_a_member_that_walks_starts_over(self):
+        still = self.seen(
+            (0.0, self.BACK, self.row()),
+            (1700.0, self.BACK, self.row(x=106.0)),
+            (1800.0, self.BACK, self.row(x=106.0)),
+        )
+        self.assertEqual(still, 100.0)
+
+    def test_shuffling_on_one_spot_is_not_walking(self):
+        still = self.seen(
+            (0.0, self.BACK, self.row()), (1800.0, self.BACK, self.row(x=104.0))
+        )
+        self.assertEqual(still, 1800.0)
+
+    def test_the_same_spot_on_another_map_is_another_place(self):
+        still = self.seen(
+            (0.0, self.BACK, self.row()), (1800.0, self.BACK, self.row(at_map=1))
+        )
+        self.assertEqual(still, 0.0)
+
+    def test_a_member_told_to_stand_is_not_one_that_cannot_walk(self):
+        for state in (sh.HELD_TOO_FAR, sh.FOLLOWING, "held still"):
+            held = {"Oz": (state, 4600.0)}
+            still = self.seen((0.0, held, self.row()), (9999.0, held, self.row()))
+            self.assertEqual(still, 0.0, state)
+
+    def test_a_hold_between_two_walks_keeps_the_clock(self):
+        held = {"Oz": (sh.HELD_TOO_FAR, 4600.0)}
+        still = self.seen(
+            (0.0, self.BACK, self.row()),
+            (900.0, held, self.row()),
+            (1800.0, self.BACK, self.row()),
+        )
+        self.assertEqual(still, 1800.0)
+
+    def test_a_pass_that_could_not_read_the_member_keeps_the_clock(self):
+        still = self.seen(
+            (0.0, self.BACK, self.row()),
+            (900.0, self.BACK, {}),
+            (1800.0, self.BACK, self.row()),
+        )
+        self.assertEqual(still, 1800.0)
+
+    def test_it_is_forgotten_with_the_family_and_with_the_stone(self):
+        watch = {}
+        sh.observe_still(watch, "Zug", self.BACK, self.row(), 0.0)
+        sh.forget(watch, "Zug", "Oz")
+        self.assertEqual(watch, {})
+        sh.observe_still(watch, "Zug", self.BACK, self.row(), 0.0)
+        sh.observe_still(watch, "Zug", {}, {}, 60.0)
+        self.assertEqual(watch, {})
+
+    def test_every_other_refusal_still_refuses(self):
+        self.assertEqual(self.why(9999.0, stone=False), hc.NO_STONE)
+        self.assertEqual(self.why(9999.0, alive=False), hc.DEAD)
+        self.assertEqual(self.why(9999.0, cooldown=60.0), hc.ON_COOLDOWN)
+
+    def test_a_near_stone_that_lands_farther_away_is_still_refused(self):
+        far = situation.Point(0, 9000.0, 9000.0, 0.0)
+        member = able(bind=far)
+        self.assertEqual(sh.why_not(member, LEADER, 400.0, 0.0, 9999.0), sh.NO_NEARER)
+
+    def test_it_waits_longer_than_one_walk_back_may_last(self):
+        self.assertGreater(sh.STILL_SECONDS, 1200.0)
 
 
 class HeldTooFar(unittest.TestCase):
@@ -366,5 +462,8 @@ class Wiring(unittest.TestCase):
         bridge = (here / "bridge.py").read_text(encoding="utf-8")
         self.assertIn("await self._hearth_stranded_followers()", bridge)
         self.assertIn("strandhearth.observe(watch, leader, states, now)", bridge)
+        self.assertIn(
+            "strandhearth.observe_still(watch, leader, states, where, now)", bridge
+        )
         self.assertIn("strandhearth.fresh_leader_row(leader, row, leads)", bridge)
         self.assertIn("if name not in leads:", bridge)

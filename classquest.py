@@ -236,6 +236,13 @@ ABANDON_HOLD_MINUTES = 240
 # A quest taken this recently is not judged by the saved bags: the database trails
 # the live game, and the StartItem the take handed over may not be in it yet.
 TAKE_SETTLE_MINUTES = 45
+# A circle a script summons on the take is gone after about two minutes
+# (SCRIPTED_FOCI). Past this the use is not asked for again: the quest is dropped
+# and taken anew once the saved log can be trusted (TAKE_SETTLE_MINUTES).
+FOCUS_STANDS_MINUTES = 3
+# Such a quest is dropped again after this long, not ABANDON_HOLD_MINUTES: its
+# item is not lost, the member came too late or stood too far from the circle.
+FOCUS_DROP_HOLD_MINUTES = 60
 # CROSS carries the member to the continent its quest is on (a `cross-to-map`
 # row); it is the move in place of a MAP blocker while a crossing may be asked.
 CROSS = "cross"
@@ -344,7 +351,7 @@ ENDPOINT_USE_ITEMS = {15877}
 #   The Binding (1795): Acolyte Magaz (6252) summons the Barrens Summoning
 #     Circle (gameobject 92388, spell focus 103) at (-770.5, -3720.4) when the
 #     quest is taken from Strahad Farsan (smart_scripts 6251 and 625200), and it
-#     lasts until the felhunter dies or Strahad walks on, about 15 minutes. The
+#     lasts until the felhunter dies or Strahad walks on, about two minutes. The
 #     static spawn was deleted upstream (2021_06_11_01.sql). Use the ground at
 #     Fenrick's spawn (7.59 yards from the 10-yard focus): unlike Magaz, Fenrick
 #     starts and ends no quests, so the walk releases its hold before the use.
@@ -368,7 +375,15 @@ SCRIPTED_FOCUS_NEAR = 1
 # action 21 to its initiate, which stands, turns faction 14 and attacks the
 # user. Its death credits 29519. Each names the objective creature and the
 # gameobjects whose use frees one (one spawn each, in a ring at z 417).
-RELEASED_KILLS = {29519: (191577, *range(191580, 191591))}
+#
+# The Blood Elf paladin's The First Trial (9678) asks for Sangrias Stillblade
+# (17716), who has no spawn row: the Gilded Brazier (181956) summons him from a
+# core script (go_gilded_brazier in go_scripts.cpp), which no world table names,
+# so SUMMONERS_SQL cannot find it. His death credits the quest.
+RELEASED_KILLS = {
+    29519: (191577, *range(191580, 191591)),
+    17716: (181956,),
+}
 
 
 def released_objects(objectives) -> frozenset:
@@ -2224,6 +2239,13 @@ def unsourced_items(quest: Quest) -> tuple:
     )
 
 
+def unmet(quest: Quest) -> bool:
+    """`_unmet` by its public name: the questers free a quest the ledger holds
+    broken for no source when the world rows now supply everything it asks
+    for (#4624)."""
+    return _unmet(quest)
+
+
 def _unmet(quest: Quest) -> bool:
     """True when something the quest requires has no source at all: an item
     unsourced_items names, or a kill with no spawn that no item use credits. A
@@ -2692,7 +2714,7 @@ def owed(book: Book, member, avoid=None, held_off=frozenset(), yielded=frozenset
         if live.kind == BLOCKED:
             # The way next_move takes: without it a member on its way to the orb
             # is named as one no boat takes there.
-            live = _isle_orb_route(book, member, live)
+            live = _isle_route(book, member, live)
         quest = book.quests.get(int(live.quest))
         title = live.title or (quest.title if quest else "")
         there = live.to_map if live.kind in (CROSS, ISLE_ORB) else -1
@@ -3003,11 +3025,79 @@ def _lost_item_move(member, quest: Quest, using, block: str, why: str):
     return None
 
 
+def _summoned_focus(using) -> bool:
+    """Whether a use's spell focus stands only after its quest is taken
+    (SCRIPTED_FOCI): a script summons it on the take and it is gone later."""
+    return (
+        using is not None
+        and using.verb == USE_HERE
+        and using.provided
+        and waits_for_focus(using.item)
+    )
+
+
+def waits_for_focus(item) -> bool:
+    """Whether item `item` works at a spell focus a script summons."""
+    return FOCUS_ITEMS.get(item) in SCRIPTED_FOCI
+
+
+def use_after_take(quest: Quest):
+    """The Use a member makes at once after taking `quest`, None for none: its
+    spell focus is gone again about two minutes after the take."""
+    return next((u for u in quest.uses if _summoned_focus(u) and u.spots), None)
+
+
+def _gone_focus_move(member, quest: Quest, using, why: str):
+    """The ABANDON move for a quest whose spell focus is gone, else None.
+
+    THE CIRCLE STANDS FOR ABOUT TWO MINUTES AFTER THE TAKE. The Binding (1795)
+    has its circle summoned when the quest is taken, and the giver takes it away
+    when he walks on. A member that came later used its tome on bare ground again
+    and again. Taken anew from the giver beside the circle, it brings the circle
+    and the tome back, and the take's own step uses the tome (use_after_take)."""
+    if (
+        _summoned_focus(using)
+        and using.spots
+        and quest.id not in getattr(member, "recently_taken", ())
+        and _status(member, quest.id) == STATUS_INCOMPLETE
+    ):
+        said = "%s drops %s to take it again: its circle stands only after the take" % (
+            member.name,
+            quest.title,
+        )
+        return Move(ABANDON, quest.id, quest.klass, None, said, "", why, use=using)
+    return None
+
+
+def drop_hold_minutes(move) -> int:
+    """How long after a drop of the same quest an ABANDON move waits."""
+    if _summoned_focus(move.use):
+        return FOCUS_DROP_HOLD_MINUTES
+    return ABANDON_HOLD_MINUTES
+
+
+def _circle_gone(member, quest: Quest, using) -> bool:
+    """Whether the circle the member's own take summoned is gone by now."""
+    age = getattr(member, "take_minutes", {}).get(quest.id)
+    return _summoned_focus(using) and age is not None and age > FOCUS_STANDS_MINUTES
+
+
 def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
     """The member's work on an incomplete quest (a hunt, or a use), or why it
     is blocked."""
     quest = remaining(quest, member)
     using = _pending_use(quest, member)
+    gone = _gone_focus_move(member, quest, using, why)
+    if gone is not None:
+        return gone
+    if _circle_gone(member, quest, using):
+        said = "%s: its circle is gone; the quest log has not caught up" % quest.title
+        return Move(
+            BLOCKED, quest.id, quest.klass, None, said, UNKNOWN, why, 0, quest.title
+        )
+    if _summoned_focus(using) and quest.id in getattr(member, "recently_taken", ()):
+        # The take summoned the focus anew, so the uses before it do not count.
+        tried, held_off = (), frozenset()
     if quest.id in held_off:
         if using is not None:
             said = "%s: using it changed nothing through %d target(s)" % (
@@ -3220,7 +3310,7 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     chain = moves(book, member, avoid, held_off)
     for move in ready + [m for m in chain if m.quest not in complete]:
         if move.kind == BLOCKED:
-            move = _isle_orb_route(book, member, move)
+            move = _isle_route(book, member, move)
         if move.kind == BLOCKED:
             blocked.append(blocked_sentence(member, move))
             if held is None and _held_here(book, member, move):
@@ -3233,22 +3323,83 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     return None, blocked
 
 
+def _isle_route(book: Book, member, blocked: Move) -> Move:
+    """The first leg to a class quest that lies on map 530 only, for a member
+    whose next leg is not that map's own boat: the Horde's orb
+    (_isle_orb_route) or the Alliance's crossing to the boat (_isle_boat_leg)."""
+    return _isle_boat_leg(book, member, _isle_orb_route(book, member, blocked))
+
+
+def _isle_boat_leg(book: Book, member, blocked: Move) -> Move:
+    """Cross to the continent the member's boat to map 530 sails from.
+
+    The boat of the Alliance sails from Kalimdor. A member on the Eastern
+    Kingdoms was told so and stayed for good; from Kalimdor cross_map asks the
+    second crossing. A quest in the log is judged by where it is handed in, one
+    not yet taken by where it starts."""
+    if blocked.kind != BLOCKED or blocked.blocker != MAP:
+        return blocked
+    quest = book.quests.get(int(blocked.quest))
+    boat = _isle_boat(member)
+    if quest is None or boat is None or member.map_id is None:
+        return blocked
+    ends = quest.enders if _status(member, quest.id) else quest.starters
+    if not _isle_only(member, ends) or int(member.map_id) == boat:
+        return blocked
+    if _walled(member, boat):
+        return blocked
+    said = "%s crosses to %s for the boat to map 530, for %s" % (
+        member.name,
+        MAP_WORDS[boat],
+        blocked.title or quest.title,
+    )
+    return Move(
+        CROSS,
+        quest.id,
+        quest.klass,
+        None,
+        said,
+        "",
+        blocked.why,
+        0,
+        quest.title,
+        None,
+        boat,
+    )
+
+
+def next_work(quest: Quest, member) -> tuple:
+    """(kind, spawns, use): the step the quest wants of the member now and where
+    it is: the take at its givers, the hand-in at its enders, the use at its
+    targets or the hunt at its creatures."""
+    status = _status(member, quest.id)
+    if not status:
+        return TAKE, quest.starters, None
+    if status == STATUS_COMPLETE:
+        return TURN_IN, quest.enders, None
+    use = _pending_use(quest, member)
+    return (HUNT, quest.fields, None) if use is None else (USE, use.spots, use)
+
+
 def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
     """Reach a map 530 class quest through the Horde orb.
 
     The giver may be a creature or a gameobject. The Horde has no boat to the
     isles, and the orb is the walk a Blood Elf already uses when the only
     giver is a gameobject there. A creature giver that stands only there is
-    the same walk. A quest already in the log is left to its own step.
+    the same walk, and so is the rest of a quest a member took there and left
+    with: its work or its ender (next_work).
     """
     if blocked.blocker != MAP or int(getattr(member, "race", 0) or 0) != ISLE_ORB_RACE:
         return blocked
     quest = book.quests.get(int(blocked.quest))
-    if quest is None or not _isle_only(member, quest.starters) or not book.isle_orbs:
+    if quest is None or not book.isle_orbs:
         return blocked
-    if _status(member, quest.id):
+    if not _isle_only(member, next_work(quest, member)[1]):
         return blocked
     here = int(member.map_id)
+    if here == getattr(member, "raid_map", None):
+        return blocked  # a raid seat keeps to its raid's continent
     if here == 0:
         orb = _nearest(
             member,

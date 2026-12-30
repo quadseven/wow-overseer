@@ -97,14 +97,19 @@ def social_pass(this, rows=None):
         written.append(social)
         return 41 if social.form else 0
 
-    with mock.patch.multiple(
-        bridge,
-        _guild_run_gate=lambda: {"uptime": 99999, "latest": []},
-        _guild_runs_in_flight=lambda: 0,
-        _fetch_guild_social_facts=the_facts,
-        _write_guild_social=write,
-        _guild_social_names=lambda: set(),
-        _guild_seat_gains=lambda names, levels: {},
+    # These pin the answered asks; seatlift forms its groups before them.
+    asks_only = mock.patch.object(bridge.seatlift, "enabled", lambda: False)
+    with (
+        asks_only,
+        mock.patch.multiple(
+            bridge,
+            _guild_run_gate=lambda: {"uptime": 99999, "latest": []},
+            _guild_runs_in_flight=lambda: 0,
+            _fetch_guild_social_facts=the_facts,
+            _write_guild_social=write,
+            _guild_social_names=lambda: set(),
+            _guild_seat_gains=lambda names, levels: {},
+        ),
     ):
         asyncio.run(bridge.Bridge._guild_social_once(this))
     return written[0]

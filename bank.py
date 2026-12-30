@@ -78,6 +78,7 @@ import itemplan
 import materials
 import reagentplan
 import recipebook
+import townerrand
 
 # The two verbs this module emits. `buy slot` is the third the executor takes
 # and is argued about in the docstring.
@@ -641,7 +642,8 @@ class Storage:
     plan_unread: bool = False
     # guids of banked stacks the item plan leaves in the holder's own bank
     # (`itemplan_shadow.stays_banked`). The plan put them there, so the bags,
-    # the spare-copy sale and the guild vault do not fetch them back out.
+    # the spare-copy sale and the guild vault do not fetch them back out. A
+    # stack banked since that plan was read is among them until the next one.
     plan_stays: frozenset = frozenset()
 
 
@@ -1634,6 +1636,19 @@ BANK_ERRAND_HOLD = "hold"
 BANK_ERRAND_RELEASE = "release"
 BANK_ERRAND_DEFER = "defer"
 BANK_SPLIT_RECOVERY_SECONDS = 20 * 60
+
+
+def past_town_walk(yards: float | None) -> str:
+    """Why the `banker` keyword cannot land from here, or "".
+
+    The module resolves a counter keyword only inside its town walk. A distance
+    that could not be read is not a refusal."""
+    if yards is None or float(yards) <= townerrand.TOWN_SERVICE_YARDS:
+        return ""
+    return "the nearest one is %d yards away, past the %d yards of a town walk" % (
+        int(yards),
+        int(townerrand.TOWN_SERVICE_YARDS),
+    )
 
 
 def errand_step(

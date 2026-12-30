@@ -1999,6 +1999,9 @@ def _fetch_achievements(names=None, maps=None) -> dict:
             "quest_rewards": quest_rewards, "roster": names, "now": db_now}
 
 
+LOOT_EVENT_LIMIT = 2000
+
+
 def _fetch_loot() -> dict:
     """Every notable item the families' guilds looted, handed over or put on
     (tracker-0bb456fa), as rows for lootstory.build_loot.
@@ -2027,7 +2030,7 @@ def _fetch_loot() -> dict:
             "WHERE e.kind IN ('item_loot', 'item_given', 'item_equip') "
             "AND e.subject_quality >= %s "
             "AND e.last_seen >= NOW() - INTERVAL 14 DAY "
-            "ORDER BY e.last_seen DESC LIMIT 2000"
+            f"ORDER BY e.last_seen DESC LIMIT {LOOT_EVENT_LIMIT}"
         )
         rows = rd.rows(
             base.format(story="e.item_guid, e.counterpart, e.via, e.source, "),
@@ -2056,6 +2059,33 @@ def _fetch_loot() -> dict:
     return {"rows": rows, "items": items, "icons": ITEMS.icons, "book": ITEMS,
             "council_rows": council_rows,
             "clips": {r["event_key"]: r for r in clip_rows}}
+
+
+def loot_read(
+    ctx=None,
+    *,
+    limit: int | None = lootstory.STORY_LIMIT,
+    include_council: bool = False,
+) -> dict:
+    """The notable loot stories /api/loot and /api/v3/loot share.
+
+    One public read seam over _fetch_loot and lootstory.build_loot so no
+    query or sentence is copied. The council board is attached only when
+    the legacy /api/loot route asks for it.
+    """
+    fetched = _fetch_loot()
+    council = fetched.get("council_rows") or []
+    payload = lootstory.build_loot(
+        fetched["rows"], ZONE_NAMES,
+        items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
+        limit=limit,
+        council=lootcouncil.by_item_guid(council),
+        clips=fetched.get("clips"))
+    payload["source_rows"] = len(fetched["rows"])
+    payload["source_limit"] = LOOT_EVENT_LIMIT
+    if include_council:
+        payload["council"] = lootcouncil.board(council)
+    return payload
 
 
 # THE LOOT COUNCIL'S ROWS (#194), newest first, for the Chronicle and Bags.
@@ -2580,6 +2610,16 @@ def _fetch_eye(rd: realmread.Reader | None = None) -> dict:
         row["family"] = family_of.get(row["name"], "")
     return {"snapshot_rows": snapshot_rows, "family_rows": family_rows,
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
+
+
+def map_read() -> dict:
+    """Every fresh snapshot row as placed dots, as one public read.
+
+    The route and the v3 map share this read, so the snapshot window,
+    geometry, placement kinds and named unplaced members are decided
+    once and no caller reaches into a private handler or copies a query.
+    """
+    return build_payload(_fetch_rows(), GEO)
 
 
 def eye_reading(rd: realmread.Reader | None = None) -> dict:
@@ -6547,7 +6587,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
-                    self._v2(path, parse_qs(urlsplit(self.path).query))
+                    # Keep explicit empty v3 filters so validation can
+                    # refuse them before a scoped request widens.
+                    self._v2(path, parse_qs(urlsplit(self.path).query,
+                                            keep_blank_values=path in (
+                                                "/api/v3/chat", "/api/v3/feed")))
                 return
             self._send(404, "text/plain", b"not found")
             return
@@ -6794,7 +6838,7 @@ class Handler(BaseHTTPRequestHandler):
         A failed read is _answer's 503: the page shows its stale banner on
         failed polls, so a dead database reads as "stale", never a blank page.
         """
-        return 200, build_payload(_fetch_rows(), GEO)
+        return 200, map_read()
 
     @_get_route("family query failed")
     def _family(query: dict, ctx) -> tuple[int, dict]:
@@ -7007,15 +7051,7 @@ class Handler(BaseHTTPRequestHandler):
         # A failed read answers 503 (_answer).
         # The Chronicle keeps the list it has drawn and says it may be
         # stale, like every other poll on the page.
-        fetched = _fetch_loot()
-        council = fetched.get("council_rows") or []
-        payload = lootstory.build_loot(
-            fetched["rows"], ZONE_NAMES,
-            items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
-            council=lootcouncil.by_item_guid(council),
-            clips=fetched.get("clips"))
-        payload["council"] = lootcouncil.board(council)
-        return 200, payload
+        return 200, loot_read(_ctx, include_council=True)
 
     @_get_route("thought query failed")
     def _thoughts(query: dict, _ctx) -> tuple[int, dict]:

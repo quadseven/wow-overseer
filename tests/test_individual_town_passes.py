@@ -610,6 +610,11 @@ class TheVendorSweepLetsAFarBankWalkGoOn(unittest.TestCase):
             return 0
 
         this._release_deadly_standing_aims = none_deadly
+        # Both places have stood long enough to be swept (#4736).
+        stood = time.monotonic() - bridge.townslot.STALE_AIM_SECONDS
+        this._stranded_aims_seen = {
+            "Grug": {name: (aim, stood) for name, aim in world.columns.items()}
+        }
         this._claims = types.SimpleNamespace(
             stranded_nonleader_aims=bridge.townslot.stranded_nonleader_aims,
             stranded_aims_far_from_doors=lambda aims, leader, **kw: ("Og", "Ugga"),

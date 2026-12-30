@@ -122,10 +122,13 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             _campaign_waiting=lambda names: False,
             # The item plan is not consulted: every executor is off here (#2604).
             _bank_plan_leaves=lambda names: ({}, False, {}),
-            _bank_plan_stays=lambda names: frozenset(),
+            _bank_plan_stays=lambda names, rows=(): frozenset(),
             # The item plan's bank routes are not consulted here (#2136).
             itemplan_route=itemplan_route,
             _itemplan_bank_routes=lambda names: itemplan_route.Routed(),
+            # No raid seat is to get a piece here (#4768).
+            _fire_gift_routes=lambda names: {},
+            _without_fire_gifts=lambda routed, names: routed,
             # No craft errand is short of a banked reagent here (#774).
             reagentplan=reagentplan,
             _craft_plans_of=lambda names: [],

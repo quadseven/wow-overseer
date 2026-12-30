@@ -1000,9 +1000,9 @@ def run(
             matched += 1
         else:
             filed += 1
-    retired = 0
+    retired = client.noted = 0
     for quest, ticket in todo.retire:
-        if retired >= MAX_RETIRE_PER_PASS:
+        if retired + client.noted >= MAX_RETIRE_PER_PASS:
             break
         count, newest = store.completion(quest)
         if count and client.retire(ticket, quest, count, newest):
@@ -1078,6 +1078,11 @@ def _holds_pending_proof(issue) -> bool:
     return True
 
 
+# An unticked box anywhere in the text, also inside a code fence: the doubt
+# keeps the ticket open.
+_OPEN_BOX_RE = re.compile(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+\[ \]")
+
+
 class Client:
     """Files and retires issues. The epic link is best kept
     apart: the issue exists by then, so a refused link never files twice. It
@@ -1089,6 +1094,7 @@ class Client:
         # names another (corpstickets.py files under its own).
         self.epic = EPIC if epic is None else int(epic)
         self.unlinked: list = []
+        self.noted = 0
         # The repository's open issues, read once per client (one pass).
         self._open: list | None = None
 
@@ -1153,6 +1159,10 @@ class Client:
         played: bool = False,
     ) -> bool:
         """Close an open issue once its quest completion is documented.
+        A ticket with an unticked box is never closed here, whoever finished
+        the quest: it gets the one comment that says so and stays open, for a
+        person to tick with proof or to close. That answers False, and `noted`
+        counts the comments so a pass can bound them.
         `played` says the count is characters of the realm, none of them a
         quester, whose reward followed a naturalize reset and was therefore
         earned by play, as the core records no time for it."""
@@ -1193,6 +1203,18 @@ class Client:
             ),
             None,
         )
+        if _OPEN_BOX_RE.search(issue.json().get("body") or ""):
+            if previous is None:
+                self.github.comment(number, text)
+                self.noted += 1
+            if self.log:
+                self.log.info(
+                    "questtickets: #%d for quest %d is finished but holds an"
+                    " unticked box; it stays open",
+                    number,
+                    quest,
+                )
+            return False
         if previous is None:
             self.github.comment(number, text)
         elif previous["body"] != text:

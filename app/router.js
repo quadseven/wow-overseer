@@ -144,6 +144,21 @@ export function resolve(route) {
   }
   if (top === "gaming") return { view: "gaming", section: "gaming", params: {} };
   if (top === "operator") return { view: "operator", section: "", params: {} };
+  // A preview beside production, with no section or nav entry of its own.
+  if (top === "next" && p[1] === "economy") {
+    if (p.length > 3) return { view: "notfound", section: "", params: {} };
+    const g = (p[2] || "").toLowerCase();
+    if (g && !isGuild(g)) return { view: "notfound", section: "", params: {} };
+    return { view: "nexteconomy", section: "", params: g ? { guild: g } : {} };
+  }
+  if (top === "next" && p[1] === "loot") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextloot", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "map") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextmap", section: "", params: {} };
+  }
   return { view: "notfound", section: "", params: {} };
 }
 

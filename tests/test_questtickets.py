@@ -835,6 +835,58 @@ class Retirement(unittest.TestCase):
         self.assertIn("2026-11-19 15:29:00", update["body"])
         log.info.assert_called_once()
 
+    def test_a_finished_quest_with_an_unticked_box_gets_one_comment_and_stays_open(
+        self,
+    ):
+        text = qt.body(101, None, [row(101)], [], "")
+        self.assertIn("- [ ] ", text)
+        issue = types.SimpleNamespace(
+            status=200, json=lambda: {"state": "open", "body": text}
+        )
+        store = Store(
+            [dict(row(101, ticket=2001), reason="the quest giver would not give it")]
+        )
+        store.completed = lambda: [101]
+        store.completion = lambda quest: (2, None)
+        github, log = mock.Mock(), mock.Mock()
+        github.pages.return_value = []
+        github.call.return_value = issue
+        client = qt.Client(github, log)
+
+        self.assertEqual(qt.run(store, client, (), now=5000)["retired"], 0)
+        self.assertEqual(github.comment.call_count, 1)
+        said = github.comment.call_args.args[1]
+        self.assertIn("Quest 101 was completed by 2 questers.", said)
+
+        github.pages.return_value = [{"id": 5001, "body": said}]
+        store.completion = lambda quest: (3, None)
+        self.assertEqual(qt.run(store, client, (), now=91500)["retired"], 0)
+        self.assertEqual(github.comment.call_count, 1)
+        self.assertEqual({c.args[0] for c in github.call.call_args_list}, {"GET"})
+
+        # With every box ticked it is closed as before.
+        text = text.replace("- [ ] ", "- [x] ")
+        self.assertEqual(qt.run(store, client, (), now=181000)["retired"], 1)
+
+    def test_the_comments_on_open_boxes_share_the_limit_of_a_pass(self):
+        store = Store(
+            [
+                dict(
+                    row(q, ticket=2000 + q), reason="the quest giver would not give it"
+                )
+                for q in range(1, 14)
+            ]
+        )
+        store.completed = lambda: range(1, 14)
+        store.completion = lambda quest: (1, None)
+        github = mock.Mock()
+        github.pages.return_value = []
+        github.call.return_value = types.SimpleNamespace(
+            status=200, json=lambda: {"state": "open", "body": "- [ ] one"}
+        )
+        self.assertEqual(qt.run(store, qt.Client(github), ())["retired"], 0)
+        self.assertEqual(github.comment.call_count, qt.MAX_RETIRE_PER_PASS)
+
     def test_a_ticket_holding_a_pending_proof_is_not_retired(self):
         # Quest 712's shape: an open awaiting-live-check ticket whose body
         # carries a Proof: decree line and an unchecked Live criterion stays

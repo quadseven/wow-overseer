@@ -13,6 +13,7 @@ import unittest
 
 import attunestep
 import claims
+import townerrand
 import townslot
 import travel
 
@@ -21,6 +22,9 @@ WAY = attunestep.WAY_AIM
 LEASE = 781.0
 VAULT = "at:0:-8902.2,621.3,100.9"
 CLOSING = ((0.0, 2300.0), (240.0, 963.0), (480.0, 542.0), (720.0, 131.0))
+# A town trip flies the leader back from 1,461 yards out, and it starts again.
+SET_BACK = ((0.0, 3300.0), (120.0, 1461.0), (240.0, 3109.0), (420.0, 9507.0))
+COMING_BACK = SET_BACK + ((600.0, 9328.0), (720.0, 7652.0))
 STANDING = ((0.0, 2300.0), (240.0, 963.0), (480.0, 963.0), (720.0, 962.0))
 
 
@@ -41,12 +45,17 @@ def ask(slot, claimant, aim, column, now, **over):
     )
 
 
-def walking(readings, claimant="attunement"):
+# Near him, then held still for a member who walks back, then let go.
+HELD = ((0.0, 900.0), (240.0, 154.0), (360.0, 240.0), (480.0, 240.0), (720.0, 239.0))
+
+
+def walking(readings, claimant="attunement", held=()):
     """A slot whose leader walks to Lothos, with a pass starved behind it."""
     slot = townslot.Slot(releasable=releasable, long_leases={claimant: LEASE})
     column = ""
     for now, yards in readings:
-        got = ask(slot, claimant, WAY, column, now, closing_yards=yards)
+        over = {"walk_held": True} if now in held else {}
+        got = ask(slot, claimant, WAY, column, now, closing_yards=yards, **over)
         assert got.granted, got.reason
         slot.settle(got, True, now)
         column = WAY
@@ -86,6 +95,45 @@ class WhileItCloses(unittest.TestCase):
         self.assertTrue(slot.walk_kept(WAY, 730.0))
         self.assertTrue(slot.walk_kept(WAY, 800.0))
         self.assertFalse(slot.walk_kept(VAULT, 730.0))
+
+
+class AfterItWasCarriedOff(unittest.TestCase):
+    def test_a_walk_that_closes_again_keeps_the_column(self):
+        got = ask(walking(COMING_BACK), "guild bank", VAULT, WAY, 800.0)
+        self.assertEqual(got.verdict, townslot.SLOT_WAIT, got.reason)
+        self.assertIn("still closing", got.reason)
+
+    def test_going_away_is_no_ground_gained(self):
+        got = ask(walking(SET_BACK), "guild bank", VAULT, WAY, 800.0)
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+    def test_a_short_step_back_does_not_move_the_mark(self):
+        near = CLOSING[:2] + ((480.0, 1200.0), (720.0, 1000.0))
+        got = ask(walking(near), "guild bank", VAULT, WAY, 800.0)
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+
+class WhileTheModuleHoldsHim(unittest.TestCase):
+    def bank_asks(self, now, held):
+        return ask(walking(HELD, held=held), "guild bank", VAULT, WAY, now)
+
+    def test_waiting_for_a_member_is_not_standing_still(self):
+        got = self.bank_asks(800.0, (360.0, 480.0, 720.0))
+        self.assertEqual(got.verdict, townslot.SLOT_WAIT, got.reason)
+        self.assertIn("still closing", got.reason)
+
+    def test_the_same_walk_with_no_hold_has_stopped(self):
+        got = self.bank_asks(800.0, ())
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+    def test_once_let_go_he_has_the_usual_time_to_gain_ground(self):
+        got = self.bank_asks(720.0 + townslot.STALL_SECONDS, (720.0,))
+        self.assertEqual(got.verdict, townslot.SLOT_PREEMPT, got.reason)
+
+    def test_a_hold_does_not_help_any_other_walk(self):
+        slot = walking(HELD, claimant="economy", held=(360.0, 480.0, 720.0))
+        self.assertFalse(slot.walk_kept(WAY, 800.0))
+        self.assertEqual(slot._closing[("economy", WAY)], (154.0, 240.0))
 
 
 class WhenItsTurnComes(unittest.TestCase):
@@ -134,7 +182,7 @@ def bridge_method(name, **space):
     node = next(
         n
         for n in ast.walk(tree)
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == name
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
     )
     ns = {"asyncio": asyncio, "travel": travel, "log": logging.getLogger("t"), **space}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"), ns)  # noqa: S102 - bridge.py's own method
@@ -162,6 +210,50 @@ class TheBridge(unittest.TestCase):
 
     def test_the_vendor_pass_still_frees_one_that_stands(self):
         self.assertEqual(self.released(walking(STANDING), 800.0), [(LEADER, WAY)])
+
+    def errand_started(self, slot, now, column=WAY):
+        """Whether one tick of the town errand starts one for the family."""
+        started = []
+
+        async def start(state, *_rest):
+            started.append(now)
+            return state
+
+        async def no(*_a):
+            return False
+
+        waits, _ = bridge_method(
+            "_errand_waits_for_walk",
+            _current_travel_npc=lambda _leader: column,
+            _ERRAND_HOLD_SAID={},
+        )
+        once, _ = bridge_method(
+            "_town_errand_once",
+            time=types.SimpleNamespace(monotonic=lambda: now),
+            townerrand=townerrand,
+            _pass_completed=lambda _name: True,
+            _family_of=lambda _cohort: ([LEADER], LEADER),
+            _family_label=lambda _cohort: "",
+            _cohort_key=lambda _cohort: "key",
+            _TOWN_ERRANDS={},
+            _errand_waits_for_walk=waits,
+        )
+        me = types.SimpleNamespace(
+            _mid_run=no,
+            _cohort_town_slot=lambda _key: slot,
+            _town_errand_start=start,
+        )
+        asyncio.run(once(me))
+        return bool(started)
+
+    def test_no_town_errand_starts_under_a_walk_that_closes(self):
+        self.assertFalse(self.errand_started(walking(CLOSING), 800.0))
+
+    def test_a_town_errand_starts_once_the_walk_stands(self):
+        self.assertTrue(self.errand_started(walking(STANDING), 800.0))
+
+    def test_a_town_errand_starts_when_the_leader_walks_nowhere(self):
+        self.assertTrue(self.errand_started(walking(CLOSING), 800.0, column=""))
 
     def test_the_claim_says_how_far_the_walk_has_to_go(self):
         _, source = bridge_method("_attune_carry_out")

@@ -954,6 +954,49 @@ def _active_crossings_by_guild(
     return counts
 
 
+# A cap refusal is asked again after a few minutes, spread so the refused
+# seats do not return together. That is right for one full boat. It is not
+# right when the realm stays full: train-cross then asks the same member all
+# day, and twenty of those refusals with nothing applied is the corps
+# dead-loop (#4253). After this many, inside a day and with nothing else
+# ending the streak, the member waits out the long backoff and is written no
+# row. The first tries still use the short retry.
+TRAIN_CAP_BURST = 3
+TRAIN_CAP_HOLD_MINUTES = 120
+TRAIN_CAP_WINDOW_MINUTES = 24 * 60
+
+
+def train_cap_backoff(name, recent) -> str:
+    """Why `name` waits out a train-cross cap backoff, "" when it may ask."""
+    rows = sorted(
+        (
+            r
+            for r in recent or ()
+            if r.name == name
+            and r.action == guildjobs.TRAIN_CROSS_ACTION
+            and int(r.age_minutes) < TRAIN_CAP_WINDOW_MINUTES
+        ),
+        key=lambda r: int(r.age_minutes),
+    )
+    streak = 0
+    for row in rows:
+        if not classquest.is_cross_cap_refusal(row.refusal):
+            break
+        streak += 1
+    if streak < TRAIN_CAP_BURST:
+        return ""
+    newest = int(rows[0].age_minutes)
+    if newest >= TRAIN_CAP_HOLD_MINUTES:
+        return ""
+    left = TRAIN_CAP_HOLD_MINUTES - newest
+    return "%s waits %d more minute%s to cross for its class trainer: %s" % (
+        name,
+        left,
+        "" if left == 1 else "s",
+        classquest.CROSS_AT_ONCE_PREFIX,
+    )
+
+
 def _plan_stranded_crossing(
     trainee: Trainee,
     walker,
@@ -1025,6 +1068,9 @@ def _plan_stranded_crossing(
             "%s waits to cross for its class trainer: crossing cooldown is active"
             % trainee.name,
         )
+    held = train_cap_backoff(trainee.name, cross_recent)
+    if held:
+        return None, held
     if not counted and started_cross.get(trainee.guild, 0) >= cross_limit:
         return (
             None,

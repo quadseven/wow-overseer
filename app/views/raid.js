@@ -281,7 +281,7 @@ function attuneVerdict(card, road) {
     }
   }
   if (have == null) return "";
-  return have + " of " + want + " attuned." + (have === 0 ? " Nobody can zone in." : "");
+  return have + " of " + want + " attuned." + (have === 0 ? " Each raider still owes the quest." : "");
 }
 
 function attuneCard(card, road) {

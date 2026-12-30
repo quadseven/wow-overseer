@@ -133,8 +133,10 @@ class TheDoorYields(unittest.TestCase):
         adapter._strand_watch = watch
         return world, ns, adapter
 
-    def ask(self, ns, adapter, aim):
-        return asyncio.run(ns["_claim_town_slot"](adapter, "mail", "Tug", aim))
+    def ask(self, ns, adapter, aim, claimant="mail", **over):
+        return asyncio.run(
+            ns["_claim_town_slot"](adapter, claimant, "Tug", aim, **over)
+        )
 
     def test_no_new_errand_while_trog_is_stranded(self):
         watch, _ = replay(1267)
@@ -142,6 +144,41 @@ class TheDoorYields(unittest.TestCase):
         self.assertFalse(self.ask(ns, adapter, "at:0:-5603.6,-513.8,401.6"))
         self.assertEqual(world.writes, [])
         self.assertTrue(any("#3183" in str(line[0]) for line in world.logs))
+
+    def test_a_walk_nobody_cuts_short_is_finished_before_a_longer_way_back(self):
+        """Trog stands 827 yards back at its nearest."""
+        aim = "at:0:-5603.6,-513.8,401.6"
+        for claimant, yards, taken in (
+            ("attunement", 379.0, True),
+            ("attunement", 1500.0, False),
+            ("mail", 379.0, False),
+        ):
+            with self.subTest(claimant=claimant, yards=yards):
+                watch, _ = replay(1267)
+                world, ns, adapter = self.world(watch, 1267.0)
+                got = self.ask(ns, adapter, aim, claimant, closing_yards=yards)
+                self.assertEqual(got, taken)
+                self.assertEqual(world.writes, [("Tug", aim)] if taken else [])
+
+    def test_the_module_holding_the_leader_reaches_the_slot(self):
+        """Only a fresh regroup hold pauses the clock of the walk to Lothos."""
+        aim = "at:0:-5603.6,-513.8,401.6"
+        for claimant, intent, held in (
+            ("attunement", ("regroup", True), True),
+            ("attunement", ("regroup", False), False),
+            ("attunement", ("errand", True), False),
+            ("mail", ("regroup", True), False),
+        ):
+            with self.subTest(claimant=claimant, intent=intent):
+                _world, ns, adapter = self.world({}, 1000.0)
+                ns["_walk_intent_signal"] = lambda _leader, _said=intent: _said
+                want = adapter._claims.want_column
+                asked = []
+                adapter._claims.want_column = lambda *a, _w=want, _n=asked, **k: (
+                    _n.append(k["walk_held"]) or _w(*a, **k)
+                )
+                self.ask(ns, adapter, aim, claimant, closing_yards=240.0)
+                self.assertEqual(asked, [held])
 
     def test_the_errand_is_taken_once_the_family_is_together(self):
         watch, _ = replay(1267)
