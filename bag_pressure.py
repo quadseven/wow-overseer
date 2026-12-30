@@ -235,7 +235,7 @@ class ItemForSale:
 # unless the row says `allow:quality`, and this side never says it.
 DESTROY_MAX_QUALITY = 2
 # The build fact the module reports (`overseer_build.destroy_starter = 'starter'`)
-# when it accepts `allow:starter` on `destroy` rows (mod-overseer#2034, #3731).
+# when it accepts `allow:starter` on `destroy` rows (#3731).
 DESTROY_STARTER_CAPABILITY_FACT = "destroy_starter"
 DESTROY_STARTER_CAPABILITY = "starter"
 # Approved grey-starter ceiling at LEVEL_CAP (60): quest levels 1..47 release,
