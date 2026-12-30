@@ -21,11 +21,11 @@ from test_raid_seat_musters import ashore, seat
 OWES = frozenset({1505})
 
 
-def over_the_sea(**kw):
+def over_the_sea(name="Zug", **kw):
     """A seat on its raid's continent whose one open class quest is complete and
     handed in on the other."""
     done = frozenset({1818, 1819})
-    return ashore("Zug", attune="", quests_done=done, **HAND_IN, **kw)
+    return ashore(name, attune="", quests_done=done, **HAND_IN, **kw)
 
 
 def first(member, recent=(), classes=None):
@@ -68,16 +68,16 @@ class WhoMayGo(unittest.TestCase):
         got = guildjobs.class_quest_first([seat("Zug", **owes)], None)
         self.assertEqual(got, frozenset())
 
-    def test_a_seat_whose_crossing_was_just_refused(self):
+    def test_a_seat_whose_crossing_was_just_refused_still_stays_out(self):
         refused = row("Zug", 2, refusal=AT_ONCE)
         for why, member in (
             ("kept to its raid's continent", over_the_sea()),
             ("its guild has cleared the raid", replace(over_the_sea(), raid_map=None)),
         ):
             with self.subTest(why=why):
-                self.assertEqual(first(member, (refused,)), frozenset())
+                self.assertEqual(first(member, (refused,)), {"Zug"})
 
-    def test_a_seat_whose_step_can_only_wait(self):
+    def test_a_seat_whose_step_waits_still_stays_out(self):
         member = seat("Zug", attune="", quests_done=OWES)
         for name, held in (
             ("class_yield", "it steps aside"),
@@ -90,7 +90,15 @@ class WhoMayGo(unittest.TestCase):
                 self.subTest(hold=name),
                 mock.patch.object(guildjobs, name, return_value=held),
             ):
-                self.assertEqual(first(member), frozenset())
+                self.assertEqual(first(member), {"Zug"})
+
+    def test_a_seat_behind_raid_class_away_cap_still_stays_out(self):
+        members = [
+            over_the_sea(name=f"Seat{i:02d}")
+            for i in range(guildjobs.RAID_CLASS_AWAY + 3)
+        ]
+        got = guildjobs.class_quest_first(members, book(), ())
+        self.assertEqual(got, {m.name for m in members})
 
 
 class TheClock(unittest.TestCase):
