@@ -16,6 +16,7 @@ from pathlib import Path
 import attunestep
 import campaignplan
 import campaignqueue
+import familycarry
 import jobs
 
 BRIDGE = (Path(__file__).resolve().parent.parent / "bridge.py").read_text(
@@ -275,6 +276,7 @@ class TheBridge(unittest.TestCase):
             asyncio=asyncio,
             campaignplan=campaignplan,
             campaignqueue=campaignqueue,
+            familycarry=familycarry,
             jobs=jobs,
             _fetch_family_intents=lambda: {
                 n: {"current_kind": "quest", "current_target": ""}
@@ -283,16 +285,21 @@ class TheBridge(unittest.TestCase):
         )
         asked = []
 
-        async def queue(key, fam, job, intent, held_order=False):
+        async def queue(key, fam, job, intent, held_order=False, raid_waits=False):
             asked.append(key)
             return True
+
+        async def not_queued(key, fam, leader, pending):
+            return False
 
         fams = {
             k: {"names": [k], "leader": {"name": k, "job": "quest"}}
             for k in ("Ann", "Zed")
         }
         owner = types.SimpleNamespace(
-            _idle_quest_for=queue, _attuning=frozenset({"Ann"})
+            _idle_quest_for=queue,
+            _idle_held_state=not_queued,
+            _attuning=frozenset({"Ann"}),
         )
         asyncio.run(idle(owner, {}, fams))
         self.assertEqual(asked, ["Zed"])
