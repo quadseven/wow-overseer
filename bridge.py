@@ -36467,10 +36467,11 @@ class Bridge(discord.Client):
         owning: set = set()
         in_town: set = set()
         for key, rows in pending.items():
-            name, active = await self._staging_campaign(rows, fams.get(key))
+            fam = fams.get(key)
+            name, active = await self._staging_campaign(rows, fam)
             slot = self._town_slot if key == own else self._cohort_town_slot(key)
             if not active:
-                if await self._held_in_town(slot, fams.get(key)):
+                if await self._held_in_town(slot, fam):
                     in_town.add(id(slot))
                 continue
             owning.add(id(slot))
@@ -36481,6 +36482,31 @@ class Bridge(discord.Client):
                          campaignqueue._family(key), name, active)
             slot.yield_to_campaign(owns)
             await self._hand_back_for_campaign(slot, name)
+            # A STANDING RAID ORDER RELEASES LEFT-OVER ECONOMY AIMS ON EVERY
+            # FAMILY MEMBER (#2571). `_hand_back_for_campaign` only looks at
+            # the leader; a non-leader still carrying `'banker'` from an
+            # earlier town errand kept the module from writing the raid door's
+            # aim onto it. Looked up: isolated tests load this method alone.
+            if fam and jobs.is_raid_job(active.split(",", 1)[0]):
+                economy_keywords = globals().get(
+                    "ECONOMY_ERRANDS",
+                    ("vendor", "banker", "repair", "guild banker", "auctioneer"),
+                )
+                alone = globals().get("_ALONE_AIMS", {})
+                for member in fam.get("names") or ():
+                    column = await asyncio.to_thread(_current_travel_npc, member)
+                    if not column:
+                        continue
+                    if (column in economy_keywords or column.isdigit()
+                            or alone.get(member) == column):
+                        released = await asyncio.to_thread(
+                            _release_trade_errand, member, column)
+                        if released and alone.get(member) == column:
+                            alone.pop(member, None)
+                        log.warning(
+                            "town slot: handed %s's %r back so the raid %s "
+                            "can gather (released=%s)",
+                            member, column, active, released)
         for slot in dict.fromkeys((self._town_slot, *self._claims.all_slots())):
             if id(slot) not in owning and slot.campaign:
                 log.info("town slot: the campaign no longer owns %s - town "
