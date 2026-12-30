@@ -23,7 +23,9 @@ WHAT THIS DOES.
     one sample stopped; only the checkpoints say where the minutes went.
   * `Sampler` reads every thread's stack once a second on its own daemon
     thread and, every report period, logs the app functions the busy samples
-    were in, most first. A thread waiting on a socket, a lock or the event
+    were in, most first, and the jobs that work was done for (`busy_job`):
+    one scoring function serves a dozen passes, so its name alone does not
+    say which pass to mend. A thread waiting on a socket, a lock or the event
     loop's selector is idle and not counted.
 
 Stdlib only; `where` and `Sampler.add` take their inputs as arguments and
@@ -62,6 +64,13 @@ IDLE_FILES = frozenset(
 )
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# Where a thread is handed its work: a worker thread's queue and the event
+# loop's callback. What lies outside is the same for every job.
+_HANDED_OUT = (
+    os.path.join("concurrent", "futures", "thread.py"),
+    os.path.join("asyncio", "events.py"),
+)
 
 
 def _place(frame) -> str:
@@ -195,12 +204,34 @@ def busy_place(frame, root: str = APP_ROOT) -> str:
     return ""
 
 
+def busy_job(frame, root: str = APP_ROOT) -> str:
+    """The outermost app frame of the work a busy stack was handed: the
+    function given to `asyncio.to_thread`, or the pass on the event loop. A
+    lambda or a comprehension is named only when nothing else is there. ''
+    where `busy_place` is ''."""
+    if not busy_place(frame, root):
+        return ""
+    job = unnamed = ""
+    while frame is not None and not frame.f_code.co_filename.endswith(_HANDED_OUT):
+        code = frame.f_code
+        if _in_app(code.co_filename, root):
+            place = "%s (%s)" % (code.co_name, os.path.basename(code.co_filename))
+            if code.co_name.startswith("<"):
+                unnamed = place
+            else:
+                job = place
+        frame = frame.f_back
+    return job or unnamed
+
+
 class Sampler:
-    """Counts the app function each busy thread is in, sample by sample."""
+    """Counts the app function each busy thread is in, and the job it is in
+    it for, sample by sample."""
 
     def __init__(self, root: str = APP_ROOT):
         self.root = root
         self.counts: Counter = Counter()
+        self.jobs: Counter = Counter()
         self.samples = 0
 
     def add(self, frames: dict, skip=()) -> None:
@@ -213,18 +244,27 @@ class Sampler:
             place = busy_place(frame, self.root)
             if place:
                 self.counts[place] += 1
+                self.jobs[busy_job(frame, self.root)] += 1
 
     def report(self, top: int = TOP) -> str:
-        """'N samples; busy in: f (file) 41%, g (file) 12%' and resets."""
-        samples, counts = self.samples, self.counts
-        self.samples, self.counts = 0, Counter()
+        """'N samples; busy in: f (file) 41%, ...; for: job (file) 30%, ...'
+        and resets."""
+        samples, counts, jobs = self.samples, self.counts, self.jobs
+        self.samples, self.counts, self.jobs = 0, Counter(), Counter()
         if not samples or not counts:
             return "%d samples; no app work seen" % samples
-        parts = [
-            "%s %d%%" % (place, round(100.0 * n / samples))
-            for place, n in counts.most_common(top)
-        ]
-        return "%d samples; busy in: %s" % (samples, ", ".join(parts))
+
+        def shares(counter: Counter) -> str:
+            return ", ".join(
+                "%s %d%%" % (place, round(100.0 * n / samples))
+                for place, n in counter.most_common(top)
+            )
+
+        return "%d samples; busy in: %s; for: %s" % (
+            samples,
+            shares(counts),
+            shares(jobs),
+        )
 
 
 def sampler_enabled(environ=None) -> bool:
