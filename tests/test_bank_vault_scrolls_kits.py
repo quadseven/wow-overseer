@@ -316,6 +316,7 @@ class WithdrawnScrollsAndKitsClearToVendor(unittest.TestCase):
             "log": types.SimpleNamespace(info=lambda *a, **k: None),
             "_fetch_clearance_items": lambda names: [],
             "_fetch_clearance_materials": lambda names: [],
+            "_fetch_banked_materials": lambda names: [],
             "_bank_forecast": lambda names: types.SimpleNamespace(
                 over_target={LIGHT_ARMOR_KIT: "past target"},
                 release={},

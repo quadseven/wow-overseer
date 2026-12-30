@@ -212,6 +212,7 @@ class TheBankPlan(unittest.TestCase):
                         "_worked_by",
                         "_fetch_guild_bank_setup",
                         "_bank_role_routes",
+                        "_banked_surplus_leaves",
                         "_tidy_routes",
                         "_withdrawn_for_sale_routes",
                         "_withdrawn_book_routes",

@@ -23130,9 +23130,13 @@ class Bridge(discord.Client):
         # The keep cap gives way too (#747), only by what the forecast allots
         # each holder, so the guild never drops below its target in one sweep.
         forecast = await asyncio.to_thread(_bank_forecast, names)
+        # The banked stacks share the allotment (#747): the bank pass takes
+        # the freed ones out, and they are listed once they are in the bags.
+        banked = await asyncio.to_thread(_fetch_banked_materials, names)
         over = clearance.material_surplus(
             materials_over, materials.REAGENTS,
-            over_target=forecast.over_target, release=forecast.release)
+            over_target=forecast.over_target, release=forecast.release,
+            banked=banked)
         surplus_rows = [dict(row, material_surplus=True)
                         for row in materials_over if row["item_guid"] in over]
         # WHAT A MEMBER TOOK OUT OF THE VAULT FOR THE HOUSE (bankforecast) is
@@ -46656,6 +46660,59 @@ def _fetch_clearance_materials(names: list) -> list:
         return [dict(row) for row in cur.fetchall()]
 
 
+# The same stacks on the other side of the counter: the personal bank's item
+# slots and the bags in its bank bag positions (Player.h).
+_BANKED_MATERIALS_SQL = _CLEARANCE_MATERIALS_SQL.replace(
+    "ci.slot BETWEEN 23 AND 38", "ci.slot BETWEEN 39 AND 66"
+).replace("bag.slot BETWEEN 19 AND 22", "bag.slot BETWEEN 67 AND 73")
+
+
+def _fetch_banked_materials(names: list) -> list:
+    """Rows of every banked stack of a named crafting material."""
+    if not names:
+        return []
+    reagents = sorted(materials.REAGENTS)
+    sql = _BANKED_MATERIALS_SQL % (
+        ",".join(["%s"] * len(names)), ",".join(["%s"] * len(reagents)))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, list(names) + reagents)
+        return [dict(row) for row in cur.fetchall()]
+
+
+_PAST_TARGET_WHY = "the guild holds more of it than it will use, so it is sold"
+
+
+def _banked_surplus_leaves(names: list) -> dict:
+    """item guid -> why, for each stack the forecast allots for sale (#747).
+
+    They join the bank plan's `plan_leaves`: a banked one is taken out while
+    its holder keeps `itemplan.BAG_FLOOR` free slots, and a carried one is
+    never put down, so clearance lists or vendors it. Only holders with an
+    allotment are named. Blocking.
+    """
+    forecast = _bank_forecast(names)
+    if not forecast.release:
+        return {}
+    carried = _fetch_clearance_materials(names)
+    banked = _fetch_banked_materials(names)
+    freed = clearance.material_surplus(
+        carried, materials.REAGENTS, over_target=forecast.over_target,
+        release=forecast.release, banked=banked)
+    return {
+        int(row["item_guid"]): _PAST_TARGET_WHY
+        for row in carried + banked
+        if row["item_guid"] in freed
+        and row["holder"] in forecast.release.get(int(row["entry"]), {})
+    }
+
+
+def _without_deposits_of(routed, guids) -> "itemplan_route.Routed":
+    """`routed` less its deposits of `guids`, which are on their way out."""
+    return dataclasses.replace(routed, moves=tuple(
+        m for m in routed.moves
+        if not (m.verb == bank.DEPOSIT and m.guid in guids)))
+
+
 # The clearance shape of a carried stack the family took out of a guild vault
 # for the house, found by guid (bankforecast.read_withdrawn) rather than by
 # name, because whatever the forecast lists may be withdrawn.
@@ -55589,6 +55646,8 @@ def _plan_bank(names: list) -> "bank.Plan":
                 guid: why for guid, why in plan_leaves.items()
                 if guid not in expired_grace
             }
+        for_market = _banked_surplus_leaves(names)
+        plan_leaves = {**plan_leaves, **for_market}
         # A recipe the designated crafters route to somebody stays in the bags
         # for the hand-off, and comes back out of the bank for it (#248).
         storage = bank.storage_from(
@@ -55605,7 +55664,8 @@ def _plan_bank(names: list) -> "bank.Plan":
             # A REAGENT THE CRAFTER'S OWN ERRAND IS SHORT OF COMES OUT (#774).
             craft_wants=reagentplan.bank_wants(_craft_plans_of(names)),
             dropped_second_sets=_bank_dropped_second_sets(names),
-            # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604).
+            # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604),
+            # NOR IS A MATERIAL PAST THE GUILD'S TARGET (#747).
             plan_leaves=plan_leaves, plan_unread=plan_unread,
             gift_books=gift_books,
             # WHAT THE ITEM PLAN LEAVES IN A BANK IS NOT FETCHED BACK OUT.
@@ -55628,7 +55688,8 @@ def _plan_bank(names: list) -> "bank.Plan":
                       if _campaign_waiting(names) else 0)
         # THE ITEM PLAN'S DEPOSITS ARE PLANNED FIRST (#2502): a crafter's fetch of
         # its own reagent counts the room they make, and merge sends them ahead.
-        routed = _without_fire_gifts(_itemplan_bank_routes(names), names)
+        routed = _without_deposits_of(
+            _without_fire_gifts(_itemplan_bank_routes(names), names), for_market)
         members = bank.members_from_rows(rows, names)
         bag_facts = bankbags.with_bank_state(
             _fetch_bank_bag_facts(names), members)

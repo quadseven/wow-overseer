@@ -42,6 +42,10 @@ The order for a surplus material stack is now
               vendor price.
     VENDOR    the last resort, when nobody can use it and nothing else takes it.
 
+A BANKED STACK PAST THE TARGET IS COUNTED TOO (#747). The forecast counts the
+personal bank, so the allotment is taken over bags and bank together; the bank
+pass takes a freed stack out and it takes its road once it is carried.
+
 PAST THE GUILD'S TARGET (bankforecast, 2026-10-10) a material takes a shorter
 road. The guild already holds more of it than it will eat over the forecast's
 horizon, so the vault is skipped, a guildmate takes it only when its current
@@ -184,7 +188,13 @@ def stacks_from_rows(rows) -> list:
 
 
 def material_surplus(
-    rows, names, *, over_target=None, release=None, keep=disposition.MATERIAL_KEEP
+    rows,
+    names,
+    *,
+    over_target=None,
+    release=None,
+    keep=disposition.MATERIAL_KEEP,
+    banked=(),
 ) -> frozenset:
     """guids of the named materials each holder carries past what it keeps.
 
@@ -205,17 +215,20 @@ def material_surplus(
     members' stock is what holds the guild at its target. The forecast allots
     at most the units the members hold past the target, so the vault's sales
     and these together never take the guild below it in one sweep.
+
+    `banked` is the same holders' stacks in the personal bank. The forecast
+    counts them, so past the target the allotment is taken over both sides of
+    the counter: a stack stays surplus when it is taken out. The keep cap never
+    reaches into the bank, and where a holder has banked stacks what it frees
+    from the bags is charged to the allotment.
     """
     over = over_target or {}
-    groups: dict = {}
-    for row in rows or ():
-        try:
-            key = (str(row.get("holder", "")), int(row["entry"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-        groups.setdefault(key, []).append(row)
+    carried = _by_holding(rows)
+    stored = _by_holding(banked)
     out: set = set()
-    for (holder, entry), held in groups.items():
+    for key in carried.keys() | stored.keys():
+        holder, entry = key
+        held = carried.get(key, [])
         freed = disposition.material_surplus(held, names, keep)
         out |= freed
         if entry not in over:
@@ -224,11 +237,13 @@ def material_surplus(
         inside = sorted(
             (
                 (_units(row.get("count")), _units(row.get("item_guid")))
-                for row in held
+                for row in held + stored.get(key, [])
                 if row.get("name") in names
             ),
             reverse=True,
         )
+        if key in stored:
+            budget -= sum(count for count, guid in inside if guid in freed)
         # The largest stack always stays; the rest go smallest first, so the
         # allotment frees as many whole stacks as it covers and never more.
         for count, guid in reversed(inside[1:]):
@@ -239,6 +254,18 @@ def material_surplus(
             out.add(guid)
             budget -= count
     return frozenset(out)
+
+
+def _by_holding(rows) -> dict:
+    """(holder, entry) -> rows; a row with no readable entry is dropped."""
+    groups: dict = {}
+    for row in rows or ():
+        try:
+            key = (str(row.get("holder", "")), int(row["entry"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        groups.setdefault(key, []).append(row)
+    return groups
 
 
 def _units(value) -> int:
