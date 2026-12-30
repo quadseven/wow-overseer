@@ -6577,10 +6577,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
-                    # Keep explicit empty feed filters so validation can
+                    # Keep explicit empty v3 filters so validation can
                     # refuse them before a scoped request widens.
                     self._v2(path, parse_qs(urlsplit(self.path).query,
-                                            keep_blank_values=path == "/api/v3/feed"))
+                                            keep_blank_values=path in (
+                                                "/api/v3/chat", "/api/v3/feed")))
                 return
             self._send(404, "text/plain", b"not found")
             return

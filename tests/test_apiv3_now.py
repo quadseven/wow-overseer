@@ -353,6 +353,7 @@ class TheRoute(unittest.TestCase):
             payload["endpoints"],
             [
                 "/api/v3/attention",
+                "/api/v3/chat",
                 "/api/v3/clips",
                 "/api/v3/economy",
                 "/api/v3/feed",
@@ -1220,6 +1221,7 @@ class Dispatch(unittest.TestCase):
             json.loads(b"".join(handler.chunks))["endpoints"],
             [
                 "/api/v3/attention",
+                "/api/v3/chat",
                 "/api/v3/clips",
                 "/api/v3/economy",
                 "/api/v3/feed",
