@@ -101,8 +101,10 @@ class MusterQuorumAndTiming(unittest.TestCase):
         self.assertIn("Off", dec.log_line)
 
     def test_starts_at_90_minutes_with_fallback_quorum_30_3_8(self):
-        # Source: #4874 requirement (4) — after 90m, 30/3/8 starts.
-        seats = roster(3, 8, 19)  # 30 total
+        # Source: #4874 requirement (4) — while a dungeon run is still active,
+        # 30/3/8 waits until 90m, then starts on LATE_QUORUM.
+        in_dm = seat("InDM", "dps", map_id=429, in_run=True, grouped=True)
+        seats = roster(3, 8, 19, extra=[in_dm])  # 30 here, 1 in a run
         before = raidmuster.evaluate(
             "Grug", raidrun.MOLTEN_CORE, seats, MC_DOOR, 89 * 60.0
         )
@@ -315,6 +317,89 @@ class BridgeMusterWiring(unittest.TestCase):
         persist = body.index("_persist_raid_lineup(")
         clear = body.index("_raid_muster_clear(")
         self.assertGreater(clear, persist)
+
+
+class MusterStoneAndNoRunQuorum(unittest.TestCase):
+    """Invented guild Oak: stone_stander off-continent reachability + no-run late quorum."""
+
+    def test_stone_stander_counts_open_world_off_continent_seats_only_when_supported(
+        self,
+    ):
+        # 26 alive on EK (T5, H7, D14) + 4 alive healers on Kalimdor (bind_map=1),
+        # 0 in a run -> 30/5/11 total.
+        kal_healers = [
+            seat(f"OakKal{i}", "healer", map_id=1, home_map=1) for i in range(4)
+        ]
+        seats = roster(5, 7, 14, extra=kal_healers)
+
+        # Without stone_stander: stays at 26/5/7 on EK -> blocked, 0 by stone.
+        no_stone = raidmuster.evaluate(
+            "Oak", raidrun.MOLTEN_CORE, seats, MC_DOOR, 45 * 60.0, stone_stander=False
+        )
+        self.assertFalse(no_stone.ready)
+        self.assertEqual(no_stone.by_stone, ())
+        self.assertIn("0 by stone", no_stone.why)
+
+        # With stone_stander=True (and >=2 alive seats on EK for clickers):
+        # counts the 4 Kalimdor healers by stone -> 30/5/11 with nobody in a run -> ready!
+        with_stone = raidmuster.evaluate(
+            "Oak", raidrun.MOLTEN_CORE, seats, MC_DOOR, 45 * 60.0, stone_stander=True
+        )
+        self.assertTrue(with_stone.ready)
+        self.assertEqual(
+            with_stone.by_stone, ("OakKal0", "OakKal1", "OakKal2", "OakKal3")
+        )
+        self.assertIn("by stone (4)", with_stone.log_line)
+
+    def test_stone_stander_hold_line_names_by_stone_count_and_requires_two_clickers(
+        self,
+    ):
+        # 24 on EK + 4 on Kalimdor (28 ready < 30) + 2 in Dire Maul -> still waits,
+        # hold line names "4 by stone".
+        kal = [seat(f"OakKal{i}", "healer", map_id=1, home_map=1) for i in range(4)]
+        dm = [
+            seat(f"OakDM{i}", "dps", map_id=429, in_run=True, grouped=True)
+            for i in range(2)
+        ]
+        seats = roster(4, 5, 15, extra=kal + dm)
+        held = raidmuster.evaluate(
+            "Oak", raidrun.MOLTEN_CORE, seats, MC_DOOR, 10 * 60.0, stone_stander=True
+        )
+        self.assertFalse(held.ready)
+        self.assertEqual(len(held.by_stone), 4)
+        self.assertIn("4 by stone", held.why)
+
+        # Fewer than 2 alive seats on door_map -> cannot click stone -> 0 by stone.
+        kal_many = [seat(f"OakKal{i}", "dps", map_id=1, home_map=1) for i in range(29)]
+        only_one_ek = roster(1, 0, 0, extra=kal_many)
+        no_clickers = raidmuster.evaluate(
+            "Oak",
+            raidrun.MOLTEN_CORE,
+            only_one_ek,
+            MC_DOOR,
+            45 * 60.0,
+            stone_stander=True,
+        )
+        self.assertFalse(no_clickers.ready)
+        self.assertEqual(no_clickers.by_stone, ())
+        self.assertIn("0 by stone", no_clickers.why)
+
+    def test_late_quorum_passes_at_once_when_nobody_is_in_a_run(self):
+        # 30/3/8 on EK with no dungeon runs active -> starts at t=0 even without stone_stander.
+        seats = roster(3, 8, 19)
+        dec = raidmuster.evaluate(
+            "Oak", raidrun.MOLTEN_CORE, seats, MC_DOOR, 0.0, stone_stander=False
+        )
+        self.assertTrue(dec.ready)
+        self.assertEqual(dec.why, "")
+
+    def test_bridge_raid_muster_wait_wires_stone_stander(self):
+        bridge = (ROOT / "bridge.py").read_text()
+        start = bridge.index("def _raid_muster_wait(")
+        end = bridge.index("\ndef ", start + 1)
+        body = bridge[start:end]
+        self.assertIn("_fetch_module_stone_stander", body)
+        self.assertIn("stone_stander=", body)
 
 
 if __name__ == "__main__":
