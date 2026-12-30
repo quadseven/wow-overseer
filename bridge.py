@@ -7244,6 +7244,45 @@ def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
 
 
+_RAID_BAG_WAIT_SINCE: dict = {}
+
+
+def _raid_bag_wait(
+    names: list, mode: str, order_source: str, claim_store=None
+) -> str:
+    """Withhold starting a bridge-owned overseer:spire order while a freeable
+    family member sits below the bag floor, bounded to 45 minutes (#2571).
+
+    A person's raid order is never held here and starts at once.
+    """
+    if order_source != spirerun.SOURCE:
+        return ""
+    key = tuple(sorted(names))
+    hold_stuck = globals().get("_bag_hold_stuck")
+    free_slots, _stuck = _campaign_bags(
+        names,
+        _fetch_free_slots(names),
+        lambda free: hold_stuck(names, free, claim_store) if hold_stuck else (),
+    )
+    if not bag_pressure.family_town_run_needed(free_slots):
+        _RAID_BAG_WAIT_SINCE.pop(key, None)
+        return ""
+    now = time.monotonic()
+    since = _RAID_BAG_WAIT_SINCE.setdefault(key, now)
+    if now - since >= bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS:
+        _RAID_BAG_WAIT_SINCE.pop(key, None)
+        return ""
+    return (
+        "town first: family member below %d free slots before starting %s "
+        "(waits up to %d minutes)"
+        % (
+            bag_pressure.TOWN_RUN_FREE_SLOTS,
+            mode,
+            int(bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS // 60),
+        )
+    )
+
+
 def _drive_raid(keyword: str, family: str, names: list, source: str,
                 withheld: list | None = None, first_kill: bool = False,
                 gather: bool = False, queue_id: int = 0) -> int:
@@ -8672,10 +8711,24 @@ def _apply_queue_move(
         return move.why
     withheld: list = []
     if raidrun.is_raid(move.keyword):
-        written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
-                              withheld=withheld, first_kill=move.first_kill,
-                              gather=bool(move.start),
-                              queue_id=int(move.start or 0))
+        bag_wait = globals().get("_raid_bag_wait")
+        bag_why = (
+            bag_wait(
+                names,
+                jobs.raid_job(move.keyword) or "",
+                move.order_source,
+                claim_store,
+            )
+            if move.start and bag_wait is not None
+            else ""
+        )
+        if bag_why:
+            written = _withheld(withheld, bag_why)[0]
+        else:
+            written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
+                                  withheld=withheld, first_kill=move.first_kill,
+                                  gather=bool(move.start),
+                                  queue_id=int(move.start or 0))
     else:
         written, _ = _drive_dungeon(move.keyword, move.wanted, names,
                                     campaignqueue.SOURCE, withheld=withheld,
@@ -30814,15 +30867,21 @@ class Bridge(discord.Client):
             state = townerrand.note_run(state)
             _TOWN_ERRANDS[key] = state
         else:
-            # A RAID ON ITS WAY TO ITS DOOR IS A RUN UNDER WAY (#3734): no
-            # errand starts and one under way ends, or its hearthstone takes
-            # the raid head home in the middle of the walk. No bag changed, so
-            # note_run is not told. Looked up: the adapter tests load this
-            # method in isolation.
+            # A RAID OF THE FAMILY'S OWN IN FORM..RESTAGE IS A RUN UNDER WAY
+            # (#2571, #3734): no errand starts and one under way ends, or its
+            # hearthstone takes the raid head home while gathering. No bag
+            # changed, so note_run is not told. Looked up: the adapter tests
+            # load this method in isolation.
+            raid_phase = globals().get("_active_raid_phase")
             staging = globals().get("_staging_phase")
-            in_run = (staging is not None
-                      and await asyncio.to_thread(staging, leader)
-                      in townslot.RAID_DOOR_PHASES)
+            in_run = (
+                (raid_phase is not None
+                 and await asyncio.to_thread(raid_phase, leader)
+                 in townslot.RAID_ACTIVE_PHASES)
+                or (staging is not None
+                    and await asyncio.to_thread(staging, leader)
+                    in townslot.RAID_DOOR_PHASES)
+            )
         slot = self._cohort_town_slot(_cohort_key(cohort))
         label = _family_label(cohort)
         critical = False
@@ -30934,10 +30993,10 @@ class Bridge(discord.Client):
             for n in attending)
         step_done = False
         aim_lost = False
-        if state.phase == townerrand.STEPS:
+        if not in_run and state.phase == townerrand.STEPS:
             step_done = await self._town_errand_step(
                 state, names, leader, positions, cohort, now)
-        elif townerrand.aim_now(state, now):
+        elif not in_run and townerrand.aim_now(state, now):
             # A WALK THAT KEEPS ENDING IS COUNTED (#2151). The aim this pass
             # wrote last time is gone from the leader's column: the module
             # ended the walk (a refusal, a stuck leader, a quest drive that
@@ -36330,12 +36389,14 @@ class Bridge(discord.Client):
         free, _stuck = await asyncio.to_thread(
             _campaign_bags, names, free, lambda _free: _bag_hold_last_stuck(names))
         withheld = jev_activity.withheld(True, free)
-        if not withheld:
+        if not withheld and not jobs.is_raid_job(active):
             wait_withhold = getattr(self, "_vendor_wait_withholds", None)
             if wait_withhold is not None and await wait_withhold(names, name):
                 return "", ""
         phase = await asyncio.to_thread(_staging_phase, name) if withheld else ""
-        if not townslot.campaign_owns_traveller(active, job, withheld, bool(phase)):
+        if (not jobs.is_raid_job(active)
+                and not townslot.campaign_owns_traveller(
+                    active, job, withheld, bool(phase))):
             return "", ""
         if phase:
             return name, "%s, staging in %s through a bag withhold" % (active, phase)
@@ -49981,6 +50042,30 @@ def _staging_phase(leader: str) -> str:
         row = cur.fetchone()
     phase = str((row or {}).get("phase") or "")
     return phase if phase in townslot.STAGING_PHASES else ""
+
+
+# Three hours matches a raid order's live lifetime (guildrun.LIVE_RAID_SEAT_SECONDS)
+# so a raid still in ASSEMBLE past one hour continues to block town errands (#2571).
+RAID_ACTIVE_PHASE_FRESH_SECONDS = 3 * 3600
+
+
+def _active_raid_phase(leader: str) -> str:
+    """The townslot.RAID_ACTIVE_PHASES phase `leader`'s raid is in, or "".
+
+    Fails closed to "" on missing table or DB error.
+    """
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_STAGING_PHASE_SQL, (leader, RAID_ACTIVE_PHASE_FRESH_SECONDS))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return ""
+        log.warning("town errand: reading active raid phase for %s failed: %s",
+                    leader, exc)
+        return ""
+    phase = str((row or {}).get("phase") or "")
+    return phase if phase in townslot.RAID_ACTIVE_PHASES else ""
 
 
 def _raid_door_walk(leader: str, aim: str) -> bool:

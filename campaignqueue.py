@@ -311,6 +311,7 @@ class Move:
     first_kill: bool = False
     released_raid_job: str | None = None
     yield_to_raid: bool = False
+    order_source: str = ""
 
     @property
     def writes(self) -> bool:
@@ -828,6 +829,7 @@ def step(
             keyword=keyword,
             wanted=runs,
             first_kill=bool(head.get("first_kill")),
+            order_source=str(head.get("source") or ""),
             reset=True,
             why="starting %s, %d runs" % (place, runs),
         )
@@ -860,6 +862,7 @@ def step(
                 keyword=str(nxt["keyword"]),
                 wanted=int(nxt["runs_wanted"]),
                 first_kill=bool(nxt.get("first_kill")),
+                order_source=str(nxt.get("source") or ""),
                 reset=True,
                 why=("item %d is owned; " % target if acquired else "")
                 + "%s is done at %d of %d; moving on to %s, %d runs"
@@ -888,6 +891,7 @@ def step(
             keyword=str(nxt["keyword"]),
             wanted=int(nxt["runs_wanted"]),
             first_kill=bool(nxt.get("first_kill")),
+            order_source=str(nxt.get("source") or ""),
             reset=True,
             yield_to_raid=True,
             why="%s yields at %d of %d to %s, %d runs"
@@ -905,6 +909,7 @@ def step(
             keyword=keyword,
             wanted=runs,
             first_kill=bool(head.get("first_kill")),
+            order_source=str(head.get("source") or ""),
             why="%s is at %d of %d but the leader is on job=%s; re-asserting %s"
             % (place, done, runs, leader.get("job") or "(none)", want),
         )
