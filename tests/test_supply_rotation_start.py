@@ -55,7 +55,7 @@ class TheBridgeStartsFromTheClock(unittest.IsolatedAsyncioTestCase):
     async def first_offset(self, now):
         seen = []
 
-        def reads(names, looped, offset, limit):
+        def reads(names, looped, offset, limit, healers=()):
             seen.append(offset)
             return [], offset + limit
 
