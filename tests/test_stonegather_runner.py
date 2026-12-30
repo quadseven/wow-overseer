@@ -14,6 +14,7 @@ from _stub_modules import PYMYSQL, stub_modules
 with stub_modules(pymysql=PYMYSQL):
     import guildjobs
     import raidrun
+    import spirerun
     import stonegather
 
     from test_guildsocial_bridge import bridge
@@ -152,6 +153,59 @@ class TheOrderWaits(_World):
     def test_a_failed_read_holds_no_raid_back(self):
         with self.assertLogs(bridge.log, "ERROR"):
             self.assertEqual(self.wait(None), "")
+
+
+class TheGuildIsPickedByWhoCanCome(_World):
+    """An Upper Spire order reads where its guild stands before it picks (#2571)."""
+
+    GUILD = ({"name": "Ana", "level": 60}, {"name": "Bo", "level": 60})
+
+    def reach(self, cur, keyword=raidrun.UPPER_SPIRE):
+        members = bridge._with_raid_reach(cur, keyword, "Zed", list(self.GUILD))
+        return {m["name"]: m.get("reach") for m in members}
+
+    def test_each_member_is_marked_with_how_well_it_can_come(self):
+        bridge._RAID_STONE_HELD["Zed"] = {"Bo"}
+        cur = _Cursor([_row("Ana", 30.0, group_leader=4), _row("Bo", 40.0)])
+        found = self.reach(cur)
+        self.assertEqual(found["Ana"][0], spirerun.IN_A_RUN)
+        self.assertEqual(found["Bo"], (spirerun.COMING, 40.0))
+        self.assertEqual(cur.asked[0][1], ("Ana", "Bo"))
+
+    def test_who_another_errand_holds_is_marked(self):
+        bridge._RAID_STONE_BUSY["names"] = frozenset({"Ana"})
+        found = self.reach(_Cursor([_row("Ana"), _row("Bo")]))
+        self.assertEqual(found["Ana"][0], spirerun.BUSY_THERE)
+        self.assertEqual(found["Bo"][0], spirerun.FREE_THERE)
+
+    def test_another_raid_and_a_failed_read_pick_as_before(self):
+        cur = _Cursor([_row("Ana")])
+        self.assertEqual(self.reach(cur, MC), {"Ana": None, "Bo": None})
+        self.assertEqual(cur.asked, [])
+        with (
+            mock.patch.object(cur, "execute", side_effect=RuntimeError("gone")),
+            self.assertLogs(bridge.log, "ERROR"),
+        ):
+            self.assertEqual(self.reach(cur), {"Ana": None, "Bo": None})
+
+    def test_the_order_picks_after_the_read(self):
+        """The seats are planned from the members the read marked."""
+        seen = {}
+
+        def plan(keyword, members, names):
+            seen["members"] = members
+            return {"groups": []}, ""
+
+        cur = mock.Mock()
+        cur.fetchall.return_value = [dict(row) for row in self.GUILD]
+        marked = [dict(row, reach=(0, 1.0)) for row in self.GUILD]
+        with (
+            mock.patch.object(bridge, "_with_readiness", lambda cur, rows: rows),
+            mock.patch.object(bridge, "_with_raid_reach", return_value=marked),
+            mock.patch.object(bridge.raidrun, "lineup_for_order", plan),
+        ):
+            bridge._plan_raid_seats(cur, raidrun.UPPER_SPIRE, "Zed", ["Zed"], [])
+        self.assertEqual(seen["members"], marked)
 
 
 class _Bridge:

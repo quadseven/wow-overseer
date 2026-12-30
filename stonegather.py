@@ -44,10 +44,10 @@ WALK_SECONDS = guildroute.FAR_WALK_FOLLOW_SECONDS
 # again at once: the next nearest goes.
 WALK_REST_SECONDS = 1800.0
 # The order does not wait for the pair for ever. An Upper Spire order waits less:
-# of its ten seats only the five outside the family can click, so there is
-# seldom a pair to wait for.
+# only five of its ten seats can click. They are picked by who can reach the stone
+# (spirerun.with_reach), and one of them needs up to 20 minutes for its walk.
 PAIR_WAIT_SECONDS = 3600.0
-PAIR_WAITS = {raidrun.UPPER_SPIRE: 1200.0}
+PAIR_WAITS = {raidrun.UPPER_SPIRE: 2400.0}
 # One seat is asked for again after this long.
 ASK_AGAIN_SECONDS = 60.0
 # So many stand at the stone before the leader is summoned, while others can still

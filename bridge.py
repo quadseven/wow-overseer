@@ -6702,6 +6702,9 @@ def _plan_raid_seats(cur, keyword: str, family: str, names: list,
     holes = ", ".join(["%s"] * len(names))
     cur.execute(raidrun.GUILD_MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608
     members = _with_readiness(cur, [dict(row) for row in cur.fetchall()])
+    reach = globals().get("_with_raid_reach")
+    if reach is not None:
+        members = reach(cur, keyword, family, members)
     lineup, short = raidrun.lineup_for_order(keyword, members, names)
     if short:
         log.info("raid: %s has no ten for %s: %s",
@@ -6786,6 +6789,29 @@ def _raid_stone(cur, keyword: str):
                                      (MEETING_STONE_GO_TYPE,)))
     return guildjobs.stone_for(keyword, guildjobs.entrances(),
                                guildjobs.spots_from_rows(_JOB_STONES))
+
+
+def _with_raid_reach(cur, keyword: str, family: str, members: list) -> list:
+    """The members with `reach`, so an Upper Spire order seats who can get to the
+    door (spirerun.with_reach). Another raid's seats are approved by name. A read
+    that fails leaves the members as they are: the order does not wait for it."""
+    if keyword != raidrun.UPPER_SPIRE or not members:
+        return members
+    try:
+        stone = _raid_stone(cur, keyword)
+        if stone is None:
+            return members
+        found = tuple(str(m["name"]) for m in members)
+        cur.execute(_RAID_STONE_SEATS_SQL.format(
+            holes=", ".join(["%s"] * len(found))), found)
+        places = [dict(row) for row in cur.fetchall()]
+    except Exception:
+        log.exception("raid: %s: where the guild stands could not be read; the "
+                      "seats go by level", campaignqueue._family(family))
+        return members
+    return spirerun.with_reach(
+        members, places, stone, _RAID_STONE_HELD.get(family, ()),
+        _errand_names() | _RAID_STONE_BUSY.get("names", frozenset()))
 
 
 def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
