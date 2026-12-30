@@ -29,6 +29,7 @@ from test_job_walks_resume import (  # noqa: F401 - unittest calls the last two
 
 COMPLETE = classquest.STATUS_COMPLETE
 WALK, HAND_IN = "walk-to-spawn creature:36094 max:20000", "turnin quest:8254"
+ISLE = "cross-to-map map:530"
 _REAL_SLEEP = asyncio.sleep
 
 
@@ -37,9 +38,11 @@ def crossing(*after):
     rows = [("job", "cross-to-map map:1", classquest.CROSS_ACTION)]
     rows += [
         (
-            "job" if c.startswith("walk") else "quest",
+            "quest" if c.startswith("turnin") else "job",
             c,
-            classquest.ACTION + ("-walk" if c.startswith("walk") else ""),
+            classquest.CROSS_ACTION
+            if c.startswith("cross")
+            else classquest.ACTION + ("-walk" if c.startswith("walk") else ""),
         )
         for c in after
     ]
@@ -155,6 +158,12 @@ class ThePlan(unittest.TestCase):
         self.assertEqual(ashore.walk, step.rows[1])
         self.assertEqual([r.command for r in ashore.rows], ["turnin quest:1498"])
 
+    def test_a_second_boat_is_a_crossing_and_takes_its_turn_like_one(self):
+        step = crossing(ISLE)
+        ashore = guildjobs.landing_step(step, step.rows[1:])
+        self.assertIsNone(ashore.walk)
+        self.assertTrue(bridge._is_crossing(ashore))
+
     def test_without_the_room_the_reward_needs_it_only_walks(self):
         b = book()
         b.quests[1498] = classquest.replace(b.quests[1498], reward_items=(5178,))
@@ -204,6 +213,32 @@ class TheBridge(unittest.TestCase):
         self.assertEqual(self.sea.commands(), ["cross-to-map map:1", WALK, HAND_IN])
         self.assertEqual(process.bridge._job_steps, {})
         self.assertEqual(self.sea.memos, {})
+
+    def test_the_second_boat_is_asked_for_once_where_the_first_lands(self):
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                self.sea = sea = Sea(self)
+                end = (ENDED, landed(outcome="refused"), "no route") if refused else ()
+                process = self.run_through(
+                    crossing(ISLE), sea.land, lambda s=sea, e=end: s.land(*e)
+                )
+                self.assertEqual(self.sea.commands(), ["cross-to-map map:1", ISLE])
+                self.assertEqual(process.bridge._job_steps, {})
+                self.assertEqual(self.sea.memos, {})
+
+    def test_a_restart_on_the_first_boat_still_asks_for_the_second(self):
+        self.cut(crossing(ISLE))
+        process = Process(self.sea)
+
+        async def life():
+            await process.bridge._resume_job_walks_once()
+            self.sea.land()
+            await process._until(lambda: len(self.sea.commands()) == 2)
+            self.sea.land()
+            await asyncio.gather(*process.bridge._mail_walk_tasks)
+
+        run(process, life())
+        self.assertEqual(self.sea.commands(), ["cross-to-map map:1", ISLE])
 
     def test_a_crossing_that_ends_without_landing_writes_nothing_more(self):
         self.run_through(

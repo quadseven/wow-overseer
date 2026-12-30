@@ -30,6 +30,7 @@ EVERY_RACE = 0
 NO_ROUTE = (
     "no transport the module knows sails from this map to that map for this faction"
 )
+BOTH_BOATS = ["cross-to-map map:1", "cross-to-map map:530"]
 
 
 def on_the_isle(row):
@@ -114,13 +115,35 @@ class FromTheEasternKingdoms(unittest.TestCase):
 
     def test_the_first_crossing_is_to_the_continent_the_boat_sails_from(self):
         self.assertEqual(self.leg(self.draenei()), (classquest.CROSS, KALIMDOR, []))
-        steps = class_plan([self.draenei()], isle_book()).steps
-        self.assertEqual([r.command for r in steps[0].rows], ["cross-to-map map:1"])
+        self.assertEqual(self.rows(self.draenei()), BOTH_BOATS)
 
     def test_so_it_is_for_a_quest_to_hand_in_there(self):
         log = {1498: classquest.STATUS_COMPLETE}
         done = self.draenei(quests_done=frozenset({1505}), quest_log=log)
         self.assertEqual(self.leg(done), (classquest.CROSS, KALIMDOR, []))
+
+    def rows(self, member, book=None):
+        steps = class_plan([member], book or isle_book()).steps
+        return [r.command for s in steps for r in s.rows if "cross-to" in r.command]
+
+    def test_the_second_boat_is_asked_for_at_the_landing_of_the_first(self):
+        """On the dock the member waited for the next pass, up to an hour, and
+        was on the same ship back before it came."""
+        log = {1498: classquest.STATUS_COMPLETE}
+        done = self.draenei(quests_done=frozenset({1505}), quest_log=log)
+        self.assertEqual(self.rows(done), BOTH_BOATS)
+
+    def test_no_second_boat_without_the_room_the_work_beyond_needs(self):
+        book = isle_book()
+        book.quests[1505] = classquest.replace(book.quests[1505], provided=(6486,))
+        self.assertEqual(self.rows(self.draenei(free_slots=0), book), BOTH_BOATS[:1])
+        self.assertEqual(self.rows(self.draenei(free_slots=1), book), BOTH_BOATS)
+
+    def test_a_crossing_for_a_quest_of_kalimdor_has_no_second_boat(self):
+        rows = classic_book(
+            quest_rows=chain_rows(), giver_rows=chain_givers(), spawn_rows=[]
+        )
+        self.assertEqual(self.rows(self.draenei(), rows), BOTH_BOATS[:1])
 
     def test_a_quest_handed_in_on_its_own_continent_is_no_reason(self):
         log = {1498: classquest.STATUS_COMPLETE}
