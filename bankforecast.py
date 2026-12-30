@@ -74,6 +74,7 @@ from dataclasses import dataclass, field, replace
 
 import armory
 import bankpolicy
+import boundgear
 import craft
 import craft_rhythm
 import disposition
@@ -1250,13 +1251,8 @@ def _fire_resistance_random_property(
     random_property_id,
     book=_ITEM_BOOK_UNLOADED,
 ) -> bool:
-    """True when `random_property_id` names Fire Resistance/Protection or
-    cannot be named (fail closed, #2261).
-
-    Uses `armory._random_property` against `item_instance.randomPropertyId`.
-    `0` has no random ending (False). `None` (unread) or any non-zero id whose
-    item book or entry is absent cannot be named and fails closed (True -> KEEP).
-    """
+    """True when `random_property_id` is held by `boundgear._suffix_hold`
+    (names fire or cannot be named) or is unread (`None`) (#2261)."""
     pid = _opt_int(random_property_id)
     if pid is None:
         return True
@@ -1264,13 +1260,7 @@ def _fire_resistance_random_property(
         return False
     if book is _ITEM_BOOK_UNLOADED:
         book = _default_item_book()
-    if book is None:
-        return True
-    suffix, _ = armory._random_property({"random_property_id": pid}, book)
-    if not suffix:
-        return True
-    low = suffix.lower()
-    return "fire resistance" in low or "fire protection" in low
+    return bool(boundgear._suffix_hold({"random_property_id": pid}, book))
 
 
 def is_uncommon_surplus_gear_row(row: dict, book=_ITEM_BOOK_UNLOADED) -> bool:
