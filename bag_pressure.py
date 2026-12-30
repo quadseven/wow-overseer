@@ -231,6 +231,73 @@ class ItemForSale:
     sell_price: int = 0
 
 
+# ITEM_QUALITY_UNCOMMON. The world's destroy verb refuses anything above it
+# unless the row says `allow:quality`, and this side never says it.
+DESTROY_MAX_QUALITY = 2
+# The build fact the module reports (`overseer_build.destroy_starter = 'starter'`)
+# when it accepts `allow:starter` on `destroy` rows (mod-overseer#2034, #3731).
+DESTROY_STARTER_CAPABILITY_FACT = "destroy_starter"
+DESTROY_STARTER_CAPABILITY = "starter"
+# Approved grey-starter ceiling at LEVEL_CAP (60): quest levels 1..47 release,
+# while 48+ (such as Yeti Hides and Williden's Journal) and scaling (<= 0) stay.
+GREY_STARTER_MAX_QUEST_LEVEL = 47
+# High-value attunement/raid quest starters kept unconditionally alongside the
+# level ceiling (Blackhand's Command, General Drakkisath's Command, Essence of
+# Eranikus).
+GREY_STARTER_KEEP_ENTRIES = frozenset({18987, 12780, 10454})
+_GREY_STARTER_EXCLUDED_ENTRIES = GREY_STARTER_KEEP_ENTRIES | frozenset(
+    {fireplan.INCENDOSAUR_SCALE, fireplan.DARK_IRON_RESIDUE}
+)
+
+
+_GREY_STARTER_HOLDER_EXPRS = frozenset({"ci.guid", "ii.owner_guid"})
+
+
+def grey_starter_sql(holder_guid_expr: str = "ci.guid") -> str:
+    """SQL predicate for a zero-price grey quest starter at level cap (#3731).
+
+    Expects aliases `it` (item_template), `ii` (item_instance), and one of the
+    known holder guid columns (`ci.guid` in `_VENDOR_ITEMS_SQL`, `ii.owner_guid`
+    in `_EPIC_FACTS_SQL`). Only matches general non-class starters with
+    `0 < QuestLevel <= 47`, `SellPrice = 0`, `Quality <= 2`, holder level >= 60
+    (unread 0 fails closed), and no active quest in the holder's log naming the
+    item or matching `it.startquest`.
+    """
+    if holder_guid_expr not in _GREY_STARTER_HOLDER_EXPRS:
+        raise ValueError(f"unsupported holder_guid_expr: {holder_guid_expr!r}")
+    excluded = ", ".join(str(e) for e in sorted(_GREY_STARTER_EXCLUDED_ENTRIES))
+    return (
+        "(it.startquest > 0 AND it.SellPrice = 0 AND it.Quality <= %d "  # noqa: S608 - module constants only
+        "AND it.entry NOT IN (%s) "
+        "AND COALESCE((SELECT chl.level FROM characters chl "
+        "WHERE chl.guid = %s), 0) >= %d "
+        "AND EXISTS (SELECT 1 FROM acore_world.quest_template sq "
+        "LEFT JOIN acore_world.quest_template_addon sqa ON sqa.ID = sq.ID "
+        "WHERE sq.ID = it.startquest AND sq.QuestLevel > 0 "
+        "AND sq.QuestLevel <= %d AND COALESCE(sqa.AllowableClasses, 0) = 0) "
+        "AND NOT EXISTS (SELECT 1 FROM character_queststatus qs0 "
+        "WHERE qs0.guid = %s AND qs0.quest = it.startquest AND qs0.status <> 0) "
+        "AND NOT EXISTS (SELECT 1 FROM character_queststatus qs "
+        "JOIN acore_world.quest_template qt ON qt.ID = qs.quest "
+        "WHERE qs.guid = %s AND qs.status <> 0 AND ii.itemEntry IN ("
+        "qt.RequiredItemId1, qt.RequiredItemId2, qt.RequiredItemId3, "
+        "qt.RequiredItemId4, qt.RequiredItemId5, qt.RequiredItemId6, "
+        "qt.ItemDrop1, qt.ItemDrop2, qt.ItemDrop3, qt.ItemDrop4, qt.StartItem)))"
+        % (
+            DESTROY_MAX_QUALITY,
+            excluded,
+            holder_guid_expr,
+            LEVEL_CAP,
+            GREY_STARTER_MAX_QUEST_LEVEL,
+            holder_guid_expr,
+            holder_guid_expr,
+        )
+    )
+
+
+GREY_STARTER_SQL = grey_starter_sql("ci.guid")
+
+
 @dataclass(frozen=True)
 class SellCandidate:
     """A carried stack the world executor may offer to a vendor."""
@@ -239,6 +306,8 @@ class SellCandidate:
     item_guid: int
     count: int
     item: ItemForSale
+    allow_starter: bool = False
+    allow_bound: bool = False
 
 
 def vendor_candidates(rows: Iterable[dict], keep_names=()) -> tuple[SellCandidate, ...]:
@@ -438,17 +507,13 @@ def floor_reason(name: str, sellable: int, rows: Iterable[dict], keep_names=()) 
 # ITEM_CLASS_QUEST in item_template.class.
 QUEST_CLASS = 12
 
-# ITEM_QUALITY_UNCOMMON. The world's destroy verb refuses anything above it
-# unless the row says `allow:quality`, and this side never says it.
-DESTROY_MAX_QUALITY = 2
-
 # Guild Tabard (item 5976) is the family's persistent guild identity. It is
 # bought again when the current copy is sold, so it is never vendor stock.
 GUILD_TABARD_ENTRY = 5976
 
 
 def destroy_candidates(
-    rows: Iterable[dict], keep_names=()
+    rows: Iterable[dict], keep_names=(), *, allow_starter: bool = False
 ) -> tuple[SellCandidate, ...]:
     """Released quest items no vendor will buy, for the world's destroy verb.
 
@@ -458,10 +523,16 @@ def destroy_candidates(
     executor destroys such a stack on a `destroy guid:<n> count:<n>` row
     (tracker-bb9e82a5), re-checking the holder's quest log itself.
 
-    NARROW ON PURPOSE. Only class 12, only a row that explicitly says
-    `quest_item` is false (a missing flag keeps the stack), only a price of
-    exactly 0, only Uncommon or below, never a reagent, a profession's stock
-    or an owner-kept name. Everything else keeps its existing route.
+    When `allow_starter` is True (only once the running module advertises
+    `overseer_build.destroy_starter = 'starter'`, #3731), rows explicitly
+    marked `grey_starter` are also accepted regardless of item class (covering
+    the class-4 BoP and class-15 starters without widening `item_class`
+    generally) and emit `allow:starter` (plus `allow:bound` for equipment-class
+    starters).
+
+    NARROW ON PURPOSE. Only a price of exactly 0, only Uncommon or below, never
+    a reagent, a profession's stock, a kept starter entry, a Darkmoon item or
+    an owner-kept name. Everything else keeps its existing route.
     """
     out = []
     for row in rows:
@@ -470,9 +541,17 @@ def destroy_candidates(
         ):
             continue
         try:
-            if int(row["item_class"]) != QUEST_CLASS:
+            item_class = int(row["item_class"])
+            entry = int(row.get("entry") or 0)
+            is_released_leftover = (
+                item_class == QUEST_CLASS
+                and "quest_item" in row
+                and not bool(row["quest_item"])
+            )
+            is_grey_starter = allow_starter and bool(row.get("grey_starter"))
+            if not is_released_leftover and not is_grey_starter:
                 continue
-            if "quest_item" not in row or bool(row["quest_item"]):
+            if is_grey_starter and entry in _GREY_STARTER_EXCLUDED_ENTRIES:
                 continue
             if int(row["sell_price"]) != 0 or int(row["quality"]) > DESTROY_MAX_QUALITY:
                 continue
@@ -480,11 +559,14 @@ def destroy_candidates(
                 row.get("profession_needed", True)
             ):
                 continue
+            starter_flag = is_grey_starter and not is_released_leftover
             candidate = SellCandidate(
                 holder=str(row["holder"]),
                 item_guid=int(row["item_guid"]),
                 count=int(row["count"]),
                 item=ItemForSale(quality=int(row["quality"]), sell_price=0),
+                allow_starter=starter_flag,
+                allow_bound=starter_flag and item_class in EQUIPMENT_CLASSES,
             )
         except (KeyError, TypeError, ValueError):
             continue
@@ -494,8 +576,14 @@ def destroy_candidates(
 
 
 def destroy_command(candidate: SellCandidate) -> str:
-    """The world's destroy grammar: the whole stack, nothing allowed."""
-    return "destroy guid:%d count:%d" % (candidate.item_guid, candidate.count)
+    """The world's destroy grammar: the whole stack, with explicit flags only
+    when set (`allow:bound` / `allow:starter`)."""
+    parts = ["destroy", "guid:%d" % candidate.item_guid, "count:%d" % candidate.count]
+    if candidate.allow_bound:
+        parts.append("allow:bound")
+    if candidate.allow_starter:
+        parts.append("allow:starter")
+    return " ".join(parts)
 
 
 def vendor_batch(

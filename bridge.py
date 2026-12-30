@@ -21708,7 +21708,24 @@ class Bridge(discord.Client):
         this first, so a failed history read or insert is logged and the
         destroys are skipped for this pass rather than raised into it.
         """
-        candidates = bag_pressure.destroy_candidates(rows, keep_names=OWNER_KEEPS)
+        allow_starter = False
+        if any(row.get("grey_starter") for row in rows):
+            fetcher = globals().get("_fetch_module_destroy_starter")
+            if fetcher is not None:
+                try:
+                    allow_starter = (
+                        await asyncio.to_thread(fetcher)
+                        == bag_pressure.DESTROY_STARTER_CAPABILITY
+                    )
+                except Exception:
+                    log.exception(
+                        "economy: could not read destroy_starter capability; "
+                        "skipping grey quest starters this pass",
+                    )
+                    allow_starter = False
+        candidates = bag_pressure.destroy_candidates(
+            rows, keep_names=OWNER_KEEPS, allow_starter=allow_starter,
+        )
         if not candidates:
             return
         inserted = 0
@@ -39975,6 +39992,7 @@ _VENDOR_ITEMS_SQL = (
     # A quest item is one an open quest still needs (#144), not every
     # class-12 stack: see bag_pressure.QUEST_NEEDED_SQL.
     + bag_pressure.QUEST_NEEDED_SQL + " AS quest_item, "
+    + bag_pressure.GREY_STARTER_SQL + " AS grey_starter, "
     + bag_pressure.REAGENT_SQL + " AS reagent "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
@@ -46773,7 +46791,8 @@ _EPIC_FACTS_SQL = (
     "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
     # A quest in the holder's log names the item: never sold, destroyed or
     # disenchanted, whatever its class (lootpolicy.decide).
-    + bag_pressure.LOG_QUEST_NEEDED_SQL + " AS quest_needed "
+    + bag_pressure.LOG_QUEST_NEEDED_SQL + " AS quest_needed, "
+    + bag_pressure.grey_starter_sql("ii.owner_guid") + " AS grey_starter "
     "FROM item_instance ii "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
     "LEFT JOIN characters c ON c.guid = ii.owner_guid "
@@ -47241,6 +47260,41 @@ def _is_surplus_green_gear(row: dict) -> bool:
     return bankforecast.is_uncommon_surplus_gear_row(row, book=_jev_item_book())
 
 
+_DESTROY_STARTER_CAPABILITY_SQL = (
+    "SELECT value FROM overseer_build WHERE name = %s"
+)
+
+
+def _fetch_module_destroy_starter() -> str:
+    """The module's `destroy_starter` build fact, or "" with no row or no table."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                _DESTROY_STARTER_CAPABILITY_SQL,
+                (bag_pressure.DESTROY_STARTER_CAPABILITY_FACT,),
+            )
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return ""
+        raise
+    return str((row or {}).get("value") or "")
+
+
+def _is_grey_starter(row: dict) -> bool:
+    """True when `row` is a grey quest starter and the running module advertises
+    `overseer_build.destroy_starter = 'starter'` (#3731)."""
+    if not row.get("grey_starter"):
+        return False
+    fetcher = globals().get("_fetch_module_destroy_starter")
+    if fetcher is None:
+        return False
+    try:
+        return fetcher() == bag_pressure.DESTROY_STARTER_CAPABILITY
+    except (pymysql.err.MySQLError, OSError):
+        return False
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -47260,6 +47314,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     item = dict(row, holder=holder)
     book_judge = globals().get("_is_surplus_class_book")
     green_judge = globals().get("_is_surplus_green_gear")
+    starter_judge = globals().get("_is_grey_starter")
     verdict = lootpolicy.decide(
         item,
         classes,
@@ -47271,6 +47326,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         copies=lambda item: _carried_copies(holder, item),
         surplus_class_book=(lambda item: book_judge(holder, item)) if book_judge else None,
         surplus_green_gear=green_judge,
+        grey_starter=starter_judge,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
