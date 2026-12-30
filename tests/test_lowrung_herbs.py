@@ -218,16 +218,15 @@ class TestBridgeLowRungFarReachAndDeathAvoid(unittest.TestCase):
         self.assertIn("Yamon", fields)
         self.assertEqual(fields["Yamon"].spawn, 102)
 
-        # Busy member is NOT sent on a low-rung far feed.
+        # Busy member is NOT sent on a low-rung far feed; both spawns are beyond
+        # gatheraim.MAX_YARDS so the normal path also returns no spot.
         with patch.object(bridge, "_survey_job_nodes", return_value=spawns):
             fields_busy = asyncio.run(
                 fake_self._job_fields(
                     [m], focus=None, busy={"Yamon"}, avoided={"Yamon": {14}}
                 )
             )
-        # Busy maintenance member must not receive the far Peacebloom feed.
-        if "Yamon" in fields_busy:
-            self.assertNotEqual(fields_busy["Yamon"].spawn, 102)
+        self.assertNotIn("Yamon", fields_busy)
 
 
 if __name__ == "__main__":
