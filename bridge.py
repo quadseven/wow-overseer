@@ -21940,6 +21940,25 @@ class Bridge(discord.Client):
                 professions.Errand(character=name, travel_npc="vendor"),
             ):
                 aimed += 1
+                slots_map = getattr(self, "_stranded_vendor_slots", None)
+                claims_store = getattr(self, "_claims", None)
+                if slots_map is not None and claims_store is not None:
+                    slot = slots_map.get(name)
+                    if slot is None:
+                        slot = claims_store.slot_for(
+                            "stranded vendor:" + name,
+                            lease=townslot.LEASE_SECONDS,
+                            releasable=_is_economy_aim,
+                            long_leases=None,
+                            firm_leases=None,
+                        )
+                        slots_map[name] = slot
+                    slot.adopt(
+                        claimant="economy",
+                        character=name,
+                        aim="vendor",
+                        now=time.monotonic(),
+                    )
                 log.info(
                     "economy: %s stands %.0fy from a vendor with planned "
                     "sales; writing its own vendor walk", name, yards,
@@ -21951,11 +21970,14 @@ class Bridge(discord.Client):
         claimant: str, cohort=None,
     ) -> bool:
         """Yield a family bank/guild-bank/mail walk to a nearer vendor (#2571)."""
-        present = await asyncio.to_thread(_present_members, names, leader)
-        if not present:
-            return False
         sellable = globals().get("_VENDOR_SELLABLE", {})
         if not any(
+            int(sellable.get(name) or 0) >= bag_pressure.SELL_FIRST_MIN_SALES
+            for name in names
+        ):
+            return False
+        present = await asyncio.to_thread(_present_members, names, leader)
+        if not present or not any(
             int(sellable.get(name) or 0) >= bag_pressure.SELL_FIRST_MIN_SALES
             for name in present
         ):
