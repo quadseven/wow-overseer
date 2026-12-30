@@ -408,5 +408,116 @@ class SixHourSameWingBar(unittest.TestCase):
         self.assertIsNone(out3.form)
 
 
+class LoneMemberWipeStepDown(unittest.TestCase):
+    def setUp(self):
+        self.run_of = {name: RUN for name in MEMBERS}
+
+    def test_four_deaths_by_one_member_with_no_boss_steps_run_down(self):
+        rows = [
+            _death("Fern", age=1800, at=1_800_000_000 - 1800),
+            _death("Fern", age=1300, at=1_800_000_000 - 1300),
+            _death("Fern", age=800, at=1_800_000_000 - 800),
+            _death("Fern", age=300, at=1_800_000_000 - 300),
+        ]
+        out = deathloop.run_lone_member_step_downs(rows, self.run_of)
+        self.assertEqual(list(out), [RUN])
+        sd = out[RUN]
+        self.assertEqual(sd.lone_member, "Fern")
+        self.assertEqual(sd.deaths, 4)
+        self.assertEqual(sd.members, ("Fern",))
+        self.assertEqual(sd.zone, DM_ZONE)
+        self.assertEqual(
+            sd.reason(),
+            "run wipe (run 9422): Fern died 4 times with no boss down since; "
+            "stepping the run down once",
+        )
+
+    def test_three_deaths_by_one_member_does_not_step_down(self):
+        rows = [
+            _death("Fern", age=1200),
+            _death("Fern", age=700),
+            _death("Fern", age=200),
+        ]
+        self.assertEqual(deathloop.run_lone_member_step_downs(rows, self.run_of), {})
+
+    def test_boss_kill_resets_lone_member_death_window(self):
+        # Two deaths before the last boss (age 1000, 900) and three after
+        # (age 500, 300, 100) with last_boss_age=600 -> only 3 since last boss.
+        rows = [
+            _death("Fern", age=1000),
+            _death("Fern", age=900),
+            _death("Fern", age=500),
+            _death("Fern", age=300),
+            _death("Fern", age=100),
+        ]
+        self.assertEqual(
+            deathloop.run_lone_member_step_downs(
+                rows, self.run_of, since_age={RUN: 600}
+            ),
+            {},
+        )
+        # Adding a fourth death after the boss (age 50) crosses the threshold.
+        rows.append(_death("Fern", age=50))
+        out = deathloop.run_lone_member_step_downs(
+            rows, self.run_of, since_age={RUN: 600}
+        )
+        self.assertEqual(list(out), [RUN])
+        self.assertEqual(out[RUN].deaths, 4)
+
+    def test_bridge_pass_steps_down_lone_member_and_bars_all_five_for_six_hours(self):
+        br = _bridge()
+        run_row = {
+            "id": RUN,
+            "keyword": "dire-maul-east-east",
+            "members": ",".join(f"{n}:dps:mage:60" for n in MEMBERS),
+            "status": "applied",
+            "detail": "",
+            "result": json.dumps(
+                {"phase": "inside", "map": DM_MAP, "seconds_inside": 3600}
+            ),
+            "created_age": 3660,
+            "command_age": 10,
+            "last_boss_age": None,
+        }
+        deaths = [
+            {
+                "id": i + 1,
+                "name": "Fern",
+                "zone": DM_ZONE,
+                "map": DM_MAP,
+                "level": 60,
+                "killer": "Phase Lasher",
+                "age": age,
+                "at": 1_800_000_000 - age,
+            }
+            for i, age in enumerate((2400, 1800, 1200, 600))
+        ]
+        cur = _FakeCursor([[run_row], deaths])
+        with mock.patch.object(br, "_connect", return_value=_FakeConn(cur)):
+            changed, ended = br._run_wipe_pass()
+        self.assertEqual(changed, 1)
+        self.assertEqual(ended, list(MEMBERS))
+        self.assertEqual(len(cur.writes), 1)
+        sql, params = cur.writes[0]
+        self.assertIn("outcome = 'abandoned'", sql)
+        self.assertTrue(
+            params[0].startswith(
+                "run wipe (run 9422): Fern died 4 times with no boss down since"
+            )
+        )
+        # Same reason prefix feeds the 6-hour same-wing bar for all five members.
+        barred = guildrun.wipe_step_down_doors(
+            [
+                {
+                    "keyword": "dire-maul-east-east",
+                    "members": run_row["members"],
+                    "outcome": "abandoned",
+                    "why": params[0],
+                }
+            ]
+        )
+        self.assertEqual(barred, frozenset((n, "dire-maul-east-east") for n in MEMBERS))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -698,6 +698,9 @@ RUN_WIPE_MIN_MEMBERS = 2
 WIPE_WAVE_MIN_MEMBERS = 3
 WIPE_WAVE_WINDOW_SECONDS = 120
 RUN_WIPE_WAVES = 2
+# One member dying this many times inside the run's map since the last boss
+# (or since entry) with no boss killed since steps the run down (#2422).
+LONE_MEMBER_WIPE_DEATHS = 4
 
 
 @dataclass(frozen=True)
@@ -709,12 +712,19 @@ class RunStepDown:
     zone: int
     deaths: int
     waves: int = 0
+    lone_member: str = ""
 
     def reason(self) -> str:
         if self.waves >= RUN_WIPE_WAVES:
             return (
                 f"run wipe (run {self.run}): {self.waves} wipe waves "
                 f"({len(self.members)} members, {self.deaths} deaths); "
+                f"stepping the run down once"
+            )
+        if self.lone_member:
+            return (
+                f"run wipe (run {self.run}): {self.lone_member} died "
+                f"{self.deaths} times with no boss down since; "
                 f"stepping the run down once"
             )
         return (
@@ -796,6 +806,62 @@ def run_wipe_wave_step_downs(
                 deaths=n,
                 waves=waves,
             )
+    return out
+
+
+def _death_age(row: dict) -> int | None:
+    """Non-negative death age in seconds from DB `age`, or None."""
+    age = row.get("age")
+    if isinstance(age, int) and not isinstance(age, bool) and age >= 0:
+        return age
+    if isinstance(age, str) and age.strip().isdecimal():
+        return int(age.strip())
+    return None
+
+
+def run_lone_member_step_downs(
+    death_rows,
+    run_of,
+    *,
+    min_deaths: int = LONE_MEMBER_WIPE_DEATHS,
+    since_age: dict | None = None,
+) -> dict:
+    """run id -> RunStepDown when any single member of a live guild run has
+    at least `min_deaths` deaths inside the run's map since the last boss kill
+    (`since_age[run_id]`, when set) or since entry (#2422). Pure."""
+    if not death_rows or not run_of:
+        return {}
+    by_run_member: dict[int, dict[str, list[int]]] = {}
+    for row in death_rows:
+        name = str(row.get("name") or "")
+        run_id = int(run_of.get(name) or 0)
+        if not name or run_id <= 0:
+            continue
+        limit = since_age.get(run_id) if since_age else None
+        if limit is not None:
+            age = _death_age(row)
+            if age is None or age >= limit:
+                continue
+        zone = int(row.get("zone") or 0)
+        by_run_member.setdefault(run_id, {}).setdefault(name, []).append(zone)
+    out: dict[int, RunStepDown] = {}
+    for run_id, per_member in by_run_member.items():
+        ranked = [
+            (len(zones), name, zones)
+            for name, zones in per_member.items()
+            if len(zones) >= min_deaths
+        ]
+        if not ranked:
+            continue
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        count, member, zones = ranked[0]
+        out[run_id] = RunStepDown(
+            run=run_id,
+            members=(member,),
+            zone=max(set(zones), key=zones.count) if zones else 0,
+            deaths=count,
+            lone_member=member,
+        )
     return out
 
 
