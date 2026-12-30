@@ -46797,8 +46797,8 @@ _EPIC_FACTS_SQL = (
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
-    "it.RequiredSkill AS required_skill, "
-    "it.RequiredSkillRank AS required_skill_rank, it.spellid_2 AS spell_id, "
+    "it.RequiredSkill AS required_skill, it.spellid_2 AS spell_id, "
+    "it.RequiredSkillRank AS required_skill_rank, "
     "it.startquest AS start_quest, "
     "it.RequiredReputationFaction AS required_reputation, "
     # What the policy cannot judge about a bound piece (boundgear.py, #1592).
