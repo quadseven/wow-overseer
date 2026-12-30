@@ -49244,27 +49244,44 @@ def _guild_id_for_holder(holder: str, cache) -> int | None:
     return guild_id
 
 
+def _load_guild_reserve_totals(guild_id: int) -> dict:
+    """Fetch all gem (class 3) and classic-essence unit totals for `guild_id` in one query."""
+    essences = sorted(itemplan.CLASSIC_ESSENCE_ENTRIES)
+    marks = ",".join(["%s"] * len(essences))
+    sql = itemplan_data.GUILD_RESERVE_ALL_TOTALS_SQL % (marks, marks)
+    params = [guild_id, *essences, guild_id, *essences]
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, params)
+        return itemplan_data.guild_entry_totals([dict(r) for r in cur.fetchall()])
+
+
 def _guild_entry_total_for(holder: str, entry: int) -> int | None:
-    """Total units of `entry` across `holder`'s guild bags, personal banks, and guild bank."""
+    """Total units of `entry` across `holder`'s guild bags, personal banks, and guild bank.
+
+    Inside `_PlanReads`, batches all gem and classic-essence totals for each
+    guild into one SQL query per guild per plan (#3731).
+    """
     cache = _plan_cache()
     try:
         guild_id = _guild_id_for_holder(holder, cache)
         if guild_id is None:
             return None
         key = (guild_id, int(entry))
-        if cache is not None and key in cache.get("guild_entry_totals", {}):
-            return cache["guild_entry_totals"][key]
+        if cache is not None:
+            loaded = cache.setdefault("guild_reserve_totals_loaded", set())
+            totals_cache = cache.setdefault("guild_entry_totals", {})
+            if guild_id not in loaded:
+                totals_cache.update(_load_guild_reserve_totals(guild_id))
+                loaded.add(guild_id)
+            return totals_cache.get(key, 0)
         with _connect() as conn, conn.cursor() as cur:
             sql = itemplan_data.GUILD_ENTRY_TOTALS_SQL % ("%s", "%s", "%s", "%s")
             cur.execute(sql, [guild_id, int(entry), guild_id, int(entry)])
             totals = itemplan_data.guild_entry_totals([dict(r) for r in cur.fetchall()])
-            total = totals.get(key)
+            return totals.get(key)
     except (pymysql.err.MySQLError, OSError):
         log.warning("loot policy: guild entry total unreadable for %s entry %s", holder, entry)
         return None
-    if cache is not None and total is not None:
-        cache.setdefault("guild_entry_totals", {})[key] = total
-    return total
 
 
 def _is_guild_reserve_surplus(holder: str, row: dict) -> bool:
@@ -49291,6 +49308,38 @@ def _is_guild_reserve_surplus(holder: str, row: dict) -> bool:
     if stack_count is None or stack_count <= 0:
         return False
     return total - stack_count >= reserve
+
+
+def _is_mana_rune_sell(holder: str, row: dict) -> bool:
+    """Mana rune vendor exit judge for `lootpolicy.decide` (#3731):
+    bound Demonic Rune on a zero-mana class under BAG_FLOOR, or tradable Dark
+    Rune under BAG_FLOOR with full banks."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    entry = lootpolicy._int(row.get("entry") or row.get("item_entry")) or 0
+    if entry == lootpolicy.DEMONIC_RUNE:
+        holder_class = lootpolicy._int(row.get("holder_class"))
+        if holder_class not in lootpolicy.ZERO_MANA_CLASSES:
+            return False
+        cache = _plan_cache()
+        if cache is not None and holder in cache.get("mana_rune_under_floor", {}):
+            return cache["mana_rune_under_floor"][holder]
+        try:
+            free_map = _fetch_free_slots([holder])
+            under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+        except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+            log.warning("loot policy: could not read free slots for mana rune %s", holder)
+            return False
+        if cache is not None:
+            cache.setdefault("mana_rune_under_floor", {})[holder] = under_floor
+        return under_floor
+    if entry == lootpolicy.DARK_RUNE:
+        return _holder_full_banks_for_gear(holder)
+    return False
 
 
 _ALL_SEAT_NAMES = frozenset().union(
@@ -49581,6 +49630,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     full_banks_judge = globals().get("_is_full_banks_gear_exit")
     reserve_judge = globals().get("_is_guild_reserve_surplus")
     lockbox_judge = globals().get("_is_seat_lockbox_sell")
+    mana_rune_judge = globals().get("_is_mana_rune_sell")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -49609,6 +49659,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
         guild_reserve_surplus=(lambda item: reserve_judge(holder, item)) if reserve_judge else None,
         seat_lockbox_sell=(lambda item: lockbox_judge(holder, item)) if lockbox_judge else None,
+        mana_rune_sell=(lambda item: mana_rune_judge(holder, item)) if mana_rune_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
