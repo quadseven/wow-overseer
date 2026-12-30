@@ -6840,7 +6840,7 @@ _RAID_STONE_SEATS_SQL = (
     "WHERE s.name IN ({holes}) AND s.updated_at > NOW() - INTERVAL 60 SECOND"
 )
 _RAID_STONE_WALKS_SQL = (
-    "SELECT target_name, status, detail, "
+    "SELECT target_name, status, detail, result, "
     "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
     "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS since "
     "FROM overseer_command WHERE source = %s AND kind = 'job' "
@@ -6942,7 +6942,11 @@ def _raid_stone_walks(cur) -> dict:
             float(row.get("age") or 0),
             fresh or status in ("pending", "claimed", "verifying"),
             busy=status in ("error", "refused", "unchanged")
-            and stonegather.walk_busy(row.get("detail")))
+            and stonegather.walk_busy(row.get("detail")),
+            retryable_refusal=stonegather.walk_refused_retryable(
+                status, row.get("result")
+            ),
+        )
     return walks
 
 
@@ -17722,7 +17726,7 @@ class Bridge(discord.Client):
             if walk is not None and walk.open:
                 continue
             pending.discard(name)
-            if walk is None or not walk.busy:
+            if walk is None or not walk.no_try:
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(seats, stone, walks, tries)
         for name in step.walkers:
