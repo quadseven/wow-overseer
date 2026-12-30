@@ -105,6 +105,7 @@ import guildshare
 import lootpolicy
 import raidsupply
 import raidteams
+import restsupply
 
 log = logging.getLogger("wow-overseer.itemplan")
 
@@ -248,6 +249,7 @@ LIST_AT_VENDOR_QUOTE = "vendor quote"  # an AUCTION decision's `target` with no 
 FAILED_LISTINGS_BEFORE_VENDOR = 2  # listings that came back unsold before a vendor
 DE_VENDOR_CEILING = 50_000  # copper: dearer gear than this is sold, not broken down
 FOOD_STACKS_KEPT = 3  # carried food and drink stacks kept per member
+DRINK_UNITS_HELD = restsupply.STACK  # drink a mana user keeps whatever its bags lack
 GUILD_TAB_MATERIALS = guildbank.TABS[0].tab_id
 GUILD_TAB_GEAR = guildbank.TABS[1].tab_id
 GUILD_TAB_RAID = guildbank.TABS[2].tab_id
@@ -408,6 +410,8 @@ class Stack:
     # item_template.startquest and item_template.lockid; None is unread (#3731).
     start_quest: int | None = None
     lock_id: int | None = None
+    # item_template.spellcategory_1: what is eaten or drunk; None is unread.
+    spell_category: int | None = None
     # item_instance.guid, so the guild loot policy can be asked about this very
     # copy (0 when the row carried none).
     guid: int = 0
@@ -1620,6 +1624,30 @@ def _rule_spell_made(w: _World, s: Stack, me: Member):
     return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
 
 
+def _held_drink(w: _World, s: Stack, me: Member) -> bool:
+    """Whether this is one of the stacks that make up the DRINK_UNITS_HELD a
+    mana user keeps to rest between pulls: the best drink its level may use
+    first, then the biggest stack."""
+
+    def drink(o: Stack) -> bool:
+        return (
+            o.holder == s.holder
+            and o.carried
+            and _food(o)
+            and o.spell_category == restsupply.DRINK_CATEGORY
+            and o.req_level <= me.level
+        )
+
+    if me.class_id not in restsupply.MANA_CLASS_IDS or not drink(s):
+        return False
+
+    def rank(o: Stack) -> tuple:
+        return (-o.req_level, -o.count, o.entry, o.index)
+
+    ahead = sum(o.count for o in w.stacks if drink(o) and rank(o) < rank(s))
+    return ahead < DRINK_UNITS_HELD
+
+
 def _rule_consumable(w: _World, s: Stack, me: Member):
     if s.item_class != C_CONSUMABLE:
         return None
@@ -1633,6 +1661,9 @@ def _rule_consumable(w: _World, s: Stack, me: Member):
                 carry_forced=True,
             )
         ]
+    if _held_drink(w, s, me):
+        why = "drink for the rest between pulls"
+        return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
     if _food(s):
         out = [
             _opt(
