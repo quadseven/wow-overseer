@@ -1136,6 +1136,34 @@ class Quest:
         return not self.races or bool(int(self.races) & (1 << (int(race) - 1)))
 
 
+def open_on_map(book: "Book", quest_log: dict, map_id: int) -> bool:
+    """Whether `quest_log` has an open class quest in `book` whose current step
+    (hand-in for STATUS_COMPLETE, objective spots or ender for STATUS_INCOMPLETE)
+    lies on `map_id`. Used as the ferry's cold-start fallback before the first
+    job pass has run."""
+    if book is None or not quest_log:
+        return False
+    want = int(map_id)
+    for qid, status in quest_log.items():
+        if status == STATUS_COMPLETE:
+            q = book.quests.get(qid) or book.late.get(qid)
+            if q is not None and any(int(s.map_id) == want for s in q.enders):
+                return True
+        elif status == STATUS_INCOMPLETE:
+            q = book.quests.get(qid)
+            if q is None:
+                continue
+            work = (
+                *q.fields,
+                *q.source_fields,
+                *(s for u in q.uses for s in u.spots),
+            )
+            spots = work or q.enders
+            if any(int(s.map_id) == want for s in spots):
+                return True
+    return False
+
+
 # LORD BANEHOLLOW (7623) AND SHADOWY POTION (18802 / SPELL 23179) (#4431).
 # Lord Banehollow (entry 9516, map 1 Felwood Shadow Hold) has faction 1434,
 # hostile to both Alliance and Horde, so own_side rightly keeps handins shut
@@ -3688,6 +3716,12 @@ class Owing:
     def expired(self, name, mark, now, hours=OWED_HOURS) -> bool:
         """Whether the member has made no progress for `hours`."""
         return self.idle(name, mark, now) >= hours * 3600
+
+    def stalled_for(self, name, now, hours=OWED_HOURS) -> bool:
+        """Read-only check: whether `name` already has a recorded mark unchanged
+        for at least `hours`. Starts no clock and mutates nothing."""
+        seen = self._by.get(name)
+        return seen is not None and max(0.0, now - seen[1]) >= hours * 3600
 
     def copy(self) -> "Owing":
         """A plain copy to judge by in another thread: what is asked of it

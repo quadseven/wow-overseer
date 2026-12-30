@@ -6,6 +6,7 @@ neither rider, leader, nor ferry mage, unless a raid order has called it
 (claims.RAID_ORDER). Names here are invented.
 """
 
+import time
 import unittest
 from unittest import mock
 
@@ -150,6 +151,7 @@ class _FakeOwner:
         self._claims = claims.Claims(None)
         self._claims.walks.register(claims.RAID_ORDER, frozenset(called))
         self._class_book = book
+        self._class_working_by = {GUILD: (time.monotonic(), frozenset())}
         self._raid_ferry_names = set()
         self._guild_run_names = set()
 

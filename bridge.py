@@ -13602,6 +13602,7 @@ class Bridge(discord.Client):
         # every dungeon formation, and the clock that releases one that makes
         # no progress for classquest.OWED_HOURS (_class_owed_names).
         self._class_owed_by: dict = {}
+        self._class_working_by: dict = {}
         self._class_owing = _PersistentOwing()
         # The class quest book as the last job pass read it, and the class
         # quest parties up (classparty.py): their members are held out of the
@@ -28200,6 +28201,22 @@ class Bridge(discord.Client):
         # A member that OWES a class quest is held out of every dungeon
         # formation, hunting or not (guildjobs.owed_members).
         self._class_owed_by[_cohort_key(cohort)] = dict(plan.owed)
+        working = guildjobs.working_class_quest_here(
+            members,
+            facts.get("class_book") if spawn_walks else None,
+            facts["recent"],
+            now=time.time(),
+            owing=self._class_owing,
+            hunts=self._class_hunts,
+            raid_map=raidferry.DEST_MAP,
+        )
+        working_at = time.monotonic()
+        working_by_guild: dict = {m.guild: set() for m in members if m.guild}
+        for m in members:
+            if m.guild and m.name in working:
+                working_by_guild[m.guild].add(m.name)
+        for guild, names in working_by_guild.items():
+            self._class_working_by[guild] = (working_at, frozenset(names))
         self._class_book = facts.get("class_book")
         if facts.get("unclaimed"):
             log.info("guild jobs: no new materials post for %s until the posts "
@@ -43951,15 +43968,94 @@ def _raid_ferry_class_crossings(cur):
         return ()
 
 
+RAID_FERRY_CLASS_WORK_STALE_SECONDS = 30 * 60
+
+
+def _raid_ferry_class_cold_fallback(owner, cur, members) -> set:
+    """Cold-start / stale-job-pass fallback: off-continent seats with an open
+    class quest on their current map stay, bounded by `classquest.OWED_HOURS`
+    without progress. Any unreadable table degrades to empty."""
+    book = getattr(owner, "_class_book", None) or _CLASS_BOOK
+    if book is None:
+        return set()
+    owing = getattr(owner, "_class_owing", None)
+    now_wall = time.time()
+    off_map = []
+    for row in members or ():
+        map_id = _raid_ferry_int(row.get("map_id"))
+        guid = _raid_ferry_int(row.get("guid"))
+        name = str(row.get("name") or "")
+        if map_id == raidferry.DEST_MAP or guid <= 0 or not name:
+            continue
+        if owing is not None and owing.stalled_for(
+            name, now_wall, classquest.OWED_HOURS
+        ):
+            continue
+        off_map.append((row, guid, name, map_id))
+    if not off_map:
+        return set()
+    guids = sorted({guid for _, guid, _, _ in off_map})
+    marks = ", ".join(["%s"] * len(guids))
+    qlog: dict = {}
+    try:
+        cur.execute(
+            "SELECT guid, quest, status FROM character_queststatus "  # noqa: S608
+            "WHERE guid IN (" + marks + ")",
+            tuple(guids),
+        )
+        for row in cur.fetchall():
+            qlog.setdefault(_raid_ferry_int(row.get("guid")), {})[
+                _raid_ferry_int(row.get("quest"))
+            ] = _raid_ferry_int(row.get("status"))
+    except Exception:
+        log.exception("raid ferry runner failed for the cold-start class quest read")
+        return set()
+    return {
+        name
+        for _, guid, name, map_id in off_map
+        if classquest.open_on_map(book, qlog.get(guid, {}), map_id)
+    }
+
+
 def _raid_ferry_class_away(owner, cur, members) -> set:
-    """Members away on a class-quest crossing within
-    guildjobs.RAID_CLASS_AWAY_MINUTES whose class quest is not done.
+    """Members to leave off the raid ferry for their class quest:
+
+    1. The job pass's `working_class_quest_here` set (when fresher than
+       RAID_FERRY_CLASS_WORK_STALE_SECONDS), or cold-start fallback to an open
+       class quest on the member's current off-continent map (bounded by
+       classquest.OWED_HOURS without progress).
+    2. Members away on an outward class-quest crossing within
+       guildjobs.RAID_CLASS_AWAY_MINUTES whose class quest is not done (covers
+       a seat that just crossed to pick up an owed quest before the next job
+       pass runs).
 
     Any unreadable table degrades to empty so the ferry stays as it is today.
     """
+    working_by = getattr(owner, "_class_working_by", None) or {}
+    now_mono = time.monotonic()
+    away: set = set()
+    cold_members = []
+    for row in members or ():
+        guild = str(row.get("guild") or "")
+        entry = working_by.get(guild)
+        if (
+            entry is not None
+            and now_mono - float(entry[0]) <= RAID_FERRY_CLASS_WORK_STALE_SECONDS
+        ):
+            name = str(row.get("name") or "")
+            if (
+                name in entry[1]
+                and _raid_ferry_int(row.get("map_id")) != raidferry.DEST_MAP
+            ):
+                away.add(name)
+        else:
+            cold_members.append(row)
+    if cold_members:
+        away.update(_raid_ferry_class_cold_fallback(owner, cur, cold_members))
+
     recent = _raid_ferry_class_crossings(cur)
     if not recent:
-        return set()
+        return away
     candidates = [
         row
         for row in members or ()
@@ -43971,10 +44067,10 @@ def _raid_ferry_class_away(owner, cur, members) -> set:
         )
     ]
     if not candidates:
-        return set()
+        return away
     book = getattr(owner, "_class_book", None) or _CLASS_BOOK
     if book is None:
-        return set()
+        return away
     guids = sorted(
         {
             _raid_ferry_int(row.get("guid"))
@@ -43983,7 +44079,7 @@ def _raid_ferry_class_away(owner, cur, members) -> set:
         }
     )
     if not guids:
-        return set()
+        return away
     marks = ", ".join(["%s"] * len(guids))
     qlog: dict = {}
     qdone: dict = {}
@@ -44021,8 +44117,7 @@ def _raid_ferry_class_away(owner, cur, members) -> set:
                 )
     except Exception:
         log.exception("raid ferry runner failed for the class quest read")
-        return set()
-    away = set()
+        return away
     for row in candidates:
         name = str(row.get("name") or "")
         guid = _raid_ferry_int(row.get("guid"))
