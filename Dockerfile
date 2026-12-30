@@ -34,7 +34,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      bonkers.py retire.py crosshold.py retrygate.py boatqueue.py strayfollow.py memberloop.py guildgather.py lowrung.py\
      quests.py overhear.py questbook.py questuntaken.py seatquests.py questcatalogue.py questworld.py questledger.py questtickets.py similar_issues.py corpstickets.py \
      questshare.py bankerloop.py questers.py travel.py stream.py frames.py clientstate.py \
-     professions.py craft.py craft_supply.py auction.py gearup.py weaponskill.py jobs.py jobwalks.py trainjob.py \
+     professions.py craft.py craft_supply.py alchbrew.py auction.py gearup.py weaponskill.py jobs.py jobwalks.py trainjob.py \
      craft_rhythm.py \
      skillgoal.py gatheraim.py gatherband.py farmassign.py farmjob.py \
      flightlearn.py \

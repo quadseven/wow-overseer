@@ -163,6 +163,7 @@ import itemsource
 import purse
 import pvpgear
 import handover
+import alchbrew
 import craft
 import crafters
 import craft_rhythm
@@ -12849,6 +12850,7 @@ PASSES = (
     _Pass("_raid_ferry_loop"),
     _Pass("_raid_stone_loop"),
     _Pass("_fire_outfit_loop"),
+    _Pass("_alch_brew_loop"),
     _Pass("_farm_loop"),
     _Pass("_forge_loop"),
     _Pass("_auction_loop"),
@@ -17259,6 +17261,30 @@ class Bridge(discord.Client):
                 await asyncio.to_thread(_fire_outfit_once)
             except Exception:
                 log.exception("fire outfit pass failed; retrying next cycle")
+
+    async def _alch_brew_loop(self) -> None:
+        """Brew one ladder potion where a family alchemist stands still (#2410)."""
+        await self.wait_until_ready()
+        while not self.is_closed():
+            await asyncio.sleep(alchbrew.CYCLE_SECONDS)
+            try:
+                busy_slots = self._alch_brew_busy_slots()
+                await asyncio.to_thread(_alch_brew_once, busy_slots)
+            except Exception:
+                log.exception("alch brew pass failed; retrying next cycle")
+
+    def _alch_brew_busy_slots(self) -> frozenset:
+        """Names currently holding or waiting on a cohort town slot."""
+        busy = set()
+        for slot in (self._town_slot, *self._claims._slots.values()):
+            holder = getattr(slot, "holder", "") or ""
+            if holder:
+                busy.add(str(holder))
+            if getattr(slot, "learn_waits", False):
+                waiter = getattr(slot, "learn_holder", "") or ""
+                if waiter:
+                    busy.add(str(waiter))
+        return frozenset(busy)
 
     async def _raid_ferry_loop(self) -> None:
         """Carry raid seats by portal, one ferry a guild at a time (#4748)."""
@@ -47641,6 +47667,227 @@ def _fire_outfit_once() -> int:
         _KEEP.expire()
         _OUTFIT_KEEP.expire()
     _log_changed("fire outfit", fireoutfit.lines(verdicts), capped=False)
+    return wrote
+
+
+_ALCH_BREW_STILLNESS = alchbrew.StillnessTracker()
+
+
+def _alch_brew_candidates(busy_slots: frozenset = frozenset()) -> list:
+    """Read-only facts for every enabled family alchemist (#2410 Slice 1)."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT name, family, job, travel_npc "
+                "FROM overseer_roster WHERE enabled = 1"
+            )
+            roster = list(cur.fetchall())
+            if not roster:
+                return []
+            r_names = [str(r["name"]) for r in roster if r.get("name")]
+            if not r_names:
+                return []
+            marks = ",".join(["%s"] * len(r_names))
+            cur.execute(
+                "SELECT c.name AS name, s.value AS value, s.max AS max_val "  # noqa: S608 - bound placeholders only
+                "FROM character_skills s "
+                "JOIN characters c ON c.guid = s.guid "
+                f"WHERE s.skill = %s AND c.name IN ({marks})",
+                (alchbrew.ALCHEMY, *r_names),
+            )
+            skills = {
+                str(r["name"]): (int(r["value"] or 0), int(r["max_val"] or 0))
+                for r in cur.fetchall()
+            }
+            if not skills:
+                return []
+            alch_roster = [r for r in roster if str(r["name"]) in skills]
+            names = [str(r["name"]) for r in alch_roster]
+            a_marks = ",".join(["%s"] * len(names))
+
+            # Fresh snapshot (presence, combat, health, coordinates).
+            cur.execute(
+                "SELECT s.name AS name, s.map_id AS map_id, s.pos_x AS x, "  # noqa: S608 - bound placeholders only
+                "s.pos_y AS y, s.health AS health, s.in_combat AS in_combat "
+                f"FROM overseer_snapshot s WHERE s.name IN ({a_marks}) "
+                "AND s.updated_at > NOW() - INTERVAL 60 SECOND",
+                tuple(names),
+            )
+            snaps = {str(r["name"]): r for r in cur.fetchall()}
+
+            # Known alchemy ladder spells.
+            spell_ids = tuple(alchbrew.RECIPE_OUTPUTS.keys())
+            s_marks = ",".join(["%s"] * len(spell_ids))
+            cur.execute(
+                "SELECT c.name AS name, sp.spell AS spell "  # noqa: S608 - bound placeholders only
+                "FROM character_spell sp "
+                "JOIN characters c ON c.guid = sp.guid "
+                f"WHERE c.name IN ({a_marks}) AND sp.spell IN ({s_marks})",
+                (*names, *spell_ids),
+            )
+            known: dict = {}
+            for r in cur.fetchall():
+                known.setdefault(str(r["name"]), set()).add(int(r["spell"]))
+
+            # Carried bag items only (backpack + 4 worn bags, never bank).
+            cur.execute(
+                "SELECT c.name AS name, ii.itemEntry AS entry, "  # noqa: S608 - bound placeholders only
+                "ii.count AS count, COALESCE(it.stackable, 1) AS max_stack "
+                "FROM character_inventory ci "
+                "JOIN characters c ON c.guid = ci.guid "
+                "JOIN item_instance ii ON ii.guid = ci.item "
+                "LEFT JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+                f"WHERE c.name IN ({a_marks}) AND ("
+                "(ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) OR "
+                "ci.bag IN (SELECT b.item FROM character_inventory b "
+                "WHERE b.guid = c.guid AND b.bag = 0 AND b.slot BETWEEN 19 AND 22))",
+                tuple(names),
+            )
+            bags: dict = {}
+            partials: dict = {}
+            for r in cur.fetchall():
+                nm = str(r["name"])
+                entry = int(r["entry"] or 0)
+                cnt = int(r["count"] or 0)
+                mx = int(r["max_stack"] or 1)
+                if entry <= 0 or cnt <= 0:
+                    continue
+                b = bags.setdefault(nm, {})
+                b[entry] = b.get(entry, 0) + cnt
+                if 0 < cnt < mx:
+                    partials.setdefault(nm, set()).add(entry)
+
+            # Open commands and recent alchbrew rows (for Conditions 1 & 3).
+            window = int(alchbrew.REFUSAL_COOLDOWN_SECONDS) + 60
+            cur.execute(
+                "SELECT target_name, kind, source, status, command, "  # noqa: S608 - bound placeholders only
+                "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age "
+                "FROM overseer_command "
+                f"WHERE target_name IN ({a_marks}) "
+                "AND created_at > NOW() - INTERVAL %s SECOND "
+                "ORDER BY id DESC LIMIT 200",
+                (*names, window),
+            )
+            open_cast, open_trade, open_walk, open_counter = set(), set(), set(), set()
+            open_alch: set = set()
+            last_applied: dict = {}
+            last_refused: dict = {}
+            for r in cur.fetchall():
+                nm = str(r["target_name"] or "")
+                kind = str(r["kind"] or "")
+                src = str(r["source"] or "")
+                status = str(r["status"] or "")
+                cmd = str(r["command"] or "")
+                age = float(r["age"]) if r["age"] is not None else 0.0
+                if status in ("pending", "delivered") and age <= alchbrew.OPEN_TTL_SECONDS:
+                    if src == alchbrew.SOURCE:
+                        open_alch.add(nm)
+                    if kind == "cast":
+                        open_cast.add(nm)
+                    elif kind in ("trade", "give"):
+                        open_trade.add(nm)
+                    elif kind in ("move", "hearth", "flight", "job") or cmd.startswith("walk-to-"):
+                        open_walk.add(nm)
+                    elif kind in ("buy", "sell", "bank", "mail", "auction", "guild"):
+                        open_counter.add(nm)
+                if src == alchbrew.SOURCE:
+                    if status == "applied":
+                        if nm not in last_applied or age < last_applied[nm]:
+                            last_applied[nm] = age
+                    elif status in ("error", "refused", "unchanged"):
+                        if nm not in last_refused or age < last_refused[nm]:
+                            last_refused[nm] = age
+
+            # Active raid call (Condition 1).
+            raid_called: set = set()
+            try:
+                cur.execute(
+                    "SELECT DISTINCT s.name AS name "  # noqa: S608 - bound placeholders only
+                    "FROM overseer_raid_seat s "
+                    "JOIN overseer_dungeon_queue q "
+                    "ON q.keyword COLLATE utf8mb4_unicode_ci = s.keyword "
+                    "AND q.family COLLATE utf8mb4_unicode_ci = s.family "
+                    f"WHERE q.status = 'active' AND s.name IN ({a_marks})",
+                    tuple(names),
+                )
+                raid_called = {str(r["name"]) for r in cur.fetchall() if r.get("name")}
+            except pymysql.err.MySQLError as exc:
+                if not (exc.args and exc.args[0] in (1054, 1146)):
+                    raise
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return []
+        raise
+
+    free_slots = _fetch_free_slots(names)
+    out = []
+    for r in alch_roster:
+        nm = str(r["name"])
+        snap = snaps.get(nm)
+        online = snap is not None
+        map_id = int(snap["map_id"]) if snap and snap.get("map_id") is not None else None
+        x = snap.get("x") if snap else None
+        y = snap.get("y") if snap else None
+        moving = (
+            _ALCH_BREW_STILLNESS.is_moving(nm, map_id, x, y)
+            if online
+            else True
+        ) or (nm in open_walk)
+        val, mx = skills[nm]
+        out.append(
+            alchbrew.Candidate(
+                name=nm,
+                family=str(r.get("family") or ""),
+                online=online,
+                alive=bool(snap and int(snap.get("health") or 0) > 0),
+                in_combat=bool(snap and int(snap.get("in_combat") or 0) != 0),
+                moving=moving,
+                casting=nm in open_cast,
+                trading=nm in open_trade,
+                at_counter=(nm in open_counter) or (nm in busy_slots),
+                called_for_raid=nm in raid_called,
+                map_id=map_id,
+                job=str(r.get("job") or ""),
+                travel_npc=str(r.get("travel_npc") or ""),
+                skill_value=val,
+                skill_max=mx,
+                known_spells=frozenset(known.get(nm, ())),
+                bags=bags.get(nm, {}),
+                partial_stacks=frozenset(partials.get(nm, ())),
+                free_slots=free_slots.get(nm),
+                open_alchbrew=nm in open_alch,
+                last_applied_age=last_applied.get(nm),
+                last_refused_age=last_refused.get(nm),
+            )
+        )
+    return out
+
+
+def _alch_brew_once(busy_slots: frozenset = frozenset()) -> int:
+    """One stand-still brewing pass over family alchemists; rows written."""
+    candidates = _alch_brew_candidates(busy_slots)
+    if not candidates:
+        return 0
+    wrote = 0
+    notes = []
+    for c in candidates:
+        decision = alchbrew.decide(c)
+        if decision.spell_id <= 0:
+            notes.append("%s skips stand-still alchemy: %s" % (c.name, decision.skip_reason))
+            continue
+        row = guildcorps.Row("cast", str(decision.spell_id), "", alchbrew.SOURCE)
+        row_id = _insert_corps_row(c.name, row)
+        if row_id:
+            wrote += 1
+            log.info(
+                "alch brew: cast row %d for %s (%s, spell %d)",
+                row_id,
+                c.name,
+                decision.recipe_name,
+                decision.spell_id,
+            )
+    if notes:
+        _log_changed("alch brew", notes)
     return wrote
 
 
