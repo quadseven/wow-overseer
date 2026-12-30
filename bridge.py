@@ -6825,7 +6825,7 @@ _RAID_STONE_SEATS_SQL = (
     "WHERE s.name IN ({holes}) AND s.updated_at > NOW() - INTERVAL 60 SECOND"
 )
 _RAID_STONE_WALKS_SQL = (
-    "SELECT target_name, status, "
+    "SELECT target_name, status, detail, "
     "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
     "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS since "
     "FROM overseer_command WHERE source = %s AND kind = 'job' "
@@ -6897,8 +6897,16 @@ def _raid_stone_walks(cur) -> dict:
         fresh = status == "applied" and float(row.get("since") or 0) < 90.0
         walks[str(row["target_name"])] = stonegather.Walk(
             float(row.get("age") or 0),
-            fresh or status in ("pending", "claimed", "verifying"))
+            fresh or status in ("pending", "claimed", "verifying"),
+            busy=status in ("error", "refused", "unchanged")
+            and stonegather.walk_busy(row.get("detail")))
     return walks
+
+
+def _raid_stone_active_walks() -> dict:
+    """name -> stonegather.Walk, read for an active raid that needs a pair."""
+    with _connect() as conn, conn.cursor() as cur:
+        return _raid_stone_walks(cur)
 
 
 _RAID_MUSTER_WAIT: dict = {}
@@ -17547,6 +17555,8 @@ class Bridge(discord.Client):
             return False
         step = stonegather.summon(seats, stone, inside, asked)
         if step is None:
+            if not book["released"] and len(stonegather.clickers(seats, stone)) < 2:
+                await self._raid_stone_regather(family, seats, stone, book)
             return False
         answer = await self._raid_stone_summon(step)
         said = answer.get("detail") or answer.get("status") or "no answer"
@@ -17558,6 +17568,31 @@ class Bridge(discord.Client):
                  campaignqueue._family(family), step.clicker, step.helper, step.who,
                  said)
         return True
+
+    async def _raid_stone_regather(self, family: str, seats, stone,
+                                   book: dict) -> None:
+        """Send up to two raid seats to the stone when an active raid has no pair."""
+        walks = await asyncio.to_thread(_raid_stone_active_walks)
+        pending = book.setdefault("walk_pending", set())
+        tries = book.setdefault("walk_tries", {})
+        for name in list(pending):
+            walk = walks.get(name)
+            if walk is not None and walk.open:
+                continue
+            pending.discard(name)
+            if walk is None or not walk.busy:
+                tries[name] = tries.get(name, 0) + 1
+        step = stonegather.regather(seats, stone, walks, tries)
+        for name in step.walkers:
+            row_id = await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
+                "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
+            if row_id:
+                pending.add(name)
+        _RAID_STONE_HELD[family] = set(step.names)
+        self._raid_stone_hold()
+        if step.walkers:
+            log.info("raid stone: %s: %s",
+                     campaignqueue._family(family), step.why)
 
     async def _raid_stone_summon(self, step) -> dict:
         """Write one summon at the stone and wait for its answer."""
@@ -22865,12 +22900,17 @@ class Bridge(discord.Client):
         if auction_open and leader:
             teams = await asyncio.to_thread(_fetch_teams, [leader])
             house = auction.TEAM_HOUSE.get(teams.get(leader, ""), 0)
-            # A CLOSED HOUSE HOLDS NOTHING BACK (#778): no market means no
-            # AUCTION route, so the stack goes on to the vendor.
-            listings = ([] if await self._house_is_closed(house) else
-                        await asyncio.to_thread(
-                            _fetch_auction_listings,
-                            sorted({s.entry for s in stacks}), house))
+            # A CLOSED HOUSE HOLDS NOTHING BACK (#778, #2261): clear
+            # auction_open along with market so past-target surplus stacks
+            # (which _past_target_route otherwise prices at the vendor floor)
+            # also route to the vendor instead of stalling behind a closed house.
+            if await self._house_is_closed(house):
+                auction_open = False
+                listings = []
+            else:
+                listings = await asyncio.to_thread(
+                    _fetch_auction_listings,
+                    sorted({s.entry for s in stacks}), house)
             for listing in listings:
                 market[listing.entry] = min(
                     market.get(listing.entry, listing.per_unit), listing.per_unit)
@@ -22918,6 +22958,9 @@ class Bridge(discord.Client):
         aimed at the nearest mailbox through the town slot, so the stacks
         that withhold a dungeon run are posted on the walk rather than never.
         """
+        deliver_books = getattr(self, "_deliver_withdrawn_books", None)
+        if deliver_books is not None:
+            await deliver_books(names, leader, free_slots, cohort=cohort)
         given = [r for r in routes if r.route in clearance.GIVEN]
         _log_capped("clearance", [
             "%s stays with %s: %s" % (r.stack.name, r.stack.holder, r.why)
@@ -22952,6 +22995,34 @@ class Bridge(discord.Client):
                         "the vendor pass carries on without the gifts", exc)
         pressed = {r.stack.holder for r in given
                    if 0 <= int(free_slots.get(r.stack.holder, -1))
+                   <= bag_pressure.TOWN_RUN_FREE_SLOTS}
+        if pressed and leader:
+            await self._walk_to_post(pressed, leader, cohort)
+
+    async def _deliver_withdrawn_books(self, names: list, leader: str,
+                                       free_slots: dict,
+                                       cohort: str | None = None) -> None:
+        """Hand or mail vault class books withdrawn under guildbank-book (#2261)."""
+        book_gifts = await asyncio.to_thread(_withdrawn_book_gifts, names)
+        if not book_gifts:
+            return
+        gifts = [
+            guildshare.Gift(
+                holder=g.holder, taker=g.taker, item=g.item,
+                entry=g.entry, count=g.count, guid=g.guid,
+                need=g.reason, reason=g.reason,
+            )
+            for g in book_gifts
+        ]
+        try:
+            await self._write_guild_gifts(gifts)
+        except pymysql.err.MySQLError as exc:
+            if not readtimeout.is_read_timeout(exc):
+                raise
+            log.warning("class book gifts: the database timed out (%s); "
+                        "retrying next pass", exc)
+        pressed = {g.holder for g in book_gifts
+                   if 0 <= int(free_slots.get(g.holder, -1))
                    <= bag_pressure.TOWN_RUN_FREE_SLOTS}
         if pressed and leader:
             await self._walk_to_post(pressed, leader, cohort)
@@ -26687,6 +26758,7 @@ class Bridge(discord.Client):
             paid,
             roster,
             raid_seats=facts.get("raid_seats"),
+            purchased_tabs=facts.get("purchased_tabs"),
         )
         self._fund_wants[master] = plan.withdraw
         _log_capped("guild fund", plan.notes)
@@ -26694,38 +26766,162 @@ class Bridge(discord.Client):
         log.info("%s%s", guildfund.pass_line(facts.get("guild"), facts["bank"], carried,
                                              plan, book.refunded), _family_label(cohort))
         positions = (await asyncio.to_thread(_fetch_positions, [master])
-                     if plan.letters else {})
+                     if plan.letters or plan.buy_tab is not None else {})
         if master not in positions:
             return
+        withdrew = False
+        bought_tab = False
+        posted = False
         if plan.withdraw and not facts.get("withdraw_open"):
-            await self._fund_withdraw(master, plan, positions)
+            withdrew = await self._fund_withdraw(master, plan, positions)
+        if plan.buy_tab is not None and not facts.get("tab_open"):
+            if withdrew or carried >= plan.tab_copper:
+                bought_tab = await self._fund_buy_tab(master, plan, positions)
         if carried:
-            await self._fund_post(master, plan, carried, positions)
+            posted = await self._fund_post(master, plan, carried, positions)
+        await self._fund_walk_master(
+            master,
+            names,
+            plan,
+            carried,
+            bool(facts.get("withdraw_open")),
+            positions,
+            cohort,
+            withdrew=withdrew or bought_tab,
+            posted=posted,
+            tab_open=bool(facts.get("tab_open")),
+        )
 
-    async def _fund_withdraw(self, master: str, plan, positions: dict) -> None:
+    async def _fund_withdraw(self, master: str, plan, positions: dict) -> bool:
         """The master's withdrawal, written only where it stands at a vault:
         `bank withdraw` answers 'no guild bank in reach' anywhere else."""
         spawn = await asyncio.to_thread(_nearest_vault, master)
         if not travel.spawn_in_reach(spawn, positions.get(master), TOWN_COUNTER_YARDS):
-            return
+            return False
         row = await asyncio.to_thread(
             _insert_guild, master, guildfund.withdraw_command(plan.withdraw),
             guildfund.WITHDRAW_SOURCE)
-        log.info("%s the guild master %s withdraws %s at the vault for %d "
-                 "letter(s) (row %d)", guildfund.LOG_PREFIX, master,
-                 guildfund.gold(plan.withdraw), len(plan.letters), row)
+        what = (
+            "tab %d" % plan.buy_tab
+            if plan.buy_tab is not None
+            else "%d letter(s)" % len(plan.letters)
+        )
+        log.info("%s the guild master %s withdraws %s at the vault for %s "
+                 "(row %d)", guildfund.LOG_PREFIX, master,
+                 guildfund.gold(plan.withdraw), what, row)
+        return True
 
-    async def _fund_post(self, master: str, plan, carried: int, positions: dict) -> None:
+    async def _fund_buy_tab(self, master: str, plan, positions: dict) -> bool:
+        """Buy the planned guild bank tab on the same vault visit."""
+        spawn = await asyncio.to_thread(_nearest_vault, master)
+        if not travel.spawn_in_reach(spawn, positions.get(master), TOWN_COUNTER_YARDS):
+            return False
+        row = await asyncio.to_thread(
+            _insert_guild, master, guildfund.buy_tab_command(plan.buy_tab),
+            guildfund.TAB_SOURCE)
+        log.info("%s the guild master %s buys tab %d at the vault for %s "
+                 "(row %d)", guildfund.LOG_PREFIX, master, plan.buy_tab,
+                 guildfund.gold(plan.tab_copper), row)
+        return True
+
+    async def _fund_post(self, master: str, plan, carried: int, positions: dict) -> bool:
         """The fund's letters the master can pay for, written only where it
         stands at a mailbox; one log line each."""
         if master not in await asyncio.to_thread(_holders_at_mailbox, [master], positions):
             log.info("%s %s carries %s of the guild's gold to post and is not at a "
                      "mailbox yet", guildfund.LOG_PREFIX, master, guildfund.gold(carried))
-            return
+            return False
         for letter in guildfund.postable(plan, carried):
             row = await asyncio.to_thread(_insert_fund_letter_row, letter)
             if row:
                 log.info("%s (letter row %d)", letter.said, row)
+        return True
+
+    async def _fund_walk_master(
+        self,
+        master: str,
+        names: list,
+        plan,
+        carried: int,
+        withdraw_open: bool,
+        positions: dict,
+        cohort=None,
+        *,
+        withdrew: bool = False,
+        posted: bool = False,
+        tab_open: bool = False,
+    ) -> None:
+        """Walk the master to an own-side mailbox or vault when fund gold waits (#2622).
+
+        Uses townslot.GUILD_FUND_CLAIMANT (own low rung, not in STOP_CLAIMANTS),
+        so it never pulls the master out of a dungeon/raid run, campaign, or
+        higher-rung town pass, and never aims at a town of the other side."""
+        if await self._mid_run(names):
+            return
+        alone = getattr(self, "_town_pass_alone", None)
+        traveller = master if (alone and await alone(names, cohort)) else None
+        slot = self._cohort_town_slot(_cohort_key(cohort))
+        where = positions.get(master)
+        map_id = where.get("map_id") if where else None
+        if carried and guildfund.postable(plan, carried) and not posted:
+            spent_now = time.monotonic()
+            spawn = await asyncio.to_thread(
+                _nearest_mailbox,
+                master,
+                lambda row: slot.spent(
+                    townslot.GUILD_FUND_CLAIMANT,
+                    travel.mailbox_aim(row, row.get("map_id")).aim,
+                    spent_now,
+                ),
+            )
+            post = travel.mailbox_aim(spawn, map_id)
+            if not post.aim:
+                log.info("%s %s cannot be walked to a mailbox - %s",
+                         guildfund.LOG_PREFIX, master, post.refused)
+                return
+            aimed = await self._claim_town_slot(
+                townslot.GUILD_FUND_CLAIMANT,
+                master,
+                post.aim,
+                urgent=False,
+                cohort=_cohort_key(cohort),
+                distance=_spawn_yards(spawn),
+                traveller=traveller,
+            )
+            if aimed:
+                log.info("%s %s walks to mailbox (%s) to post %s%s",
+                         guildfund.LOG_PREFIX, master, post.aim,
+                         guildfund.gold(carried), _family_label(cohort))
+            return
+        needs_vault = (
+            (plan.withdraw and not withdraw_open)
+            or (plan.buy_tab is not None and not tab_open)
+        )
+        if needs_vault and not withdrew:
+            spawn = await asyncio.to_thread(_nearest_vault, master)
+            vault = travel.vault_aim(spawn, map_id)
+            if not vault.aim:
+                log.info("%s %s cannot be walked to a vault - %s",
+                         guildfund.LOG_PREFIX, master, vault.refused)
+                return
+            aimed = await self._claim_town_slot(
+                townslot.GUILD_FUND_CLAIMANT,
+                master,
+                vault.aim,
+                urgent=False,
+                cohort=_cohort_key(cohort),
+                distance=_spawn_yards(spawn),
+                traveller=traveller,
+            )
+            if aimed:
+                what = (
+                    "buy tab %d (%s)" % (plan.buy_tab, guildfund.gold(plan.tab_copper))
+                    if plan.buy_tab is not None
+                    else "withdraw %s" % guildfund.gold(plan.withdraw)
+                )
+                log.info("%s %s walks to vault (%s) to %s%s",
+                         guildfund.LOG_PREFIX, master, vault.aim,
+                         what, _family_label(cohort))
 
     async def _guild_corps_once(self, cohort=None) -> None:
         """One pass of the guild crafting corps (#256): bags crafted, not only bought.
@@ -27705,9 +27901,15 @@ class Bridge(discord.Client):
             guildjobs.class_quest_first, seats, classes, recent, time.time(),
             clock.copy() if clock is not None else None,
             getattr(self, "_class_hunts", None))
+        tank_names = getattr(self, "_answerable_tank_names", frozenset())
+        if not isinstance(tank_names, (set, frozenset)):
+            tank_names = frozenset()
+        tank_needed = pvpgear.tank_releases(
+            facts["seekers"], facts.get("tank_asks") or {}, recent, facts["maps"], tank_names
+        )
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
-            owing, questing)
+            owing, questing, tank_needed)
         aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
@@ -33173,6 +33375,12 @@ class Bridge(discord.Client):
         # escalated ask may reach are read first.
         class_helps = getattr(self, "_class_helps", ())
         class_pugs = await _class_pug_rows(facts, class_helps, bounds)
+        non_pvp_mid_job = self._claims.guild_busy(
+            self,
+            (),
+            getattr(self, "_classquest_held", ()),
+            exclude=("guild run",),
+        )
         mid_job = self._claims.guild_busy(
             self,
             {n for n, held in getattr(self, "_pvp_held", {}).items() if held},
@@ -33239,8 +33447,21 @@ class Bridge(discord.Client):
         # A DOOR THE GUILD KEEPS LOSING RESTS (#4457), and starts again with a
         # changed dungeon module.
         door_runs = guildrun.guild_doors(facts.get("history", []), facts["now"],
-                                         facts.get("module_changed"))
+                                         facts.get("module_changed"),
+                                         active=facts.get("active_runs", ()))
         _say_door_rests(self, door_runs, facts["now"])
+        waiting_pvp = {
+            n for n, mv in (getattr(self, "_pvp_pass", ({}, {}))[1]).items()
+            if mv.kind in (pvpgear.QUEUE, pvpgear.WAITING)
+        }
+        releasable_tanks = _releasable_bg_tanks(
+            mates, facts, held, non_pvp_mid_job, waiting_pvp
+        )
+        self._answerable_tank_names = frozenset(
+            m.name for m in mates
+            if guildsocial.role_of(m.member) == guildsocial.TANK
+            and (m.name not in held or m.name in releasable_tanks)
+        )
         social = guildsocial.plan_pass(
             mates, held, [a for a in facts["asks"] if a.kind == guildsocial.KIND_DUNGEON],
             facts["answers"], needs, doors,
@@ -33248,7 +33469,8 @@ class Bridge(discord.Client):
             room=max(0, bounds.max_groups - in_flight),
             can_form=spaced and in_flight < bounds.max_groups,
             campaigns=facts["campaigns"], records=records, cleared=cleared, lent=lent,
-            recipes=facts.get("recipes"), door_runs=door_runs)
+            recipes=facts.get("recipes"), door_runs=door_runs,
+            releasable_tanks=releasable_tanks)
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -41516,12 +41738,16 @@ def _fetch_guild_run_facts(bounds) -> dict:
             if guildrun.rests_members(row):
                 resting |= {m["name"] for m in guildrun._member_list(row["members"])}
         cur.execute(
-            "SELECT guild, COUNT(*) AS n FROM overseer_guild_run "
-            "WHERE state IN ('queued', 'inside') GROUP BY guild"
+            "SELECT guild, keyword, created_at FROM overseer_guild_run "
+            "WHERE state IN ('queued', 'inside')"
         )
-        by_guild = {r["guild"]: int(r["n"]) for r in cur.fetchall()}
+        active_runs = list(cur.fetchall())
+        by_guild: dict = {}
+        for r in active_runs:
+            g = r["guild"]
+            by_guild[g] = by_guild.get(g, 0) + 1
         cur.execute(
-            "SELECT id, guild, keyword, band, composition, state, outcome, deaths, ended_at "
+            "SELECT id, guild, keyword, band, composition, state, outcome, deaths, created_at, ended_at "
             "FROM overseer_guild_run WHERE state = 'ended' ORDER BY id DESC LIMIT 2000"
         )
         history = list(cur.fetchall())
@@ -41582,8 +41808,8 @@ def _fetch_guild_run_facts(bounds) -> dict:
     return {"rows": rows, "family": family, "busy": busy | seated | set(crafting), "in_runs": in_runs,
             "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
-            "benched": benched, "family_benched": family_benched,
-            "in_flight_by_guild": by_guild, "history": history,
+            "benched": benched, "queued_seats": queued, "family_benched": family_benched,
+            "in_flight_by_guild": by_guild, "active_runs": active_runs, "history": history,
             "finder_floors": floors, "boss_levels": boss_levels, "recipes": recipes,
             "bag_room": bag_room}
 
@@ -43228,6 +43454,71 @@ def _with_class_asks(social, quest_pass):
     )
 
 
+def _open_tank_asks_by_guild(cur) -> dict:
+    """guild -> count of open dungeon asks still missing a tank seat (#4863)."""
+    try:
+        cur.execute(
+            "SELECT id, guild, roles_needed FROM overseer_guild_ask "
+            "WHERE kind = 'dungeon' AND state = 'open' "
+            "AND created_at >= NOW() - INTERVAL %s MINUTE "
+            "ORDER BY id LIMIT 500",
+            (guildsocial.ASKS_READ_MINUTES,),
+        )
+        asks = list(cur.fetchall())
+        if not asks:
+            return {}
+        holes = ",".join(["%s"] * len(asks))
+        cur.execute(
+            "SELECT ask_id FROM overseer_guild_answer "
+            "WHERE state = 'yes' AND role = 'tank' AND ask_id IN (" + holes + ")",  # noqa: S608 - placeholders only
+            [int(a["id"]) for a in asks],
+        )
+        has_tank = {int(r["ask_id"]) for r in cur.fetchall()}
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return {}
+        raise
+    counts: dict = {}
+    for a in asks:
+        if int(a["id"]) in has_tank:
+            continue
+        if guildsocial.TANK in guildsocial.roles_of(a.get("roles_needed") or ""):
+            g = str(a["guild"])
+            counts[g] = counts.get(g, 0) + 1
+    return counts
+
+
+def _releasable_bg_tanks(
+    mates: list, facts: dict, held: dict, non_pvp_mid_job: set, waiting_pvp: set
+) -> frozenset:
+    """Tank names held only by a waiting BG queue (deadlock guard, #4863)."""
+    queued = set(facts.get("queued_seats", ())) | set(waiting_pvp or ())
+    if not queued:
+        return frozenset()
+    non_queue_benched = set(facts.get("benched", ())) - set(facts.get("queued_seats", ()))
+    out = set()
+    for m in mates:
+        if (
+            guildsocial.role_of(m.member) != guildsocial.TANK
+            or m.name not in queued
+            or m.name in non_pvp_mid_job
+            or m.member.map_id not in guildrun.OPEN_WORLD_MAPS
+            or held.get(m.name) not in ("refused a run just now", _ON_A_GUILD_JOB)
+        ):
+            continue
+        if not guildrun.why_not(
+            m.member,
+            facts["busy"],
+            facts["resting"],
+            facts["family"],
+            non_queue_benched,
+            seated_in_raid=facts.get("seated_in_raid", frozenset()),
+            raid_heads=facts.get("raid_heads", frozenset()),
+        ):
+            out.add(m.name)
+    return frozenset(out)
+
+
 def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
     """(mates, held, needs) for one social pass: every member read, why each
     held one is held (guildrun.why_not, or a guild job in hand), and what each
@@ -43712,7 +44003,8 @@ async def _lift_pass(owner, facts: dict, mates: list, held: dict, lent, needs: d
     groups = seatlift.plan(
         free, levelling, doors, mobs, history, guildpug.factions(mates, guilds),
         guildrun.guild_doors(facts.get("history", []), facts["now"],
-                             facts.get("module_changed")),
+                             facts.get("module_changed"),
+                             active=facts.get("active_runs", ())),
         facts["now"], room)
     started = []
     for group in groups:
@@ -45444,6 +45736,61 @@ def _withdrawn_for_sale_routes(names: list) -> dict:
             for row in _fetch_withdrawn_for_sale(names)}
 
 
+_WITHDRAWN_BOOKS_CARRIED_SQL = (
+    "SELECT c.name AS holder, ii.guid AS item_guid, ii.itemEntry AS entry, "
+    "ii.count AS count, it.name AS name, it.AllowableClass AS allowable_class, "
+    "it.RequiredLevel AS required_level, it.spellid_2 AS spell_id "
+    "FROM character_inventory ci "
+    "JOIN characters c ON c.guid = ci.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE c.name IN (%s) AND ii.guid IN (%s) "
+    "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+    "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+)
+
+
+def _fetch_withdrawn_books(names: list) -> list:
+    """Carried rows for class books `names` withdrew under guildbank-book (#2261)."""
+    if not names:
+        return []
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            guids = sorted(bankforecast.read_withdrawn_books(cur, names))
+            if not guids:
+                return []
+            sql = _WITHDRAWN_BOOKS_CARRIED_SQL % (
+                ",".join(["%s"] * len(names)), ",".join(["%s"] * len(guids)))
+            cur.execute(sql, list(names) + guids)
+            return [dict(row) for row in cur.fetchall()]
+    except pymysql.err.MySQLError:
+        log.exception("guild bank: withdrawn class books could not be read; "
+                      "none is delivered this pass")
+        return []
+
+
+def _withdrawn_book_gifts(names: list) -> tuple:
+    """bankforecast.BookGift list for carried class books withdrawn for guildmates."""
+    rows = _fetch_withdrawn_books(names)
+    if not rows:
+        return ()
+    spells = [int(r.get("spell_id") or 0) for r in rows]
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            guild, members = bankforecast.read_guild_book_members(cur, names, spells)
+    except pymysql.err.MySQLError:
+        log.exception("guild bank: guild class-book learners could not be read; "
+                      "none is delivered this pass")
+        return ()
+    return bankforecast.plan_book_gifts(rows, members, guild=guild)
+
+
+def _withdrawn_book_routes(names: list) -> dict:
+    """item guid -> recipient name so bank.plan does not re-deposit withdrawn books."""
+    return {g.guid: g.taker for g in _withdrawn_book_gifts(names)}
+
+
 # THE VAULT'S ROOM ASK (#3634). The bank pass notes it when the clearance is
 # skipped for bag room; the vendor pass reads it when it judges a trip.
 # In-memory on purpose: the bank pass refreshes it every cycle (ten minutes)
@@ -45629,6 +45976,7 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
         for note in notes:
             log.info("guild bank: %s", note)
     pending = frozenset(int(row["entry"]) for row in _fetch_withdrawn_for_sale(names))
+    pending |= frozenset(int(row["entry"]) for row in _fetch_withdrawn_books(names))
     placed = for_craft
     if gear_routes:
         # A routed gear piece leaves the vault first (#2504): it is somebody's
@@ -46300,6 +46648,7 @@ _EPIC_FACTS_SQL = (
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
+    "it.RequiredSkill AS required_skill, it.spellid_2 AS spell_id, "
     # What the policy cannot judge about a bound piece (boundgear.py, #1592).
     "it.fire_res AS fire_res, it.itemset AS itemset, "
     "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
@@ -46747,6 +47096,27 @@ def _carried_copies(holder: str, row: dict):
     return [r for r in carried if kinds[int(r["item_guid"])] == kinds[guid]]
 
 
+def _is_surplus_class_book(holder: str, row: dict) -> bool:
+    """Whether `row` is a vault-withdrawn surplus class book nobody in the guild misses."""
+    try:
+        guid = int(row.get("item_guid") or 0)
+        entry = int(row.get("entry") or 0)
+    except (TypeError, ValueError):
+        return False
+    if guid <= 0 or entry <= 0:
+        return False
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            withdrawn = bankforecast.read_withdrawn(cur, [holder])
+    except pymysql.err.MySQLError:
+        log.exception("loot policy: withdrawn vault guids unreadable for %s; "
+                      "class book stays protected", holder)
+        return False
+    if guid not in withdrawn:
+        return False
+    return entry in _bank_forecast([holder]).over_target
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -46764,6 +47134,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         return enchanters
 
     item = dict(row, holder=holder)
+    book_judge = globals().get("_is_surplus_class_book")
     verdict = lootpolicy.decide(
         item,
         classes,
@@ -46773,6 +47144,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         enchanters=guild_enchanters,
         failed_listings=lambda item: _failed_listing_count(item),
         copies=lambda item: _carried_copies(holder, item),
+        surplus_class_book=(lambda item: book_judge(holder, item)) if book_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -49416,6 +49788,13 @@ def _fetch_fund_facts(names: list) -> dict:
     with _connect() as conn, conn.cursor() as cur:
         bank = _corps_read(cur, "guild bank money",
                            "SELECT BankMoney FROM guild WHERE name = %s", (guild,))
+        tabs = _corps_read(
+            cur,
+            "guild bank tabs",
+            "SELECT COUNT(*) AS n FROM guild_bank_tab t "
+            "JOIN guild g ON g.guildid = t.guildid WHERE g.name = %s",
+            (guild,),
+        )
         ledger = _corps_read(cur, "guild fund rows", _GUILD_FUND_ROWS_SQL,
                              (guildfund.SOURCE + ":%",))
         dues = _corps_read(cur, "dues letters", _DUES_LETTERS_SQL,
@@ -49431,10 +49810,12 @@ def _fetch_fund_facts(names: list) -> dict:
         ),
         "raid_seats": seat_names,
         "bank": int(bank[0]["BankMoney"] or 0) if bank else 0,
+        "purchased_tabs": int(tabs[0]["n"]) if tabs else None,
         "ledger": ledger,
         "dues": dues,
         "renames": {str(r["was"]): str(r["now"]) for r in renames if r.get("was")},
         "withdraw_open": guildfund.withdraw_open(ledger),
+        "tab_open": guildfund.tab_open(ledger),
     }
 
 
@@ -50168,6 +50549,11 @@ def _class_book():
         return _CLASS_BOOK
     with _connect() as conn, conn.cursor() as cur:
         reads = _class_book_reads(cur)
+        safe_rows = (
+            _job_read(cur, "shadow hold safe", classquest.SHADOW_HOLD_SAFE_SQL)
+            if reads is not None
+            else []
+        )
     if reads is None:
         return None
     *world, summon_rows, held_rows, condition_rows, isle_orb_rows, late_rows = reads
@@ -50178,6 +50564,7 @@ def _class_book():
         condition_rows=condition_rows,
         isle_orb_rows=isle_orb_rows,
         late_rows=late_rows,
+        banehollow_safe=safe_rows,
     )
     _CLASS_BOOK_NO_CONDITIONS = not condition_rows
     if _CLASS_BOOK_NO_CONDITIONS:
@@ -50643,6 +51030,14 @@ def _fetch_job_facts(family_names: list) -> dict:
             spells=ids([guildjobs.RITUAL_OF_SUMMONING, *sorted(guildjobs.CRAFT_SPELLS),
                         *(book.spell_ids() if book else ()), *reagent_spells])))
         log_rows, done_rows = _class_member_reads(cur, book, everyone)
+        aura_rows = _job_read(
+            cur,
+            "class auras",
+            "SELECT guid, spell FROM character_aura WHERE guid IN ({guids}) AND spell = %s".format(  # noqa: S608
+                guids=everyone
+            ),
+            (classquest.TAINT_OF_SHADOW_SPELL,),
+        )
         worn_rows = _job_read(cur, "worn gear", _JOB_WORN_SQL.format(guids=everyone))
         rewarded_rows = _job_read(cur, "rewarded quests",
                                   _JOB_REWARDED_SQL.format(guids=everyone))
@@ -50687,7 +51082,8 @@ def _fetch_job_facts(family_names: list) -> dict:
                                  supplies=supplies, rewarded_rows=rewarded_rows,
                                  bag_slots=_job_bag_slots(room),
                                  worn=_job_worn(worn_rows),
-                                 stranded_rows=stranded_rows)
+                                 stranded_rows=stranded_rows,
+                                 aura_rows=aura_rows)
     facts["class_book"] = book
     facts["spell_reagents"] = spell_reagents
     facts["quest_asks"] = guildjobs.quest_asks_from_rows(quest_ask_rows)
@@ -50973,7 +51369,7 @@ def _job_map_ids(members):
 
 def _family_job_members(rows, family, skills, known, carried, eligible,
                         quest_state, free_slots, supplies, rewarded,
-                        bag_slots, worn):
+                        bag_slots, worn, auras=None):
     """Build between-run family seats separately from the guild lineup."""
     family_rows = [row for row in rows if str(row["name"]) in family]
     if not family_rows:
@@ -50981,14 +51377,15 @@ def _family_job_members(rows, family, skills, known, carried, eligible,
     return _guild_members_and_crafters(
         family_rows, set(), {str(row["name"]): guildjobs.FAMILY for row in family_rows},
         skills, known, carried, eligible, quest_state, free_slots, supplies,
-        rewarded, bag_slots, worn,
+        rewarded, bag_slots, worn, auras=auras,
     )[0]
 
 
 def _job_facts_from_rows(rows, family_names, eligible, skill_rows, spell_rows, item_rows,
                          recent_rows, pending_rows, log_rows=(), done_rows=(),
                          free_slots=None, supplies=None, rewarded_rows=None,
-                         bag_slots=None, worn=None, stranded_rows=()) -> dict:
+                         bag_slots=None, worn=None, stranded_rows=(),
+                         aura_rows=()) -> dict:
     """The rows the job reads, turned into guildjobs' facts. `stranded_rows`
     are the no-trainer refusals older than the recent read (#1453)."""
     family = set(family_names)
@@ -51003,14 +51400,18 @@ def _job_facts_from_rows(rows, family_names, eligible, skill_rows, spell_rows, i
     skills, known = _guild_skills_and_spells(skill_rows, spell_rows)
     carried = guildjobs.carried_from_rows(item_rows)
     quest_state = _class_quest_state(log_rows, done_rows)
+    auras: dict = {}
+    for r in aura_rows or ():
+        auras.setdefault(int(r["guid"]), set()).add(int(r["spell"]))
     members, crafters = _guild_members_and_crafters(
         rows, family, role_of, skills, known, carried, eligible,
         quest_state, free_slots or {}, supplies,
-        _rewarded_of(rewarded_rows), bag_slots or {}, worn or {})
+        _rewarded_of(rewarded_rows), bag_slots or {}, worn or {},
+        auras=auras)
     class_candidates = _unassigned_class_candidates(
         rows, family, role_of, skills, known, carried, eligible, quest_state,
         free_slots or {}, supplies, _rewarded_of(rewarded_rows), bag_slots or {},
-        worn or {})
+        worn or {}, auras=auras)
     pending = _job_pending_names(pending_rows)
     map_id_by_name = _job_map_ids(members)
     # THE ROSTER FAMILY, read as members of role FAMILY (familyclass.py, #2336):
@@ -51020,6 +51421,7 @@ def _job_facts_from_rows(rows, family_names, eligible, skill_rows, spell_rows, i
         rows, family, skills, known, carried, eligible,
         quest_state, free_slots or {}, supplies,
         _rewarded_of(rewarded_rows), bag_slots or {}, worn or {},
+        auras=auras,
     )
     return {
         "members": members, "class_candidates": class_candidates,
@@ -51093,7 +51495,7 @@ def _rewarded_of(rows):
 
 def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, eligible,
                                 quest_state=({}, {}, {}, {}, {}), free_slots=None, supplies=None,
-                                rewarded=None, bag_slots=None, worn=None):
+                                rewarded=None, bag_slots=None, worn=None, auras=None):
     """Convert fetched guild rows into members, crafters, and quest facts."""
     members, crafters = [], {}
     quest_log, quests_done, quest_progress, quest_items, quest_kills = quest_state
@@ -51144,13 +51546,14 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             worn=(worn or {}).get(name),
             follows=bool(int(r.get("group_leader") or 0))
             and int(r.get("group_leader") or 0) != guid,
-            grouped=bool(int(r.get("group_leader") or 0))))
+            grouped=bool(int(r.get("group_leader") or 0)),
+            auras=frozenset((auras or {}).get(guid, ()))))
     return members, crafters
 
 
 def _unassigned_class_candidates(rows, family, role_of, skills, known, carried,
                                  eligible, quest_state, free_slots, supplies,
-                                 rewarded, bag_slots, worn):
+                                 rewarded, bag_slots, worn, auras=None):
     """The guild seats outside the lineup that may receive class work only."""
     candidates = [
         row for row in rows
@@ -51159,7 +51562,7 @@ def _unassigned_class_candidates(rows, family, role_of, skills, known, carried,
     roles = {str(row["name"]): guildjobs.UNASSIGNED for row in candidates}
     members, _crafters = _guild_members_and_crafters(
         candidates, set(), roles, skills, known, carried, eligible, quest_state,
-        free_slots, supplies, rewarded, bag_slots, worn)
+        free_slots, supplies, rewarded, bag_slots, worn, auras=auras)
     return members
 
 
@@ -52876,6 +53279,7 @@ def _fetch_pvp_facts(names: list, busy=(), recent=()) -> dict:
                 holes=holes, entries=",".join(str(int(e)) for e in entries)), names)
             for row in cur.fetchall():
                 carried.setdefault(str(row["name"]), set()).add(int(row["entry"]))
+        tank_asks = _open_tank_asks_by_guild(cur)
     gear = guildsocial.gear_by_name(rows, worn, skills)
     crossings = _pvp_crossings(rows, family_rows, set(busy or ()), recent)
     return {
@@ -52885,6 +53289,7 @@ def _fetch_pvp_facts(names: list, busy=(), recent=()) -> dict:
         "maps": {str(r["name"]): r.get("snapshot_map") for r in rows},
         "carried": carried,
         "crossings": crossings,
+        "tank_asks": tank_asks,
     }
 
 
@@ -53650,7 +54055,8 @@ def _plan_bank(names: list) -> "bank.Plan":
         storage = bank.storage_from(
             held, _worked_by(names), REAGENT_TRADES, _fetch_guild_bank_setup(names),
             routed=_bank_role_routes(names) | _crafter_plan(names).routed | _tidy_routes(names)
-            | _withdrawn_for_sale_routes(names) | _fire_gift_routes(names),
+            | _withdrawn_for_sale_routes(names) | _fire_gift_routes(names)
+            | globals().get("_withdrawn_book_routes", lambda _n: {})(names),
             guild_later=dict(_GUILD_BANK_KEEPS),
             policy=_bank_policy(names),
             spare=_bank_spare(names),

@@ -138,6 +138,9 @@ WRITERS = {
     ("bridge.py", "_fund_withdraw", "guildfund.withdraw_command(plan.withdraw)"): (
         lambda: [guildfund.withdraw_command(5000)]
     ),
+    ("bridge.py", "_fund_buy_tab", "guildfund.buy_tab_command(plan.buy_tab)"): (
+        lambda: [guildfund.buy_tab_command(2)]
+    ),
     ("bridge.py", "_raid_supply_market", "'bank withdraw %d' % copper"): lambda: [
         "bank withdraw %d" % 5000
     ],

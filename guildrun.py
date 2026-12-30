@@ -690,15 +690,16 @@ def leavable_raid_heads(rows) -> frozenset:
 def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
     """Return held names and stale raid orders, without changing seat rows.
 
-    An order is live while its seat row is fresh, or while its latest phase
-    event is recent progress past ASSEMBLE. Release details are grouped by
-    (family, keyword) for the bridge's per-order log line.
+    An order is live while its seat row is fresh, while its latest phase event
+    is recent progress past ASSEMBLE, or while it is still gathering
+    (FORM, ASSEMBLE, RESTAGE within RAID_GATHER_SECONDS). Release details are
+    grouped by (family, keyword) for the bridge's per-order log line.
     """
     held = set()
     released = []
     for (family, keyword), order in sorted(_group_seat_orders(rows).items()):
         row = order["row"]
-        if _order_is_live(row):
+        if _order_is_live(row) or _order_gathers(row):
             held.update(order["names"])
             continue
         released.append(
@@ -2123,6 +2124,19 @@ REST_LOSSES = 2
 COSTLY_DEATHS = 5
 REST_HOURS = 12
 
+# A DOOR WITH A BAD REALM RECORD IS ASKED RARELY (#4863). When fewer than one
+# in three of a door's last BAD_RECORD_RUNS entered guild runs on the realm in
+# BAD_RECORD_DAYS were cleared AND those runs averaged BAD_RECORD_DEATHS_PER_RUN
+# or more deaths per run, each guild starts it at most once in
+# BAD_RECORD_CAP_HOURS hours and its members move to their next choice. No
+# dungeon is named in code; the one run a day is the probe that frees the door
+# once its record improves.
+BAD_RECORD_DAYS = RECORD_DAYS
+BAD_RECORD_RUNS = 10
+BAD_RECORD_CLEAR_DENOMINATOR = 3
+BAD_RECORD_DEATHS_PER_RUN = 10
+BAD_RECORD_CAP_HOURS = 24
+
 
 @dataclass(frozen=True)
 class GuildDoor:
@@ -2135,55 +2149,151 @@ class GuildDoor:
     lost_at: datetime.datetime | None = None
     # (run id, deaths) of the last REST_LOSSES of them, oldest first.
     lost: tuple = ()
+    # Realm-wide bad-record cap (#4863): when this guild's 24h cap ends, and
+    # the realm-wide Rate over the last BAD_RECORD_RUNS entered runs.
+    bad_record_until: datetime.datetime | None = None
+    realm_rate: Rate = NO_RATE
 
     @property
-    def rest_ends(self) -> datetime.datetime | None:
-        """When the door's rest ends, or None when it has earned none."""
+    def loss_rest_ends(self) -> datetime.datetime | None:
+        """When the per-guild costly-loss rest ends, or None."""
         if self.losses < REST_LOSSES or self.lost_at is None:
             return None
         return self.lost_at + datetime.timedelta(hours=REST_HOURS)
 
-    def rests(self, now) -> bool:
-        ends = self.rest_ends
+    @property
+    def rest_ends(self) -> datetime.datetime | None:
+        """When the door's rest ends, or None when it has earned none."""
+        ends = [
+            t for t in (self.loss_rest_ends, self.bad_record_until) if t is not None
+        ]
+        return max(ends) if ends else None
+
+    def rests(self, now, *, exempt_bad_record: bool = False) -> bool:
+        ends = self.loss_rest_ends if exempt_bad_record else self.rest_ends
         return ends is not None and now is not None and now < ends
 
     def words(self, guild: str, place: str) -> str:
         """Who rests what until when, and the runs that decided it."""
-        return "%s rests for %s until %s UTC: runs %s were lost at %s deaths; %s" % (
-            place,
-            guild,
-            self.rest_ends.strftime("%Y-%m-%d %H:%M"),
-            " and ".join(str(run) for run, _deaths in self.lost),
-            " and ".join(str(deaths) for _run, deaths in self.lost),
-            self.rate.words(),
-        )
+        loss_ends = self.loss_rest_ends
+        if loss_ends is not None and (
+            self.bad_record_until is None or loss_ends >= self.bad_record_until
+        ):
+            return (
+                "%s rests for %s until %s UTC: runs %s were lost at %s deaths; %s"
+                % (
+                    place,
+                    guild,
+                    loss_ends.strftime("%Y-%m-%d %H:%M"),
+                    " and ".join(str(run) for run, _deaths in self.lost),
+                    " and ".join(str(deaths) for _run, deaths in self.lost),
+                    self.rate.words(),
+                )
+            )
+        if self.bad_record_until is not None:
+            return (
+                "%s rests for %s until %s UTC: realm record %s "
+                "(capped to once in %dh)"
+                % (
+                    place,
+                    guild,
+                    self.bad_record_until.strftime("%Y-%m-%d %H:%M"),
+                    self.realm_rate.words(),
+                    BAD_RECORD_CAP_HOURS,
+                )
+            )
+        return ""
 
 
 NO_GUILD_DOOR = GuildDoor()
 
 
-def guild_doors(rows: list, now, changed=None, days: int = RECORD_DAYS) -> dict:
+def _bad_record_rates(went: list) -> dict:
+    """keyword -> realm Rate over its last BAD_RECORD_RUNS entered runs when
+    fewer than 1 in 3 were cleared AND deaths/run >= BAD_RECORD_DEATHS_PER_RUN."""
+    by_keyword: dict = {}
+    for row in went:
+        keyword = str(row.get("keyword") or "")
+        if keyword:
+            by_keyword.setdefault(keyword, []).append(row)
+    out: dict = {}
+    for keyword, runs in by_keyword.items():
+        recent = runs[-BAD_RECORD_RUNS:]
+        if len(recent) < BAD_RECORD_RUNS:
+            continue
+        cleared = sum(1 for r in recent if str(r.get("outcome") or "") == CLEARED)
+        deaths = sum(int(r.get("deaths") or 0) for r in recent)
+        if cleared * BAD_RECORD_CLEAR_DENOMINATOR < len(
+            recent
+        ) and deaths >= BAD_RECORD_DEATHS_PER_RUN * len(recent):
+            out[keyword] = Rate(len(recent), cleared, deaths)
+    return out
+
+
+def _record_start(starts: dict, row: dict, fallback) -> None:
+    """Record the newest start timestamp for one guild-run row."""
+    guild = str(row.get("guild") or "")
+    keyword = str(row.get("keyword") or "")
+    started = row.get("created_at") or fallback
+    if not guild or not keyword or started is None:
+        return
+    key = (guild, keyword)
+    if key not in starts or started > starts[key]:
+        starts[key] = started
+
+
+def _latest_starts(went: list, active, now) -> dict:
+    """(guild, keyword) -> newest start time across entered and active runs."""
+    starts: dict = {}
+    for row in went:
+        _record_start(starts, row, row.get("ended_at"))
+    for row in active or ():
+        _record_start(starts, row, now)
+    return starts
+
+
+def guild_doors(
+    rows: list, now, changed=None, days: int = RECORD_DAYS, active=()
+) -> dict:
     """(guild, keyword) -> GuildDoor over the runs that went in and ended
     within `days` of `now`. Rows are overseer_guild_run rows in any order.
 
     `changed` is when the running dungeon module last changed (module_change),
     or None: runs that ended before it were lost to the old one, so the record
-    starts again there and every door gets a fresh try."""
+    starts again there and every door gets a fresh try. `active` holds live
+    queued/inside guild runs so a second group in the same guild cannot start
+    a bad-record door concurrently (#4863)."""
     oldest = now - datetime.timedelta(days=days)
     if changed is not None:
         oldest = max(oldest, changed)
-    went = [
-        r
-        for r in rows
-        if str(r.get("outcome") or "") in WENT_IN
-        and r.get("ended_at") is not None
-        and r["ended_at"] >= oldest
-    ]
+    went = sorted(
+        (
+            r
+            for r in rows
+            if str(r.get("outcome") or "") in WENT_IN
+            and r.get("ended_at") is not None
+            and r["ended_at"] >= oldest
+        ),
+        key=lambda r: r["ended_at"],
+    )
     out: dict = {}
     # Oldest first, by the end: a clear empties the streak behind it.
-    for row in sorted(went, key=lambda r: r["ended_at"]):
+    for row in went:
         key = (str(row.get("guild") or ""), str(row.get("keyword") or ""))
         out[key] = _with_run(out.get(key, NO_GUILD_DOOR), row)
+    bad_rates = _bad_record_rates(went)
+    if bad_rates:
+        for key, started in _latest_starts(went, active, now).items():
+            realm_rate = bad_rates.get(key[1])
+            if realm_rate is None:
+                continue
+            until = started + datetime.timedelta(hours=BAD_RECORD_CAP_HOURS)
+            if until > now:
+                out[key] = replace(
+                    out.get(key, NO_GUILD_DOOR),
+                    bad_record_until=until,
+                    realm_rate=realm_rate,
+                )
     return out
 
 
@@ -3514,7 +3624,7 @@ def door_record(rows) -> dict:
 # What guild_doors reads, with the database's own clock on each row. {holes}
 # takes WENT_IN.
 GUILD_DOORS_SQL = (
-    "SELECT id, guild, keyword, outcome, deaths, ended_at, NOW() AS now "
+    "SELECT id, guild, keyword, outcome, deaths, created_at, ended_at, NOW() AS now "
     "FROM overseer_guild_run "
     "WHERE ended_at >= NOW() - INTERVAL %s DAY AND outcome IN ({holes})"
 )

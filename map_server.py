@@ -317,6 +317,64 @@ def _connect() -> pymysql.connections.Connection:
     )
 
 
+_DECREE_DB_LOCK = "wow_map_decree"
+_SPECTATE_RECOVER_DB_LOCK = "wow_map_spectate_recover"
+_STREAM_SWEEP_DB_LOCK = "wow_map_stream_sweep"
+_CLIP_SCAN_DB_LOCK = "wow_map_clip_scan"
+# Strictly below _connect()'s read_timeout (10 s) so MySQL returns 0 cleanly
+# before the socket read timeout fires; a wait that cannot acquire the lock
+# within 8 s refuses the request with 503 rather than running unlocked.
+_DB_LOCK_TIMEOUT_SECONDS = 8
+
+
+class LockNotAcquiredError(RuntimeError):
+    """A MySQL advisory lock was not acquired within its timeout."""
+
+
+@contextlib.contextmanager
+def _mysql_lock(name: str, timeout: int = _DB_LOCK_TIMEOUT_SECONDS, connect=None):
+    """Hold a MySQL GET_LOCK on one dedicated connection for the block.
+
+    The connection stays open across the entire critical section because MySQL
+    ties an advisory lock to the session that acquired it. If GET_LOCK does not
+    return 1 (0 on timeout, None on error), the connection is closed without
+    RELEASE_LOCK and LockNotAcquiredError is raised so the caller never runs
+    unlocked.
+    """
+    conn = (connect or _connect)()
+    acquired = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT GET_LOCK(%s, %s) AS acquired", (name, timeout))
+            row = cur.fetchone()
+        val = (
+            row.get("acquired")
+            if isinstance(row, dict)
+            else (row[0] if row else None)
+        )
+        if val != 1:
+            if val is None:
+                log.warning(
+                    "MySQL GET_LOCK(%r, %s) returned NULL (server error)",
+                    name,
+                    timeout,
+                )
+            raise LockNotAcquiredError(
+                f"could not acquire MySQL lock {name!r} within {timeout}s (got {val!r})"
+            )
+        acquired = True
+        yield
+    finally:
+        try:
+            if acquired:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT RELEASE_LOCK(%s)", (name,))
+        except Exception:
+            log.exception("failed to release MySQL lock %r", name)
+        finally:
+            conn.close()
+
+
 # WHO THE FAMILIES ARE, their guilds, and who a read may answer about
 # (families.py). Read at most once per GET: do_GET opens FAMILIES.request()
 # around every handler. The lambda keeps _connect late-bound.
@@ -4630,13 +4688,18 @@ def sweep_quiet_streams(clock=time.time) -> list:
     """Expire every stream nobody is watching. Returns the names expired.
 
     The same read and the same write GET /api/watch makes on every read, run
-    by the server itself, because nothing polls that endpoint any more.
+    by the server itself, because nothing polls that endpoint any more. Holds a
+    non-blocking MySQL GET_LOCK so only one replica sweeps at a time.
     """
-    expired = stream_expire(_fetch_streams(), clock())
-    if expired:
-        log.info("stream: expiring %d stale row(s): %s",
-                 len(expired), ", ".join(expired))
-    return expired
+    try:
+        with _mysql_lock(_STREAM_SWEEP_DB_LOCK, timeout=0):
+            expired = stream_expire(_fetch_streams(), clock())
+            if expired:
+                log.info("stream: expiring %d stale row(s): %s",
+                         len(expired), ", ".join(expired))
+            return expired
+    except LockNotAcquiredError:
+        return []
 
 
 def _sweep_until(stop: threading.Event, every: float, sweep,
@@ -5220,14 +5283,19 @@ def _clip_cursor():
         yield cur
 
 
-def sweep_clips() -> dict:
+def _sweep_partial_uploads() -> int:
+    root = _clips_root()
+    return clipcutter.sweep_partials(root) if root else 0
+
+
+def sweep_clips(*, sweep_partials: bool = True) -> dict:
     """The sweeps that hold whether or not any stream is live: a cutting row
     whose cutter went silent fails, and an expired row loses its file. Without
     a clip folder nothing is deleted and no row is marked. The partial uploads
     a dead process left are removed first: they need no database, so a
     database that is down does not keep them."""
     root = _clips_root()
-    partial = clipcutter.sweep_partials(root) if root else 0
+    partial = clipcutter.sweep_partials(root) if (root and sweep_partials) else 0
     with _connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT NOW() AS now")
         timed_out = clipledger.time_out(cur, now=cur.fetchone()["now"])
@@ -5237,18 +5305,41 @@ def sweep_clips() -> dict:
 
 
 def clip_tick() -> dict:
-    """One timer pass: the scan, then the sweeps, even when the scan fails.
+    """One timer pass: partial uploads first (needs no database), then the
+    DB-locked scan and DB sweeps, even when the scan fails.
 
     A pass that planned, expired, timed out or removed anything logs one line
-    with its counts; a pass that did nothing logs nothing."""
-    scan = None
+    with its counts; a pass that did nothing logs nothing. Holds a non-blocking
+    MySQL GET_LOCK so two replicas starting or ticking together never double-scan
+    or double-delete clips.
+    """
+    partial = _sweep_partial_uploads()
+    logged = False
     try:
-        scan = scan_clips()
-        return scan
-    finally:
-        line = clipledger.tick_line(scan, sweep_clips())
+        with _mysql_lock(_CLIP_SCAN_DB_LOCK, timeout=0):
+            scan = None
+            try:
+                scan = scan_clips()
+                return scan
+            finally:
+                raw = sweep_clips(sweep_partials=False)
+                swept = dict(raw) if isinstance(raw, dict) else {}
+                swept["partial"] = int(swept.get("partial") or 0) + partial
+                logged = True
+                line = clipledger.tick_line(scan, swept)
+                if line:
+                    log.info(line)
+    except LockNotAcquiredError:
+        line = clipledger.tick_line(None, {"partial": partial})
         if line:
             log.info(line)
+        return {}
+    except Exception:
+        if not logged:
+            line = clipledger.tick_line(None, {"partial": partial})
+            if line:
+                log.info(line)
+        raise
 
 
 def start_clip_scanner(every: float = CLIP_SCAN_SECONDS, scan=None,
@@ -7670,21 +7761,22 @@ class Handler(BaseHTTPRequestHandler):
             # socket, which is a queue nobody asked for on a page polled every
             # ten seconds.
             with _DECREE_LOCK:
-                _note_module_crossing()
-                roster_rows = _fetch_roster_rows()
-                members, guild_names = (
-                    _fetch_guild_members(request.get("guild"))
-                    if request.get("section") == decree.MUSTER
-                    else ([], {})
-                )
-                facts = (
-                    _fetch_guildrun_facts(request.get("guild"))
-                    if request.get("section") == decree.GUILDRUN
-                    else {}
-                )
-                order = decree.plan_order(request, roster_rows, members, guild_names,
-                                          guild_facts=facts)
-                changed = 0 if order.refusal else _apply_order(order)
+                with _mysql_lock(_DECREE_DB_LOCK, _DB_LOCK_TIMEOUT_SECONDS):
+                    _note_module_crossing()
+                    roster_rows = _fetch_roster_rows()
+                    members, guild_names = (
+                        _fetch_guild_members(request.get("guild"))
+                        if request.get("section") == decree.MUSTER
+                        else ([], {})
+                    )
+                    facts = (
+                        _fetch_guildrun_facts(request.get("guild"))
+                        if request.get("section") == decree.GUILDRUN
+                        else {}
+                    )
+                    order = decree.plan_order(request, roster_rows, members, guild_names,
+                                              guild_facts=facts)
+                    changed = 0 if order.refusal else _apply_order(order)
             if order.refusal:
                 log.info("decree: refused section=%r", order.section)
                 self._send(400, "application/json", json.dumps({
@@ -7699,6 +7791,9 @@ class Handler(BaseHTTPRequestHandler):
                      order.section, order.asked, changed)
             self._send(200, "application/json",
                        json.dumps(decree.order_result(order, changed)).encode())
+        except LockNotAcquiredError:
+            log.warning("decree order refused: lock %r busy", _DECREE_DB_LOCK)
+            self._send(503, "application/json", b'{"error": "order busy, retry"}')
         except Exception:
             # Same contract as every other endpoint, and it matters on a write
             # more than on a read: a console that reported an order it could
@@ -8331,10 +8426,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 with _SPECTATE_RECOVER_LOCK:
-                    row = _watcher_stream_row(_fetch_streams())
-                    verdict = director.recovery_verdict(row, time.time())
-                    if verdict.queue:
-                        _request_stream(director.WATCHER_NAME, stream.CAM)
+                    with _mysql_lock(
+                        _SPECTATE_RECOVER_DB_LOCK, _DB_LOCK_TIMEOUT_SECONDS
+                    ):
+                        row = _watcher_stream_row(_fetch_streams())
+                        verdict = director.recovery_verdict(row, time.time())
+                        if verdict.queue:
+                            _request_stream(director.WATCHER_NAME, stream.CAM)
                 self._send(200, "application/json", json.dumps({
                     "ok": True,
                     "recovering": True,
@@ -8342,6 +8440,14 @@ class Handler(BaseHTTPRequestHandler):
                     "retry_in": verdict.retry_in,
                     "estimate_seconds": verdict.estimate_seconds,
                 }).encode())
+            except LockNotAcquiredError:
+                log.warning(
+                    "spectate recovery refused: lock %r busy",
+                    _SPECTATE_RECOVER_DB_LOCK,
+                )
+                self._send(
+                    503, "application/json", b'{"error": "recovery busy, retry"}'
+                )
             except Exception:
                 log.exception("spectate recovery failed")
                 self._send(503, "application/json", b'{"error": "world unreachable"}')
