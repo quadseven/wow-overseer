@@ -16,6 +16,9 @@ import raidrun
 # overseer_guild_run. The bridge gives it back when that run ends.
 JOB = jobs.GUILD_CARRY
 SOURCE = "overseer:family-carry"
+# overseer_guild_run.dungeon_by of a carry. The column holds ten characters
+# and the realm refuses a longer word.
+CHOSEN_BY = "carry"
 
 
 @dataclass(frozen=True)
