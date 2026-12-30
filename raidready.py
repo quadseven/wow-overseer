@@ -32,6 +32,7 @@ import jobs
 import places
 import raidcraft
 import raidfloor
+import armory
 import raidgear
 import raidgoals
 import raidlineup
@@ -755,12 +756,14 @@ def _gear_line(raiders: list, gear: dict) -> str:
     )
 
 
-def fire_resistance(worn_rows: list) -> dict:
-    """name -> the fire resistance that character's worn items give."""
+def fire_resistance(worn_rows: list, book=None) -> dict:
+    """name -> the fire resistance that character's worn items give, including
+    random 'of Fire Resistance' endings and permanent fire-resistance enchants."""
+    active_book = armory.default_item_book() if book is None else book
     out: dict = {}
     for row in worn_rows:
         name = row.get("name")
-        out[name] = out.get(name, 0) + int(row.get("fire_res") or 0)
+        out[name] = out.get(name, 0) + armory.fire_resistance(row, active_book)
     return out
 
 

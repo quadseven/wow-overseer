@@ -536,6 +536,8 @@ def cross_cap_retry_minutes(name: str) -> int:
 # the last, the member is not asked to cross there again until that long after
 # the last one: the module's own campaign crossing hands a dungeon back on the
 # same count and for the same two hours (CrossingAttemptLimits).
+CROSS_DIED_REFUSAL = "the character died on the way"
+CROSS_DEATH_HOLD_MINUTES = 3 * 60
 CROSS_GROUND_GAVE_UP = "the walk to the berth gave up on the ground"
 # A crossing that held its place is a turn, not a refusal at once (#4062).
 # cross_slot_empty used to say yes to every error, so a death or a ground
@@ -546,7 +548,7 @@ CROSS_GROUND_GAVE_UP = "the walk to the berth gave up on the ground"
 # the module's words; those rows were absent from that window.
 CROSS_TURN_TAKEN = frozenset(
     {
-        "the character died on the way",
+        CROSS_DIED_REFUSAL,
         CROSS_GROUND_GAVE_UP,
         "the last yards to the berth gave no step",
         "the character left the world on the way",

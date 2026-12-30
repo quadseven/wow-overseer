@@ -86,6 +86,7 @@ import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
+import armory
 import campaignplan
 import classquest
 import fireplan
@@ -767,12 +768,15 @@ FIRE_SEATS_SQL = (
 )
 FIRE_OWNED_SQL = (
     "SELECT c.name, c.class AS class_id, it.entry, it.InventoryType, "
-    "it.subclass, it.fire_res "
+    "it.InventoryType AS inventory_type, it.subclass, it.fire_res, "
+    "it.ItemLevel AS item_level, it.Quality AS quality, "
+    "ii.randomPropertyId AS random_property_id, ii.enchantments AS enchantments "
     "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
-    "WHERE c.name IN ({holes}) AND it.fire_res > 0 AND it.class IN (2, 4)"
+    "WHERE c.name IN ({holes}) "
+    "AND (it.fire_res > 0 OR ii.randomPropertyId <> 0) AND it.class IN (2, 4)"
 )
 FIRE_ASKS_TODAY_SQL = (
     "SELECT guild, asker FROM overseer_guild_ask "
@@ -837,22 +841,24 @@ def _fire_armor_fits(
     return subclass == cap
 
 
-def fire_seat_totals(fire_seats: dict, owned_rows: list) -> tuple:
+def fire_seat_totals(fire_seats: dict, owned_rows: list, book=None) -> tuple:
     """(entries_by_name, slot_fire_by_name, totals_by_name) from FIRE_OWNED_SQL.
 
     Counts worn, bag, and personal-bank pieces that fit the seat's role armor
-    rule so already-owned pieces are not re-farmed and wrong-armor items do not
+    rule (including random 'of Fire Resistance' endings via armory.fire_resistance)
+    so already-owned pieces are not re-farmed and wrong-armor items do not
     inflate a tank's total.
     """
     entries: dict = {}
     slots: dict = {}
+    active_book = armory.default_item_book() if book is None else book
     for row in owned_rows or ():
         name = str(row.get("name") or "")
         role = fire_seats.get(name, "")
         if not role:
             continue
         entry = int(row.get("entry") or 0)
-        fire_res = int(row.get("fire_res") or 0)
+        fire_res = armory.fire_resistance(row, active_book)
         inv = int(row.get("InventoryType") or 0)
         sub = int(row.get("subclass") or 0)
         class_id = int(row.get("class_id") or 0)

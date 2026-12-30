@@ -70,7 +70,10 @@ ATTUNED_SQL = (
     "WHERE c.name IN ({holes}) AND q.quest IN ({quests})"
 )
 WORN_SQL = (
-    "SELECT c.name, it.fire_res FROM characters c "
+    "SELECT c.name, it.fire_res, it.ItemLevel AS item_level, "
+    "it.Quality AS quality, it.InventoryType AS inventory_type, "
+    "ii.randomPropertyId AS random_property_id, ii.enchantments AS enchantments "
+    "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid AND ci.bag = 0 "
     "AND ci.slot < %s JOIN item_instance ii ON ii.guid = ci.item "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "

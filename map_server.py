@@ -55,6 +55,7 @@ import council
 import craft_rhythm
 import crossing
 import decree
+import talkorder
 import priorities
 import director
 import dungeonplan
@@ -6205,9 +6206,8 @@ def _apply_queue(cur, plan) -> int:
         cur.execute(campaignqueue.CANCEL_SQL, (plan.family,))
         changed = cur.rowcount or 0
         for position, entry in enumerate(plan.entries):
-            cur.execute(campaignqueue.INSERT_SQL,
-                        (plan.family, position, entry.keyword, entry.runs,
-                         WEB_SOURCE))
+            cur.execute(*campaignqueue.insert_order(
+                plan.family, position, entry, plan.source or WEB_SOURCE))
             changed += 1
     except pymysql.err.MySQLError as exc:
         if not (exc.args and exc.args[0] in _DEGRADED):
@@ -6364,6 +6364,34 @@ def _apply_guild_run(cur, decision) -> int:
     return 1
 
 
+def _apply_talk_order(cur, talk) -> int:
+    """Persist one ordered run record in overseer_ordered_run (#4623)."""
+    try:
+        cur.execute(talkorder.CREATE_SQL)
+        cur.execute(
+            talkorder.INSERT_SQL,
+            (
+                talk.family,
+                talk.keyword,
+                talk.dungeon,
+                json.dumps(list(talk.party)),
+                json.dumps(list(talk.extra_members)),
+                talk.text,
+                talk.source,
+            ),
+        )
+    except pymysql.err.MySQLError as exc:
+        if not (exc.args and exc.args[0] in _DEGRADED):
+            raise
+        log.warning(
+            "decree: %s is not writable on this realm (%s)",
+            talkorder.TABLE,
+            exc.args[0],
+        )
+        return 0
+    return cur.rowcount or 1
+
+
 def _fetch_roster_rows() -> list:
     """The roster an order is planned against.
 
@@ -6412,6 +6440,66 @@ def _fetch_guild_members(guild=None) -> tuple[list, dict]:
             (guild_id, decree.fanout.MAX_FANOUT_TARGETS + 1),
         )
     return members, names
+
+
+def _fetch_talk_facts(text, roster_rows: list) -> dict:
+    """Live realm pre-flight facts for a run ordered in one sentence (#4623)."""
+    families: dict[str, tuple[str, ...]] = {}
+    for key in decree.family_keys(roster_rows):
+        names = tuple(
+            str(r["name"])
+            for r in decree._rows_of(roster_rows, key)
+            if int(r.get("enabled") or 0) and r.get("name")
+        )
+        if names:
+            families[key] = names
+    parsed = talkorder.parse(text if isinstance(text, str) else "", families)
+    if not parsed.ok:
+        return {"characters": {}, "presence": {}, "active_runs": {}}
+
+    party_names = list(dict.fromkeys(parsed.party))
+    characters: dict[str, dict] = {}
+    presence: dict[str, dict] = {}
+    active_runs: dict[str, dict] = {}
+    with realmread.Session(_connect) as rd:
+        if party_names:
+            holes = ", ".join(["%s"] * len(party_names))
+            rows = rd.rows(
+                "SELECT name, level, class AS class_id, race, map AS map_id "  # noqa: S608
+                f"FROM characters WHERE name IN ({holes})",
+                tuple(party_names),
+                what="characters",
+            )
+            for row in rows:
+                characters[str(row["name"])] = dict(row)
+            canonical = list(characters)
+            if canonical:
+                from apiv2 import presence as v2presence
+
+                presence = v2presence.of(rd, canonical)
+        fam_members = list(parsed.family_members)
+        if fam_members:
+            fholes = ", ".join(["%s"] * len(fam_members))
+            run_rows = rd.rows(
+                "SELECT id, leader_name, map_id, state "  # noqa: S608
+                f"FROM overseer_dungeon_run WHERE ended_at IS NULL "
+                f"AND leader_name IN ({fholes}) ORDER BY id DESC LIMIT 1",
+                tuple(fam_members),
+                what="overseer_dungeon_run",
+            )
+            if run_rows:
+                rr = run_rows[0]
+                active_runs[parsed.family] = {
+                    "id": rr.get("id"),
+                    "dungeon": achievements.dungeon_name(int(rr.get("map_id") or 0))
+                    or f"map {rr.get('map_id')}",
+                    "state": str(rr.get("state") or "inside"),
+                }
+    return {
+        "characters": characters,
+        "presence": presence,
+        "active_runs": active_runs,
+    }
 
 
 def _apply_order(order) -> int:
@@ -6484,6 +6572,8 @@ def _apply_order(order) -> int:
                 changed += _apply_priorities(cur, order.priorities)
             if order.guild_run is not None:
                 changed += _apply_guild_run(cur, order.guild_run)
+            if getattr(order, "talk", None) is not None:
+                changed += _apply_talk_order(cur, order.talk)
     finally:
         conn.close()
     return changed
@@ -7774,8 +7864,13 @@ class Handler(BaseHTTPRequestHandler):
                         if request.get("section") == decree.GUILDRUN
                         else {}
                     )
+                    talk_facts = (
+                        _fetch_talk_facts(request.get("text"), roster_rows)
+                        if request.get("section") == decree.TALK
+                        else {}
+                    )
                     order = decree.plan_order(request, roster_rows, members, guild_names,
-                                              guild_facts=facts)
+                                              guild_facts=facts, talk_facts=talk_facts)
                     changed = 0 if order.refusal else _apply_order(order)
             if order.refusal:
                 log.info("decree: refused section=%r", order.section)
@@ -7787,10 +7882,23 @@ class Handler(BaseHTTPRequestHandler):
             # answer built before it is dropped rather than served stale for
             # its window (#3624). A refusal wrote nothing and keeps it.
             SHARED_READS.discard(_shared_key("/api/decree", {}))
+            talk_order = getattr(order, "talk", None)
+            if talk_order is not None:
+                SHARED_READS.discard(_shared_key("/api/v2/run-orders", {}))
             log.info("decree: section=%s asked=%d changed=%d",
                      order.section, order.asked, changed)
-            self._send(200, "application/json",
-                       json.dumps(decree.order_result(order, changed)).encode())
+            result = decree.order_result(order, changed)
+            if talk_order is not None:
+                result["order"] = {
+                    "family": talk_order.family,
+                    "keyword": talk_order.keyword,
+                    "dungeon": talk_order.dungeon,
+                    "party": list(talk_order.party),
+                    "extra_members": list(talk_order.extra_members),
+                    "text": talk_order.text,
+                    "state": "accepted",
+                }
+            self._send(200, "application/json", json.dumps(result).encode())
         except LockNotAcquiredError:
             log.warning("decree order refused: lock %r busy", _DECREE_DB_LOCK)
             self._send(503, "application/json", b'{"error": "order busy, retry"}')

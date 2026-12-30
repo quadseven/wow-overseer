@@ -69,6 +69,12 @@ GATHERED_BY = {
 # stack never empties a guild's other jobs.
 FEEDERS_PER_RUNG = 2
 
+# Continent-wide reach for low-rung NODE/HERB feeds (#2410 Slice 2): a level-60
+# herbalist in a high zone stands 4,000-12,000 yd from Peacebloom starter zones,
+# beyond gatheraim.MAX_YARDS (2704 yd). Same-continent and guarded/death-avoid
+# checks still apply.
+FEED_MAX_YARDS = 20000.0
+
 
 # Free stacks a guild needs across its vault, bankers and crafters before a feed
 # is sent: one stack for the loot and one for the stack that follows it.
@@ -201,7 +207,9 @@ def _ordered(short) -> list:
     )
 
 
-def plan(members, starved, crafters=None, focus=None, room=None) -> dict:
+def plan(
+    members, starved, crafters=None, focus=None, room=None, raid_called=()
+) -> dict:
     """name -> Feed for the members sent back to a starved rung.
 
     `starved` is guild -> {entry: units short guild-wide}
@@ -211,22 +219,32 @@ def plan(members, starved, crafters=None, focus=None, room=None) -> dict:
     grow behind the same locks share those members.
 
     `room` is guild -> Room. A guild with no room read, or without MIN_LANDING
-    free stacks to land the loot in, sends nobody.
+    free stacks to land the loot in, sends nobody. Members named in
+    `raid_called` are never sent on a low-rung feed. Within each guild,
+    single-trade members (who can feed fewer starved rungs) are picked ahead of
+    multi-trade members so leather/stone/cloth rungs do not steal a herbalist
+    from a starved herb rung.
     """
+    called = {str(n) for n in (raid_called or ())}
     out: dict = {}
     for guild, short in sorted((starved or {}).items()):
         if not (room or {}).get(guild, Room()).enough:
             continue
-        pool = sorted(
-            (
-                m
-                for m in members
-                if m.guild == guild and guildjobs.wants_field(m, focus)
-            ),
-            key=lambda m: m.name,
-        )
+        ordered = _ordered(short)
+        candidates = [
+            m
+            for m in members
+            if m.guild == guild
+            and m.name not in called
+            and guildjobs.wants_field(m, focus)
+        ]
+        versatility = {
+            m.name: sum(1 for rung, _u in ordered if can_feed(rung, m))
+            for m in candidates
+        }
+        pool = sorted(candidates, key=lambda m: (versatility[m.name], m.name))
         at_locks: dict = {}
-        for rung, units in _ordered(short):
+        for rung, units in ordered:
             source = rung.locks or rung.entry
             sent = at_locks.get(source, 0)
             for m in pool:
@@ -250,11 +268,15 @@ def plan(members, starved, crafters=None, focus=None, room=None) -> dict:
     return out
 
 
-def unfed(members, starved, crafters=None, focus=None, room=None) -> list:
+def unfed(
+    members, starved, crafters=None, focus=None, room=None, raid_called=()
+) -> list:
     """One sentence per starved rung that no member can be sent to."""
     fed = {
         (f.guild, f.locks or f.entry)
-        for f in plan(members, starved, crafters, focus, room).values()
+        for f in plan(
+            members, starved, crafters, focus, room, raid_called=raid_called
+        ).values()
     }
     notes = []
     for guild, short in sorted((starved or {}).items()):
@@ -316,4 +338,13 @@ def line(feed: Feed) -> str:
         feed.short,
         feed.name,
         where,
+    )
+
+
+def unreachable_line(feed: Feed) -> str:
+    """One plain sentence when a planned low-rung feed cannot reach any field."""
+    return (
+        "%s (%s) was assigned low-rung feed for %s (%d short) but no safe "
+        "field on its map could be reached"
+        % (feed.name, feed.guild, feed.label, feed.short)
     )
