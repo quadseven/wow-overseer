@@ -27711,7 +27711,13 @@ class Bridge(discord.Client):
         # GUILD_FOCUS: a craft-focus guild's members all farm and craft
         # (guildjobs.THE GUILD FOCUS); unset keeps every guild's jobs.
         focus = guildjobs.focus_from_env()
-        fields = await self._job_fields(members, focus, busy) if spawn_walks else {}
+        fields = (
+            await self._job_fields(
+                members, focus, busy, avoided=_merged_death_avoided(facts)
+            )
+            if spawn_walks
+            else {}
+        )
         campaign_door = ""
         if spawn_walks:
             # An unread queue only costs the on-call stand: the pass keeps
@@ -28497,7 +28503,7 @@ class Bridge(discord.Client):
                 return step
         return None
 
-    async def _job_fields(self, members, focus=None, busy=()) -> dict:
+    async def _job_fields(self, members, focus=None, busy=(), avoided=None) -> dict:
         """name -> guildjobs.Spot for every natural maintenance member that
         holds herbalism or mining and stands somewhere readable, and every
         online member of a craft-focus guild (guildjobs.wants_field) that is
@@ -28516,38 +28522,63 @@ class Bridge(discord.Client):
         out = {}
         surveys = {}
         busy = set(busy or ())
+        avoided = avoided or {}
+        unreachable = []
         for m in members:
             if not guildjobs.wants_field(m, focus):
                 continue
             if m.name in busy and not (m.role == guildjobs.MAINTENANCE and m.eligible):
                 continue
-            # A starved low rung (lowrung.py) sends the member back to where
+            # A starved low rung (lowrung.py) sends an idle member back to where
             # it drops, ahead of the field its own level would choose.
-            fed = await self._fed_field(m, m.feed, surveys) if m.feed else None
-            if fed is not None:
-                out[m.name] = fed
-                continue
+            if m.feed and m.name not in busy:
+                az = avoided.get(m.name, ())
+                fed = (
+                    await self._fed_field(m, m.feed, surveys, avoided_zones=az)
+                    if az
+                    else await self._fed_field(m, m.feed, surveys)
+                )
+                if fed is not None:
+                    out[m.name] = fed
+                    continue
+                unreachable.append(lowrung.unreachable_line(m.feed))
             skills = _guild_gathering_skills(m)
-            spot = (await self._gathering_field(m, skills, surveys)
-                    if skills else await self._skinning_field(m))
+            az = avoided.get(m.name, ())
+            spot = (
+                (
+                    await self._gathering_field(m, skills, surveys, avoided_zones=az)
+                    if az
+                    else await self._gathering_field(m, skills, surveys)
+                )
+                if skills
+                else await self._skinning_field(m)
+            )
             # The master tailor's cloth: a crew tailor, or a member with no
             # field of its own, farms the humanoids that drop it.
             if guildjobs.farms_cloth(m, spot is not None):
                 spot = await self._cloth_field(m) or spot
             if spot is not None:
                 out[m.name] = spot
+        if unreachable:
+            _log_changed("low rung feed unreachable", unreachable)
         return out
 
-    async def _fed_field(self, member, feed, surveys):
+    async def _fed_field(self, member, feed, surveys, avoided_zones=()):
         """The field a low-rung feed (lowrung.py) sends `member` to, or None."""
         if feed.kind == lowrung.SKIN:
             return await self._skinning_field(member, feed.band)
         if feed.kind == lowrung.CLOTH:
             return await self._cloth_field(member, feed.band)
         skills = _guild_gathering_skills(member)
+        if avoided_zones:
+            return await self._gathering_field(
+                member, skills, surveys, feed.locks, avoided_zones=avoided_zones
+            )
         return await self._gathering_field(member, skills, surveys, feed.locks)
 
-    async def _gathering_field(self, member, skills, surveys, only_locks=None):
+    async def _gathering_field(
+        self, member, skills, surveys, only_locks=None, avoided_zones=()
+    ):
         # gatheraim reads {character: {skill: value}}; `skills` is this one
         # member's {skill: value}, so it goes in under the member's name.
         skills = {member.name: skills}
@@ -28563,15 +28594,18 @@ class Bridge(discord.Client):
                 _survey_job_nodes, int(member.map_id), locks)
         spawns = surveys[key]
         origin = (float(member.x), float(member.y))
+        reach = lowrung.FEED_MAX_YARDS if only_locks else gatheraim.MAX_YARDS
         candidates, _beyond = gatheraim.near_fields(
-            spawns, skills, int(member.map_id), origin)
+            spawns, skills, int(member.map_id), origin, max_yards=reach)
         zone_levels = await self._gathering_zone_levels(candidates)
         guarded = await self._gathering_guarded_zones(
             candidates, situation.side_mask([getattr(member, "race", 0)]))
+        if avoided_zones:
+            guarded = set(guarded or ()) | {int(z) for z in avoided_zones}
         choice = gatheraim.choose(
             skills=skills, standing_on=int(member.map_id), spawns=spawns,
             family_level=int(member.level), zone_levels=zone_levels, origin=origin,
-            guarded_zones=guarded)
+            guarded_zones=guarded, max_yards=reach)
         spawn = getattr(choice, "chosen", None)
         spawn = getattr(spawn, "spawn", spawn)
         if spawn is None or not getattr(spawn, "guid", 0):
@@ -49781,7 +49815,7 @@ def _with_purses_and_reserves(members, masters) -> list:
                 raid_seat=m.name in seats_by_guild.get(m.guild, ()),
             )
         out.append(dataclasses.replace(m, reserved=reserved.get(m.guild), purse=order))
-    return _with_low_rung_feeds(out, masters)
+    return _with_low_rung_feeds(out, masters, raid_called=_fetch_active_raid_seats())
 
 
 def _low_rung_room(guild, master, crafter_names) -> "lowrung.Room":
@@ -49805,7 +49839,33 @@ def _low_rung_room(guild, master, crafter_names) -> "lowrung.Room":
         return lowrung.Room()
 
 
-def _with_low_rung_feeds(members, masters) -> list:
+def _fetch_active_raid_seats() -> frozenset:
+    """Names seated on an active raid order (collation-safe)."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT s.name AS name "
+                "FROM overseer_raid_seat s "
+                "JOIN overseer_dungeon_queue q "
+                "ON q.keyword COLLATE utf8mb4_unicode_ci = s.keyword "
+                "AND q.family COLLATE utf8mb4_unicode_ci = s.family "
+                "WHERE q.status = 'active'"
+            )
+            return frozenset(
+                str(r["name"]) for r in cur.fetchall() if r.get("name")
+            )
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            log.warning(
+                "low rung feed: raid seat table/column unreadable (%s); "
+                "treating raid_called as empty",
+                exc,
+            )
+            return frozenset()
+        raise
+
+
+def _with_low_rung_feeds(members, masters, raid_called=()) -> list:
     """The members with the low rung each is sent back to farm laid on
     (lowrung.py); blocking.
 
@@ -49831,10 +49891,16 @@ def _with_low_rung_feeds(members, masters) -> list:
         if starved.get(guild):
             room[guild] = _low_rung_room(guild, master, names)
     focus = guildjobs.focus_from_env()
-    feeds = lowrung.plan(members, starved, crafters, focus, room)
-    _log_changed("low rung feed",
-                 [lowrung.line(f) for f in feeds.values()]
-                 + lowrung.unfed(members, starved, crafters, focus, room))
+    feeds = lowrung.plan(
+        members, starved, crafters, focus, room, raid_called=raid_called
+    )
+    _log_changed(
+        "low rung feed",
+        [lowrung.line(f) for f in feeds.values()]
+        + lowrung.unfed(
+            members, starved, crafters, focus, room, raid_called=raid_called
+        ),
+    )
     return [dataclasses.replace(m, feed=feeds.get(m.name)) for m in members]
 
 
