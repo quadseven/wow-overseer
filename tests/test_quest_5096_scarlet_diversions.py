@@ -1,6 +1,6 @@
 """Quest 5096 Scarlet Diversions: a scripted event no lone quester can finish.
 
-World row read 2026-12-30: QuestLevel 53, MinLevel 50, QuestSortID 28
+World row from #4634: QuestLevel 53, MinLevel 50, QuestSortID 28
 (Western Plaguelands), AllowableRaces 690, PrevQuestID 0, SpecialFlags 34,
 no area trigger, and every required item and creature column 0. SpecialFlags
 34 includes the exploration-or-event bit and there is no area trigger, so the
@@ -14,13 +14,12 @@ import unittest
 
 import classhunt
 import classquest
-import guildlevel
 import questers
 from test_questers_eligibility import ORC, catalogue, member, row
 
 WESTERN_PLAGUELANDS = 28
 QUEST_5096 = 5096
-# quest_template_addon.SpecialFlags for 5096, read 2026-12-30. Bit 2 is the
+# quest_template_addon.SpecialFlags for quest 5096 (#4634). Bit 2 is the
 # exploration-or-event flag; the other set bit is not a repeatable flag.
 SPECIAL_FLAGS = 34
 HORDE_RACES = 690
@@ -47,7 +46,7 @@ def scarlet_world():
 def quester(status=None):
     log = {} if status is None else {QUEST_5096: status}
     return member(
-        "Saelis",
+        "Torka",
         ORC,
         53,
         WESTERN_PLAGUELANDS,
@@ -58,7 +57,7 @@ def quester(status=None):
 
 def holder():
     return member(
-        "Saelis",
+        "Torka",
         ORC,
         53,
         WESTERN_PLAGUELANDS,
