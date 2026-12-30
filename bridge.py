@@ -7293,10 +7293,12 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
 
 
 def _raid_stone_wait(cur, keyword: str, family: str, names: list,
-                     seats: list) -> str:
+                     seats: list, ahead: bool = False) -> str:
     """Why a raid order waits for two at the stone, "" when it may start.
 
-    It sends the walkers it names. A read that fails holds no raid back."""
+    It sends the walkers it names. A read that fails holds no raid back. With
+    `ahead` the order still waits for its bags (_raid_stone_ahead), so the
+    clock is kept when the pair stands there."""
     if not raidrun.is_raid(keyword) or not stonegather.enabled():
         return ""
     now = time.monotonic()
@@ -7321,9 +7323,10 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                       "does not wait", campaignqueue._family(family))
         return ""
     if step.ready:
-        log.info("raid stone: %s: %s; the order starts",
-                 campaignqueue._family(family), step.why)
-        _RAID_STONE_WAIT.pop(family, None)
+        if not ahead:
+            log.info("raid stone: %s: %s; the order starts",
+                     campaignqueue._family(family), step.why)
+            _RAID_STONE_WAIT.pop(family, None)
         _RAID_STONE_HELD[family] = set(step.names)
         _RAID_STONE_GATHERING.add(family)
         return ""
@@ -7403,11 +7406,33 @@ def _raid_gather_wait(cur, keyword: str, family: str, names: list,
         or _raid_stone_wait(cur, keyword, family, names, seats)
     )
     if why:
-        _RAID_PICKED[family] = (
-            keyword, frozenset(str(seat[2]) for seat in seats), time.monotonic())
+        _raid_keep_pick(keyword, family, seats)
     else:
         _RAID_PICKED.pop(family, None)
     return why
+
+
+def _raid_stone_ahead(keyword: str, family: str, names: list,
+                      first_kill: bool = False) -> None:
+    """Ask two seats to the raid's stone while its family is still in town with
+    full bags (_raid_bag_wait), so the two waits do not stand in a row (#2571).
+    What fails here holds nothing back: the order waits for its bags."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            planned = _plan_raid_seats(cur, keyword, family, names, [], first_kill)
+            if planned is None:
+                return
+            _raid_keep_pick(keyword, family, planned[1])
+            _raid_stone_wait(cur, keyword, family, names, planned[1], ahead=True)
+    except Exception:
+        log.exception("raid stone: %s: nobody was asked to the stone while the "
+                      "family is in town", campaignqueue._family(family))
+
+
+def _raid_keep_pick(keyword: str, family: str, seats: list) -> None:
+    """Remember the seats a waiting raid order picked on this pass."""
+    _RAID_PICKED[family] = (
+        keyword, frozenset(str(seat[2]) for seat in seats), time.monotonic())
 
 
 # family -> (keyword, names, when): the seats a waiting raid order picked on its
@@ -8946,6 +8971,9 @@ def _apply_queue_move(
         )
         if bag_why:
             written = _withheld(withheld, bag_why)[0]
+            ahead = globals().get("_raid_stone_ahead")
+            if ahead is not None:
+                ahead(move.keyword, family, names, move.first_kill)
         else:
             written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
                                   withheld=withheld, first_kill=move.first_kill,
