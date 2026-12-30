@@ -43,6 +43,12 @@ WALK_SECONDS = guildroute.FAR_WALK_FOLLOW_SECONDS
 # A seat whose walk to the stone ended without it standing there is not asked
 # again at once: the next nearest goes.
 WALK_REST_SECONDS = 1800.0
+# While a raid order is under way, a seat rests less between two walks to the
+# stone and is asked at most MAX_REGATHER_WALKS times per order (#2571).
+REGATHER_REST_SECONDS = 300.0
+MAX_REGATHER_WALKS = 3
+# Refusal when the module is already walking the seat to the door: loses no try.
+WALK_BUSY = "a walk is already under way for this character"
 # The order does not wait for the pair for ever. An Upper Spire order waits less:
 # only five of its ten seats can click. They are picked by who can reach the stone
 # (spirerun.with_reach), and one of them needs up to 20 minutes for its walk.
@@ -107,6 +113,7 @@ class Walk:
 
     age: float
     open: bool
+    busy: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +177,11 @@ def clickers(seats, stone) -> tuple:
     return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
 
 
+def walk_busy(detail) -> bool:
+    """Whether a walk refusal means the module is already walking the seat."""
+    return WALK_BUSY in str(detail or "")
+
+
 def raid_group(seats) -> int:
     """The active raid's group id, or 0 before the raid has formed."""
     for seat in seats:
@@ -181,11 +193,10 @@ def raid_group(seats) -> int:
     return 0
 
 
-def _may_walk(seat: Seat, stone, walks: dict, raid: int = 0) -> bool:
+def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     walk = walks.get(seat.name)
     rested = walk is None or (not walk.open and walk.age >= WALK_REST_SECONDS)
-    other_group = bool(seat.group) and seat.group != raid
-    free = not (seat.head or seat.family or seat.busy or other_group)
+    free = not (seat.head or seat.family or seat.busy or seat.group)
     return (
         free
         and seat.alive
@@ -196,18 +207,13 @@ def _may_walk(seat: Seat, stone, walks: dict, raid: int = 0) -> bool:
 
 
 def pair(
-    seats,
-    stone,
-    walks: dict,
-    waited: float,
-    limit: float = PAIR_WAIT_SECONDS,
-    raid: int = 0,
+    seats, stone, walks: dict, waited: float, limit: float = PAIR_WAIT_SECONDS
 ) -> Pair:
     """Whether two seats stand at the stone, or who walks there next.
 
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
     `waited` is how long the order has waited for the pair, `limit` the longest
-    it does (pair_wait); `raid` is the active raid's group id (0 before start).
+    it does (pair_wait).
     """
     there = clickers(seats, stone)
     if len(there) >= 2:
@@ -226,7 +232,7 @@ def pair(
     ]
     want = 2 - len(there) - len(coming)
     near = sorted(
-        (s for s in seats if s.name not in there and _may_walk(s, stone, walks, raid)),
+        (s for s in seats if s.name not in there and _may_walk(s, stone, walks)),
         key=lambda s: (yards(s, stone), s.name),
     )
     walkers = tuple(s.name for s in near[: max(0, want)])
@@ -234,6 +240,60 @@ def pair(
     if not names:
         return Pair(False, why="no free seat is on the stone's continent")
     why = "waits for two at the stone: %s" % ", ".join(names)
+    return Pair(False, there, walkers, why, names)
+
+
+def _may_regather(seat: Seat, stone, walks: dict, tries: dict, raid: int) -> bool:
+    if not raid or seat.group != raid:
+        return False
+    if seat.head or seat.family or seat.busy or not seat.alive or seat.in_combat:
+        return False
+    if tries.get(seat.name, 0) >= MAX_REGATHER_WALKS:
+        return False
+    walk = walks.get(seat.name)
+    rested = walk is None or (not walk.open and walk.age >= REGATHER_REST_SECONDS)
+    return rested and yards(seat, stone) < math.inf
+
+
+def regather(seats, stone, walks: dict, tries: dict | None = None) -> Pair:
+    """Send seats of the active raid's own group to the stone while under way.
+
+    Picks the nearest eligible seats on the stone's continent (within NEAR_YARDS
+    or not), at most two standing or walking there at a time, at most
+    MAX_REGATHER_WALKS per seat per order, with REGATHER_REST_SECONDS between
+    two walks of one seat.
+    """
+    raid = raid_group(seats)
+    if not raid:
+        return Pair(False, why="the raid has not formed yet")
+    raid_seats = [s for s in seats if s.group == raid]
+    there = clickers(raid_seats, stone)
+    if len(there) >= 2:
+        why = "%s and %s stand at the stone" % there[:2]
+        return Pair(True, there[:2], why=why, names=there[:2])
+    coming = [
+        s.name
+        for s in raid_seats
+        if s.name not in there
+        and s.name in walks
+        and walks[s.name].open
+        and walks[s.name].age < WALK_SECONDS
+    ]
+    want = 2 - len(there) - len(coming)
+    counts = tries or {}
+    near = sorted(
+        (
+            s
+            for s in raid_seats
+            if s.name not in there and _may_regather(s, stone, walks, counts, raid)
+        ),
+        key=lambda s: (yards(s, stone), s.name),
+    )
+    walkers = tuple(s.name for s in near[: max(0, want)])
+    names = (*there, *coming, *walkers)
+    if not names:
+        return Pair(False, why="no free raid seat is on the stone's continent")
+    why = "regathers two at the stone: %s" % ", ".join(names)
     return Pair(False, there, walkers, why, names)
 
 

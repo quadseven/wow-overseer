@@ -367,49 +367,82 @@ class TheRaidIsSummoned(_World):
         self.assertFalse(self.once(order=False))
         self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
 
-    def test_an_active_raid_without_two_at_the_stone_sends_a_new_pair(self):
-        # Ticket #2571: order started with nobody at the stone while seats are far.
+    def test_an_active_raid_with_four_far_and_one_at_stone_sends_nearest_second(self):
+        # Ticket #2571: one at the stone, four far seats -> nearest second seat walks.
         self.seats = {
-            "Ana": stonegather.Seat("Ana", "dps", 0, 900.0, 200.0, group=9),
+            "Bonk": stonegather.Seat("Bonk", "dps", 0, 105.0, 200.0, group=9),
+            "Ana": stonegather.Seat("Ana", "dps", 0, 300.0, 200.0, group=9),
             "Bo": stonegather.Seat("Bo", "dps", 0, 800.0, 200.0, group=9),
             "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
-            "Lil": stonegather.Seat("Lil", "healer", 1, group=9),
+            "Far1": stonegather.Seat("Far1", "healer", 1, group=9),
+            "Far2": stonegather.Seat("Far2", "dps", 1, group=9),
+            "Far3": stonegather.Seat("Far3", "dps", 1, group=9),
+        }
+        bridge._RAID_STONE_HELD["Zed"] = {"Bonk"}
+        self.assertFalse(self.once())
+        walk = "walk-to-spawn gameobject:700 max:20000 stay:2400"
+        self.assertEqual(self.rows, [("Ana", "job", walk, "")])
+        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Bonk", "Ana"})
+        self.assertEqual(self.this._raid_ferry_names, {"Bonk", "Ana"})
+
+    def test_a_refused_walk_is_asked_again_and_loses_no_try(self):
+        # Ticket #2571: refusal 'a walk is already under way for this character'
+        # is no try, so after 300s the seat is asked again without losing a try.
+        self.seats = {
+            "Bonk": stonegather.Seat("Bonk", "dps", 0, 105.0, 200.0, group=9),
+            "Ana": stonegather.Seat("Ana", "dps", 0, 800.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+        }
+        bridge._RAID_STONE_HELD["Zed"] = {"Bonk"}
+        # Ask Ana 4 times with busy refusal each time: never hits the 3-walk cap.
+        busy = {"Ana": stonegather.Walk(300.0, False, busy=True)}
+        for _ in range(4):
+            self.rows.clear()
+            with mock.patch.object(
+                bridge, "_raid_stone_active_walks", return_value=busy
+            ):
+                self.assertFalse(self.once())
+            self.assertEqual([r[0] for r in self.rows], ["Ana"])
+        self.assertEqual(self.this._raid_stone_asked[7]["walk_tries"].get("Ana", 0), 0)
+        # Normal finished/refused walks DO count and stop at MAX_REGATHER_WALKS (3).
+        done = {"Ana": stonegather.Walk(300.0, False, busy=False)}
+        for _ in range(stonegather.MAX_REGATHER_WALKS):
+            self.rows.clear()
+            with mock.patch.object(
+                bridge, "_raid_stone_active_walks", return_value=done
+            ):
+                self.assertFalse(self.once())
+        self.rows.clear()
+        with mock.patch.object(bridge, "_raid_stone_active_walks", return_value=done):
+            self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+
+    def test_a_raid_inside_sends_nobody(self):
+        # Ticket #2571: when the head is inside the raid map, nobody is sent.
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 800.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 900.0, 200.0, group=9),
+            "Zed": stonegather.Seat(
+                "Zed", "tank", raidrun.MOLTEN_CORE_MAP, head=True, family=True, group=9
+            ),
         }
         bridge._RAID_STONE_HELD.clear()
         self.assertFalse(self.once())
-        walk = "walk-to-spawn gameobject:700 max:20000 stay:2400"
-        self.assertEqual(self.rows, [("Bo", "job", walk, ""), ("Ana", "job", walk, "")])
-        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Ana", "Bo"})
-        self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
-
-    def test_one_at_the_stone_asks_for_one_more_and_does_not_repeat_walk(self):
-        self.seats = {
-            "Ana": stonegather.Seat("Ana", "dps", 0, 102.0, 200.0, group=9),
-            "Bo": stonegather.Seat("Bo", "dps", 0, 800.0, 200.0, group=9),
-            "Cy": stonegather.Seat("Cy", "dps", 0, 900.0, 200.0, group=9),
-            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
-        }
-        bridge._RAID_STONE_HELD["Zed"] = {"Ana"}
-        self.assertFalse(self.once())
-        walk = "walk-to-spawn gameobject:700 max:20000 stay:2400"
-        self.assertEqual(self.rows, [("Bo", "job", walk, "")])
-        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Ana", "Bo"})
-        self.rows.clear()
-        walks = {"Bo": stonegather.Walk(60.0, True)}
-        with mock.patch.object(bridge, "_raid_stone_active_walks", return_value=walks):
-            self.assertFalse(self.once())
         self.assertEqual(self.rows, [])
-        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Ana", "Bo"})
 
-    def test_another_groups_member_is_not_pulled_to_the_stone(self):
+    def test_head_family_and_other_groups_are_never_sent(self):
         self.seats = {
-            "Ana": stonegather.Seat("Ana", "dps", 0, 102.0, 200.0, group=9),
-            "Bo": stonegather.Seat("Bo", "dps", 0, 200.0, 200.0, group=4),
-            "Cy": stonegather.Seat("Cy", "dps", 0, 900.0, 200.0, group=9),
+            "Bonk": stonegather.Seat("Bonk", "dps", 0, 105.0, 200.0, group=9),
+            "Yan": stonegather.Seat(
+                "Yan", "dps", 0, 150.0, 200.0, family=True, group=9
+            ),
+            "Ungrouped": stonegather.Seat("Ungrouped", "dps", 0, 160.0, 200.0, group=0),
+            "Other": stonegather.Seat("Other", "dps", 0, 170.0, 200.0, group=4),
             "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
         }
+        bridge._RAID_STONE_HELD["Zed"] = {"Bonk"}
         self.assertFalse(self.once())
-        self.assertEqual([row[0] for row in self.rows], ["Cy"])
+        self.assertEqual(self.rows, [])
 
     def test_a_released_order_does_not_regather(self):
         self.seats = {
