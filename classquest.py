@@ -386,6 +386,17 @@ RELEASED_KILLS = {
 }
 
 
+# A REWARD THAT TEACHES NOTHING IS NO CLASS REWARD. Relic of the Earthen Ring
+# (14100 Horde, 14111 Alliance) asks a shaman for the four totems the Calls of
+# Earth, Fire, Water and Air hand over and gives one relic that stands for them.
+# Its RewardSpell is 0; the spell it displays (66747) only makes that item. It read
+# as a reward every shaman owed: those that lacked a totem, or kept them in the
+# bank, took it over and over, ahead of the Call they still owed, and could never
+# hand it in. It is neither owed nor taken. The four Calls stay, and one a log
+# holds complete is still handed in (handins).
+NO_CLASS_REWARD = frozenset({14100, 14111})
+
+
 def released_objects(objectives) -> frozenset:
     """The gameobject entries whose use frees one of the objective creature
     entries `objectives` (RELEASED_KILLS), for the object spawn read."""
@@ -1248,7 +1259,7 @@ class Quest:
 
     @property
     def rewards(self) -> bool:
-        return bool(self.spells)
+        return bool(self.spells) and self.id not in NO_CLASS_REWARD
 
     def admits(self, race: int) -> bool:
         return not self.races or bool(int(self.races) & (1 << (int(race) - 1)))
