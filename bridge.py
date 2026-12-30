@@ -27359,11 +27359,38 @@ class Bridge(discord.Client):
                 taken += 1
             log.info("%s %s took %d of %d item(s) out of the mailbox",
                      guildpost.LOG_PREFIX, visit.receiver, taken, len(visit.takes))
+            await self._delete_empty_letters(visit.receiver)
         except pymysql.err.MySQLError:
             log.exception("%s following walk row %d failed",
                           guildpost.LOG_PREFIX, row_id)
         finally:
             self._post_walks.pop(visit.receiver, None)
+
+    async def _delete_empty_letters(self, receiver: str) -> None:
+        """Delete the empty letters of a member who stands at a mailbox (#4710).
+
+        Read again here, not from the plan before the walk, and judged by the
+        rule the family's own mail pass has (`mailrun.empty_deletes`). The
+        module refuses a letter that still carries anything by itself too.
+        """
+        letters = mailrun.letters_from_rows(
+            await asyncio.to_thread(_fetch_mail, [receiver]), [receiver])
+        deletes = mailrun.empty_deletes(letters)
+        rows = []
+        for letter in deletes:
+            row_id = await asyncio.to_thread(
+                _insert_crafter_row, receiver, mailrun.command(letter), "mail",
+                "%s:%s" % (guildpost.CLEAR_SOURCE, receiver))
+            if not row_id:
+                break
+            rows.append(row_id)
+        if not rows:
+            return
+        # The rows run in order, so the last answer means all were tried.
+        status, detail = await self._crafter_row_answer(rows[-1])
+        log.info("%s %s throws %d empty letter(s) of %d away (last row %d, %s%s)",
+                 guildpost.LOG_PREFIX, receiver, len(rows), len(letters), rows[-1],
+                 status or "no answer", ": " + detail if status == "error" else "")
 
     async def _crafter_mail_loop(self) -> None:
         """The designated crafters' recipe pickup (#248), on its own clock."""
