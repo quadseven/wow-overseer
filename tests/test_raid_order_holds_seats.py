@@ -41,6 +41,10 @@ class WhoIsCalled(unittest.TestCase):
                 self.assertEqual(guildrun.live_raid_seats(rows)[0], frozenset())
                 self.assertEqual(guildrun.called_raid_seats(rows), {"Warlock"})
 
+    def test_a_long_gathering_keeps_them(self):
+        rows = [seat("Warlock", "ASSEMBLE", 90, 85)]
+        self.assertEqual(guildrun.called_raid_seats(rows), {"Warlock"})
+
     def test_a_raid_inside_keeps_them(self):
         self.assertEqual(
             guildrun.called_raid_seats([seat("Warlock", "CLEAR", 90, 10)]), {"Warlock"}
@@ -49,7 +53,7 @@ class WhoIsCalled(unittest.TestCase):
     def test_a_raid_that_stopped_gathering_lets_them_go(self):
         rows = [
             seat("Over", "IDLE", 90, 5, "ubrs"),
-            seat("Hung", "ASSEMBLE", 90, 61, "moltencore"),
+            seat("Hung", "ASSEMBLE", 200, 181, "moltencore"),
             seat("Never", None, 9 * 24 * 60, None, "zulgurub"),
         ]
         self.assertEqual(guildrun.called_raid_seats(rows), frozenset())

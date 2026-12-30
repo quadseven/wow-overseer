@@ -264,6 +264,7 @@ import towntrip
 import deathcells
 import hearthcast
 import hearthcast_data
+import raidhearth
 import strandhearth
 import townerrand
 import townslot
@@ -22706,6 +22707,10 @@ class Bridge(discord.Client):
         await asyncio.sleep(min(cycle, 120.0))
         while not self.is_closed():
             try:
+                await self._hearth_called_raid_seats()
+            except Exception:
+                log.exception("raid hearth: pass failed; retrying next cycle")
+            try:
                 await self._hearth_stranded_followers()
             except Exception:
                 log.exception("strand hearth: pass failed; retrying next cycle")
@@ -22745,6 +22750,36 @@ class Bridge(discord.Client):
                 sent += 1
                 log.info("rebind: %s is bound at another inn and stands at %s's; "
                          "asked to bind here", name, leader)
+        return sent
+
+    async def _hearth_called_raid_seats(self) -> int:
+        """Send a seat a raid has called to the raid by its own hearthstone, where
+        that saves it the sea or a long walk, its family's head first
+        (raidhearth). The stone is the member's own item; nothing is granted."""
+        raids = await asyncio.to_thread(_fetch_gathering_raids)
+        doors = await asyncio.to_thread(guildjobs.entrances) if raids else {}
+        sent = 0
+        for (family, keyword), seats in sorted(raids.items()):
+            door = doors.get(str(raidrun.MAPS.get(keyword)))
+            if not door:
+                continue
+            names = sorted(seats)
+            positions = await asyncio.to_thread(_fetch_positions, names)
+            reads = await asyncio.to_thread(_movement_reads, names)
+            facts = await asyncio.to_thread(
+                hearthcast_data.read_from, _connect, names, log)
+            backed_off = await asyncio.to_thread(
+                _hearth_backed_off_names, names, raidhearth.SOURCE,
+                guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
+            head, followers = await asyncio.to_thread(_fetch_raid_family, family)
+            go, held = raidhearth.plan(
+                hearthcast.members(names, positions, reads["binds"],
+                                   reads["hearthed"], facts),
+                door, head, followers, backed_off)
+            for name in go:
+                await asyncio.to_thread(_insert_hearth, name, raidhearth.SOURCE)
+            sent += len(go)
+            log.info("%s", raidhearth.summary_line(family, keyword, go, held))
         return sent
 
     async def _hearth_stranded_followers(self) -> int:
@@ -40852,6 +40887,24 @@ def _fetch_called_raid_seats() -> frozenset:
     """The seats a raid has called (guildrun.called_raid_seats). Blocking."""
     with _connect() as conn, conn.cursor() as cur:
         return guildrun.called_raid_seats(_raid_seated_names(cur))
+
+
+def _fetch_gathering_raids() -> dict:
+    """The raids that are called and not yet inside (guildrun.gathering_raids).
+    Blocking."""
+    with _connect() as conn, conn.cursor() as cur:
+        return guildrun.gathering_raids(_raid_seated_names(cur))
+
+
+def _fetch_raid_family(family: str) -> tuple:
+    """(the head, the names that follow it) of one roster family. Blocking."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT name, `lead` FROM overseer_roster "
+            "WHERE family = %s AND enabled = 1", (family,))
+        rows = list(cur.fetchall())
+    head = next((str(r["name"]) for r in rows if r["lead"]), "")
+    return head, {str(r["name"]) for r in rows} - {head}
 
 
 def _active_guild_run_names() -> list:
