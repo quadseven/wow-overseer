@@ -9744,9 +9744,7 @@ def _join_once(*parts) -> str:
     return "; ".join(said)
 
 
-def _level_blocked_why(
-    m, world, campaign, loop, avoided_zones=(), classes=None, recent=()
-) -> str:
+def _level_blocked_why(m, world, campaign, loop, avoided_zones=()) -> str:
     """Why the level walk starts nowhere, or "": no world read, a member
     offline or fighting, a member at the level cap, or a roster family member
     whose family holds a campaign or who is not standing on death ground
@@ -9766,12 +9764,6 @@ def _level_blocked_why(
     on_ground = _on_death_ground(m, loop, avoided_zones)
     if m.level >= guildlevel.LEVEL_CAP and not on_ground:
         return "it is at the level cap"
-    if (
-        m.level >= guildlevel.LEVEL_CAP
-        and m.role == RAIDER
-        and works_class_quest(m, classes, recent)
-    ):
-        return "it owes a class quest"
     if m.name in world.roster and (campaign or not on_ground):
         return "it is a roster family member, walked by the family route"
     return ""
@@ -9871,15 +9863,7 @@ def _level_decision(
     # The opening refusals (no world, offline or fighting, at the cap, and
     # the roster refusal with the death loop's escape ahead of it) are
     # _level_blocked_why's read.
-    blocked = _level_blocked_why(
-        m,
-        world,
-        campaign,
-        loop,
-        avoided_zones=avoid_zones,
-        classes=classes,
-        recent=recent,
-    )
+    blocked = _level_blocked_why(m, world, campaign, loop, avoided_zones=avoid_zones)
     if blocked:
         return None, "", "", blocked
     why, bands, opens = _level_outgrown(m, world, loop, avoided_zones=avoid_zones)
@@ -9913,6 +9897,14 @@ def _level_decision(
         return (*level_orb_step(m, choice, why, recent, cap), "")
     if choice.crosses:
         return (*level_cross_step(m, choice, why, recent), "")
+    if (
+        classes is not None
+        and int(m.level or 0) >= guildlevel.LEVEL_CAP
+        and m.role == RAIDER
+        and not m.raid_called
+        and works_class_quest(m, classes, recent)
+    ):
+        return None, "", "", "it owes a class quest"
     master = choice.master
     place = choice.place or master.name
     if guildlevel.there(m.map_id, m.x, m.y, master):
@@ -10771,7 +10763,11 @@ def death_loop_first(
         if step is not None:
             return step, step.said, held, ""
         # An owed class quest always comes before a level walk (#4431).
-        if works_class_quest(m, book, recent):
+        if (
+            book is not None
+            and not m.raid_called
+            and works_class_quest(m, book, recent)
+        ):
             return None
         step = death_loop_resume(
             m, loop, recent, leveling, cap, avoided_zones=avoided_zones
@@ -10800,13 +10796,20 @@ def death_loop_first(
     )
     if step is not None:
         return step, step.said, held, ""
-    # An owed class quest always comes before a level walk (#4431).
-    if works_class_quest(m, book, recent):
-        return None
     step, doing, note = level_step(
         m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
     )
     if step is None and _goes_by_class_quest(m, note, recent):
+        return None
+    # A same-map level walk never comes before an owed class quest (#4431);
+    # boats keep their own class_ashore bound above.
+    if (
+        step is not None
+        and not _rides_across(step)
+        and book is not None
+        and not m.raid_called
+        and works_class_quest(m, book, recent)
+    ):
         return None
     if home_in_loop_zone(m, loop, avoided_zones):
         where = loop.place if home_in_loop_zone(m, loop) else _home_place(m)
