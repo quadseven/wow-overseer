@@ -334,6 +334,9 @@ FOCUS_ITEMS = {
     23749: 223,
     # QUEST 746 BROKEN TOOLS: Prospector's Pick (4702) works at the Forge, focus 3.
     4702: 3,
+    # QUEST 3883 ALIEN ECOLOGY (#4538): the Unused Scraping Vial (11132) works
+    # beside a Gorishi Hive Hatchery, spell focus 463 (gameobject 174793).
+    11132: 463,
 }
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
@@ -533,6 +536,8 @@ def cross_cap_retry_minutes(name: str) -> int:
 # the last, the member is not asked to cross there again until that long after
 # the last one: the module's own campaign crossing hands a dungeon back on the
 # same count and for the same two hours (CrossingAttemptLimits).
+CROSS_DIED_REFUSAL = "the character died on the way"
+CROSS_DEATH_HOLD_MINUTES = 3 * 60
 CROSS_GROUND_GAVE_UP = "the walk to the berth gave up on the ground"
 # A crossing that held its place is a turn, not a refusal at once (#4062).
 # cross_slot_empty used to say yes to every error, so a death or a ground
@@ -543,7 +548,7 @@ CROSS_GROUND_GAVE_UP = "the walk to the berth gave up on the ground"
 # the module's words; those rows were absent from that window.
 CROSS_TURN_TAKEN = frozenset(
     {
-        "the character died on the way",
+        CROSS_DIED_REFUSAL,
         CROSS_GROUND_GAVE_UP,
         "the last yards to the berth gave no step",
         "the character left the world on the way",

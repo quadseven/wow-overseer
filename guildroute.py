@@ -239,12 +239,25 @@ def far_slots_free(open_rows, at_once=FAR_WALKS_AT_ONCE):
     return max(0, int(at_once) - int(open_rows))
 
 
+WALK_IN_FLIGHT_REASON = "character is on a flight path"
+CROSS_IN_FLIGHT_REASON = "the character is in flight"
+IN_FLIGHT_REASONS = frozenset({WALK_IN_FLIGHT_REASON, CROSS_IN_FLIGHT_REASON})
+
+
 def refused_far_full(words) -> bool:
     """Whether a walk was refused because the realm has as many far walks
     under way as it allows (classquest.REALM_FULL_REASON): the one refusal a
     guild job's step waits out in the step (Bridge._wait_far_turn) instead of
     ending on it (#4431)."""
     return classquest.REALM_FULL_REASON in str(words or "")
+
+
+def refused_in_flight(words) -> bool:
+    """Whether a walk or crossing was refused because the character is on a
+    flight path: the step waits for landing instead of spending the try
+    (#4431)."""
+    text = str(words or "")
+    return any(reason in text for reason in IN_FLIGHT_REASONS)
 
 
 def walk_cap(far_supported) -> float:

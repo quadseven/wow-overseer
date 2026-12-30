@@ -171,6 +171,7 @@ class FakeCluster:
         self.seq = 0
         self.now = "2026-11-15T10:00:00Z"
         self.fail = {}
+        self.forbid_named_get = set()
         self._seed()
 
     def _seed(self):
@@ -259,6 +260,12 @@ class FakeCluster:
         sel = rest[rest.index("-l") + 1] if "-l" in rest else None
         name = rest[1] if len(rest) > 1 and not rest[1].startswith("-") else None
         if name:
+            if kind in self.forbid_named_get:
+                return (
+                    1,
+                    "",
+                    f'Error from server (Forbidden): {kind} "{name}" is forbidden',
+                )
             o = self.objs.get((kind, ns, name))
             return (
                 (0, json.dumps(o), "")

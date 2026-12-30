@@ -881,13 +881,13 @@ def choose(wearer: Wearer, worn, carried, book=None) -> tuple:
     return tuple(out)
 
 
-def _fire(row) -> int:
-    return _int((row or {}).get("fire_res"))
+def _fire(row, book=None) -> int:
+    return armory.fire_resistance(row, book)
 
 
-def _fire_rank(row) -> tuple:
+def _fire_rank(row, book=None) -> tuple:
     return (
-        _fire(row),
+        _fire(row, book),
         _is_worn(row),
         _int(row.get("item_level")),
         -int(row["item_guid"]),
@@ -903,16 +903,16 @@ def _unique_conflict(left, right) -> bool:
     )
 
 
-def _fire_slots(wearer, worn, unworn) -> list:
+def _fire_slots(wearer, worn, unworn, book=None) -> list:
     slots = _by_group(worn, "equipment_slot", WORN_GROUP)
     for row in unworn:
         group = (SINGLE | PAIRS).get(_inv(row))
-        if group and _fire(row) > 0 and not refusal(row, wearer):
+        if group and _fire(row, book) > 0 and not refusal(row, wearer):
             slots.setdefault(group, []).append(row)
     paired = set(PAIRS.values())
     out = []
     for group, rows in sorted(slots.items()):
-        best, *rest = sorted(rows, key=_fire_rank, reverse=True)
+        best, *rest = sorted(rows, key=lambda r: _fire_rank(r, book), reverse=True)
         second = None
         if group in paired:
             second = next((r for r in rest if not _unique_conflict(best, r)), None)
@@ -921,23 +921,23 @@ def _fire_slots(wearer, worn, unworn) -> list:
         free = [s for s, g in WORN_GROUP.items() if g == group and s not in kept]
         for row in chosen:
             slot = _int(row["equipment_slot"]) if _is_worn(row) else free.pop(0)
-            if _fire(row) > 0:
+            if _fire(row, book) > 0:
                 out.append((slot, row))
     return out
 
 
-def _fire_hand_rank(hands) -> tuple:
+def _fire_hand_rank(hands, book=None) -> tuple:
     rows = [row for row in hands if row is not None]
     worn = sum(_is_worn(row) for row in rows)
     return (
-        sum(map(_fire, rows)),
+        sum(_fire(r, book) for r in rows),
         worn,
         worn - len(rows),  # Avoid an extra equip for no fire gain.
-        tuple(map(_fire_rank, rows)),
+        tuple(_fire_rank(r, book) for r in rows),
     )
 
 
-def _fire_hands(wearer, worn, unworn) -> tuple:
+def _fire_hands(wearer, worn, unworn, book=None) -> tuple:
     main = _worn_in(worn, MAIN_HAND_SLOT)
     off = _worn_in(worn, OFF_HAND_SLOT)
     pool = _hand_pool(wearer, main, off, unworn)
@@ -950,17 +950,17 @@ def _fire_hands(wearer, worn, unworn) -> tuple:
     ]
     if not need_shield:
         pairs.extend((row, None) for row in pool.twos)
-    best = max(pairs, key=_fire_hand_rank, default=(None, None))
-    if sum(map(_fire, best)) <= _fire(main) + _fire(off):
+    best = max(pairs, key=lambda h: _fire_hand_rank(h, book), default=(None, None))
+    if sum(_fire(r, book) for r in best) <= _fire(main, book) + _fire(off, book):
         best = (main, off)
     return tuple(
         (slot, row)
         for slot, row in zip((MAIN_HAND_SLOT, OFF_HAND_SLOT), best, strict=True)
-        if row is not None and (_fire(row) > 0 or not _is_worn(row))
+        if row is not None and (_fire(row, book) > 0 or not _is_worn(row))
     )
 
 
-def mc_fire_loadout(seat: str, wearer: Wearer, owned) -> tuple:
+def mc_fire_loadout(seat: str, wearer: Wearer, owned, book=None) -> tuple:
     """Unworn pieces to put on for a fire-targeted Molten Core seat.
 
     Pass one character's scored gear rows, one per instance, including worn,
@@ -971,11 +971,13 @@ def mc_fire_loadout(seat: str, wearer: Wearer, owned) -> tuple:
     The caller owns bank visits, timed equip orders and run-end restoration.
     """
     return tuple(
-        row for _slot, row in mc_fire_set(seat, wearer, owned) if not _is_worn(row)
+        row
+        for _slot, row in mc_fire_set(seat, wearer, owned, book=book)
+        if not _is_worn(row)
     )
 
 
-def mc_fire_set(seat: str, wearer: Wearer, owned) -> tuple:
+def mc_fire_set(seat: str, wearer: Wearer, owned, book=None) -> tuple:
     """The whole set of `mc_fire_loadout`, as (equipment slot, row) pairs.
 
     Worn pieces the plan keeps for their fire resistance are in it, so an order
@@ -986,8 +988,10 @@ def mc_fire_set(seat: str, wearer: Wearer, owned) -> tuple:
     worn, unworn = [], []
     for row in owned:
         (worn if _is_worn(row) else unworn).append(row)
-    hands = _fire_hands(wearer, worn, [r for r in unworn if _inv(r) in HAND_TYPES])
-    return hands + tuple(_fire_slots(wearer, worn, unworn))
+    hands = _fire_hands(
+        wearer, worn, [r for r in unworn if _inv(r) in HAND_TYPES], book=book
+    )
+    return hands + tuple(_fire_slots(wearer, worn, unworn, book=book))
 
 
 def waiting_on_skill(wearer: Wearer, worn, carried, book=None) -> tuple:

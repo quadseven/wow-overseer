@@ -73,6 +73,7 @@ import statistics
 from dataclasses import dataclass, field, replace
 
 import armory
+import bag_pressure
 import bankpolicy
 import boundgear
 import craft
@@ -1022,8 +1023,44 @@ def _give(stacks, need: Need, carried: dict, item: Item, given: dict) -> dict:
     return out
 
 
-def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
-    """SELL at the fair price when it beats the vendor, else VENDOR, else KEEP."""
+def _sell_or_vendor(
+    stack, item, price, price_why, kind, why, *, house_closed: bool = False
+) -> Decision:
+    """SELL at the fair price when it beats the vendor, else VENDOR, else KEEP.
+
+    When `house_closed` is True (#2605), never emit SELL: route priced
+    common/uncommon non-protected items to VENDOR and keep rare+, unpriced,
+    Darkmoon cards, librams, class books and protected recipes.
+    """
+    if house_closed:
+        protected = (
+            item.quality >= 3
+            or bag_pressure.is_darkmoon(item.name)
+            or item.name.startswith("Libram of ")
+            or _is_class_book(item)
+            or (item.item_class == ITEM_CLASS_RECIPE and bool(_recipe_protected(item)))
+        )
+        if not protected and item.sell_price > 0:
+            return Decision(
+                stack,
+                item.name,
+                VENDOR,
+                kind,
+                why,
+                note="auction house is closed: routed to vendor",
+                worth=item.sell_price * max(1, stack.count),
+                item_class=item.item_class,
+                quality=item.quality,
+                class_book=_is_class_book(item),
+            )
+        return Decision(
+            stack,
+            item.name,
+            KEEP,
+            kind,
+            why,
+            note="auction house is closed: kept rather than vendored",
+        )
     beats = disposition.AUCTION_BEATS_VENDOR_BY
     if price > 0 and price >= max(1, item.sell_price) * beats:
         return Decision(stack, item.name, SELL, kind, why, price=price, note=price_why)
@@ -1051,7 +1088,9 @@ def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
     )
 
 
-def _vault_decisions(mine, item, kind, target, why, outside, price, price_why):
+def _vault_decisions(
+    mine, item, kind, target, why, outside, price, price_why, house_closed: bool = False
+):
     """(decisions without the hand-offs, the stacks the vault keeps).
 
     THE MEMBERS' OWN STOCK IS EATEN FIRST: it is in the bags where the casts
@@ -1072,7 +1111,15 @@ def _vault_decisions(mine, item, kind, target, why, outside, price, price_why):
             keep_stacks.append(stack)
         else:
             decisions.append(
-                _sell_or_vendor(stack, item, price, price_why, SURPLUS, why)
+                _sell_or_vendor(
+                    stack,
+                    item,
+                    price,
+                    price_why,
+                    SURPLUS,
+                    why,
+                    house_closed=house_closed,
+                )
             )
     return decisions, keep_stacks
 
@@ -1413,6 +1460,7 @@ def _plan_item(
     raid_seats,
     gear_upgrades=None,
     book=_ITEM_BOOK_UNLOADED,
+    house_closed: bool = False,
 ):
     """Judge one item, record its target, and decide each of its vault stacks."""
     if gear_upgrades is not None and _is_uncommon_vault_gear(item):
@@ -1444,7 +1492,15 @@ def _plan_item(
             )
         return
     decisions, keep_stacks = _vault_decisions(
-        mine, item, kind, target, why, effective_outside, price, price_why
+        mine,
+        item,
+        kind,
+        target,
+        why,
+        effective_outside,
+        price,
+        price_why,
+        house_closed=house_closed,
     )
     gives = _plan_gives(
         keep_stacks, item, kind, members, need, carried, acc.given, raid_seats
@@ -1479,6 +1535,7 @@ def plan(
     guild: str = "",
     gear_upgrades=None,
     book=_ITEM_BOOK_UNLOADED,
+    house_closed: bool = False,
 ) -> Forecast:
     """The vault's forecast.
 
@@ -1514,6 +1571,7 @@ def plan(
             raid_seats,
             gear_upgrades,
             book=book,
+            house_closed=house_closed,
         )
     return Forecast(
         tuple(acc.lines),
@@ -1706,7 +1764,12 @@ class Facts:
     extra: frozenset = frozenset()
 
     def plan(
-        self, house: int = 0, *, gear_upgrades=None, book=_ITEM_BOOK_UNLOADED
+        self,
+        house: int = 0,
+        *,
+        gear_upgrades=None,
+        book=_ITEM_BOOK_UNLOADED,
+        house_closed: bool = False,
     ) -> Forecast:
         """The forecast over these facts, named for their guild."""
         forecast = plan(
@@ -1722,6 +1785,7 @@ class Facts:
             guild=self.guild,
             gear_upgrades=gear_upgrades,
             book=book,
+            house_closed=house_closed,
         )
         return replace(forecast, guild=self.guild)
 

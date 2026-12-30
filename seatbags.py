@@ -406,6 +406,31 @@ def attach_gifts(members, banked, bankers_for, cap, gifts=()) -> list:
     return out
 
 
+def attach_muster_fire(members, own_banked, bankers_for, cap) -> list:
+    """Attach a mustering Molten Core seat's own banked fire-resistance guids
+    when a banker is reachable on its way (within `cap` on its current map),
+    and keep those pieces out of `plan_bank` (#4750)."""
+    guids: dict = {}
+    for name, guid in sorted(own_banked or ()):
+        guids.setdefault(name, []).append(int(guid))
+    going = [m for m in members if m.name in guids]
+    spots = _spots_for(going, guids, bankers_for) if going else []
+    out = []
+    for m in members:
+        if m.name not in guids:
+            out.append(m)
+            continue
+        mine = set(guids[m.name])
+        if any(int(c.guid) in mine for c in m.plan_bank):
+            kept = tuple(c for c in m.plan_bank if int(c.guid) not in mine)
+            m = replace(m, plan_bank=kept)
+        spot = nearest_banker(m, spots, cap)
+        if spot is not None:
+            m = replace(m, muster_fire_banked=tuple(guids[m.name]), banker=spot)
+        out.append(m)
+    return out
+
+
 class Memo:
     """Each seat's last plan, so the whole bags are read and planned at most
     once in REFRESH_SECONDS per seat, not on every guild job pass."""
