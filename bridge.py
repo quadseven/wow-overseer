@@ -22688,12 +22688,17 @@ class Bridge(discord.Client):
         if auction_open and leader:
             teams = await asyncio.to_thread(_fetch_teams, [leader])
             house = auction.TEAM_HOUSE.get(teams.get(leader, ""), 0)
-            # A CLOSED HOUSE HOLDS NOTHING BACK (#778): no market means no
-            # AUCTION route, so the stack goes on to the vendor.
-            listings = ([] if await self._house_is_closed(house) else
-                        await asyncio.to_thread(
-                            _fetch_auction_listings,
-                            sorted({s.entry for s in stacks}), house))
+            # A CLOSED HOUSE HOLDS NOTHING BACK (#778, #2261): clear
+            # auction_open along with market so past-target surplus stacks
+            # (which _past_target_route otherwise prices at the vendor floor)
+            # also route to the vendor instead of stalling behind a closed house.
+            if await self._house_is_closed(house):
+                auction_open = False
+                listings = []
+            else:
+                listings = await asyncio.to_thread(
+                    _fetch_auction_listings,
+                    sorted({s.entry for s in stacks}), house)
             for listing in listings:
                 market[listing.entry] = min(
                     market.get(listing.entry, listing.per_unit), listing.per_unit)

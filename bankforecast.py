@@ -108,7 +108,15 @@ ITEM_CLASS_GEM = 3
 ITEM_CLASS_TRADE_GOODS = 7
 ITEM_CLASS_RECIPE = 9
 POOR = 0
+COMMON = 1
 QUEST_BONDING = 4
+
+CONSUMABLE_SCROLL = 4
+CONSUMABLE_ENHANCEMENT = 6
+# Crafted Leatherworking skill-up armor kits from craft.py (Light 2304,
+# Heavy 4265, Thick 8173). Restricting subclass 6 to these keeps raid weapon
+# oils and sharpening stones untouched.
+SURPLUS_ARMOR_KITS = frozenset({2304, 4265, 8173})
 
 JEWELCRAFTING = guildshare.SKILL_LINES["jewelcrafting"]
 
@@ -901,6 +909,38 @@ def _give_class_books(
     return out
 
 
+def _is_surplus_consumable(item: Item) -> str:
+    """Reason a vault consumable is surplus vendor goods, or '' to keep it.
+
+    Covers common scrolls (class 0, subclass 4, also in
+    vendorsale.CONSUMABLE_LET_GO) and the crafted Leatherworking skill-up
+    armor kits (class 0, subclass 6, SURPLUS_ARMOR_KITS). Quest items,
+    zero-price items, reputation-gated items, and non-common items stay
+    unjudged.
+    """
+    if (
+        item.item_class != ITEM_CLASS_CONSUMABLE
+        or item.quality != COMMON
+        or item.sell_price <= 0
+        or item.start_quest != 0
+        or item.bonding == QUEST_BONDING
+        or item.required_reputation != 0
+    ):
+        return ""
+    if item.subclass == CONSUMABLE_SCROLL:
+        return "a common scroll; bots do not cast scrolls"
+    if item.subclass == CONSUMABLE_ENHANCEMENT and item.entry in SURPLUS_ARMOR_KITS:
+        return "a common leatherworking skill-up armor kit"
+    return ""
+
+
+def _item_fair_price(item: Item, history, house: int) -> tuple:
+    """Fair price for `item`, skipping auction pricing for vendor consumables."""
+    if _is_surplus_consumable(item):
+        return 0, "vendor consumable"
+    return fair_price(history, item.entry, house)
+
+
 def judge(
     item: Item,
     held: int,
@@ -931,6 +971,9 @@ def judge(
         return _judge_recipe(item, held, members)
     if _is_lockbox(item):
         return _judge_lockbox(item, held, members)
+    consumable_why = _is_surplus_consumable(item)
+    if consumable_why:
+        return SURPLUS, 0, consumable_why
     if item.item_class == ITEM_CLASS_GEM:
         return _judge_gem(item, held, members)
     if item.item_class == ITEM_CLASS_TRADE_GOODS:
@@ -1144,7 +1187,7 @@ def _plan_item(
     surplus = max(0, total - target)
     if kind == NOW and target > total:
         acc.starved[item.entry] = target - total
-    price, price_why = fair_price(history, item.entry, house)
+    price, price_why = _item_fair_price(item, history, house)
     if surplus and kind in (NOW, LATER, SURPLUS, JUNK):
         acc.over[item.entry] = "the guild holds %d %s against a target of %d" % (
             total,
