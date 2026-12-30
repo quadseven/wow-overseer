@@ -823,6 +823,8 @@ class Member:
     # Completed quest -> personal bank stacks missing from the bags (#4400).
     quest_withdrawals: dict = field(default_factory=dict)
     quest_banker: classquest.Spawn | None = None
+    # Active aura spell ids read from character_aura (e.g. 23179 Taint of Shadow).
+    auras: frozenset = frozenset()
 
     def skill(self, skill_id) -> tuple:
         value, cap = self.skills.get(int(skill_id), (0, 0))
@@ -11591,6 +11593,254 @@ def _quest_rows(m, move, spot, cap) -> tuple:
     )
 
 
+def _rows_after_turnin(m, move) -> tuple:
+    """Follow-up quest rows taken immediately after a hand-in in the same trip.
+    Lord Banehollow (7623) takes 7624 while the 20-minute disguise lasts."""
+    if (
+        move.kind == classquest.TURN_IN
+        and int(move.quest) == classquest.BANEHOLLOW_QUEST
+    ):
+        return (
+            guildcorps.Row(
+                "quest",
+                "take quest:%d" % classquest.BANEHOLLOW_FOLLOWUP,
+                "",
+                source_for(classquest.ACTION, m.name),
+            ),
+        )
+    return ()
+
+
+def _banehollow_counts(name, recent) -> tuple[int, int, bool]:
+    """(bought_today, drunk_today, aura_fresh) for Shadowy Potion (18802)."""
+    buy_prefix = "entry:%d " % classquest.SHADOWY_POTION_ITEM
+    drink_cmd = "use-item-here item:%d" % classquest.SHADOWY_POTION_ITEM
+    bought = 0
+    drunk = 0
+    fresh = False
+    for r in recent or ():
+        if r.name != name or r.status not in ("applied", "delivered"):
+            continue
+        age = int(r.age_minutes)
+        if age >= 24 * 60:
+            continue
+        cmd = str(r.command or "")
+        if cmd.startswith(buy_prefix):
+            bought += 1
+        elif cmd == drink_cmd:
+            drunk += 1
+            if age < classquest.TAINT_OF_SHADOW_MINUTES:
+                fresh = True
+    return bought, drunk, fresh
+
+
+def _banehollow_cross_step(m, dest, recent, why):
+    """Cross to `dest` for Lord Banehollow (7623) when crossing is allowed."""
+    if class_crossing_cooling(m.name, recent):
+        return None, "", ""
+    if dest in class_walls(m.name, recent):
+        return None, "", ""
+    step = guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        classquest.BANEHOLLOW_QUEST,
+        why,
+        rows=(
+            guildcorps.Row(
+                "job",
+                classquest.cross_command(dest),
+                "",
+                source_for(classquest.CROSS_ACTION, m.name),
+            ),
+        ),
+        goal=classquest.CONTINENTS[dest],
+    )
+    return step, why, ""
+
+
+def _banehollow_buy_step(m, recent, cap, bought, drunk):
+    """Buy 1 Shadowy Potion (18802) at Gorzeeki on map 0, or cross to map 0."""
+    if (
+        bought >= classquest.SHADOWY_POTION_DAILY_CAP
+        or drunk >= classquest.SHADOWY_POTION_DAILY_CAP
+    ):
+        return (
+            None,
+            "",
+            "%s reached daily cap of %d Shadowy Potions for Lord Banehollow"
+            % (m.name, classquest.SHADOWY_POTION_DAILY_CAP),
+        )
+    if int(m.money) < classquest.SHADOWY_POTION_COPPER:
+        return (
+            None,
+            "",
+            "%s waits for 6 gold to buy Shadowy Potion for Lord Banehollow" % m.name,
+        )
+    if int(m.map_id) != 0:
+        return _banehollow_cross_step(
+            m,
+            0,
+            recent,
+            "%s crosses to Eastern Kingdoms to buy Shadowy Potion for Lord Banehollow"
+            % m.name,
+        )
+    if m.free_slots is not None and int(m.free_slots) < 1:
+        return (
+            None,
+            "",
+            "%s waits for 1 free bag slot to buy Shadowy Potion for Lord Banehollow"
+            % m.name,
+        )
+    said = (
+        "%s walks to Gorzeeki Wildeyes to buy 1 Shadowy Potion for Lord Banehollow"
+        % (m.name)
+    )
+    step = guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        classquest.BANEHOLLOW_QUEST,
+        said,
+        rows=(
+            guildcorps.Row(
+                "buy",
+                "entry:%d count:1 max:%d"
+                % (
+                    classquest.SHADOWY_POTION_ITEM,
+                    guildcorps._ceiling(classquest.SHADOWY_POTION_COPPER),
+                ),
+                "",
+                source_for(classquest.ACTION, m.name),
+            ),
+        ),
+        walk=guildcorps.Row(
+            "buy",
+            "walk-to-vendor item:%d%s"
+            % (classquest.SHADOWY_POTION_ITEM, _cap_word(cap)),
+            "",
+            source_for(classquest.ACTION + "-walk", m.name),
+        ),
+        goal="Gorzeeki Wildeyes",
+    )
+    return step, said, ""
+
+
+def _banehollow_trip_step(m, book, ender, recent, cap, drunk):
+    """Cross to Kalimdor with Shadowy Potion, or drink at Shadow Hold and hand in."""
+    if drunk >= classquest.SHADOWY_POTION_DAILY_CAP:
+        return (
+            None,
+            "",
+            "%s reached daily cap of %d Shadowy Potions for Lord Banehollow"
+            % (m.name, classquest.SHADOWY_POTION_DAILY_CAP),
+        )
+    if int(m.map_id) != 1:
+        return _banehollow_cross_step(
+            m,
+            1,
+            recent,
+            "%s crosses to Kalimdor with Shadowy Potion for Lord Banehollow" % m.name,
+        )
+    safe = book.banehollow_safe
+    if safe is None:
+        return None
+    said = (
+        "%s walks to Shadow Hold, drinks Shadowy Potion, hands in Lord Banehollow (7623), and takes 7624"
+        % (m.name)
+    )
+    step = guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        classquest.BANEHOLLOW_QUEST,
+        said,
+        rows=(
+            guildcorps.Row(
+                "quest",
+                "%s item:%d" % (classquest.USE_HERE, classquest.SHADOWY_POTION_ITEM),
+                "",
+                source_for(classquest.ACTION, m.name),
+            ),
+            guildcorps.Row(
+                "job",
+                "walk-to-spawn creature:%d%s" % (int(ender.guid), _cap_word(cap)),
+                "",
+                source_for(classquest.ACTION + "-walk", m.name),
+            ),
+            guildcorps.Row(
+                "quest",
+                "turnin quest:%d" % classquest.BANEHOLLOW_QUEST,
+                "",
+                source_for(classquest.ACTION, m.name),
+            ),
+            guildcorps.Row(
+                "quest",
+                "take quest:%d" % classquest.BANEHOLLOW_FOLLOWUP,
+                "",
+                source_for(classquest.ACTION, m.name),
+            ),
+        ),
+        walk=guildcorps.Row(
+            "job",
+            "walk-to-spawn creature:%d%s" % (int(safe.guid), _cap_word(cap)),
+            "",
+            source_for(classquest.ACTION + "-walk", m.name),
+        ),
+        goal=safe.name or "Shadow Hold",
+    )
+    return step, said, ""
+
+
+BANEHOLLOW_FAST_WALK_ENV = "OVERSEER_FAST_WALK"
+
+
+def banehollow_walk_fast() -> bool:
+    """Whether the module's walk speed is fast enough to cross from Niby
+    (14469) to Lord Banehollow (9516) inside the 20-minute Taint of Shadow
+    aura. Off until the walk-speed roll lands so nobody spends 6 gold for
+    nothing."""
+    return os.environ.get(BANEHOLLOW_FAST_WALK_ENV, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def _banehollow_step(m, book, recent, cap, *, walk_fast=None):
+    """Buy one Shadowy Potion (18802) at Gorzeeki on map 0, cross to Felwood,
+    drink at Niby the Almighty (14469) outside Shadow Hold, hand in 7623, and
+    take 7624 in one trip. Returns (step, doing, note) or None when not
+    applicable."""
+    if book is None or m.map_id is None or not m.alive:
+        return None
+    if (
+        int((m.quest_log or {}).get(classquest.BANEHOLLOW_QUEST, 0))
+        != classquest.STATUS_COMPLETE
+        or classquest.BANEHOLLOW_QUEST in m.quests_done
+        or classquest.TAINT_OF_SHADOW_SPELL in m.auras
+    ):
+        return None
+    quest = book.quest(classquest.BANEHOLLOW_QUEST)
+    ender = next(
+        (s for s in (quest.enders if quest is not None else ()) if int(s.map_id) == 1),
+        None,
+    )
+    if ender is None:
+        return None
+    fast = banehollow_walk_fast() if walk_fast is None else bool(walk_fast)
+    if not fast:
+        return (
+            None,
+            "",
+            "%s waits for faster module walk speed before spending 6 gold on Shadowy Potion"
+            % m.name,
+        )
+    bought, drunk, fresh = _banehollow_counts(m.name, recent)
+    if fresh:
+        return None
+    if m.count(classquest.SHADOWY_POTION_ITEM) == 0:
+        return _banehollow_buy_step(m, recent, cap, bought, drunk)
+    return _banehollow_trip_step(m, book, ender, recent, cap, drunk)
+
+
 def _rows_after_take(m, move, book, cap, recent=()) -> tuple:
     """The walk and the use that follow a take in its own step, () for most
     quests: a circle a script summons on the take, gone about two minutes later
@@ -12217,6 +12467,10 @@ def class_step(
         if held:
             return None, "", _join(note, held)
     if move is None:
+        bh = _banehollow_step(m, book, recent, cap)
+        if bh is not None:
+            step, doing, why = bh
+            return step, doing, _join(note, why)
         return None, "", note
     if m.role == FAMILY:
         # A roster family member takes only a class step it can make in the gap
@@ -12413,7 +12667,11 @@ def _class_move_step(
         classquest.ACTION,
         int(move.quest),
         move.said,
-        rows=(row, *_rows_after_take(m, move, book, cap, recent)),
+        rows=(
+            row,
+            *_rows_after_take(m, move, book, cap, recent),
+            *_rows_after_turnin(m, move),
+        ),
         walk=walk,
         goal=spot.name,
     )

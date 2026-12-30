@@ -49840,6 +49840,11 @@ def _class_book():
         return _CLASS_BOOK
     with _connect() as conn, conn.cursor() as cur:
         reads = _class_book_reads(cur)
+        safe_rows = (
+            _job_read(cur, "shadow hold safe", classquest.SHADOW_HOLD_SAFE_SQL)
+            if reads is not None
+            else []
+        )
     if reads is None:
         return None
     *world, summon_rows, held_rows, condition_rows, isle_orb_rows, late_rows = reads
@@ -49850,6 +49855,7 @@ def _class_book():
         condition_rows=condition_rows,
         isle_orb_rows=isle_orb_rows,
         late_rows=late_rows,
+        banehollow_safe=safe_rows,
     )
     _CLASS_BOOK_NO_CONDITIONS = not condition_rows
     if _CLASS_BOOK_NO_CONDITIONS:
@@ -50315,6 +50321,14 @@ def _fetch_job_facts(family_names: list) -> dict:
             spells=ids([guildjobs.RITUAL_OF_SUMMONING, *sorted(guildjobs.CRAFT_SPELLS),
                         *(book.spell_ids() if book else ()), *reagent_spells])))
         log_rows, done_rows = _class_member_reads(cur, book, everyone)
+        aura_rows = _job_read(
+            cur,
+            "class auras",
+            "SELECT guid, spell FROM character_aura WHERE guid IN ({guids}) AND spell = %s".format(  # noqa: S608
+                guids=everyone
+            ),
+            (classquest.TAINT_OF_SHADOW_SPELL,),
+        )
         worn_rows = _job_read(cur, "worn gear", _JOB_WORN_SQL.format(guids=everyone))
         rewarded_rows = _job_read(cur, "rewarded quests",
                                   _JOB_REWARDED_SQL.format(guids=everyone))
@@ -50353,7 +50367,8 @@ def _fetch_job_facts(family_names: list) -> dict:
                                  supplies=supplies, rewarded_rows=rewarded_rows,
                                  bag_slots=_job_bag_slots(room),
                                  worn=_job_worn(worn_rows),
-                                 stranded_rows=stranded_rows)
+                                 stranded_rows=stranded_rows,
+                                 aura_rows=aura_rows)
     facts["class_book"] = book
     facts["spell_reagents"] = spell_reagents
     facts["quest_asks"] = guildjobs.quest_asks_from_rows(quest_ask_rows)
@@ -50637,7 +50652,7 @@ def _job_map_ids(members):
 
 def _family_job_members(rows, family, skills, known, carried, eligible,
                         quest_state, free_slots, supplies, rewarded,
-                        bag_slots, worn):
+                        bag_slots, worn, auras=None):
     """Build between-run family seats separately from the guild lineup."""
     family_rows = [row for row in rows if str(row["name"]) in family]
     if not family_rows:
@@ -50645,14 +50660,15 @@ def _family_job_members(rows, family, skills, known, carried, eligible,
     return _guild_members_and_crafters(
         family_rows, set(), {str(row["name"]): guildjobs.FAMILY for row in family_rows},
         skills, known, carried, eligible, quest_state, free_slots, supplies,
-        rewarded, bag_slots, worn,
+        rewarded, bag_slots, worn, auras=auras,
     )[0]
 
 
 def _job_facts_from_rows(rows, family_names, eligible, skill_rows, spell_rows, item_rows,
                          recent_rows, pending_rows, log_rows=(), done_rows=(),
                          free_slots=None, supplies=None, rewarded_rows=None,
-                         bag_slots=None, worn=None, stranded_rows=()) -> dict:
+                         bag_slots=None, worn=None, stranded_rows=(),
+                         aura_rows=()) -> dict:
     """The rows the job reads, turned into guildjobs' facts. `stranded_rows`
     are the no-trainer refusals older than the recent read (#1453)."""
     family = set(family_names)
@@ -50667,14 +50683,18 @@ def _job_facts_from_rows(rows, family_names, eligible, skill_rows, spell_rows, i
     skills, known = _guild_skills_and_spells(skill_rows, spell_rows)
     carried = guildjobs.carried_from_rows(item_rows)
     quest_state = _class_quest_state(log_rows, done_rows)
+    auras: dict = {}
+    for r in aura_rows or ():
+        auras.setdefault(int(r["guid"]), set()).add(int(r["spell"]))
     members, crafters = _guild_members_and_crafters(
         rows, family, role_of, skills, known, carried, eligible,
         quest_state, free_slots or {}, supplies,
-        _rewarded_of(rewarded_rows), bag_slots or {}, worn or {})
+        _rewarded_of(rewarded_rows), bag_slots or {}, worn or {},
+        auras=auras)
     class_candidates = _unassigned_class_candidates(
         rows, family, role_of, skills, known, carried, eligible, quest_state,
         free_slots or {}, supplies, _rewarded_of(rewarded_rows), bag_slots or {},
-        worn or {})
+        worn or {}, auras=auras)
     pending = _job_pending_names(pending_rows)
     map_id_by_name = _job_map_ids(members)
     # THE ROSTER FAMILY, read as members of role FAMILY (familyclass.py, #2336):
@@ -50684,6 +50704,7 @@ def _job_facts_from_rows(rows, family_names, eligible, skill_rows, spell_rows, i
         rows, family, skills, known, carried, eligible,
         quest_state, free_slots or {}, supplies,
         _rewarded_of(rewarded_rows), bag_slots or {}, worn or {},
+        auras=auras,
     )
     return {
         "members": members, "class_candidates": class_candidates,
@@ -50757,7 +50778,7 @@ def _rewarded_of(rows):
 
 def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, eligible,
                                 quest_state=({}, {}, {}, {}, {}), free_slots=None, supplies=None,
-                                rewarded=None, bag_slots=None, worn=None):
+                                rewarded=None, bag_slots=None, worn=None, auras=None):
     """Convert fetched guild rows into members, crafters, and quest facts."""
     members, crafters = [], {}
     quest_log, quests_done, quest_progress, quest_items, quest_kills = quest_state
@@ -50808,13 +50829,14 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             worn=(worn or {}).get(name),
             follows=bool(int(r.get("group_leader") or 0))
             and int(r.get("group_leader") or 0) != guid,
-            grouped=bool(int(r.get("group_leader") or 0))))
+            grouped=bool(int(r.get("group_leader") or 0)),
+            auras=frozenset((auras or {}).get(guid, ()))))
     return members, crafters
 
 
 def _unassigned_class_candidates(rows, family, role_of, skills, known, carried,
                                  eligible, quest_state, free_slots, supplies,
-                                 rewarded, bag_slots, worn):
+                                 rewarded, bag_slots, worn, auras=None):
     """The guild seats outside the lineup that may receive class work only."""
     candidates = [
         row for row in rows
@@ -50823,7 +50845,7 @@ def _unassigned_class_candidates(rows, family, role_of, skills, known, carried,
     roles = {str(row["name"]): guildjobs.UNASSIGNED for row in candidates}
     members, _crafters = _guild_members_and_crafters(
         candidates, set(), roles, skills, known, carried, eligible, quest_state,
-        free_slots, supplies, rewarded, bag_slots, worn)
+        free_slots, supplies, rewarded, bag_slots, worn, auras=auras)
     return members
 
 

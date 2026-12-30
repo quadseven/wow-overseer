@@ -1044,6 +1044,36 @@ class Quest:
         return not self.races or bool(int(self.races) & (1 << (int(race) - 1)))
 
 
+# LORD BANEHOLLOW (7623) AND SHADOWY POTION (18802 / SPELL 23179) (#4431).
+# Lord Banehollow (entry 9516, map 1 Felwood Shadow Hold) has faction 1434,
+# hostile to both Alliance and Horde, so own_side rightly keeps handins shut
+# for any undisguised member. Drinking Shadowy Potion (item 18802, 6 gold at
+# Gorzeeki Wildeyes 14437 on map 0) grants Taint of Shadow (spell 23179, 20m),
+# opening the hand-in of 7623 and immediate take of 7624 in one trip.
+BANEHOLLOW_QUEST = 7623
+BANEHOLLOW_FOLLOWUP = 7624
+SHADOWY_POTION_ITEM = 18802
+TAINT_OF_SHADOW_SPELL = 23179
+TAINT_OF_SHADOW_MINUTES = 20
+SHADOWY_POTION_COPPER = 6 * 100 * 100
+SHADOWY_POTION_DAILY_CAP = 2
+# Niby the Almighty (14469) at (5414, -738, 345) stands above ground outside
+# Shadow Hold, beyond the Jaedenar spawns. Never search by distance: entry
+# 11020 ("Remains of Trey Lightforge") is faction 35 and nearer, but lies deep
+# inside the cave surrounded by hostile faction 1434 spawns.
+SHADOW_HOLD_SAFE_ENTRY = 14469
+SHADOW_HOLD_SAFE_SQL = (
+    "SELECT c.guid, c.id AS entry, c.map AS map_id, "
+    "c.position_x AS x, c.position_y AS y, c.position_z AS z, "
+    "ct.name AS name, 0 AS enemy_group "
+    "FROM acore_world.creature c "
+    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
+    "WHERE c.id = 14469 AND c.map = 1 "
+    "ORDER BY c.guid "
+    "LIMIT 1"
+)
+
+
 @dataclass(frozen=True)
 class Book:
     """Every class quest, and the reward groups they make."""
@@ -1058,6 +1088,9 @@ class Book:
     # Quests past the classic cap, for the hand-in of a complete one alone
     # (`handins`): no move takes, hunts or owes one.
     late: dict = field(default_factory=dict)
+    # Nearest neutral spawn outside Shadow Hold on map 1 where a warlock drinks
+    # Shadowy Potion (18802) before walking in to Lord Banehollow (7623).
+    banehollow_safe: Spawn | None = None
 
     def quest_ids(self) -> list:
         return sorted({*self.quests, *self.late})
@@ -1107,6 +1140,8 @@ class Book:
                 out.update(q.provided)
                 out.update(i for i, _n in q.items)
                 out.update(u.item for u in q.uses if u.item)
+        if self.quest(BANEHOLLOW_QUEST) is not None:
+            out.add(SHADOWY_POTION_ITEM)
         return sorted(out)
 
     def use_entries(self) -> tuple:
@@ -1591,6 +1626,7 @@ def build(
     condition_rows=(),
     isle_orb_rows=(),
     late_rows=(),
+    banehollow_safe=None,
 ) -> Book:
     """The Book from the world's rows.
 
@@ -1646,13 +1682,27 @@ def build(
         for r in isle_orb_rows or ()
         if _int(r.get("entry")) == ISLE_ORB_ENTRY and _int(r.get("map_id")) == 0
     )
+    safe_spot = _banehollow_safe(banehollow_safe)
     return Book(
         quests,
         {k: sorted(v) for k, v in groups.items()},
         trained,
         isle_orbs,
         _late(late_rows, quests, ends),
+        safe_spot,
     )
+
+
+def _banehollow_safe(rows) -> Spawn | None:
+    """Pick Niby the Almighty (SHADOW_HOLD_SAFE_ENTRY) on map 1, or None."""
+    if rows is None:
+        return None
+    items = (rows,) if isinstance(rows, (dict, Spawn)) else rows
+    for item in items:
+        spot = _spawn(item) if isinstance(item, dict) else item
+        if int(spot.entry) == SHADOW_HOLD_SAFE_ENTRY and int(spot.map_id) == 1:
+            return spot
+    return None
 
 
 def _late(rows, quests, ends) -> dict:
@@ -3124,7 +3174,13 @@ def handins(book: Book, member) -> list:
             continue
         if _status(member, qid) != STATUS_COMPLETE:
             continue
-        option = (TURN_IN, quest, _nearest(member, own_side(member, quest.enders)), qid)
+        if qid == BANEHOLLOW_QUEST and TAINT_OF_SHADOW_SPELL in getattr(
+            member, "auras", ()
+        ):
+            enders = list(quest.enders)
+        else:
+            enders = own_side(member, quest.enders)
+        option = (TURN_IN, quest, _nearest(member, enders), qid)
         out.append(_move_of(member, option, (quest.klass, ())))
     return sorted(out, key=lambda m: m.kind != TURN_IN)
 
