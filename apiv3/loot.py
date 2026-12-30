@@ -9,9 +9,24 @@ already being read.
 
 THE CAP IS SAID OUT LOUD. The event read holds at most LOOT_EVENT_LIMIT
 rows. When the source returns that many rows, older stories are named
-unknown in the envelope rather than absent. A failed source is a partial
-answer with null stories and named unknowns, never an empty list, and no
-exception words ride here. The loot council board stays out of this page.
+unknown (`stories.older_stories`) while `sources.loot.state` stays `ok`
+and `partial` stays `false`: hitting the rolling event cap is the normal
+steady state on a busy realm, not a degraded source. A failed source is a
+partial answer with null stories and named unknowns, never an empty list,
+and no exception words ride here. The loot council board stays out of this
+page.
+
+CURSOR ORDERING DECISION. Stories sort newest-first by `(at, id_kind, id)`.
+Because `at` is the latest step time of a story, an unseen older story that
+gains a new step between page 1 and page 2 moves above page 1's cursor and
+is skipped for that paging session (never duplicated).
+
+NAMED ITEM AND CLIP FIELDS. This read stands behind `ITEM_REQUIRED_FIELDS`
+(`entry`, `name`, `quality`, `quality_name`), `ITEM_OPTIONAL_FIELDS`
+(`ilvl`, `icon`, `wowhead`, `slot`, `subclass`), `CLIP_REQUIRED_FIELDS`
+(`url`, `kind`), `CLIP_OPTIONAL_FIELDS` (`view_note`), and optional string
+`clip_note`. Unlisted keys (such as `tooltip`) are stripped; wrong types
+turn that story into one unreadable story in a partial 200 answer.
 """
 
 from __future__ import annotations
@@ -34,6 +49,10 @@ DEFAULT_SOURCE_LIMIT = 2000
 TTL_SECONDS = 5.0
 STALE_SECONDS = 30.0
 _ID_KINDS = (lootstory.ID_KIND_ITEM_GUID, lootstory.ID_KIND_EVENT)
+ITEM_REQUIRED_FIELDS = ("entry", "name", "quality", "quality_name")
+ITEM_OPTIONAL_FIELDS = ("ilvl", "icon", "wowhead", "slot", "subclass")
+CLIP_REQUIRED_FIELDS = ("url", "kind")
+CLIP_OPTIONAL_FIELDS = ("view_note",)
 _ITEM_TEXT = ("name", "quality_name")
 _ITEM_EXTRA_TEXT = ("icon", "slot", "subclass")
 
@@ -76,11 +95,41 @@ def _item(raw) -> dict | None:
         "quality": raw["quality"],
         "quality_name": raw["quality_name"],
     }
+    if "ilvl" in raw and raw["ilvl"] is not None:
+        if not _whole(raw["ilvl"]) or raw["ilvl"] < 0:
+            return None
+        out["ilvl"] = raw["ilvl"]
+    if "wowhead" in raw and raw["wowhead"] is not None:
+        if not isinstance(raw["wowhead"], str) or not raw["wowhead"].startswith(
+            "https://"
+        ):
+            return None
+        out["wowhead"] = raw["wowhead"]
     for field in _ITEM_EXTRA_TEXT:
         if field in raw and raw[field] is not None:
             if not isinstance(raw[field], str):
                 return None
             out[field] = raw[field]
+    return out
+
+
+def _clip(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    url = raw.get("url")
+    kind = raw.get("kind")
+    if (
+        not isinstance(url, str)
+        or not (url.startswith("/clips/") or url.startswith("https://"))
+        or not isinstance(kind, str)
+        or not kind
+    ):
+        return None
+    out = {"url": url, "kind": kind}
+    if "view_note" in raw and raw["view_note"] is not None:
+        if not isinstance(raw["view_note"], str):
+            return None
+        out["view_note"] = raw["view_note"]
     return out
 
 
@@ -97,9 +146,9 @@ def _story(row) -> dict | None:
         return None
     if not isinstance(row.get("guild"), str):
         return None
-    if row.get("at") is not None and not isinstance(row.get("at"), str):
+    if not isinstance(row.get("at"), str) or not row["at"]:
         return None
-    if row.get("since") is not None and not isinstance(row.get("since"), str):
+    if not isinstance(row.get("since"), str) or not row["since"]:
         return None
     item = _item(row.get("item"))
     if item is None:
@@ -110,20 +159,28 @@ def _story(row) -> dict | None:
         "item": item,
         "guild": row["guild"],
         "line": row["line"],
-        "at": row.get("at"),
-        "since": row.get("since"),
+        "at": row["at"],
+        "since": row["since"],
     }
-    for field in ("clip", "poster"):
-        if field in row and row[field] is not None:
-            if not isinstance(row[field], str):
-                return None
-            out[field] = row[field]
+    if "clip" in row and row["clip"] is not None:
+        clip = _clip(row["clip"])
+        if clip is None:
+            return None
+        out["clip"] = clip
+    if "clip_note" in row and row["clip_note"] is not None:
+        if not isinstance(row["clip_note"], str):
+            return None
+        out["clip_note"] = row["clip_note"]
     return out
 
 
 def _place(row: dict) -> tuple[str, str, int]:
-    """A story's place in newest-first order: event time, id_kind, then id."""
-    return (row["at"] or "", row["id_kind"], row["id"])
+    """A story's place in newest-first order: event time, id_kind, then id.
+
+    Because `at` advances when a story gains a new step, an unseen story that
+    moves above page 1's cursor between pages is skipped for that session.
+    """
+    return (row["at"], row["id_kind"], row["id"])
 
 
 def _cursor(row: dict) -> str:
@@ -132,7 +189,7 @@ def _cursor(row: dict) -> str:
 
 
 def _after(raw: str) -> tuple[str, str, int] | None:
-    if len(raw) > 512:
+    if not raw or len(raw) > 512 or not raw.isascii():
         return None
     try:
         padded = raw + "=" * (-len(raw) % 4)
@@ -143,7 +200,8 @@ def _after(raw: str) -> tuple[str, str, int] | None:
         return None
     after = held["after"]
     if (
-        held["v"] != 1
+        not _whole(held["v"])
+        or held["v"] != 1
         or not isinstance(after, list)
         or len(after) != 3
         or not isinstance(after[0], str)
@@ -155,7 +213,7 @@ def _after(raw: str) -> tuple[str, str, int] | None:
     return (after[0], after[1], after[2])
 
 
-def _page(limit: int, source_limit: int = DEFAULT_SOURCE_LIMIT, **over) -> dict:
+def _page(limit: int, source_limit: int | None = DEFAULT_SOURCE_LIMIT, **over) -> dict:
     page = {
         "limit": limit,
         "returned": None,
@@ -183,13 +241,22 @@ def _failed(now_at: int, limit: int) -> dict:
 
 def _source_cap(
     payload: dict, unknowns: list[str]
-) -> tuple[int, int | None, bool | None]:
-    raw_limit = payload.get("source_limit")
-    source_limit = (
-        raw_limit if _whole(raw_limit) and raw_limit > 0 else DEFAULT_SOURCE_LIMIT
-    )
+) -> tuple[int | None, int | None, bool | None]:
+    if "source_limit" not in payload or payload["source_limit"] is None:
+        source_limit: int | None = DEFAULT_SOURCE_LIMIT
+    else:
+        raw_limit = payload["source_limit"]
+        if _whole(raw_limit) and raw_limit > 0:
+            source_limit = raw_limit
+        else:
+            source_limit = None
+            unknowns.append("page.source_limit")
+
     raw_rows = payload.get("source_rows")
     if _whole(raw_rows) and raw_rows >= 0:
+        if source_limit is None:
+            unknowns.append("page.source_at_limit")
+            return None, raw_rows, None
         at_limit = raw_rows >= source_limit
         if at_limit:
             unknowns.append("stories.older_stories")
@@ -238,7 +305,13 @@ def _answer(now_at: int, limit: int, after, payload) -> dict:
     }
     has_partial = bool(unreadable) or any(
         key in unknowns
-        for key in ("empty", "basis", "page.source_rows", "page.source_at_limit")
+        for key in (
+            "empty",
+            "basis",
+            "page.source_limit",
+            "page.source_rows",
+            "page.source_at_limit",
+        )
     )
     state = _envelope.PARTIAL if has_partial else _envelope.OK
     sources = {"loot": _envelope.source(state, now_at)}
