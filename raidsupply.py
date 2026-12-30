@@ -327,7 +327,8 @@ MANA_EQUIV = {MAJOR_MANA: 1800, COMBAT_MANA: 1200, SUPERIOR_MANA: 1200}
 # BuyPrice 1000 = 10 silver, unlimited stock at both faction officers, #2425).
 HONOR_POTION_PRICE_HONOR = 1
 HONOR_POTION_PRICE_COPPER = 1000
-HONOR_POTION_TARGET = 5
+# As many as a character may hold (item_template.maxcount), in one bag slot.
+HONOR_POTION_TARGET = 10
 HONOR_POTION_VENDORS = {
     "alliance": {
         "npc": 12781,
