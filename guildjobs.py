@@ -2785,6 +2785,54 @@ def works_class_quest(m, classes, recent, now=0.0, hunts=None) -> bool:
     return not _failed_road_note(m, step, (spot.command,), recent)
 
 
+def working_class_quest_here(
+    members,
+    classes,
+    recent=(),
+    now=0.0,
+    owing=None,
+    hunts=None,
+    *,
+    raid_map: int = 0,
+) -> frozenset:
+    """Names of members standing off `raid_map` that are actively working a
+    class quest there (`works_class_quest` with a move that is not a crossing
+    back to `raid_map`), bounded by `classquest.OWED_HOURS` without progress.
+
+    Reads only: `owing` is checked on a plain copy so no clock is started or
+    persisted, and `hunts` is not advanced."""
+    if classes is None:
+        return frozenset()
+    owing_ro = owing.copy() if owing is not None else None
+    out = set()
+    for m in members:
+        if m.map_id is None or int(m.map_id) == int(raid_map):
+            continue
+        if owing_ro is not None and owing_ro.expired(
+            m.name, progress_mark(m), now, classquest.OWED_HOURS
+        ):
+            continue
+        probe = replace(m, raid_map=None)
+        if not works_class_quest(probe, classes, recent, now, hunts):
+            continue
+        checked = with_walls(with_recent_takes(probe, recent), recent)
+        avoid, off = class_avoid(checked, classes, recent, hunts, now)
+        released = permanent_refused_quests(checked, classes, recent)
+        move, _blocked = classquest.next_move(
+            classes, checked, avoid, off, released=released
+        )
+        if move is None:
+            continue
+        if (
+            move.kind in (classquest.CROSS, classquest.ISLE_ORB)
+            and move.to_map is not None
+            and int(move.to_map) == int(raid_map)
+        ):
+            continue
+        out.add(m.name)
+    return frozenset(out)
+
+
 def _owes_class_quest(m, classes, recent=(), hunts=None, now=0.0) -> bool:
     """Whether `m` still owes a mandatory class quest or holds a complete one
     to hand in, ignoring raid-continent holds."""
