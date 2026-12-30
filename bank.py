@@ -909,6 +909,7 @@ def _class_reason(holding, storage):
         item.item_class in (ITEM_CLASS_WEAPON, ITEM_CLASS_ARMOR)
         and not holding.bound
         and holding.guid in storage.guild_later
+        and holding.guid not in storage.plan_leaves
         and holding.holder in storage.guild_depositors
     ):
         # The one piece of gear the keeper rule stores: a BoE the guild will
