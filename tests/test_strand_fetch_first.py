@@ -180,6 +180,16 @@ class TheDoorYields(unittest.TestCase):
                 self.ask(ns, adapter, aim, claimant, closing_yards=240.0)
                 self.assertEqual(asked, [held])
 
+    def test_no_errand_before_the_head_has_used_the_stone_others_wait_for(self):
+        """Its family cannot leave a finished run until it stands at their inn."""
+        aim = "at:0:-5603.6,-513.8,401.6"
+        for heads, taken in (({"Tug"}, False), ({"Zug"}, True), (set(), True)):
+            with self.subTest(heads=heads):
+                world, ns, adapter = self.world({}, 1000.0)
+                adapter._heads_home = heads
+                self.assertEqual(self.ask(ns, adapter, aim), taken)
+                self.assertEqual(world.writes, [("Tug", aim)] if taken else [])
+
     def test_the_errand_is_taken_once_the_family_is_together(self):
         watch, _ = replay(1267)
         sh.observe(watch, "Tug", {"Trog": ("following", 12.0)}, 1300.0)

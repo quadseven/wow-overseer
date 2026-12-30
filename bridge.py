@@ -11200,6 +11200,20 @@ def _release_learn_aim(character: str) -> bool:
         return bool(cur.rowcount)
 
 
+def _is_way_out_of_run(character: str, aim: str) -> bool:
+    """Whether `aim` is a spot on the instance map `character` stands in.
+
+    No errand of the economy lies there. The module walks a party out of a
+    finished run by such an aim, and it has the form of a ground errand, so the
+    passes that hand errands back took the way out each minute. Blocking; the
+    map is read only for an aim on an instance map."""
+    ground = places.parse_ground_aim(aim)
+    if not ground or ground[0] not in (
+            set(dungeonpath.PORTAL_MAPS.values()) | set(raidrun.MAPS.values())):
+        return False
+    return (_fetch_live_maps([character]) or {}).get(character) == ground[0]
+
+
 def _release_trade_errand(character: str, travel_npc: str) -> bool:
     """Give an economy errand back, and only one this process could have written.
 
@@ -11249,6 +11263,10 @@ def _release_trade_errand(character: str, travel_npc: str) -> bool:
             "refusing to release travel_npc=%r for %s - only an economy errand "
             "may be handed back here", travel_npc, character,
         )
+        return False
+    # Looked up: the errand tests load this function alone.
+    way_out = globals().get("_is_way_out_of_run")
+    if way_out is not None and way_out(character, travel_npc):
         return False
     with _connect() as conn, conn.cursor() as cur:
         try:
@@ -15273,6 +15291,14 @@ class Bridge(discord.Client):
                         leader, claimant, aim, stranded)
                 return False
             _ERRAND_HOLD_SAID.pop(said, None)
+        # NOR WHILE ITS OWN STONE IS THE OTHERS' WAY OUT of a finished run
+        # (_heads_go_home_first): a walk would keep the stone from being cast.
+        if (not traveller and column != aim
+                and leader in getattr(self, "_heads_home", ())):
+            log.info("town slot: %s takes no new errand (%s asked for %s) until "
+                     "it has used its hearthstone; its family cannot leave a "
+                     "finished run before that", leader, claimant, aim)
+            return False
         # NOR A WALK THAT SERVES NOBODY WHO IS FULL (#2117). The run waits for
         # bag room, every member at the floor is far off, and a sale or a
         # mailbox serves only who stands there: the walk took the leader from
@@ -22744,6 +22770,7 @@ class Bridge(discord.Client):
         wanted = {}
         inside = set()
         homes: dict = {}
+        left: dict = {}
         leads = await asyncio.to_thread(_roster_leads)
         live = {}
         for leader, row in intents.items():
@@ -22786,11 +22813,14 @@ class Bridge(discord.Client):
                 if name not in wanted or home is not None:
                     wanted[name] = (leader, None)
                     inside.add(name)
+                    if leader_map not in dungeon_maps:
+                        left.setdefault(leader, []).append(name)
                     if home is not None:
                         homes[name] = {"map_id": home}
         skipped: list = []
         watching = sum(1 for k in watch if k and (k[0] == "inside" or len(k) == 2))
         if not wanted:
+            self._heads_home = set()
             log.info("%s", strandhearth.summary_line(len(live), watching, [], skipped))
             return 0
         names = sorted(set(wanted) | {leader for leader, _ in wanted.values()})
@@ -22799,10 +22829,12 @@ class Bridge(discord.Client):
         facts = await asyncio.to_thread(
             hearthcast_data.read_from, _connect, names, log)
         held = await asyncio.to_thread(
-            _hearth_backed_off_names, sorted(wanted), strandhearth.SOURCE,
+            _hearth_backed_off_names, names, strandhearth.SOURCE,
             guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
-        sent = 0
-        sent_names: list = []
+        sent_names, self._heads_home = await _heads_go_home_first(
+            watch, left, live, maps, dungeon_maps, now, positions, reads, facts,
+            held, skipped)
+        sent = len(sent_names)
         for member in hearthcast.members(
                 sorted(wanted), positions, reads["binds"], reads["hearthed"],
                 facts):
@@ -27022,7 +27054,9 @@ class Bridge(discord.Client):
         # A carried weapon that waits on a weapon skill (#793).
         weapons = await self._job_weapon_offers(members, facts["recent"])
         mail = await asyncio.to_thread(_job_mail_commands, members)
-        pvp = await self._job_pvp_moves(members, facts["recent"], busy)
+        pvp = await self._job_pvp_moves(
+            members, facts["recent"], busy,
+            facts.get("class_book") if spawn_walks else None)
         # The level step is a spawn walk too (guildlevel.py).
         leveling = (await asyncio.to_thread(_job_leveling, facts)
                     if spawn_walks else None)
@@ -27163,7 +27197,7 @@ class Bridge(discord.Client):
             return book.plain()
         return book
 
-    async def _job_pvp_moves(self, members, recent, busy=()) -> dict:
+    async def _job_pvp_moves(self, members, recent, busy=(), classes=None) -> dict:
         """name -> (pvpgear.Aim, pvpgear.Move) for members playing PvP for an
         upgrade (#589). pvpgear decides; this reads.
 
@@ -27200,12 +27234,20 @@ class Bridge(discord.Client):
                                     facts["crossings"].get(name))
             for name, aim in aims.items()
         }
-        # A seat that owes the attunement stays free for the runs it needs.
-        owing = await asyncio.to_thread(
-            _unattuned, [m.name for m in wanted if seatbags.is_seat(m)])
+        # A seat that owes the attunement stays free for the runs it needs, and
+        # one with a class quest to work on (`classes`, the book) for its steps.
+        seats = [m for m in wanted if seatbags.is_seat(m)]
+        owing = await asyncio.to_thread(_unattuned, [m.name for m in seats])
+        # In a thread, so on a copy of the owing clock: the clock itself belongs
+        # to the event loop and saves every change (#833).
+        clock = getattr(self, "_class_owing", None)
+        questing = await asyncio.to_thread(
+            guildjobs.class_quest_first, seats, classes, recent, time.time(),
+            clock.copy() if clock is not None else None,
+            getattr(self, "_class_hunts", None))
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
-            owing)
+            owing, questing)
         aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
@@ -40998,6 +41040,54 @@ _GUILD_CLASS_WALKS = (
     "AND created_at > NOW() - INTERVAL "
     + str(guildrun.CLASS_WALK_WINDOW_SECONDS) + " SECOND "
     "AND target_name IN (%s) GROUP BY target_name")
+
+
+async def _heads_go_home_first(watch, left, live, maps, dungeon_maps, now,
+                               positions, reads, facts, held, skipped) -> tuple:
+    """The heads that use their own stone so that the others may leave a
+    finished run by theirs (strandhearth.head_first), as (names sent, heads that
+    are to go).
+
+    `left` is leader -> the members standing inside without it. A head that
+    cannot use its stone yet takes no new town errand meanwhile (the town slot
+    reads `_heads_home`). Both end when the others may use
+    a stone that lands anywhere (SEALED_INSIDE_SECONDS)."""
+    homes = {}
+    for leader, stranded in left.items():
+        stood = max(strandhearth.inside_seconds(
+            watch, leader, n, now) for n in stranded)
+        if stood >= strandhearth.SEALED_INSIDE_SECONDS:
+            continue
+        home = strandhearth.head_first(
+            leader, live[leader], stranded, maps, reads["binds"],
+            dungeon_maps, await asyncio.to_thread(_finished_run_map, leader))
+        if home is not None:
+            homes[leader] = home
+    sent = []
+    for head in hearthcast.members(
+            sorted(homes), positions, reads["binds"], reads["hearthed"], facts):
+        why = (
+            "its last row was refused, backing off" if head.name in held
+            else "hearthed within the last hour"
+            if head.name in reads["hearthed"]
+            else strandhearth.why_not_inside(head, homes[head.name]))
+        if why:
+            log.info("strand hearth: %s stands outside a finished run and %s "
+                     "cannot leave it until %s is at the inn they share, but "
+                     "its stone must wait (%s)", head.name,
+                     ", ".join(left[head.name]), head.name, why)
+            skipped.append((head.name, why))
+            continue
+        aim = await asyncio.to_thread(_current_travel_npc, head.name)
+        if _is_economy_aim(aim):
+            await asyncio.to_thread(_release_trade_errand, head.name, aim)
+        await asyncio.to_thread(_insert_hearth, head.name, strandhearth.SOURCE)
+        sent.append(head.name)
+        log.info("strand hearth: %s stands outside a finished run and %s "
+                 "cannot leave it; %s uses its own hearthstone first, to the "
+                 "inn they share", head.name, ", ".join(left[head.name]),
+                 head.name)
+    return sent, set(homes)
 
 
 def _hearth_backed_off_names(names, source: str, moving_seconds: int = 0) -> set:
