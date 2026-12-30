@@ -43034,7 +43034,8 @@ def _open_tank_asks_by_guild(cur) -> dict:
         cur.execute(
             "SELECT id, guild, roles_needed FROM overseer_guild_ask "
             "WHERE kind = 'dungeon' AND state = 'open' "
-            "AND created_at >= NOW() - INTERVAL %s MINUTE",
+            "AND created_at >= NOW() - INTERVAL %s MINUTE "
+            "ORDER BY id LIMIT 500",
             (guildsocial.ASKS_READ_MINUTES,),
         )
         asks = list(cur.fetchall())
