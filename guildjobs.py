@@ -2684,14 +2684,26 @@ def works_class_quest(m, classes, recent, now=0.0, hunts=None) -> bool:
     return not _failed_road_note(m, step, (spot.command,), recent)
 
 
+def _owes_class_quest(m, classes, recent=(), hunts=None, now=0.0) -> bool:
+    """Whether `m` still owes a mandatory class quest or holds a complete one
+    to hand in, ignoring raid-continent holds."""
+    probe = replace(m, raid_map=None)
+    return class_owed(probe, classes, recent, hunts, now) is not None or bool(
+        classquest.handins(classes, probe)
+    )
+
+
 def class_quest_first(members, classes, recent=(), now=0.0, owing=None, hunts=None):
     """The names of the raid seats in `members` that queue for no battleground
-    because they can work on a class quest (works_class_quest), judged with the
-    leave from the raid's continent the plan gives (with_class_leave)."""
+    because they still owe a mandatory class quest (`class_owed`) or hold a
+    complete one to hand in (`classquest.handins`), whether a class move is
+    open this minute or not (#4431)."""
+    if classes is None:
+        return frozenset()
     return frozenset(
         m.name
-        for m in with_class_leave(members, classes, recent, now, owing)
-        if works_class_quest(m, classes, recent, now, hunts)
+        for m in members
+        if m.alive and m.online and _owes_class_quest(m, classes, recent, hunts, now)
     )
 
 
