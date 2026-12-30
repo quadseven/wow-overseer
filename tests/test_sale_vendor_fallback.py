@@ -282,6 +282,68 @@ class SaleVendorFallback(unittest.TestCase):
         self.assertEqual(len(res_b.steps), 1)
         self.assertEqual(res_b.steps[0].action, "hearth")
 
+    def test_died_on_the_way_marks_spawn_refused_and_moves_to_next_vendor(self):
+        vendors = (
+            _spot(222, 200.0, 0.0, map_id=0, enemy_group=ENEMY_ALLIANCE),
+            _spot(333, 500.0, 0.0, map_id=0, enemy_group=ENEMY_ALLIANCE),
+        )
+        m = _member(vendors=vendors)
+        for death_reason in (
+            "died on the way to the spawn",
+            "died on the way to the vendor",
+        ):
+            died_row = guildjobs.Recent(
+                name="Jawless",
+                action="sell",
+                age_minutes=5,
+                status="error",
+                walk=True,
+                refusal=death_reason,
+                reason=death_reason,
+                retryable=False,
+                spawn=222,
+                row_id=20,
+                command="walk-to-spawn creature:222 near:6 max:20000",
+                result=json.dumps({"outcome": "refused", "reason": death_reason}),
+            )
+            recent = (_refused_any("Jawless", "sell", age=15, row_id=10), died_row)
+            self.assertIn(222, guildjobs._refused_vendor_spawns("Jawless", recent))
+            self.assertFalse(guildjobs._sale_cooling(m, "sell", recent))
+            with guildjobs.sale_policy(LETS_GO):
+                step = guildjobs._full_bags_first(m, None, recent, 20000.0)
+            self.assertIsNotNone(step, death_reason)
+            self.assertIn("walk-to-spawn creature:333", step.walk.command)
+
+    def test_realm_full_or_other_failure_keeps_ordinary_cooldown(self):
+        vendors = (
+            _spot(222, 200.0, 0.0, map_id=0, enemy_group=ENEMY_ALLIANCE),
+            _spot(333, 500.0, 0.0, map_id=0, enemy_group=ENEMY_ALLIANCE),
+        )
+        m = _member(vendors=vendors)
+        realm_full = "the realm has as many far walks under way as it allows"
+        for other_reason in (realm_full, "character is in combat"):
+            other_row = guildjobs.Recent(
+                name="Jawless",
+                action="sell",
+                age_minutes=2,
+                status="error",
+                walk=True,
+                refusal=other_reason,
+                reason=other_reason,
+                retryable=True,
+                spawn=222,
+                row_id=20,
+                command="walk-to-spawn creature:222 near:6 max:20000",
+                result=json.dumps(
+                    {"outcome": "refused", "reason": other_reason, "retryable": True}
+                ),
+            )
+            recent = (_refused_any("Jawless", "sell", age=15, row_id=10), other_row)
+            self.assertTrue(guildjobs._sale_cooling(m, "sell", recent), other_reason)
+            self.assertNotIn(222, guildjobs._refused_vendor_spawns("Jawless", recent))
+            with guildjobs.sale_policy(LETS_GO):
+                self.assertIsNone(guildjobs._full_bags_first(m, None, recent, 20000.0))
+
     def test_normal_path_unchanged_without_refusal_or_after_served_sale(self):
         vendors = (_spot(333, 500.0, 0.0, map_id=0, enemy_group=ENEMY_ALLIANCE),)
         m = _member(vendors=vendors)

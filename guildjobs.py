@@ -1228,9 +1228,10 @@ def retry_passing(source) -> frozenset:
 VENDOR_OTHER_SIDE_REFUSAL = (
     "the way to the nearest vendor crosses the other side's ground"
 )
-VENDOR_TARGET_REFUSALS = classquest.SPAWN_REFUSALS | frozenset(
-    {VENDOR_OTHER_SIDE_REFUSAL}
+VENDOR_SPAWN_REFUSALS = classquest.SPAWN_REFUSALS | frozenset(
+    {"died on the way to the vendor"}
 )
+VENDOR_TARGET_REFUSALS = VENDOR_SPAWN_REFUSALS | frozenset({VENDOR_OTHER_SIDE_REFUSAL})
 SALE_FALLBACK_ACTIONS = frozenset({"sell", SEAT_SELL_ACTION, "room"})
 SALE_WALK_ACTIONS = frozenset({"sell-walk", SEAT_SELL_ACTION + "-walk", "room-walk"})
 
@@ -5207,12 +5208,40 @@ def _vendor_other_side_refused(name: str, action: str, recent) -> bool:
     return False
 
 
+def _newest_sale_walk_reason(name: str, action: str, recent) -> str | None:
+    """Refusal/reason of `name`'s newest failed walk row for `action` within
+    the retrygate permanent window, or None if no failed walk row is newest
+    (including when a newer non-failed row succeeded since) (#4314)."""
+    if action not in SALE_FALLBACK_ACTIONS:
+        return None
+    rows = sorted(
+        (
+            r
+            for r in recent or ()
+            if r.name == name
+            and r.action == action
+            and int(r.age_minutes) < retrygate.PERMANENT_MINUTES
+        ),
+        key=lambda r: (int(r.age_minutes), -int(r.row_id)),
+    )
+    for r in rows:
+        if r.status not in retrygate.FAILED:
+            return None
+        if _is_walk_row(r):
+            return r.refusal or r.reason or ""
+    return None
+
+
 def _sale_cooling(member: Member, action: str, recent) -> bool:
-    """Cooldown for a sale or make-room action: bypassed when a recent
-    `walk-to-vendor any` was refused for crossing the other side's ground so
-    the named-vendor / hearth fallback can run immediately (#4314)."""
+    """Cooldown for a sale or make-room action: bypassed only when the newest
+    walk row of `action` is the other-side refusal itself or a spawn refusal
+    (so the fallback moves on to the next vendor or hearth), while any other
+    failure (combat, realm full, held by another verb) keeps the ordinary
+    cooldown (#4314)."""
     if _vendor_other_side_refused(member.name, action, recent):
-        return False
+        newest = _newest_sale_walk_reason(member.name, action, recent)
+        if newest in VENDOR_TARGET_REFUSALS:
+            return False
     return _cooling(member, action, recent)
 
 
@@ -5248,7 +5277,7 @@ def _refused_vendor_spawns(name: str, recent) -> frozenset:
             or int(r.age_minutes) >= retrygate.PERMANENT_MINUTES
         ):
             continue
-        if (r.refusal or r.reason) not in classquest.SPAWN_REFUSALS:
+        if (r.refusal or r.reason) not in VENDOR_SPAWN_REFUSALS:
             continue
         spawn = int(r.spawn or 0)
         if not spawn and r.command:
