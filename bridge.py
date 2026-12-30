@@ -6858,6 +6858,15 @@ def _raid_stone(cur, keyword: str):
                                guildjobs.spots_from_rows(_JOB_STONES))
 
 
+def _raid_door(inside_map: int):
+    """The raid door's outside coordinates from entrances.json, or None."""
+    door = (guildjobs.entrances() or {}).get(str(inside_map))
+    if not door or door.get("map") is None:
+        return None
+    return stonegather.Door(
+        map_id=int(door["map"]), x=float(door["x"]), y=float(door["y"]))
+
+
 def _with_ordered_extras(cur, keyword: str, family: str, members: list) -> tuple:
     """(members, the extra names) of the family's open Upper Spire order typed as
     a sentence (talkorder.py, #4623). A named member of another guild is read and
@@ -17724,19 +17733,37 @@ class Bridge(discord.Client):
         now = time.monotonic()
         asked = {name: stonegather.Ask(tries, now - at, waits)
                  for name, (tries, waits, at) in book["seats"].items()}
-        if stonegather.gathered(seats, stone, inside, asked):
+        walks = await asyncio.to_thread(_raid_stone_active_walks)
+        stalled = stonegather.stalled_seats(
+            seats, book.setdefault("pos", {}), now, walks)
+        door = await asyncio.to_thread(_raid_door, inside)
+        if stonegather.gathered(
+                seats, stone, inside, asked, door=door, stalled=stalled):
             await self._raid_stone_release(family, stone, book)
             return False
         if allow_family is None:
             allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
         step = stonegather.summon(
-            seats, stone, inside, asked, allow_family=allow_family)
+            seats,
+            stone,
+            inside,
+            asked,
+            allow_family=allow_family,
+            door=door,
+            stalled=stalled,
+        )
         if step is None:
             if (not book["released"]
                     and len(stonegather.clickers(
                         seats, stone, allow_family=allow_family)) < 2):
                 await self._raid_stone_regather(
-                    family, seats, stone, book, allow_family=allow_family)
+                    family,
+                    seats,
+                    stone,
+                    book,
+                    allow_family=allow_family,
+                    walks=walks,
+                )
             return False
         answer = await self._raid_stone_summon(step)
         said = answer.get("detail") or answer.get("status") or "no answer"
@@ -17751,9 +17778,11 @@ class Bridge(discord.Client):
 
     async def _raid_stone_regather(self, family: str, seats, stone,
                                    book: dict, *,
-                                   allow_family: bool = False) -> None:
+                                   allow_family: bool = False,
+                                   walks: dict | None = None) -> None:
         """Send up to two raid seats to the stone when an active raid has no pair."""
-        walks = await asyncio.to_thread(_raid_stone_active_walks)
+        if walks is None:
+            walks = await asyncio.to_thread(_raid_stone_active_walks)
         pending = book.setdefault("walk_pending", set())
         tries = book.setdefault("walk_tries", {})
         for name in list(pending):
