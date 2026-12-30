@@ -2849,6 +2849,27 @@ def use_after_take(quest: Quest):
     return next((u for u in quest.uses if _summoned_focus(u) and u.spots), None)
 
 
+def work_after_take(quest: Quest, member, move):
+    """The USE move a member can make on the giver's map once `move` has taken
+    `quest`, None for none. The next pass comes minutes later, and a sale or a
+    battleground came first. A hunt is left to it, and so is a use of an item
+    that is still in a container the take hands over."""
+    giver = move.spot
+    there = replace(
+        member,
+        map_id=giver.map_id,
+        x=giver.x,
+        y=giver.y,
+        quest_log={**(member.quest_log or {}), quest.id: STATUS_INCOMPLETE},
+        recently_taken=frozenset({*member.recently_taken, quest.id}),
+    )
+    work = _hunt_move(there, quest, move.why, (), frozenset())
+    if work.kind != USE or int(work.spot.map_id) != int(giver.map_id):
+        return None
+    inside = work.use.item in quest.held and not member.carries(work.use.item)
+    return None if inside else work
+
+
 def _gone_focus_move(member, quest: Quest, using, why: str):
     """The ABANDON move for a quest whose spell focus is gone, else None.
 

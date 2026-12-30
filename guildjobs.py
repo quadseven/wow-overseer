@@ -11483,7 +11483,9 @@ def _landing_rows(m, move, book, recent, cap) -> tuple:
     walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
     need = class_room_needed(m, ashore, book)
     room = m.free_slots is None or int(m.free_slots) >= need
-    return (walk, row) if room else (walk,)
+    if not room:
+        return (walk,)
+    return (walk, row, *_rows_after_take(m, ashore, book, cap, recent))
 
 
 def _boat_rows(m, move, book, onward: int) -> tuple:
@@ -11523,20 +11525,31 @@ def _quest_rows(m, move, spot, cap) -> tuple:
     )
 
 
-def _rows_after_take(m, move, book, cap) -> tuple:
+def _rows_after_take(m, move, book, cap, recent=()) -> tuple:
     """The walk and the use that follow a take in its own step, () for most
-    quests. A circle a script summons on the take is gone about two minutes
-    later (classquest.use_after_take), long before the next pass."""
+    quests: a circle a script summons on the take, gone about two minutes later
+    (classquest.use_after_take), and else the use the quest asks for on the same
+    map (classquest.work_after_take), judged for room and for a way that kills as
+    the next pass would."""
     quest = book.quest(move.quest) if book is not None else None
-    use = None
-    if move.kind == classquest.TAKE and quest is not None:
-        use = classquest.use_after_take(quest)
-    if use is None:
+    if move.kind != classquest.TAKE or quest is None:
         return ()
-    # Its walk is always written: the member stands at the giver by then.
-    return _use_rows(
-        m, replace(move, kind=classquest.USE, use=use, spot=use.spots[0]), cap
-    )
+    use = classquest.use_after_take(quest)
+    if use is not None:
+        # Its walk is always written: the member stands at the giver by then.
+        return _use_rows(
+            m, replace(move, kind=classquest.USE, use=use, spot=use.spots[0]), cap
+        )
+    if move.spot is None:
+        return ()
+    work = classquest.work_after_take(quest, m, move)
+    if work is None or deadly_way_note(m, work, recent):
+        return ()
+    # The slots the take itself fills are gone by then.
+    need = class_room_needed(m, move, book) + class_room_needed(m, work, book)
+    if m.free_slots is not None and int(m.free_slots) < need:
+        return ()
+    return _use_rows(m, work, cap)
 
 
 def _use_rows(m, move, cap) -> tuple:
@@ -12298,7 +12311,7 @@ def _class_move_step(
         classquest.ACTION,
         int(move.quest),
         move.said,
-        rows=(row, *_rows_after_take(m, move, book, cap)),
+        rows=(row, *_rows_after_take(m, move, book, cap, recent)),
         walk=walk,
         goal=spot.name,
     )
