@@ -149,6 +149,7 @@ import mountbuy
 import places
 import purse
 import pvpgear
+import questledger
 import raidlineup
 import raidroles
 import raidrun
@@ -776,6 +777,11 @@ class Member:
     # The low rung this member is sent back to farm (lowrung.Feed), None when
     # its guild is short of none it can work.
     feed: object = None
+    # Herb entries the guild's family alchemist is currently starved for
+    # (lowrung.starved_herbs, #2410 Slice 3a).
+    starved_herbs: frozenset = frozenset()
+    # True when this member is seated on an active raid order (#2410 Slice 3a).
+    raid_called: bool = False
     # Somebody else leads the group it is in (the snapshot's group leader is
     # not its own guid): it stands where its leader stands, so its standing
     # still says nothing of it (stood_still_step).
@@ -907,6 +913,9 @@ class Recent:
     abandoned: int = 0
     # The quest id a `take quest:` row took, 0 for any other row.
     taken: int = 0
+    # For a `take quest:<id>` refused with "already in the quest log", the live
+    # quest status DoQuest reported (1=complete, 3=incomplete, 5=failed).
+    live_quest_status: int = 0
     # Why the module refused the row, "" when it did not, and whether it said
     # the refusal would pass (the realm's far walk walls, a dead character).
     refusal: str = ""
@@ -1248,6 +1257,11 @@ def retry_passing(source) -> frozenset:
         # A class-quest walk refused in flight waits for landing inside the
         # step (#4431), so in-flight refusals do not trip the retry gate.
         return frozenset({guildroute.WALK_IN_FLIGHT_REASON})
+    if action_of(source) == classquest.ACTION:
+        # A duplicate take refused "already in the quest log" feeds its live
+        # status into the quest log (with_recent_takes), so the follow-up
+        # HUNT/USE, TURN_IN, or ABANDON step must not be held by the gate (#4431).
+        return frozenset({questledger.ALREADY_IN_LOG})
     if action_of(source) == hunterpet.ACTION + "-walk":
         # A tame walk refused for the hunter's own state asks again on the
         # short clock (_step_row_wait), so the gate must not give it up (#3499).
@@ -5021,6 +5035,17 @@ def _bag_inputs(skill: int, value: int) -> frozenset:
     )
 
 
+# Open-world continent maps where a member is not inside a dungeon/raid run.
+_OPEN_WORLD_MAPS = frozenset({0, 1})
+
+# Peacebloom-free trainer-taught Alchemy fallback herbs matching
+# alchbrew.PEACEBLOOM_FREE_FALLBACKS: (min_skill, max_skill, (herb_entries...)).
+_ALCH_FALLBACK_HERBS = (
+    (90, 109, (785, 2450)),  # 3171 Elixir of Wisdom: Mageroyal, Briarthorn
+    (30, 84, (785, 765)),  # 2331 Minor Mana Potion: Mageroyal, Silverleaf
+)
+
+
 def consumes_at(skill: int, value: int, entry: int) -> bool:
     """Whether a recipe of `skill` castable at `value` eats item `entry`.
 
@@ -5032,6 +5057,10 @@ def consumes_at(skill: int, value: int, entry: int) -> bool:
     ahead = guildcorps.LADDER_AHEAD if int(skill) == TAILORING else 0
     if int(entry) in _bag_inputs(skill, value):
         return True
+    if int(skill) == ALCHEMY:
+        for low, high, entries in _ALCH_FALLBACK_HERBS:
+            if low <= int(value) <= high and int(entry) in entries:
+                return True
     for recipe in craft.RECIPES.get(int(skill), ()):
         low = recipe.min_skill
         if int(skill) == COOKING and recipe.spell_id in COOK_BANDS:
@@ -5113,7 +5142,24 @@ def bank_masters(masters: dict, banks, unclaimed) -> dict:
     return out
 
 
-def postable(member: Member, kept, crafting=False, bar=None) -> list:
+# Minimum combined starved herbs in a member's bags before a starved-herb
+# early walk or postage-floor exemption triggers (#2410 Slice 3a).
+STARVED_HERB_POST_MIN = 5
+
+
+def _starved_herb_total(member: Member, herbs: frozenset) -> int:
+    if not herbs:
+        return 0
+    return sum(
+        int(c.count)
+        for c in member.carried
+        if c.material and not c.junk and int(c.entry) in herbs
+    )
+
+
+def postable(
+    member: Member, kept, crafting=False, bar=None, starved_herbs=None
+) -> list:
     """The material stacks this member would post, biggest first.
 
     `crafting` is a member of a guild whose focus is craft (GUILD_FOCUS),
@@ -5121,6 +5167,12 @@ def postable(member: Member, kept, crafting=False, bar=None) -> list:
     """
     if bar is None:
         bar = POST_MIN.get(member.role, POST_MIN[RAIDER])
+    herbs = (
+        frozenset(int(e) for e in starved_herbs)
+        if starved_herbs is not None
+        else member.starved_herbs
+    )
+    enough_starved = _starved_herb_total(member, herbs) >= STARVED_HERB_POST_MIN
     # Materials its own next casts eat stay in the bags, one batch of them
     # (craft_keep, #2397): a member that can still raise a crafting trade does
     # not post away what it would cast, and posts the rest.
@@ -5134,7 +5186,10 @@ def postable(member: Member, kept, crafting=False, bar=None) -> list:
         for c in member.carried
         if c.material
         and not c.junk
-        and int(c.count) >= bar
+        and (
+            int(c.count) >= bar
+            or (enough_starved and int(c.entry) in herbs and int(c.count) >= 1)
+        )
         and int(c.guid) not in held
         and not _kept(member.name, c, kept)
     ]
@@ -5161,13 +5216,33 @@ def worth_its_postage(item) -> bool:
 
 
 def _post_step(
-    member, crafters, master, kept, cap, crafting=False, bar=None, crafter_first=False
+    member,
+    crafters,
+    master,
+    kept,
+    cap,
+    crafting=False,
+    bar=None,
+    crafter_first=False,
+    starved_herbs=None,
 ):
-    stacks = postable(member, kept, crafting, bar)
+    herbs = (
+        frozenset(int(e) for e in starved_herbs)
+        if starved_herbs is not None
+        else member.starved_herbs
+    )
+    stacks = postable(member, kept, crafting, bar, starved_herbs=herbs)
+    enough_starved = _starved_herb_total(member, herbs) >= STARVED_HERB_POST_MIN
     # Only the role's own bar asks a letter to be worth its postage; a
     # make-room post (bar given) clears the bags whatever the stack is worth.
+    # Starved herbs are also exempt once the member carries at least
+    # STARVED_HERB_POST_MIN together (#2410).
     if bar is None and member.role == MAINTENANCE and stacks:
-        worth = [c for c in stacks if worth_its_postage(c)]
+        worth = [
+            c
+            for c in stacks
+            if worth_its_postage(c) or (enough_starved and int(c.entry) in herbs)
+        ]
         if not worth:
             return None, (
                 "%s holds materials worth less than its postage; they wait "
@@ -5218,24 +5293,58 @@ def _post_step(
     return step, ""
 
 
-def crafter_post_first(m, crafters, master, kept, recent, cap, crafting=False):
+def crafter_post_first(
+    m,
+    crafters,
+    master,
+    kept,
+    recent,
+    cap,
+    crafting=False,
+    *,
+    raid_called=None,
+    starved_herbs=None,
+):
     """The post of what a family crafter of its guild can use now, for a
-    maintenance member (or a craft-focus member), ahead of PvP, the mail
-    collection and the level walk (#2397), or None.
+    maintenance member, a craft-focus member, or an idle open-world raider not
+    called to a raid (#2397, #2410), ahead of PvP, mail collection and the
+    level walk, or None.
 
     On the dev realm on 2026-11-13 the family's crafters sat short of Linen,
     Wool and Silk Cloth while the corps carried 1,500 linen and 270 silk: the
     post was the last rung of a member's turn and was rarely reached. Stacks
     only the guild bank takes do not start the early post, but ride along in
     the same stand once it goes."""
+    herbs = (
+        frozenset(int(e) for e in starved_herbs)
+        if starved_herbs is not None
+        else m.starved_herbs
+    )
+    called = (
+        m.name in raid_called
+        if raid_called is not None
+        else bool(getattr(m, "raid_called", False))
+    )
     if m.role != MAINTENANCE and not crafting:
-        return None
+        if m.role != RAIDER:
+            return None
+        if called or m.map_id not in _OPEN_WORLD_MAPS or not herbs:
+            return None
+        if _starved_herb_total(m, herbs) < STARVED_HERB_POST_MIN:
+            return None
     if not m.online or not m.alive or m.in_combat or not m.eligible:
         return None
     if _cooling(m, "post", recent):
         return None
     step, _why = _post_step(
-        m, crafters, master, kept, cap, crafting, crafter_first=True
+        m,
+        crafters,
+        master,
+        kept,
+        cap,
+        crafting,
+        crafter_first=True,
+        starved_herbs=starved_herbs,
     )
     # Decided on the letters the step writes: it goes early only when one of
     # them carries a crafter's stack, never on bank stacks alone or on a
@@ -15160,6 +15269,7 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                     map_id = 0
         elif action in ("train", RIDING_ACTION) and map_id_by_name is not None:
             map_id = map_id_by_name.get(name, 0)
+        refusal_info = _refusal_of(row)
         out.append(
             Recent(
                 name=name,
@@ -15174,13 +15284,16 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                 spawn=_spawn_of(command),
                 abandoned=_abandoned_of(command),
                 taken=_taken_of(command, row.get("status")),
+                live_quest_status=_live_quest_status_of(
+                    command, refusal_info.get("refusal", ""), row.get("result")
+                ),
                 dest=_cross_dest_of(command),
                 row_id=_int(row.get("id"), 0),
                 map_id=map_id,
                 walk_route=_walk_route(row.get("walk_route")),
                 end_age=_int(row.get("end_age"), None),
                 **_hunt_of(row),
-                **_refusal_of(row),
+                **refusal_info,
             )
         )
     return tuple(out)
@@ -15215,13 +15328,31 @@ def with_recent_takes(m, recent):
         for r in mine
         if r.taken and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
     )
-    if not taken:
+    live_rows = sorted(
+        (
+            r
+            for r in mine
+            if r.live_quest_status
+            and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
+        ),
+        key=lambda r: (-int(r.age_minutes), int(r.row_id)),
+    )
+    if not taken and not live_rows:
         return m
     log = dict(m.quest_log or {})
     for quest in taken:
         if quest in log or quest in m.quests_done or _dropped_since_take(mine, quest):
             continue
         log[quest] = classquest.STATUS_INCOMPLETE
+    for r in live_rows:
+        quest = _take_quest_id(r.command)
+        if (
+            not quest
+            or quest in m.quests_done
+            or _dropped_since(mine, quest, int(r.age_minutes))
+        ):
+            continue
+        log[quest] = int(r.live_quest_status)
     ages = {
         quest: min(int(r.age_minutes) for r in mine if r.taken == quest)
         for quest in taken
@@ -15229,9 +15360,8 @@ def with_recent_takes(m, recent):
     return replace(m, recently_taken=taken, take_minutes=ages, quest_log=log)
 
 
-def _dropped_since_take(rows, quest) -> bool:
-    """Whether the newest row that dropped `quest` is newer than its newest take."""
-    took = min((int(r.age_minutes) for r in rows if r.taken == quest), default=None)
+def _dropped_since(rows, quest, since_age: int) -> bool:
+    """Whether a delivered abandon of `quest` is at least as new as `since_age`."""
     dropped = min(
         (
             int(r.age_minutes)
@@ -15240,16 +15370,44 @@ def _dropped_since_take(rows, quest) -> bool:
         ),
         default=None,
     )
-    return took is not None and dropped is not None and dropped <= took
+    return dropped is not None and dropped <= since_age
+
+
+def _dropped_since_take(rows, quest) -> bool:
+    """Whether the newest row that dropped `quest` is newer than its newest take."""
+    took = min((int(r.age_minutes) for r in rows if r.taken == quest), default=None)
+    return took is not None and _dropped_since(rows, quest, took)
+
+
+def _take_quest_id(command) -> int:
+    """The quest id of a `take quest:<id>` command, 0 for any other."""
+    found = re.match(r"take quest:(\d+)\b", str(command or ""))
+    return int(found.group(1)) if found else 0
 
 
 def _taken_of(command, status) -> int:
     """The quest id of a `take quest:<id>` row that went through, 0 for any
     other row."""
-    found = re.match(r"take quest:(\d+)\b", str(command or ""))
-    if not found or str(status or "") in TRAIN_FAILED:
+    if str(status or "") in TRAIN_FAILED:
         return 0
-    return int(found.group(1))
+    return _take_quest_id(command)
+
+
+def _live_quest_status_of(command, refusal, result) -> int:
+    """Live quest status reported by DoQuest on a duplicate-take refusal
+    (questledger.ALREADY_IN_LOG): 1 (complete), 3 (incomplete), or 5 (failed).
+    Falls back to STATUS_INCOMPLETE if the result JSON was truncated."""
+    if refusal != questledger.ALREADY_IN_LOG or not _take_quest_id(command):
+        return 0
+    found = re.search(r'"status":(\d+)', str(result or ""))
+    status = int(found.group(1)) if found else 0
+    if status in (
+        classquest.STATUS_COMPLETE,
+        classquest.STATUS_INCOMPLETE,
+        classquest.STATUS_FAILED,
+    ):
+        return status
+    return classquest.STATUS_INCOMPLETE
 
 
 def _abandoned_of(command) -> int:

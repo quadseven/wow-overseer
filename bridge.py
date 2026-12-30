@@ -143,6 +143,7 @@ import guildranks
 import guildrun
 import familyclass
 import familyseat
+import familycarry
 import roadtoragnaros
 import guildpug
 import seatlift
@@ -6840,7 +6841,7 @@ _RAID_STONE_SEATS_SQL = (
     "WHERE s.name IN ({holes}) AND s.updated_at > NOW() - INTERVAL 60 SECOND"
 )
 _RAID_STONE_WALKS_SQL = (
-    "SELECT target_name, status, detail, "
+    "SELECT target_name, status, detail, result, "
     "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
     "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS since "
     "FROM overseer_command WHERE source = %s AND kind = 'job' "
@@ -6942,7 +6943,11 @@ def _raid_stone_walks(cur) -> dict:
             float(row.get("age") or 0),
             fresh or status in ("pending", "claimed", "verifying"),
             busy=status in ("error", "refused", "unchanged")
-            and stonegather.walk_busy(row.get("detail")))
+            and stonegather.walk_busy(row.get("detail")),
+            retryable_refusal=stonegather.walk_refused_retryable(
+                status, row.get("result")
+            ),
+        )
     return walks
 
 
@@ -17722,7 +17727,7 @@ class Bridge(discord.Client):
             if walk is not None and walk.open:
                 continue
             pending.discard(name)
-            if walk is None or not walk.busy:
+            if walk is None or not walk.no_try:
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(seats, stone, walks, tries)
         for name in step.walkers:
@@ -20010,10 +20015,14 @@ class Bridge(discord.Client):
             report, [str(r.get("name") or "") for r in wearers])
         positions = await asyncio.to_thread(_fetch_positions, who)
         free_slots = await asyncio.to_thread(_fetch_free_slots, who)
-        # A holder on a mail run is asked first, so the cycle it arrives is the
-        # cycle its letter is written (#185, #2503).
+        # A holder on a mail run is asked first, then roster family members
+        # (#3745) so a family member standing at a mailbox is never cut off
+        # behind the GUILD_ROUTE_MAILBOX_CHECKS cap across both guilds.
+        family_set = frozenset(family)
         holders = list(dict.fromkeys(
             [h for h in self._guild_mail_runs if h in positions]
+            + [r.holder for r in report.routes
+               if r.holder in positions and r.holder in family_set]
             + [r.holder for r in report.routes if r.holder in positions]))
         at_mailbox = await asyncio.to_thread(
             _holders_at_mailbox, holders[:GUILD_ROUTE_MAILBOX_CHECKS], positions)
@@ -20125,10 +20134,21 @@ class Bridge(discord.Client):
         routes, notes = gearroutingexec.walkable(waiting, busy=busy, held=held)
         _log_capped("gear routing", notes)
         own = sorted((await asyncio.to_thread(_protected_guids)).values())
+        roster_names = sorted(name for name in family_of if name)
+        busy_leaders = set(busy)
+        for cohort in townslot.other_cohorts(
+            rows, (), raidteams.quester_names()
+        ):
+            slot_key = None if cohort.leader in own else cohort.key
+            if self._cohort_town_slot(slot_key).holder:
+                busy_leaders.add(cohort.leader)
         await self._walk_route_holders(
             routes, own, family_only=False,
             per_day=GEAR_ROUTING_WALKS_PER_DAY,
-            per_pass=GEAR_ROUTING_WALKS_PER_PASS)
+            per_pass=GEAR_ROUTING_WALKS_PER_PASS,
+            busy_leaders=frozenset(busy_leaders),
+            priority_names=roster_names,
+            via_leader=True)
 
     async def _gear_fetch_pass(self, result, fetch: bool = True) -> None:
         """Bring a waiting route's two guild bots together at a mailbox (#2503).
@@ -20268,7 +20288,10 @@ class Bridge(discord.Client):
     async def _walk_route_holders(self, waiting: list, family_names: list,
                                   escort=None, family_only: bool = True,
                                   per_day: int = guildroute.MAIL_RUNS_PER_DAY,
-                                  per_pass: int | None = None) -> None:
+                                  per_pass: int | None = None,
+                                  busy_leaders=frozenset(),
+                                  priority_names=None,
+                                  via_leader: bool = False) -> None:
         """Walk a waiting route's holder to the nearest mailbox (#185).
 
         guildroute.plan_mail_runs decides who walks, within its bounds: one
@@ -20289,11 +20312,18 @@ class Bridge(discord.Client):
         ]
         if not waiting:
             return
-        holders = list(dict.fromkeys(r.holder for r in waiting))
+        if priority_names:
+            roster_set = set(priority_names)
+            holders = list(dict.fromkeys(
+                [r.holder for r in waiting if r.holder in roster_set]
+                + [r.holder for r in waiting]))
+        else:
+            holders = list(dict.fromkeys(r.holder for r in waiting))
         holders = holders[:GUILD_ROUTE_MAILBOX_CHECKS]
         row_walks = now >= self._mail_walk_unsupported_until
         walkers = await asyncio.to_thread(
-            _route_walkers, holders, family_names, row_walks, escort
+            _route_walkers, holders, family_names, row_walks, escort,
+            busy_leaders=busy_leaders, via_leader=via_leader,
         )
         posted = max(
             await asyncio.to_thread(_route_letters_today),
@@ -21818,7 +21848,27 @@ class Bridge(discord.Client):
         this first, so a failed history read or insert is logged and the
         destroys are skipped for this pass rather than raised into it.
         """
-        candidates = bag_pressure.destroy_candidates(rows, keep_names=OWNER_KEEPS)
+        allow_starter = False
+        if any(row.get("grey_starter") for row in rows):
+            checker = globals().get("_cached_module_destroy_starter")
+            fetcher = globals().get("_fetch_module_destroy_starter")
+            try:
+                if checker is not None:
+                    allow_starter = bool(await asyncio.to_thread(checker))
+                elif fetcher is not None:
+                    allow_starter = (
+                        await asyncio.to_thread(fetcher)
+                        == bag_pressure.DESTROY_STARTER_CAPABILITY
+                    )
+            except Exception:
+                log.exception(
+                    "economy: could not read destroy_starter capability; "
+                    "skipping grey quest starters this pass",
+                )
+                allow_starter = False
+        candidates = bag_pressure.destroy_candidates(
+            rows, keep_names=OWNER_KEEPS, allow_starter=allow_starter,
+        )
         if not candidates:
             return
         inserted = 0
@@ -30344,11 +30394,14 @@ class Bridge(discord.Client):
         positions = await asyncio.to_thread(_fetch_positions, takers)
         walking = []
         at_a_box = False
+        on_errand = globals().get("_on_town_errand")
         for name in takers:
             where = positions.get(name)
             spawn = await asyncio.to_thread(_nearest_mailbox, name)
             if travel.spawn_in_reach(spawn, where, TOWN_COUNTER_YARDS):
                 at_a_box = True
+                continue
+            if on_errand is not None and on_errand(name):
                 continue
             post = travel.mailbox_aim(
                 spawn, where.get("map_id") if where else None)
@@ -30687,8 +30740,9 @@ class Bridge(discord.Client):
         await self._town_errand_release_trainer(state, leader, in_run, label)
         positions = await self._settled_positions(names)
         hub = state.hub
+        state = townerrand.rejoined_at_hub(state, hub, positions)
         state = await self._town_errand_regroup(state, names, positions, now,
-                                                label)
+                                                label, leader)
         bag_pressure_needed = False
         bag_room_made = False
         if state.why == townerrand.BAG_PRESSURE_WHY:
@@ -30710,18 +30764,24 @@ class Bridge(discord.Client):
                     await self._aim_stranded_bag_pressure_members(
                         names, leader, positions, free_slots, in_run,
                     )
-        leader_at_hub = townerrand.in_range(
-            hub, positions.get(leader), townerrand.HUB_YARDS)
-        if (state.phase == townerrand.GO and not leader_at_hub and not in_run):
+        column_of = globals().get("_current_travel_npc")
+        standing_aim = (await asyncio.to_thread(column_of, leader)
+                        if column_of is not None else "")
+        leader_at_hub = townerrand.leader_stands_at_hub(
+            hub, positions.get(leader), standing_aim, _hub_aim(hub))
+        if (state.phase == townerrand.GO and not leader_at_hub and not in_run
+                and townerrand.can_watch_arrival(
+                    state, standing_aim, _hub_aim(hub))):
             # THE ARRIVAL IS SEEN, NOT SAMPLED (wow-dev 2026-11-17): see
             # `_town_errand_watch_arrival`.
             # Looked up: the adapter tests stub the family.
             watch = getattr(self, "_town_errand_watch_arrival", None)
             if watch is not None:
                 leader_at_hub = await watch(hub, leader)
-        gathered = all(
+        attending = townerrand.active_members(names, state.left_out)
+        gathered = bool(attending) and all(
             townerrand.in_range(hub, positions.get(n), townerrand.GATHER_YARDS)
-            for n in names)
+            for n in attending)
         step_done = False
         aim_lost = False
         if state.phase == townerrand.STEPS:
@@ -31430,6 +31490,24 @@ class Bridge(discord.Client):
                      "leave the family behind; not going", why, label, leader)
             return await missed(townerrand.State(ended=now, why=why))
         await asyncio.to_thread(_town_errand_jobs, names)
+        # AN OLDER AIM OF ANOTHER WRITER DOES NOT OUTLIVE THE ERRAND'S START
+        # (#3616): clear any stale economy aim differing from this hub before
+        # hearthing so the family lands ready for this errand's target.
+        clear_old = globals().get("_clear_older_errand_aims")
+        if clear_old is not None:
+            await asyncio.to_thread(clear_old, names, _hub_aim(hub))
+        # A MEMBER THAT CANNOT HEARTH (refused in combat or three casts that
+        # never started) IS LEFT OUT RATHER THAN HOLDING THE FAMILY (#3616).
+        unable_of = globals().get("_hearth_unable_names")
+        followers = [n for n in far if n != leader]
+        unable = (await asyncio.to_thread(unable_of, followers, 300.0)
+                  if unable_of and followers else {})
+        left_out = frozenset(unable)
+        if unable:
+            for who, reason in sorted(unable.items()):
+                log.info("town errand: leaving %s out%s (%s); the rest of "
+                         "the family goes on", who, label, reason)
+            far = [n for n in far if n not in unable]
         # A STONE THAT WAS REFUSED FOR ITS COOLDOWN IS NOT ASKED AGAIN AT ONCE:
         # it casts nothing, so it is no hearth in flight either. Looked up: the
         # adapter tests load this door in isolation.
@@ -31446,18 +31524,36 @@ class Bridge(discord.Client):
         _TOWN_ERRAND_BOUGHT.pop(tuple(sorted(names)), None)
         # Looked up: the adapter tests load this method in isolation.
         globals().get("_note_errand_set_off", lambda *a: None)(names, why, now)
-        began = townerrand.start(now, hub, why, hearthed=bool(far))
+        began = townerrand.start(now, hub, why, hearthed=(leader in far))
+        if far and leader not in far:
+            began = townerrand.hearthing(began, now, leader_cast=False)
+        if left_out:
+            began = townerrand.leave_out(began, left_out)
         return dataclasses.replace(began, route=route) if route else began
 
-    async def _town_errand_regroup(self, state, names, positions, now, label):
+    async def _town_errand_regroup(self, state, names, positions, now, label,
+                                   leader=""):
         """Hearth home any member still further than a walk from a home hub,
         while the family walks or gathers and outside a cast window."""
         if (state.phase not in (townerrand.GO, townerrand.GATHER)
-                or not townerrand.aim_now(state, now)):
+                or not townerrand.regroup_now(state, now)):
             return state
-        reads = await asyncio.to_thread(_movement_reads, list(names))
-        far = townerrand.to_hearth(state.hub, positions, names, reads["hearthed"],
-                                   reads["binds"])
+        candidates = townerrand.active_members(names, state.left_out)
+        reads = await asyncio.to_thread(_movement_reads, list(candidates))
+        far = townerrand.to_hearth(state.hub, positions, candidates,
+                                   reads["hearthed"], reads["binds"])
+        unable_of = globals().get("_hearth_unable_names")
+        followers = [n for n in far if n != leader]
+        if unable_of and followers:
+            combat_window = max(120.0, (now - state.started) + 60.0)
+            unable = await asyncio.to_thread(
+                unable_of, followers, combat_window)
+            if unable:
+                for who, reason in sorted(unable.items()):
+                    log.info("town errand: leaving %s out%s (%s); the rest "
+                             "of the family goes on", who, label, reason)
+                state = townerrand.leave_out(state, unable)
+                far = [n for n in far if n not in unable]
         backed = globals().get("_hearth_backed_off_names")
         # A member the module just refused as moving is walking with the family
         # and is left alone a few minutes rather than asked every pass (#2895).
@@ -31467,11 +31563,15 @@ class Bridge(discord.Client):
         far = [n for n in far if n not in held]
         if not far:
             return state
+        clear_old = globals().get("_clear_older_errand_aims")
+        if clear_old is not None:
+            await asyncio.to_thread(clear_old, far, _hub_aim(state.hub))
         for name in far:
             await asyncio.to_thread(_insert_hearth, name, TOWN_ERRAND_SOURCE)
         log.info("town errand: %s still far from home%s; hearth(s) there now",
                  ", ".join(far), label)
-        return townerrand.hearthing(state, now)
+        return townerrand.hearthing(
+            state, now, leader_cast=(not leader or leader in far))
 
     async def _town_errand_portal(self, state, names, leader, positions,
                                   label) -> dict:
@@ -35457,27 +35557,18 @@ class Bridge(discord.Client):
                 continue
             leader = str(fam["leader"].get("name") or "")
             job = str(fam["leader"].get("job") or "").strip().lower()
+            if job == familycarry.JOB:
+                try:
+                    await asyncio.to_thread(_finish_family_carry, list(fam["names"]))
+                except Exception:
+                    log.exception("planner: could not end the guild carry of %s; "
+                                  "retrying next cycle", campaignqueue._family(key))
+                continue
             if not leader or job not in ("", jobs.DEFAULT):
                 continue
-            held_order = False
-            if key in pending:
-                order_hold = getattr(self, "_order_hold", None)
-                if order_hold is None or not pending[key]:
-                    continue
-                try:
-                    head = pending[key][0]
-                    parked, held_order = await order_hold(key, head)
-                    if parked is not None and not held_order:
-                        waits = await asyncio.to_thread(
-                            _regroup_wait, head, parked, leader, list(fam["names"])
-                        )
-                        held_order = waits is not None
-                except Exception:
-                    log.exception("planner: could not read the held order for %s; "
-                                  "retrying next cycle", campaignqueue._family(key))
-                    continue
-                if not held_order:
-                    continue
+            held_order = await self._idle_held_state(key, fam, leader, pending)
+            if held_order is None:
+                continue
             candidates.append((key, fam, leader, job, held_order))
         if not candidates:
             return False
@@ -35489,16 +35580,52 @@ class Bridge(discord.Client):
                 continue
             try:
                 queued = await self._idle_quest_for(
-                    key, fam, job, intent, held_order=held_order
+                    key, fam, job, intent, held_order=held_order,
+                    raid_waits=familycarry.raid_waits(pending.get(key)),
                 ) or queued
             except Exception:
                 log.exception("planner: idle-quest switch for %s failed; "
                               "retrying next cycle", campaignqueue._family(key))
         return queued
 
+    async def _idle_held_state(self, key: str, fam: dict, leader: str,
+                               pending: dict) -> bool | None:
+        """Read whether a queued order holds this family (#3829).
+
+        Returns False for a family with no queue entry: it is still a
+        candidate, as before the split, because an idle family with nothing
+        queued is the one this pass serves. Returns True when its head order
+        rests in a timed or regroup hold, and None to skip the family this
+        pass (no hold reader, an empty queue, an order that is runnable, or a
+        read error that retries next cycle). The caller skips only None.
+        """
+        if key not in pending:
+            return False
+        order_hold = getattr(self, "_order_hold", None)
+        if order_hold is None or not pending[key]:
+            return None
+        try:
+            head = pending[key][0]
+            parked, held_order = await order_hold(key, head)
+            if parked is not None and not held_order:
+                waits = await asyncio.to_thread(
+                    _regroup_wait, head, parked, leader, list(fam["names"])
+                )
+                held_order = waits is not None
+        except Exception:
+            log.exception("planner: could not read the held order for %s; "
+                          "retrying next cycle", campaignqueue._family(key))
+            return None
+        return True if held_order else None
+
     async def _idle_quest_for(self, key: str, fam: dict, job: str,
-                              intent: dict, *, held_order: bool = False) -> bool:
-        """Apply `campaignplan.idle_quest_switch` for one idle level-60 family."""
+                              intent: dict, *, held_order: bool = False,
+                              raid_waits: bool = False) -> bool:
+        """Apply `campaignplan.idle_quest_switch` for one idle level-60 family.
+
+        `raid_waits` says a raid order of this family is queued or held; it
+        then stays ready for the raid and takes no guildmate through a dungeon.
+        """
         level_rows = await asyncio.to_thread(_queue_level_rows, fam)
         levels = [int(r["level"]) for r in level_rows if r.get("level") is not None]
         if not levels or min(levels) < campaignplan.LEVEL_CAP:
@@ -35528,6 +35655,8 @@ class Bridge(discord.Client):
             held_order=held_order,
         )
         if not switch.job:
+            if guildrun.enabled() and not raid_waits:
+                await self._idle_family_carry(key, fam, held_order)
             return False
         log.info("planner: %s: %s", campaignqueue._family(key), switch.why)
         if switch.kind == "dungeon":
@@ -35538,6 +35667,61 @@ class Bridge(discord.Client):
             await asyncio.to_thread(
                 _insert_job, name, switch.job, campaignplan.IDLE_QUEST_SOURCE)
         return False
+
+    async def _idle_family_carry(self, key: str, fam: dict, held_order: bool) -> None:
+        """Start a real finder run for an eligible guildmate; leave the queue alone."""
+        head = str((fam.get("leader") or {}).get("name") or "")
+        if not head:
+            return
+        bounds = guildrun.limits()
+        gate = await asyncio.to_thread(_guild_run_gate)
+        if guildrun.settling(gate["uptime"]):
+            return
+        if await asyncio.to_thread(_guild_runs_in_flight) >= bounds.max_groups:
+            return
+        facts = await asyncio.to_thread(_fetch_guild_run_facts, bounds)
+        family_names = set(fam["names"])
+        members = [
+            m
+            for m in map(guildrun.member_from_row, facts["rows"])
+            if m is not None and m.name in family_names
+        ]
+        guildmates = [
+            m
+            for m in map(guildrun.member_from_row, facts["rows"])
+            if m is not None
+            and m.name not in facts["family"]
+            and not guildrun.why_not(
+                m, facts["busy"], facts["resting"], set(), facts["benched"]
+            )
+        ]
+        carry = familycarry.choose(
+            head=head,
+            members=members,
+            guildmates=guildmates,
+            doors=guildrun.doors(facts["finder_floors"], facts.get("boss_levels")),
+            held_order=held_order,
+            empty_quest=True,
+            runnable_dungeon=False,
+            useful_gathering=False,
+            busy=facts["busy"],
+            resting=facts["resting"],
+            benched=facts["benched"],
+            active_runs=facts["in_runs"],
+        )
+        if carry is None:
+            return
+        run_id = await asyncio.to_thread(
+            _start_family_carry, carry, sorted(family_names)
+        )
+        log.info(
+            "planner: %s has no quest target, dungeon or gathering; guild run %d "
+            "carries %s through %s while the original order remains queued",
+            campaignqueue._family(key),
+            run_id,
+            carry.guest,
+            carry.door.place,
+        )
 
     # --- the Molten Core attunement (attunestep.py) ---------------------------
 
@@ -40221,6 +40405,7 @@ _VENDOR_ITEMS_SQL = (
     # A quest item is one an open quest still needs (#144), not every
     # class-12 stack: see bag_pressure.QUEST_NEEDED_SQL.
     + bag_pressure.QUEST_NEEDED_SQL + " AS quest_item, "
+    + bag_pressure.GREY_STARTER_SQL + " AS grey_starter, "
     + bag_pressure.REAGENT_SQL + " AS reagent "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
@@ -42262,6 +42447,40 @@ def _hearth_backed_off_names(names, source: str, moving_seconds: int = 0) -> set
         return set()
 
 
+def _hearth_unable_names(names, combat_window: float | None = None) -> dict:
+    """Members of `names` that cannot hearth to a town errand right now (#3616):
+    refused 'in combat' inside `combat_window`, or whose hearth cast never
+    started HEARTH_NO_CAST_LIMIT times within HEARTH_UNABLE_WINDOW_SECONDS.
+    ADVISORY: an unreadable table leaves nobody out."""
+    names = list(names or ())
+    if not names:
+        return {}
+    marks = ",".join(["%s"] * len(names))
+    window = int(townerrand.HEARTH_UNABLE_WINDOW_SECONDS)
+    sql = (
+        "SELECT target_name AS name, status, detail, "  # noqa: S608 - count of bound placeholders
+        "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, id "
+        "FROM overseer_command WHERE kind = 'hearth' "
+        "AND created_at > NOW() - INTERVAL %s SECOND "
+        "AND target_name IN (" + marks + ") ORDER BY id DESC"
+    )
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, (window, *names))
+            rows = list(cur.fetchall())
+    except (pymysql.err.MySQLError, OSError) as exc:
+        log.warning("hearth unable: recent hearth rows could not be read "
+                    "(%s); nobody is left out", exc.args[:1])
+        return {}
+    return townerrand.hearth_unable(
+        rows,
+        combat_window=(
+            townerrand.HEARTH_UNABLE_WINDOW_SECONDS
+            if combat_window is None else float(combat_window)
+        ),
+    )
+
+
 def _hearth_stranded_guild_members() -> int:
     """Send home by hearthstone every guild member stranded on the other
     faction's ground or left alone inside a dungeon (guildrun.stranded), never
@@ -42379,6 +42598,91 @@ def _start_guild_run(decision) -> int:
         cur.execute("UPDATE overseer_guild_run SET command_id = %s WHERE id = %s",
                     (command_id, run_id))
     return run_id
+
+
+def _start_family_carry(carry: familycarry.Carry, family_names: list) -> int:
+    """Record one real finder run, then its family job and finder commands.
+
+    The module consumes command ids in order. Every job row precedes the
+    finder row, and the transaction makes the whole offer visible at once.
+    The queued family campaign is neither updated nor cancelled here.
+    """
+    comp = carry.composition
+    with _connect() as conn, conn.cursor() as cur:
+        # _connect uses autocommit for the bridge's ordinary one-row writes.
+        # This offer is six dependent commands and a run record, so make it
+        # visible to the module only when the whole set is present.
+        conn.begin()
+        names = list(comp.names)
+        holes = ",".join(["%s"] * len(names))
+        cur.execute(
+            "SELECT name, level, xp FROM characters WHERE name IN (" + holes + ")",  # noqa: S608 - placeholders only
+            names,
+        )
+        snapshot = {
+            str(r["name"]): [int(r["level"]), int(r["xp"])] for r in cur.fetchall()
+        }
+        if len(snapshot) != 5:
+            raise ValueError("family carry members were not all readable")
+        carry_start = json.dumps(
+            {"carrier": carry.passive_carrier, "members": snapshot},
+            separators=(",", ":"),
+        )
+        cur.execute(
+            "INSERT INTO overseer_guild_run (guild, band, composition, keyword, tank, "
+            "proposer, members, dungeon_by, composition_by, carry_start) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'family-carry', 'roster', %s)",
+            (
+                comp.tank.guild[:24],
+                guildrun.band_of(comp.levels)[:8],
+                (comp.key + "+family-carry")[:40],
+                carry.door.keyword[:32],
+                comp.tank.name[:12],
+                carry.family[:12],
+                guildrun.members_text(comp)[:255],
+                carry_start,
+            ),
+        )
+        run_id = int(cur.lastrowid)
+        for name in family_names:
+            cur.execute(
+                "INSERT INTO overseer_command (target_name, command, kind, source) "
+                "VALUES (%s, %s, 'job', %s)",
+                (name, familycarry.JOB, familycarry.SOURCE),
+            )
+        cur.execute(
+            "INSERT INTO overseer_command (target_name, command, kind, source) "
+            "VALUES (%s, %s, 'guild', %s)",
+            (comp.tank.name, carry.command, familycarry.SOURCE),
+        )
+        cur.execute(
+            "UPDATE overseer_guild_run SET command_id = %s WHERE id = %s",
+            (int(cur.lastrowid), run_id),
+        )
+        conn.commit()
+    return run_id
+
+
+def _finish_family_carry(names: list) -> bool:
+    """Return a family's internal carry job after its finder run has ended."""
+    if not names:
+        return False
+    active = _guild_run_members_out()
+    if set(names) & active:
+        return False
+    with _connect() as conn, conn.cursor() as cur:
+        holes = ",".join(["%s"] * len(names))
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM overseer_command WHERE kind = 'job' "  # noqa: S608 - placeholders only
+            "AND source = %s AND command = %s AND status IN ('pending', 'claimed') "
+            "AND target_name IN (" + holes + ")",
+            (familycarry.SOURCE, jobs.DEFAULT, *names),
+        )
+        if int((cur.fetchone() or {}).get("n") or 0):
+            return False
+    for name in names:
+        _insert_job(name, jobs.DEFAULT, familycarry.SOURCE)
+    return True
 
 
 _BLACKFATHOM_BOSSES_SQL = (
@@ -47097,7 +47401,8 @@ _EPIC_FACTS_SQL = (
     "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
     # A quest in the holder's log names the item: never sold, destroyed or
     # disenchanted, whatever its class (lootpolicy.decide).
-    + bag_pressure.LOG_QUEST_NEEDED_SQL + " AS quest_needed "
+    + bag_pressure.LOG_QUEST_NEEDED_SQL + " AS quest_needed, "
+    + bag_pressure.grey_starter_sql("ii.owner_guid") + " AS grey_starter "
     "FROM item_instance ii "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
     "LEFT JOIN characters c ON c.guid = ii.owner_guid "
@@ -47565,6 +47870,63 @@ def _is_surplus_green_gear(row: dict) -> bool:
     return bankforecast.is_uncommon_surplus_gear_row(row, book=_jev_item_book())
 
 
+_DESTROY_STARTER_CAPABILITY_SQL = (
+    "SELECT value FROM overseer_build WHERE name = %s"
+)
+DESTROY_STARTER_CAPABILITY_SECONDS = 300.0
+_DESTROY_STARTER_CACHE: dict = {"at": 0.0, "value": None}
+
+
+def _fetch_module_destroy_starter():
+    """The module's `destroy_starter` build fact, "" when absent, or None when unread."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                _DESTROY_STARTER_CAPABILITY_SQL,
+                (bag_pressure.DESTROY_STARTER_CAPABILITY_FACT,),
+            )
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return None
+        raise
+    return str((row or {}).get("value") or "")
+
+
+def _cached_module_destroy_starter() -> bool:
+    """Whether the running module advertises `destroy_starter = 'starter'`,
+    cached for five minutes. An unread answer (`None` or DB/OS error) is never
+    cached and fails closed as False (#3731)."""
+    now = time.monotonic()
+    cached = _DESTROY_STARTER_CACHE.get("value")
+    if (
+        cached is not None
+        and now - float(_DESTROY_STARTER_CACHE.get("at") or 0.0)
+        < DESTROY_STARTER_CAPABILITY_SECONDS
+    ):
+        return cached == bag_pressure.DESTROY_STARTER_CAPABILITY
+    fetcher = globals().get("_fetch_module_destroy_starter")
+    if fetcher is None:
+        return False
+    try:
+        value = fetcher()
+    except (pymysql.err.MySQLError, OSError):
+        return False
+    if value is None:
+        return False
+    _DESTROY_STARTER_CACHE["at"] = now
+    _DESTROY_STARTER_CACHE["value"] = value
+    return value == bag_pressure.DESTROY_STARTER_CAPABILITY
+
+
+def _is_grey_starter(row: dict) -> bool:
+    """True when `row` is a grey quest starter and the running module advertises
+    `overseer_build.destroy_starter = 'starter'` (#3731)."""
+    if not row.get("grey_starter"):
+        return False
+    return _cached_module_destroy_starter()
+
+
 GUILD_RECIPE_TRADES_CACHE_SECONDS = 60.0
 _GUILD_RECIPE_TRADES_CACHE: dict = {}
 
@@ -47658,6 +48020,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     item = dict(row, holder=holder)
     book_judge = globals().get("_is_surplus_class_book")
     green_judge = globals().get("_is_surplus_green_gear")
+    starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
@@ -47681,6 +48044,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         copies=lambda item: _carried_copies(holder, item),
         surplus_class_book=(lambda item: book_judge(holder, item)) if book_judge else None,
         surplus_green_gear=green_judge,
+        grey_starter=starter_judge,
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
     )
@@ -49648,37 +50012,138 @@ def _holders_at_mailbox(holders: list, positions: dict) -> set:
 
 # A holder's fresh snapshot row, with what a mail run is gated on (#185).
 _ROUTE_WALKER_SQL = (
-    "SELECT name, map_id, zone_id, pos_x, pos_y, pos_z, in_combat "
+    "SELECT name, map_id, zone_id, pos_x, pos_y, pos_z, in_combat, health "
     "FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
 
+# Maximum distance between a roster follower and its leader to let the leader
+# walk the follower to a mailbox (#3745).
+FOLLOWER_BESIDE_LEADER_YARDS = 100.0
+NOT_BESIDE_LEADER = "not beside its leader"
+
+
+def _holder_beside_leader(holder_state, leader_state,
+                          max_yards: float = FOLLOWER_BESIDE_LEADER_YARDS) -> bool:
+    """Whether `holder_state` is alive, out of combat, on the same map as
+    `leader_state`, and within `max_yards` of it (#3745)."""
+    if not holder_state or not leader_state:
+        return False
+    try:
+        health = holder_state.get("health")
+        if health is None or int(health) <= 0:
+            return False
+        if bool(int(holder_state.get("in_combat") or 0)):
+            return False
+        h_map = int(holder_state["map_id"])
+        l_map = int(leader_state["map_id"])
+        hx = float(holder_state["pos_x"])
+        hy = float(holder_state["pos_y"])
+        lx = float(leader_state["pos_x"])
+        ly = float(leader_state["pos_y"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if h_map != l_map:
+        return False
+    return math.hypot(hx - lx, hy - ly) <= float(max_yards)
+
+
+def _busy_family_leaders(leaders: list) -> set:
+    """Leaders currently owned by a town errand, dungeon run, or raid (#3745).
+
+    Fails closed (returns all `leaders`) when `overseer_roster` cannot be read
+    so a follower mail walk never fights an active town trip, run, or raid.
+    """
+    names = [str(n) for n in leaders or () if str(n)]
+    if not names:
+        return set()
+    marks = ",".join(["%s"] * len(names))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT name, job, travel_npc FROM overseer_roster "  # noqa: S608
+                "WHERE name IN (%s)" % marks,
+                names,
+            )
+            rows = list(cur.fetchall())
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("guild route: leader jobs unreadable; holding follower walks")
+        return set(names)
+    busy = set()
+    seen = set()
+    for row in rows:
+        name = str(row.get("name") or "")
+        seen.add(name)
+        travel_npc = str(row.get("travel_npc") or "").strip()
+        job = str(row.get("job") or "").strip().lower()
+        if travel_npc or job.startswith(("dungeon", "raid", "run")):
+            busy.add(name)
+    for name in names:
+        if name not in seen:
+            busy.add(name)
+    return busy
+
 
 def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
-                   escort=None, row_walkers=frozenset()) -> dict:
+                   escort=None, row_walkers=frozenset(),
+                   busy_leaders=frozenset(), via_leader: bool = False) -> dict:
     """holder -> guildroute.Walker; guildroute decides everything.
 
     Which roster family each holder leads comes from the same roster read the
-    town slot uses (`townslot.other_cohorts`). The nearest mailbox is only
-    looked up for a holder that can be walked at all: a roster leader, or a
-    bot off the roster while `row_walks` says the worldserver can walk one
-    (#185). A roster follower costs no spawn read.
+    town slot uses (`townslot.other_cohorts`). When `via_leader=True`, a
+    roster follower may be walked by its family's leader only when that
+    leader is idle (no town errand, dungeon run, or raid) and the follower is
+    alive, out of combat, and beside the leader on the same map (#3745). When
+    `via_leader=False` (default for all other callers), behavior matches the
+    original contract: own family is left out and followers stay NOT_LEADING.
     """
     if not holders and not escort:
         return {}
     rows = _roster_cohort_rows()
     roster = {str(row.get("name") or "") for row in rows}
-    leader_of = {
-        cohort.leader: cohort.key
-        for cohort in townslot.other_cohorts(rows, family_names,
-                                             raidteams.quester_names())
-    }
+    if via_leader:
+        own_set = {str(n) for n in family_names or ()}
+        all_cohorts = townslot.other_cohorts(rows, (), raidteams.quester_names())
+        leader_of = {}
+        member_leader = {}
+        for cohort in all_cohorts:
+            # Primary family uses cohort "" (slot_for(None)); other families use cohort.key.
+            cohort_key = "" if cohort.leader in own_set else cohort.key
+            leader_of[cohort.leader] = cohort_key
+            for member in cohort.names:
+                member_leader[member] = cohort.leader
+    else:
+        leader_of = {
+            cohort.leader: cohort.key
+            for cohort in townslot.other_cohorts(rows, family_names,
+                                                 raidteams.quester_names())
+        }
+        member_leader = {}
     if escort:
         escort_leader, escort_cohort = escort
         leader_of[escort_leader] = escort_cohort
         query_names = list(dict.fromkeys([*holders, escort_leader]))
+        owned_leaders = set(busy_leaders or ())
+    elif via_leader:
+        escort_leader = ""
+        follower_leaders = sorted({
+            member_leader[h] for h in holders
+            if h in member_leader and h not in leader_of
+        })
+        owned_leaders = set(busy_leaders or ())
+        if follower_leaders:
+            owned_leaders |= _busy_family_leaders(follower_leaders)
+        walker_names = [
+            member_leader[h]
+            if (h in member_leader and h not in leader_of
+                and member_leader[h] not in owned_leaders)
+            else h
+            for h in holders
+        ]
+        query_names = list(dict.fromkeys([*holders, *walker_names]))
     else:
         escort_leader = ""
+        owned_leaders = set()
         query_names = list(holders)
     sql = _ROUTE_WALKER_SQL % ",".join(["%s"] * len(query_names))
     with _connect() as conn, conn.cursor() as cur:
@@ -49692,7 +50157,28 @@ def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
         states = {row["name"]: dict(row) for row in cur.fetchall()}
     out = {}
     for holder in holders:
-        walker_name = escort_leader or holder
+        if escort_leader:
+            walker_name = escort_leader
+        elif (via_leader and holder in member_leader
+              and holder not in leader_of
+              and member_leader[holder] not in owned_leaders):
+            leader = member_leader[holder]
+            holder_state = states.get(holder)
+            if not _holder_beside_leader(holder_state, states.get(leader)):
+                try:
+                    h_map = int(holder_state["map_id"]) if holder_state else None
+                except (KeyError, TypeError, ValueError):
+                    h_map = None
+                out[holder] = guildroute.Walker(
+                    name=holder,
+                    map_id=h_map,
+                    in_combat=bool(int((holder_state or {}).get("in_combat") or 0)),
+                    unwalkable=NOT_BESIDE_LEADER,
+                )
+                continue
+            walker_name = leader
+        else:
+            walker_name = holder
         state = states.get(walker_name)
         walkable = walker_name in leader_of or (
             row_walks and (walker_name not in roster or walker_name in row_walkers)
@@ -50343,7 +50829,17 @@ def _with_low_rung_feeds(members, masters, raid_called=()) -> list:
             members, starved, crafters, focus, room, raid_called=raid_called
         ),
     )
-    return [dataclasses.replace(m, feed=feeds.get(m.name)) for m in members]
+    herbs_by_guild = lowrung.starved_herbs(starved)
+    called = frozenset(str(n) for n in (raid_called or ()))
+    return [
+        dataclasses.replace(
+            m,
+            feed=feeds.get(m.name),
+            starved_herbs=herbs_by_guild.get(m.guild, frozenset()),
+            raid_called=m.name in called,
+        )
+        for m in members
+    ]
 
 
 def _fetch_trainees(names: list) -> list:
@@ -55899,6 +56395,11 @@ def _town_errand_active(names) -> bool:
     return bool(state and state.active)
 
 
+def _on_town_errand(name: str) -> bool:
+    """Whether `name` belongs to a family whose town errand is active (#3616)."""
+    return any(name in key and state.active for key, state in _TOWN_ERRANDS.items())
+
+
 # leader -> jev_family_intent.PickMemory of the bridge's own errand pick (#2122).
 _ERRAND_PICKS: dict = {}
 
@@ -56354,6 +56855,24 @@ def _hand_back_member_aims(names, leaders, for_run: bool = False) -> list:
             cleared.append(name)
             log.info("%s: %s's own aim %r is handed back",
                      "run start" if for_run else "town errand", name, aim)
+    return cleared
+
+
+def _clear_older_errand_aims(names, hub_aim: str) -> list:
+    """Hand back any older economy aim differing from `hub_aim` on `names`
+    when a town errand starts or hearths its people (#3616)."""
+    cleared = []
+    for name in sorted(set(names or ())):
+        aim = _current_travel_npc(name)
+        if not aim or aim == hub_aim or not _is_economy_aim(aim):
+            continue
+        if _release_trade_errand(name, aim):
+            alone = globals().get("_ALONE_AIMS")
+            if alone is not None and alone.get(name) == aim:
+                alone.pop(name, None)
+            cleared.append((name, aim))
+            log.info("town errand: handed %s's older aim %r back for the "
+                     "errand to %s", name, aim, hub_aim or "the hub")
     return cleared
 
 

@@ -348,3 +348,19 @@ def unreachable_line(feed: Feed) -> str:
         "field on its map could be reached"
         % (feed.name, feed.guild, feed.label, feed.short)
     )
+
+
+def starved_herbs(starved) -> dict:
+    """guild -> frozenset of herb item entries the guild is currently short of."""
+    out: dict = {}
+    for guild, short in (starved or {}).items():
+        herbs = frozenset(
+            int(entry)
+            for entry, units in (short or {}).items()
+            if int(units or 0) > 0
+            and int(entry) in RUNGS
+            and RUNGS[int(entry)].kind == HERB
+        )
+        if herbs:
+            out[guild] = herbs
+    return out

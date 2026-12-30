@@ -19,6 +19,7 @@ cheat and no command.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import dataclass
@@ -43,6 +44,10 @@ WALK_SECONDS = guildroute.FAR_WALK_FOLLOW_SECONDS
 # A seat whose walk to the stone ended without it standing there is not asked
 # again at once: the next nearest goes.
 WALK_REST_SECONDS = 1800.0
+# A refused walk that never began (outcome=refused, retryable=true) rests only
+# briefly (>60s so no seat is asked twice in one minute) instead of burning
+# nearby seats for 30 minutes on a transient flight path or far-walk cap (#2571).
+WALK_REFUSAL_REST_SECONDS = 120.0
 # While a raid order is under way, a seat rests less between two walks to the
 # stone and is asked at most MAX_REGATHER_WALKS times per order (#2571).
 REGATHER_REST_SECONDS = 300.0
@@ -114,6 +119,12 @@ class Walk:
     age: float
     open: bool
     busy: bool = False
+    retryable_refusal: bool = False
+
+    @property
+    def no_try(self) -> bool:
+        """A refusal before the walk began spends no regather try."""
+        return self.busy or self.retryable_refusal
 
 
 @dataclass(frozen=True)
@@ -182,6 +193,27 @@ def walk_busy(detail) -> bool:
     return WALK_BUSY in str(detail or "")
 
 
+def walk_refused_retryable(status, result) -> bool:
+    """Whether the row's result says the walk was refused before starting and is retryable.
+
+    A walk that began and ended short of the stone carries another outcome
+    (entered_combat, timed_out, stalled, ...) and keeps the full rest.
+    """
+    if str(status or "").strip().lower() not in ("error", "refused", "unchanged"):
+        return False
+    if isinstance(result, dict):
+        body = result
+    elif isinstance(result, (str, bytes, bytearray)) and result:
+        try:
+            parsed = json.loads(result)
+        except (ValueError, TypeError):
+            return False
+        body = parsed if isinstance(parsed, dict) else {}
+    else:
+        return False
+    return body.get("outcome") == "refused" and body.get("retryable") is True
+
+
 def raid_group(seats) -> int:
     """The active raid's group id, or 0 before the raid has formed."""
     for seat in seats:
@@ -195,7 +227,12 @@ def raid_group(seats) -> int:
 
 def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     walk = walks.get(seat.name)
-    rested = walk is None or (not walk.open and walk.age >= WALK_REST_SECONDS)
+    rest = (
+        WALK_REFUSAL_REST_SECONDS
+        if walk is not None and walk.retryable_refusal
+        else WALK_REST_SECONDS
+    )
+    rested = walk is None or (not walk.open and walk.age >= rest)
     free = not (seat.head or seat.family or seat.busy or seat.group)
     return (
         free
@@ -251,7 +288,12 @@ def _may_regather(seat: Seat, stone, walks: dict, tries: dict, raid: int) -> boo
     if tries.get(seat.name, 0) >= MAX_REGATHER_WALKS:
         return False
     walk = walks.get(seat.name)
-    rested = walk is None or (not walk.open and walk.age >= REGATHER_REST_SECONDS)
+    rest = (
+        WALK_REFUSAL_REST_SECONDS
+        if walk is not None and walk.retryable_refusal
+        else REGATHER_REST_SECONDS
+    )
+    rested = walk is None or (not walk.open and walk.age >= rest)
     return rested and yards(seat, stone) < math.inf
 
 

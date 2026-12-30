@@ -236,6 +236,7 @@ def decide(
     reach=None,
     surplus_class_book=None,
     surplus_green_gear=None,
+    grey_starter=None,
     house_closed: bool = False,
     recipe_learnable=None,
 ) -> Verdict:
@@ -285,6 +286,13 @@ def decide(
         return Verdict(HOLD, "its binding could not be read")
     if is_junk(row):
         return Verdict(VENDOR, "gray or junk")
+    if (
+        quality <= UNCOMMON
+        and (_int(row.get("sell_price")) or 0) == 0
+        and grey_starter is not None
+        and bool(grey_starter(row))
+    ):
+        return Verdict(VENDOR, "grey quest starter at level cap with no vendor price")
     equipment = _is_equipment(row)
     if (
         quality == COMMON
