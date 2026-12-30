@@ -690,15 +690,16 @@ def leavable_raid_heads(rows) -> frozenset:
 def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
     """Return held names and stale raid orders, without changing seat rows.
 
-    An order is live while its seat row is fresh, or while its latest phase
-    event is recent progress past ASSEMBLE. Release details are grouped by
-    (family, keyword) for the bridge's per-order log line.
+    An order is live while its seat row is fresh, while its latest phase event
+    is recent progress past ASSEMBLE, or while it is still gathering
+    (FORM, ASSEMBLE, RESTAGE within RAID_GATHER_SECONDS). Release details are
+    grouped by (family, keyword) for the bridge's per-order log line.
     """
     held = set()
     released = []
     for (family, keyword), order in sorted(_group_seat_orders(rows).items()):
         row = order["row"]
-        if _order_is_live(row):
+        if _order_is_live(row) or _order_gathers(row):
             held.update(order["names"])
             continue
         released.append(

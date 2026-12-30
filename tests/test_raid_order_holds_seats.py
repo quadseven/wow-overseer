@@ -38,7 +38,7 @@ class WhoIsCalled(unittest.TestCase):
         for phase in ("FORM", "ASSEMBLE", "RESTAGE"):
             with self.subTest(phase):
                 rows = [seat("Warlock", phase, 45, 40)]
-                self.assertEqual(guildrun.live_raid_seats(rows)[0], frozenset())
+                self.assertEqual(guildrun.live_raid_seats(rows)[0], {"Warlock"})
                 self.assertEqual(guildrun.called_raid_seats(rows), {"Warlock"})
 
     def test_a_long_gathering_keeps_them_for_three_hours(self):
