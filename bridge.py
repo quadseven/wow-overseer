@@ -17736,7 +17736,7 @@ class Bridge(discord.Client):
         walks = await asyncio.to_thread(_raid_stone_active_walks)
         stalled = stonegather.stalled_seats(
             seats, book.setdefault("pos", {}), now, walks)
-        door = _raid_door(inside)
+        door = await asyncio.to_thread(_raid_door, inside)
         if stonegather.gathered(
                 seats, stone, inside, asked, door=door, stalled=stalled):
             await self._raid_stone_release(family, stone, book)
