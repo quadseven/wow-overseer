@@ -225,6 +225,14 @@ GUILD_MEMBERS_SQL = (
     "JOIN characters c2 ON c2.guid = gm2.guid WHERE c2.name IN ({holes}))"
 )
 
+# The members an order names who are not in the family's guild (#4623), with the
+# same columns, so a named healer is seated as a healer.
+NAMED_MEMBERS_SQL = (
+    "SELECT c.name, c.level, c.class AS class_id, c.race, "  # noqa: S608 - constant fragments only
+    + raidroles.TALENTS_COLUMN
+    + " FROM characters c WHERE c.name IN ({holes})"
+)
+
 # Re-read only the chosen seats immediately before replacing them. The guild
 # lineup read plans the order; this current-character read makes a logout,
 # level change, or vanished row between planning and writing fail closed.
@@ -234,7 +242,9 @@ ELIGIBILITY_SQL = (
 )
 
 
-def lineup_for_order(keyword: str, members: list, names: list) -> tuple[dict, str]:
+def lineup_for_order(
+    keyword: str, members: list, names: list, extras: list | tuple = ()
+) -> tuple[dict, str]:
     """Choose the raid's seat shape from its keyword and the guild roster.
 
     The raid type decides which pure lineup rules apply. Upper Spire is a ten
@@ -245,7 +255,7 @@ def lineup_for_order(keyword: str, members: list, names: list) -> tuple[dict, st
     if keyword == UPPER_SPIRE:
         import spirerun
 
-        ten = spirerun.lineup(members, list(names))
+        ten = spirerun.lineup(members, list(names), extras=list(extras))
         return ten.as_dict(), ten.short
 
     import raidlineup

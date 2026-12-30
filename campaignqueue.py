@@ -77,6 +77,10 @@ MAX_ENTRIES = 10
 # The key column is the roster's own `family` value, the head's name.
 FAMILY_WIDTH = 32
 
+# The source of a run ordered in one sentence on the site (#4623). A person's order,
+# so it starts with no "overseer:", and one that asks for a single run now.
+TALK_SOURCE = "web:talk"
+
 CREATE_SQL = (
     "CREATE TABLE IF NOT EXISTS overseer_dungeon_queue ("
     " id INT UNSIGNED NOT NULL AUTO_INCREMENT,"
@@ -131,6 +135,17 @@ FIRST_KILL_INSERT_SQL = (
     "(family, position, keyword, runs_wanted, source, first_kill) "
     "VALUES (%s, %s, %s, %s, %s, 1)"
 )
+
+
+def insert_order(family: str, position: int, entry, source: str) -> tuple:
+    """(statement, values) that write one queue entry, for every surface that
+    writes an order: one that chose the plain statement by itself lost what the
+    entry asks for besides its dungeon, the item or the first kill (#4623)."""
+    values = (family, position, entry.keyword, entry.runs, source)
+    if entry.goal_item:
+        return ITEM_INSERT_SQL, (*values, entry.goal_item)
+    return (FIRST_KILL_INSERT_SQL if entry.first_kill else INSERT_SQL), values
+
 
 # Guarded on the status it moves FROM, so a queue replaced between the read
 # and the write is not revived by a pass that read the old one.
@@ -263,6 +278,8 @@ class Plan:
     entries: tuple
     clear: bool
     says: str
+    # Who the entries are written for, when it is not the surface writing them.
+    source: str = ""
 
 
 @dataclass(frozen=True)
