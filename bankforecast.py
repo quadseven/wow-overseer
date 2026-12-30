@@ -104,12 +104,18 @@ EXPIRED_ASK = (3, 4)
 LEVEL_CEILINGS = ((35, 300), (20, 225), (10, 150), (0, 75))
 
 ITEM_CLASS_CONSUMABLE = 0
+ITEM_CLASS_WEAPON = 2
 ITEM_CLASS_GEM = 3
+ITEM_CLASS_ARMOR = 4
 ITEM_CLASS_TRADE_GOODS = 7
 ITEM_CLASS_RECIPE = 9
 POOR = 0
 COMMON = 1
+UNCOMMON = 2
 QUEST_BONDING = 4
+FISHING_POLE_SUBCLASS = 20
+_UNBOUND_GEAR_BONDINGS = frozenset({0, 2, 3})
+_SOULBOUND_FLAG = 0x1
 
 CONSUMABLE_SCROLL = 4
 CONSUMABLE_ENHANCEMENT = 6
@@ -117,6 +123,7 @@ CONSUMABLE_ENHANCEMENT = 6
 # Heavy 4265, Thick 8173). Restricting subclass 6 to these keeps raid weapon
 # oils and sharpening stones untouched.
 SURPLUS_ARMOR_KITS = frozenset({2304, 4265, 8173})
+RAID_GEAR_ENTRIES = frozenset(g.entry for g in raidsupply.FIRE_GEAR)
 
 JEWELCRAFTING = guildshare.SKILL_LINES["jewelcrafting"]
 
@@ -188,6 +195,8 @@ class Item:
     lock_id: int = 0
     allowable_class: int = -1
     required_level: int = 0
+    fire_res: int = 0
+    inventory_type: int = 0
 
 
 @dataclass(frozen=True)
@@ -240,6 +249,7 @@ class Decision:
     quality: int = 0
     lock_id: int = 0
     class_book: bool = False
+    surplus_green_gear: bool = False
 
     @property
     def line(self) -> str:
@@ -1176,10 +1186,160 @@ def _plan_gives(keep_stacks, item, kind, members, need, carried, given, raid_sea
     return {}
 
 
+def _is_uncommon_vault_gear(item: Item) -> bool:
+    """Whether `item` is uncommon unbound non-raid/craft/quest/tool gear (#2261).
+
+    Matches green (quality 2) weapons and armor with a vendor price and an
+    equipment slot, including BoE (bonding 2) and unbound disguise pieces such
+    as Twilight Cultist gear (bonding 0). Never matches rare/epic (quality >= 3),
+    fire-resistance or raid gear, craft ladder entries, quest items, reputation
+    items, profession tools, or fishing poles.
+    """
+    if (
+        item.item_class not in (ITEM_CLASS_WEAPON, ITEM_CLASS_ARMOR)
+        or item.quality != UNCOMMON
+        or item.inventory_type <= 0
+        or item.sell_price <= 0
+        or item.bonding not in _UNBOUND_GEAR_BONDINGS
+        or item.start_quest != 0
+        or item.required_reputation != 0
+        or item.fire_res != 0
+    ):
+        return False
+    if (
+        item.entry in RAID_ENTRIES
+        or item.entry in RAID_GEAR_ENTRIES
+        or item.entry in LADDER_ENTRIES
+        or disposition.tool_trades(item.entry, 0)
+    ):
+        return False
+    return not (
+        item.item_class == ITEM_CLASS_WEAPON and item.subclass == FISHING_POLE_SUBCLASS
+    )
+
+
+def _opt_int(value):
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_uncommon_surplus_gear_row(row: dict) -> bool:
+    """Shared predicate for carried/withdrawn uncommon gear rows (#2261).
+
+    Fails closed when any safety field (`fire_res`, `start_quest`,
+    `required_reputation`, `bonding`, `instance_flags`) is missing or unread.
+    """
+    if not isinstance(row, dict):
+        return False
+    flags = _opt_int(row.get("instance_flags"))
+    bonding = _opt_int(row.get("bonding"))
+    fire_res = _opt_int(row.get("fire_res"))
+    start_quest = _opt_int(row.get("start_quest"))
+    required_reputation = _opt_int(row.get("required_reputation"))
+    if None in (flags, bonding, fire_res, start_quest, required_reputation):
+        return False
+    if flags & _SOULBOUND_FLAG or row.get("quest_needed"):
+        return False
+    item = Item(
+        entry=_int(row.get("entry") or row.get("item_entry")),
+        name=str(row.get("name") or ""),
+        item_class=_int(row.get("item_class")),
+        subclass=_int(row.get("subclass")),
+        quality=_int(row.get("quality")),
+        sell_price=_int(row.get("sell_price")),
+        required_reputation=required_reputation,
+        start_quest=start_quest,
+        bonding=bonding,
+        fire_res=fire_res,
+        inventory_type=_int(row.get("inventory_type")),
+    )
+    return _is_uncommon_vault_gear(item)
+
+
+def _plan_vault_green_gear(acc, item: Item, mine, outside: int, gear_upgrades) -> None:
+    """Plan uncommon vault gear stacks: guildmate upgrade first, else vendor (#2261)."""
+    vault = sum(s.count for s in mine)
+    total = vault + outside
+    keep_stacks = [s for s in mine if s.guid in gear_upgrades]
+    surplus_stacks = [s for s in mine if s.guid not in gear_upgrades]
+    target = sum(s.count for s in keep_stacks)
+    if surplus_stacks:
+        acc.over[item.entry] = "the guild holds %d %s against a target of %d" % (
+            total,
+            item.name,
+            target,
+        )
+    if not mine:
+        return
+    decisions = [
+        Decision(
+            s,
+            item.name,
+            KEEP,
+            NOW,
+            "a guildmate would wear it as an upgrade; gear routing withdraws it",
+            item_class=item.item_class,
+            quality=item.quality,
+        )
+        for s in keep_stacks
+    ]
+    decisions += [
+        Decision(
+            s,
+            item.name,
+            VENDOR,
+            SURPLUS,
+            "uncommon vault gear nobody in the guild wears as an upgrade",
+            note="vendor uncommon gear",
+            worth=item.sell_price * max(1, s.count),
+            item_class=item.item_class,
+            quality=item.quality,
+            surplus_green_gear=True,
+        )
+        for s in surplus_stacks
+    ]
+    kind = NOW if keep_stacks and not surplus_stacks else SURPLUS
+    why = (
+        "a guildmate would wear it as an upgrade; gear routing withdraws it"
+        if kind == NOW
+        else "uncommon vault gear nobody in the guild wears as an upgrade"
+    )
+    acc.lines.append(
+        Line(
+            item.entry,
+            item.name,
+            vault,
+            len(mine),
+            total,
+            target,
+            kind,
+            why,
+            tuple(sorted(decisions, key=lambda d: d.stack.guid)),
+        )
+    )
+
+
 def _plan_item(
-    acc, item, mine, outside, members, need, history, house, carried, raid_seats
+    acc,
+    item,
+    mine,
+    outside,
+    members,
+    need,
+    history,
+    house,
+    carried,
+    raid_seats,
+    gear_upgrades=None,
 ):
     """Judge one item, record its target, and decide each of its vault stacks."""
+    if gear_upgrades is not None and _is_uncommon_vault_gear(item):
+        _plan_vault_green_gear(acc, item, mine, outside, gear_upgrades)
+        return
     vault = sum(s.count for s in mine)
     effective_outside = _effective_outside(item, outside, members, carried)
     total = vault + effective_outside
@@ -1239,6 +1399,7 @@ def plan(
     carried=None,
     entries=(),
     guild: str = "",
+    gear_upgrades=None,
 ) -> Forecast:
     """The vault's forecast.
 
@@ -1272,6 +1433,7 @@ def plan(
             house,
             carried,
             raid_seats,
+            gear_upgrades,
         )
     return Forecast(
         tuple(acc.lines),
@@ -1295,7 +1457,8 @@ _TEMPLATE_COLUMNS = (
     "it.RequiredReputationFaction AS required_reputation, "
     "it.startquest AS start_quest, it.bonding AS bonding, "
     "it.lockid AS lock_id, it.AllowableClass AS allowable_class, "
-    "it.RequiredLevel AS required_level"
+    "it.RequiredLevel AS required_level, it.fire_res AS fire_res, "
+    "it.InventoryType AS inventory_type"
 )
 
 # S608: every piece of these strings is a module constant or a run of `%s`
@@ -1412,6 +1575,8 @@ def item_from_row(row) -> Item:
         lock_id=_int(row.get("lock_id")),
         allowable_class=_int(row.get("allowable_class"), -1),
         required_level=_int(row.get("required_level")),
+        fire_res=_int(row.get("fire_res")),
+        inventory_type=_int(row.get("inventory_type")),
     )
 
 
@@ -1458,7 +1623,7 @@ class Facts:
     # the same model as the vault (vendorsale.py, #771).
     extra: frozenset = frozenset()
 
-    def plan(self, house: int = 0) -> Forecast:
+    def plan(self, house: int = 0, *, gear_upgrades=None) -> Forecast:
         """The forecast over these facts, named for their guild."""
         forecast = plan(
             self.stacks,
@@ -1471,6 +1636,7 @@ class Facts:
             carried=self.carried,
             entries=LADDER_ENTRIES | frozenset(self.extra),
             guild=self.guild,
+            gear_upgrades=gear_upgrades,
         )
         return replace(forecast, guild=self.guild)
 
@@ -1800,6 +1966,11 @@ def _may_vendor(decision) -> bool:
         and decision.stack.entry not in dungeonquests.LIBRAM_ITEMS
         and (
             (decision.class_book and decision.worth > 0)
+            or (
+                decision.surplus_green_gear
+                and decision.quality == UNCOMMON
+                and decision.worth > 0
+            )
             or (decision.quality < 3 and 0 < decision.worth < itemplan.CONFIRM_VALUE)
         )
     )
