@@ -362,6 +362,22 @@ class DepositSideMatchesClearingSide(unittest.TestCase):
             self.assertTrue(lootpolicy.allowed(verdict, "sell"))
             self.assertFalse(lootpolicy.allowed(verdict, lootpolicy.GUILD_DEPOSIT))
 
+        # Low green a guild enchanter CAN break down goes to DISENCHANT first.
+        low_green = self._policy_row(
+            506, 90010, "Low Green Bracers", sell_price=500, item_class=4, subclass=1
+        )
+        low_green["disenchant_skill"] = 1
+        de = lootpolicy.decide(
+            low_green,
+            classes,
+            upgrade=lambda _r: (),
+            auction_value=lambda _r: 2000,
+            enchanters=lambda: {"Ench": 21},
+            surplus_green_gear=judge,
+        )
+        self.assertEqual(de.route, lootpolicy.DISENCHANT)
+        self.assertIn("Ench disenchants it", de.why)
+
         # Green BoE that upgrades a guildmate -> UPGRADE (never vendored).
         upg = lootpolicy.decide(
             boe,

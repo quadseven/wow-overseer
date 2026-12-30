@@ -305,6 +305,8 @@ def decide(
             quality,
             surplus_green_gear,
             "surplus uncommon gear no guild class can wear",
+            auction_value=auction_value,
+            enchanters=enchanters,
         )
         if green is not None:
             return green
@@ -320,9 +322,15 @@ def decide(
 
 
 def _surplus_green_gear_verdict(
-    row: dict, quality: int, surplus_green_gear, why: str
+    row: dict,
+    quality: int,
+    surplus_green_gear,
+    why: str,
+    auction_value=None,
+    enchanters=None,
 ) -> Verdict | None:
-    """VENDOR verdict for confirmed unbound surplus uncommon gear (#2261)."""
+    """DISENCHANT when a guild enchanter can break down truly-trash green gear,
+    else VENDOR for confirmed unbound surplus uncommon gear (#2261)."""
     if (
         quality == UNCOMMON
         and not is_bound(row)
@@ -330,6 +338,14 @@ def _surplus_green_gear_verdict(
         and surplus_green_gear is not None
         and bool(surplus_green_gear(row))
     ):
+        breaker = _truly_trash(row, auction_value, enchanters)
+        if breaker:
+            return Verdict(
+                DISENCHANT,
+                why
+                + "; worth under %d copper, so %s disenchants it"
+                % (TRASH_CEILING, breaker),
+            )
         return Verdict(VENDOR, why)
     return None
 
@@ -445,6 +461,8 @@ def _unwanted_verdict(
         quality,
         surplus_green_gear,
         "surplus uncommon gear nobody in the guild wears as an upgrade",
+        auction_value=auction_value,
+        enchanters=enchanters,
     )
     if green is not None:
         return green
