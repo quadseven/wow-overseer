@@ -830,6 +830,9 @@ class Member:
     # Completed quest -> personal bank stacks missing from the bags (#4400).
     quest_withdrawals: dict = field(default_factory=dict)
     quest_banker: classquest.Spawn | None = None
+    # Friendly vendor Spots on the member's map, attached when a recent
+    # `walk-to-vendor any` was refused for crossing the other side's ground (#4314).
+    vendors: tuple = ()
     # Active aura spell ids read from character_aura (e.g. 23179 Taint of Shadow).
     auras: frozenset = frozenset()
 
@@ -1248,10 +1251,22 @@ def retry_passing(source) -> frozenset:
     return frozenset()
 
 
+VENDOR_OTHER_SIDE_REFUSAL = (
+    "the way to the nearest vendor crosses the other side's ground"
+)
+VENDOR_SPAWN_REFUSALS = classquest.SPAWN_REFUSALS | frozenset(
+    {"died on the way to the vendor"}
+)
+VENDOR_TARGET_REFUSALS = VENDOR_SPAWN_REFUSALS | frozenset({VENDOR_OTHER_SIDE_REFUSAL})
+SALE_FALLBACK_ACTIONS = frozenset({"sell", SEAT_SELL_ACTION, "room"})
+SALE_WALK_ACTIONS = frozenset({"sell-walk", SEAT_SELL_ACTION + "-walk", "room-walk"})
+
 # The walk to a banker is here since #2611: the way to one banker crossed the
 # other side's ground, and the gate kept the seat from every banker for six
 # hours. Read on 2026-12-22: refused at 09:41, stopped at 10:48 on the way to
-# another banker, with 293 minutes left.
+# another banker, with 293 minutes left. Sale walks join it (#4314) so a
+# fallback walk to a named own-side vendor spawn is not held by the refused
+# `walk-to-vendor any`.
 TARGETED_ACTIONS = frozenset(
     {
         classquest.ACTION,
@@ -1259,6 +1274,7 @@ TARGETED_ACTIONS = frozenset(
         SEAT_BANK_ACTION + "-walk",
         guildlevel.ACTION,
     }
+    | SALE_WALK_ACTIONS
 )
 
 
@@ -1270,9 +1286,14 @@ def retry_targeted(source) -> frozenset:
     planner itself moves to another pack on (refused_marks), so the moved
     hunt is asked at once. A raid seat's walk to a banker: the same words, so
     another banker is asked at once. A level walk's too: the way out of a death
-    loop then goes to another hub (death_loop_onward). Empty for every other
-    source, which the gate keys on the source alone."""
-    if action_of(source) in TARGETED_ACTIONS:
+    loop then goes to another hub (death_loop_onward). Sale walks include the
+    other-side vendor refusal (#4314), so a fallback walk to a named own-side
+    vendor spawn is asked at once. Empty for every other source, which the gate
+    keys on the source alone."""
+    action = action_of(source)
+    if action in SALE_WALK_ACTIONS:
+        return VENDOR_TARGET_REFUSALS
+    if action in TARGETED_ACTIONS:
         return classquest.SPAWN_REFUSALS
     return frozenset()
 
@@ -5242,7 +5263,182 @@ def loot_room_short(member) -> bool:
     return int(free) * LOOT_ROOM_SHARE[1] <= int(slots) * LOOT_ROOM_SHARE[0]
 
 
-def _sell_step(member, kept, cap):
+def _vendor_other_side_refused(name: str, action: str, recent) -> bool:
+    """Whether `name`'s newest sale walk for `action` was refused because the
+    nearest vendor crossed the other side's ground, with no newer served sale
+    or walk since (#4314)."""
+    if action not in SALE_FALLBACK_ACTIONS:
+        return False
+    rows = sorted(
+        (
+            r
+            for r in recent or ()
+            if r.name == name
+            and r.action == action
+            and int(r.age_minutes) < retrygate.PERMANENT_MINUTES
+        ),
+        key=lambda r: (int(r.age_minutes), -int(r.row_id)),
+    )
+    for r in rows:
+        if r.status not in retrygate.FAILED:
+            return False
+        if _is_walk_row(r) and (r.refusal or r.reason) == VENDOR_OTHER_SIDE_REFUSAL:
+            return True
+    return False
+
+
+def _newest_sale_walk_reason(name: str, action: str, recent) -> str | None:
+    """Refusal/reason of `name`'s newest failed walk row for `action` within
+    the retrygate permanent window, or None if no failed walk row is newest
+    (including when a newer non-failed row succeeded since) (#4314)."""
+    if action not in SALE_FALLBACK_ACTIONS:
+        return None
+    rows = sorted(
+        (
+            r
+            for r in recent or ()
+            if r.name == name
+            and r.action == action
+            and int(r.age_minutes) < retrygate.PERMANENT_MINUTES
+        ),
+        key=lambda r: (int(r.age_minutes), -int(r.row_id)),
+    )
+    for r in rows:
+        if r.status not in retrygate.FAILED:
+            return None
+        if _is_walk_row(r):
+            return r.refusal or r.reason or ""
+    return None
+
+
+def _sale_cooling(member: Member, action: str, recent) -> bool:
+    """Cooldown for a sale or make-room action: bypassed only when the newest
+    walk row of `action` is the other-side refusal itself or a spawn refusal
+    (so the fallback moves on to the next vendor or hearth), while any other
+    failure (combat, realm full, held by another verb) keeps the ordinary
+    cooldown (#4314)."""
+    if _vendor_other_side_refused(member.name, action, recent):
+        newest = _newest_sale_walk_reason(member.name, action, recent)
+        if newest in VENDOR_TARGET_REFUSALS:
+            return False
+    return _cooling(member, action, recent)
+
+
+def _sale_fallback_eligible(member: Member) -> bool:
+    """Never run a vendor-walk fallback while offline, dead, in combat, or
+    inside an instance/run (#4314)."""
+    return bool(
+        member.online and member.alive and not member.in_combat and _in_the_open(member)
+    )
+
+
+def needs_vendor_fallback(member: Member, recent) -> bool:
+    """Whether `member` needs continent vendor spots loaded for a recent
+    other-side vendor walk refusal on any sale action (#4314)."""
+    if not _sale_fallback_eligible(member) or member.map_id is None:
+        return False
+    return any(
+        _vendor_other_side_refused(member.name, action, recent)
+        for action in SALE_FALLBACK_ACTIONS
+    )
+
+
+def _refused_vendor_spawns(name: str, recent) -> frozenset:
+    """Creature spawn ids already refused on any sale walk for `name` within
+    the retrygate permanent window (#4314)."""
+    out = set()
+    for r in recent or ():
+        if (
+            r.name != name
+            or r.action not in SALE_FALLBACK_ACTIONS
+            or not _is_walk_row(r)
+            or r.status not in retrygate.FAILED
+            or int(r.age_minutes) >= retrygate.PERMANENT_MINUTES
+        ):
+            continue
+        if (r.refusal or r.reason) not in VENDOR_SPAWN_REFUSALS:
+            continue
+        spawn = int(r.spawn or 0)
+        if not spawn and r.command:
+            parsed = _WALK_SPAWN.search(r.command)
+            if parsed and parsed.group(1) == "creature":
+                spawn = int(parsed.group(2))
+        if spawn:
+            out.add(spawn)
+    return frozenset(out)
+
+
+def _fallback_vendor_spot(member: Member, recent, cap) -> Spot | None:
+    """Nearest unrefused vendor spawn of `member`'s own side (or neutral) on
+    its current continent within `cap` yards, or None (#4314)."""
+    if member.map_id is None or member.x is None or member.y is None:
+        return None
+    refused = _refused_vendor_spawns(member.name, recent)
+    best, best_yards = None, None
+    for spot in getattr(member, "vendors", ()) or ():
+        if int(spot.map_id) != int(member.map_id):
+            continue
+        if int(spot.spawn) in refused:
+            continue
+        if not situation.deals_with(spot.enemy_group, member.race):
+            continue
+        yards = math.hypot(float(member.x) - spot.x, float(member.y) - spot.y)
+        if yards <= float(cap) and (best_yards is None or yards < best_yards):
+            best, best_yards = spot, yards
+    return best
+
+
+def _sale_vendor_fallback(member: Member, action: str, step, recent, cap):
+    """One fallback rule for all three sale steps (_sell_step, _seat_sell_step,
+    _room_vendor_step) when `walk-to-vendor any` was refused for crossing the
+    other side's ground (#4314):
+      (a) walk to the nearest unrefused own-side vendor spawn on the same map;
+      (b) else hearth home when ready and hearth_leaves_raid lets it;
+      (c) for a raid seat bound off-continent, return None (logged once by
+          vendor_fallback_hold_note).
+    """
+    if step is None or not _vendor_other_side_refused(member.name, action, recent):
+        return step
+    if not _sale_fallback_eligible(member):
+        return None
+    spot = _fallback_vendor_spot(member, recent, cap)
+    if spot is not None:
+        walk = guildcorps.Row(
+            "job",
+            spot.command + _cap_word(cap),
+            "",
+            source_for(action + "-walk", member.name),
+        )
+        return replace(step, walk=walk, goal=spot.name or "a vendor")
+    if not _cooling(member, "hearth", recent):
+        hearth = stone_step(
+            member,
+            "%s hearths home: its vendor walk crossed the other side's ground"
+            % member.name,
+        )
+        if hearth is not None:
+            return hearth
+    return None
+
+
+def vendor_fallback_hold_note(member: Member, recent, cap) -> str:
+    """One-line note for a raid seat held on its raid continent after its
+    vendor walk crossed the other side's ground, no unrefused own-side vendor
+    was in reach, and hearth_leaves_raid blocked its hearth (#4314)."""
+    if not needs_vendor_fallback(member, recent):
+        return ""
+    if _fallback_vendor_spot(member, recent, cap) is not None:
+        return ""
+    if not hearth_leaves_raid(member):
+        return ""
+    return (
+        "%s keeps to its raid continent: its vendor walk crossed the other "
+        "side's ground, no unrefused vendor is in reach, and its hearthstone "
+        "is bound off-continent" % member.name
+    )
+
+
+def _sell_step(member, kept, cap, recent=()):
     junk = vendor_stacks(member, kept)
     worth = vendorsale.worth(junk)
     bar = SELL_MIN_STACKS.get(member.role, SELL_MIN_STACKS[RAIDER])
@@ -5250,7 +5446,7 @@ def _sell_step(member, kept, cap):
         return None
     if not loot_room_short(member) and len(junk) < bar and worth < SELL_MIN_COPPER:
         return None
-    return guildcorps.Step(
+    step = guildcorps.Step(
         member.name,
         "sell",
         len(junk),
@@ -5277,6 +5473,7 @@ def _sell_step(member, kept, cap):
         ),
         sales=sale_notes(junk),
     )
+    return _sale_vendor_fallback(member, "sell", step, recent, cap)
 
 
 def _full_bags_first(m, kept, recent, cap):
@@ -5286,9 +5483,9 @@ def _full_bags_first(m, kept, recent, cap):
     early, which is where the order is set."""
     if not m.online or not m.alive or m.in_combat or not m.eligible:
         return None
-    if not loot_room_short(m) or _cooling(m, "sell", recent):
+    if not loot_room_short(m) or _sale_cooling(m, "sell", recent):
         return None
-    return _sell_step(m, kept, cap)
+    return _sell_step(m, kept, cap, recent)
 
 
 def _seat_ready(m) -> bool:
@@ -5312,7 +5509,7 @@ def _can_go_to_town(m) -> bool:
     )
 
 
-def _seat_sell_step(m, kept, cap):
+def _seat_sell_step(m, kept, cap, recent=()):
     """The plan's sale for a seat short of room: only when the item plan named
     a stack to sell (vendor_stacks also carries the ordinary junk, which the
     ordinary sale rungs ask on their own clock)."""
@@ -5329,7 +5526,7 @@ def _seat_sell_step(m, kept, cap):
         )
         for c in stacks
     )
-    return guildcorps.Step(
+    step = guildcorps.Step(
         m.name,
         SEAT_SELL_ACTION,
         len(stacks),
@@ -5345,6 +5542,7 @@ def _seat_sell_step(m, kept, cap):
         ),
         sales=sale_notes(stacks),
     )
+    return _sale_vendor_fallback(m, SEAT_SELL_ACTION, step, recent, cap)
 
 
 def _seat_bank_step(m, cap):
@@ -5544,13 +5742,18 @@ def _seat_rungs(m, kept, recent, cap):
     if (m.plan_sales or m.plan_bank or m.plan_destroy) and _seat_ready(m):
         rungs = [
             (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(m, kept, recent)),
-            (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap)),
+            (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap, recent)),
             (SEAT_BANK_ACTION, lambda: _seat_bank_step(m, cap)),
         ]
     if m.banked_gifts and _can_go_to_town(m):
         rungs.append((SEAT_BANK_ACTION, lambda: _gift_fetch_step(m, cap)))
     for action, build in rungs:
-        step = None if _cooling(m, action, recent) else build()
+        cool = (
+            _sale_cooling(m, action, recent)
+            if action == SEAT_SELL_ACTION
+            else _cooling(m, action, recent)
+        )
+        step = None if cool else build()
         if step is not None:
             yield step
 
@@ -5962,8 +6165,8 @@ def _shared_step(m, crafters, master, kept, recent, cap, crafting=False):
         step, why = _post_step(m, crafters, master, kept, cap, crafting)
         if step:
             return step, step.said, ""
-    if not _cooling(m, "sell", recent):
-        step = _sell_step(m, kept, cap)
+    if not _sale_cooling(m, "sell", recent):
+        step = _sell_step(m, kept, cap, recent)
         if step:
             return step, step.said, ""
     return None, "", why
@@ -6760,6 +6963,11 @@ def _plan_roster_member(member, inputs, state):
     if step is None:
         if not asked and _idle_shut_escape(member, inputs, state):
             return
+        raid_vendor_hold = vendor_fallback_hold_note(member, inputs.recent, inputs.cap)
+        if raid_vendor_hold:
+            state.notes.append(raid_vendor_hold)
+            if not doing:
+                state.lines[member.name] = raid_vendor_hold
         _count_focus(state.tally, member, None, inputs.fields)
         return
     _commit_roster_step(member, step, inputs, state)
@@ -8539,8 +8747,8 @@ def _levelling_upkeep(
     food-in-the-purchase-order walks wait (levelling_first)."""
     step = None
     if _bags_below_room_floor(m) and m.online and m.alive and not m.in_combat:
-        if m.eligible and not _cooling(m, "sell", recent):
-            step = _sell_step(m, kept, cap)
+        if m.eligible and not _sale_cooling(m, "sell", recent):
+            step = _sell_step(m, kept, cap, recent)
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
     step, doing, gear_note = _gear_first(
@@ -12318,7 +12526,7 @@ def class_room_step(m, move, book, recent, cap, kept=None, crafters=None, master
         move.said or "its " + classquest.MARK,
     )
     doing = "%s: %s" % (classquest.MARK, said)
-    if _cooling(m, ROOM_ACTION, recent):
+    if _sale_cooling(m, ROOM_ACTION, recent):
         return None, doing, ""
     step = _room_ladder(m, said, need, kept, book, cap, crafters, master, recent)
     if step is None:
@@ -12376,12 +12584,17 @@ def _room_plan_step(m, kept, book, cap, recent):
         ),
     )
     rungs = (
-        (SEAT_SELL_ACTION, lambda: _seat_sell_step(safe, kept, cap)),
+        (SEAT_SELL_ACTION, lambda: _seat_sell_step(safe, kept, cap, recent)),
         (SEAT_BANK_ACTION, lambda: _seat_bank_step(safe, cap)),
         (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(safe, kept, recent)),
     )
     for action, build in rungs:
-        if _cooling(m, action, recent):
+        cool = (
+            _sale_cooling(m, action, recent)
+            if action == SEAT_SELL_ACTION
+            else _cooling(m, action, recent)
+        )
+        if cool:
             continue
         step = build()
         if step is not None and bridge_hold(m, step, recent) is None:
@@ -12396,9 +12609,9 @@ def _room_ladder(m, said, need, kept, book, cap, crafters, master, recent=()):
     bag plan (sell, bank, destroy; #4431). A rung held by the retry gate
     (bridge_hold) is passed over (class_room_step has the order's why)."""
     for build in (
-        lambda: _room_sale(m, said, kept, book, cap),
+        lambda: _room_sale(m, said, kept, book, cap, recent),
         lambda: _room_mail(m, said, kept, crafters, master, cap),
-        lambda: _room_material_sale(m, said, kept, book, cap, need),
+        lambda: _room_material_sale(m, said, kept, book, cap, need, recent),
         lambda: _room_destroy(m, said, kept, book),
     ):
         step = build()
@@ -12455,7 +12668,7 @@ def equip_room_step(m, room, book, recent, cap, kept=None, crafters=None, master
         need,
         words,
     )
-    if _cooling(m, ROOM_ACTION, recent):
+    if _sale_cooling(m, ROOM_ACTION, recent):
         return None, said, ""
     stood = int(room[2]) if len(room) > 2 else None
     if (
@@ -12480,11 +12693,11 @@ def equip_room_step(m, room, book, recent, cap, kept=None, crafters=None, master
     return step, said, ""
 
 
-def _room_sale(m, said, kept, book, cap):
+def _room_sale(m, said, kept, book, cap, recent=()):
     """The sale step: what the member has no use for (vendor_stacks), best
     price first, never a class quest's item."""
     junk = vendor_stacks(m, kept, _member_protected(m, book))
-    return _room_vendor_step(m, said, junk, cap)
+    return _room_vendor_step(m, said, junk, cap, recent)
 
 
 def _room_materials(m, kept, book):
@@ -12498,7 +12711,7 @@ def _room_materials(m, kept, book):
     ]
 
 
-def _room_material_sale(m, said, kept, book, cap, need):
+def _room_material_sale(m, said, kept, book, cap, need, recent=()):
     """The vendor step for materials nobody in the guild took: the lowest
     value stacks a vendor buys, as many as the move needs. A player out of
     room sells its meat at the next vendor; it does not throw it away."""
@@ -12510,13 +12723,13 @@ def _room_material_sale(m, said, kept, book, cap, need):
         ),
         key=lambda c: (int(c.sell_price) * int(c.count), int(c.guid)),
     )[: max(1, int(need))]
-    return _room_vendor_step(m, said, priced, cap)
+    return _room_vendor_step(m, said, priced, cap, recent)
 
 
-def _room_vendor_step(m, said, stacks, cap):
+def _room_vendor_step(m, said, stacks, cap, recent=()):
     if not stacks:
         return None
-    return guildcorps.Step(
+    step = guildcorps.Step(
         m.name,
         ROOM_ACTION,
         len(stacks),
@@ -12535,6 +12748,7 @@ def _room_vendor_step(m, said, stacks, cap):
         ),
         sales=sale_notes(stacks),
     )
+    return _sale_vendor_fallback(m, ROOM_ACTION, step, recent, cap)
 
 
 def _room_mail(m, said, kept, crafters, master, cap):
