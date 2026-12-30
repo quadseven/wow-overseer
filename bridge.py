@@ -21839,6 +21839,9 @@ class Bridge(discord.Client):
         # a new one, releasing and re-taking the counter hold. The argument and
         # the measurements are on `bag_pressure.vendor_errand_step`.
         aimed = await self._take_vendor_aim(step, leader, cohort)
+        nearby = getattr(self, "_aim_nearby_vendor_sellers", None)
+        if nearby is not None:
+            await nearby(candidates, leader, in_run, route_sales=route_sales)
         # THE ITEM PLAN'S VENDOR ROUTE (#1977) rides this town run: its
         # own switch, off by default, and only the sales its helper
         # returns reach the queue. Looked up: the economy tests load
@@ -21852,6 +21855,81 @@ class Bridge(discord.Client):
             names, inserted)
         _report_vendor_claim(slot, aimed, inserted)
         return inserted
+
+    async def _aim_nearby_vendor_sellers(
+        self, candidates, leader: str, in_run: bool, route_sales=(),
+    ) -> int:
+        """Give any member within NEARBY_VENDOR_SELL_YARDS of a vendor its own
+        walk to sell at once, whether the family is gathered or not (#2571)."""
+        if in_run:
+            return 0
+        holders = sorted(
+            {c.holder for c in candidates}
+            | {s.holder for s in (route_sales or ())}
+        )
+        if not holders:
+            return 0
+        inside_of = globals().get("_members_inside_instance")
+        inside = (
+            await asyncio.to_thread(inside_of, holders)
+            if inside_of is not None else frozenset()
+        )
+        aimable = globals().get("_economy_aimable", lambda _c, names, _i: names)
+        aimed = 0
+        for name in aimable("economy", holders, inside):
+            town = await asyncio.to_thread(_fetch_town, name)
+            if town.vendor:
+                continue
+            yards = await asyncio.to_thread(_nearest_vendor_yards, name)
+            if yards is None or yards > bag_pressure.NEARBY_VENDOR_SELL_YARDS:
+                continue
+            current = await asyncio.to_thread(_current_travel_npc, name)
+            if current == "vendor":
+                continue
+            if await asyncio.to_thread(
+                _write_trade_errand,
+                professions.Errand(character=name, travel_npc="vendor"),
+            ):
+                aimed += 1
+                log.info(
+                    "economy: %s stands %.0fy from a vendor with planned "
+                    "sales; writing its own vendor walk", name, yards,
+                )
+        return aimed
+
+    async def _sell_first_yields_to_vendor(
+        self, names: list, leader: str, target_yards: float | None,
+        claimant: str, cohort=None,
+    ) -> bool:
+        """Yield a family bank/guild-bank/mail walk to a nearer vendor (#2571)."""
+        present = await asyncio.to_thread(_present_members, names, leader)
+        if not present:
+            return False
+        sellable = globals().get("_VENDOR_SELLABLE", {})
+        if not any(
+            int(sellable.get(name) or 0) >= bag_pressure.SELL_FIRST_MIN_SALES
+            for name in present
+        ):
+            return False
+        free_slots = await asyncio.to_thread(_fetch_free_slots, present)
+        vendor_yards = await asyncio.to_thread(_nearest_vendor_yards, leader)
+        if not bag_pressure.sell_first_blocks_walk(
+            free_slots, sellable, vendor_yards, target_yards
+        ):
+            return False
+        await self._claim_town_slot(
+            "economy", leader, "vendor", urgent=True,
+            cohort=_cohort_key(cohort),
+            distance=townslot.stop_yards("economy", vendor_yards),
+            closing_yards=vendor_yards,
+        )
+        log.info(
+            "%s: sell first - %s yields to nearer vendor (%.0fy vs %s) while "
+            "a member at the bag floor holds planned sales",
+            claimant, leader, vendor_yards,
+            "%.0fy" % target_yards if target_yards is not None else "far",
+        )
+        return True
 
     async def _take_vendor_aim(self, step: str, leader: str, cohort=None) -> bool:
         """Take the leader's vendor aim when the errand step says AIM.
@@ -24361,6 +24439,11 @@ class Bridge(discord.Client):
                 log.info("bank: leader=%s is not aimed at a banker: %s",
                          leader, far)
                 return step
+            sell_first = getattr(self, "_sell_first_yields_to_vendor", None)
+            if sell_first is not None and await sell_first(
+                names, leader, yards, "bank", cohort
+            ):
+                return step
             aimed = await self._claim_town_slot("bank", leader, "banker",
                                                  cohort=cohort, distance=yards)
             if not aimed:
@@ -25143,9 +25226,15 @@ class Bridge(discord.Client):
             return
         # THE DISTANCE MAKES A VAULT IN THE SAME TOWN A SHORT STOP
         # (townslot.STOP_CLAIMANTS), the way the mail pass's does.
+        vault_yards = _spawn_yards(spawn)
+        sell_first = getattr(self, "_sell_first_yields_to_vendor", None)
+        if sell_first is not None and await sell_first(
+            names, leader, vault_yards, "guild bank", cohort
+        ):
+            return
         aimed = await self._claim_town_slot("guild bank", leader, vault.aim,
                                              cohort=_cohort_key(cohort),
-                                             distance=_spawn_yards(spawn),
+                                             distance=vault_yards,
                                              priority_after=1200.0)
         # ALREADY STANDING THERE COUNTS AS AIMED, because it is the state the
         # aim exists to produce. mod-overseer RELEASES a travel aim the moment
@@ -30367,10 +30456,16 @@ class Bridge(discord.Client):
                      _family_label(cohort))
             return
         urgent = await self._mail_urgent(names, cohort, letters)
+        post_yards = _spawn_yards(spawn)
+        sell_first = getattr(self, "_sell_first_yields_to_vendor", None)
+        if sell_first is not None and await sell_first(
+            names, leader, post_yards, "mail", cohort
+        ):
+            return
         aimed = await self._claim_town_slot("mail", leader, post.aim,
                                              urgent=urgent,
                                              cohort=_cohort_key(cohort),
-                                             distance=_spawn_yards(spawn))
+                                             distance=post_yards)
         # ALREADY STANDING THERE COUNTS AS AIMED, the reasoning `_guild_bank_once`
         # sets out: mod-overseer releases a travel aim the moment the walk
         # arrives, so the cycle AFTER the family reaches the mailbox finds the
@@ -31231,7 +31326,8 @@ class Bridge(discord.Client):
             state, now, run_queued=bool(campaign_waiting),
             no_room=any(int(free or 0) <= 0 for free in free_slots.values()),
             ordered=(await asyncio.to_thread(ordered, leader, now)
-                     if campaign_waiting else 0.0))
+                     if campaign_waiting else 0.0),
+            bag_withheld=bool(campaign_waiting and bag_pressure_needed))
         # Observe departures from the floor even while the queue owns the next
         # start. The adapter tests also load this method in isolation.
         watch = globals().get("_solo_bank_wait")
