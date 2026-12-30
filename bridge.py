@@ -8326,7 +8326,7 @@ def _apply_queue_move(
     move before it ran said "starting" every minute for a start that the bag
     check was holding back (#217).
     """
-    if move.finish:
+    if move.finish and not move.yield_to_raid:
         finish_sql = campaignqueue.FINISH_ITEM_SQL if move.acquired_item else campaignqueue.FINISH_SQL
         if not _mark_queue(finish_sql, move.finish):
             return "withheld: the queue entry changed before completion"
@@ -8354,6 +8354,9 @@ def _apply_queue_move(
                                     claim_store=claim_store)
     if not written:
         return "withheld: %s" % ("; ".join(withheld) or "no dungeon job insert landed")
+    if move.finish and move.yield_to_raid:
+        if not _mark_queue(campaignqueue.FINISH_SQL, move.finish):
+            return "withheld: the queue entry changed before completion"
     if move.reset:
         _reset_campaign_done(names)
     if move.start:
@@ -33488,6 +33491,14 @@ class Bridge(discord.Client):
         if key in held:
             globals().get("_say_queue_hold", lambda *a: None)(key, "family held")
             return
+        in_run = False
+        if campaignqueue.raid_waits_behind_planned(rows):
+            mid_run_check = getattr(self, "_mid_run", None)
+            in_run = (
+                True
+                if mid_run_check is None
+                else bool(await mid_run_check(list(fam["names"])))
+            )
         target = int(rows[0].get("goal_item") or 0) if rows else 0
         if target:
             try:
@@ -33495,9 +33506,11 @@ class Bridge(discord.Client):
             except pymysql.err.MySQLError:
                 log.exception("queue: item ownership for %s could not be read; retrying next pass", key)
                 return
-            move = campaignqueue.step(rows, fam["leader"], owned_items=owned)
+            move = campaignqueue.step(
+                rows, fam["leader"], owned_items=owned, in_run=in_run
+            )
         else:
-            move = campaignqueue.step(rows, fam["leader"])
+            move = campaignqueue.step(rows, fam["leader"], in_run=in_run)
         if not move.writes:
             log.info("queue: %s: %s", campaignqueue._family(key), move.why)
             return
