@@ -119,6 +119,9 @@ SETTLE_SECONDS = 600
 BENCH_MINUTES = 15
 QUEUE_BENCH_MINUTES = 60
 FAMILY_SEAT_BENCH_HOURS = 6
+# After a run-wipe step-down, the same members do not get the same wing again
+# for this many hours (#2422).
+WIPE_STEP_DOWN_DOOR_HOURS = 6
 SHORT_ABANDON_SECONDS = 10 * 60
 MAX_SWAPS = 3
 
@@ -1104,6 +1107,20 @@ def family_seat_benched(recent: list) -> set:
         for member in _member_list(row.get("members"))
         if member.get("name")
     }
+
+
+def wipe_step_down_doors(recent: list) -> frozenset:
+    """(member name, keyword) pairs barred for WIPE_STEP_DOWN_DOOR_HOURS after
+    a run-wipe step-down (#2422)."""
+    return frozenset(
+        (member["name"], str(row.get("keyword") or ""))
+        for row in (recent or ())
+        if str(row.get("outcome") or "") == "abandoned"
+        and str(row.get("why") or "").startswith("run wipe (")
+        and str(row.get("keyword") or "")
+        for member in _member_list(row.get("members"))
+        if member.get("name")
+    )
 
 
 def rests_members(row: dict) -> bool:
