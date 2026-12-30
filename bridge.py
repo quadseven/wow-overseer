@@ -6847,7 +6847,8 @@ def _raid_stone_walks(cur) -> dict:
         walks[str(row["target_name"])] = stonegather.Walk(
             float(row.get("age") or 0),
             fresh or status in ("pending", "claimed", "verifying"),
-            busy=status == "refused" and stonegather.walk_busy(row.get("detail")))
+            busy=status in ("error", "refused", "unchanged")
+            and stonegather.walk_busy(row.get("detail")))
     return walks
 
 

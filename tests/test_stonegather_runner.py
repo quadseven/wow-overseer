@@ -454,6 +454,47 @@ class TheRaidIsSummoned(_World):
         self.assertFalse(self.once())
         self.assertEqual(self.rows, [])
 
+    def test_raid_stone_walks_reads_busy_detail_on_finished_statuses(self):
+        # Live realm logs 'a walk is already under way for this character' under status='error'.
+        cur = _Cursor(
+            [],
+            [
+                dict(
+                    target_name="Ana",
+                    status="error",
+                    detail="a walk is already under way for this character",
+                    age=300,
+                    since=300,
+                ),
+                dict(
+                    target_name="Bo",
+                    status="refused",
+                    detail="a walk is already under way for this character",
+                    age=300,
+                    since=300,
+                ),
+                dict(
+                    target_name="Cy",
+                    status="unchanged",
+                    detail="a walk is already under way for this character",
+                    age=300,
+                    since=300,
+                ),
+                dict(
+                    target_name="Di",
+                    status="error",
+                    detail="no path to destination",
+                    age=300,
+                    since=300,
+                ),
+            ],
+        )
+        walks = bridge._raid_stone_walks(cur)
+        self.assertTrue(walks["Ana"].busy)
+        self.assertTrue(walks["Bo"].busy)
+        self.assertTrue(walks["Cy"].busy)
+        self.assertFalse(walks["Di"].busy)
+
 
 class TheOrdersUnderWay(_World):
     def test_each_active_raid_order_with_its_own_map(self):
