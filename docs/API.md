@@ -532,7 +532,7 @@ body is read.
 
 - Query: `continent`
 - Answers: every fresh member with a named placement, instance and unplaced members explicit.
-- Example: `overseer get /api/v3/map continent=0`
+- Example: `overseer get /api/v3/map continent=X`
 
 ## `GET /api/v3/now`
 
