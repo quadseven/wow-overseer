@@ -7244,6 +7244,45 @@ def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
 
 
+_RAID_BAG_WAIT_SINCE: dict = {}
+
+
+def _raid_bag_wait(
+    names: list, mode: str, order_source: str, claim_store=None
+) -> str:
+    """Withhold starting a bridge-owned overseer:spire order while a freeable
+    family member sits below the bag floor, bounded to 45 minutes (#2571).
+
+    A person's raid order is never held here and starts at once.
+    """
+    if order_source != spirerun.SOURCE:
+        return ""
+    key = tuple(sorted(names))
+    hold_stuck = globals().get("_bag_hold_stuck")
+    free_slots, _stuck = _campaign_bags(
+        names,
+        _fetch_free_slots(names),
+        lambda free: hold_stuck(names, free, claim_store) if hold_stuck else (),
+    )
+    if not bag_pressure.family_town_run_needed(free_slots):
+        _RAID_BAG_WAIT_SINCE.pop(key, None)
+        return ""
+    now = time.monotonic()
+    since = _RAID_BAG_WAIT_SINCE.setdefault(key, now)
+    if now - since >= bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS:
+        _RAID_BAG_WAIT_SINCE.pop(key, None)
+        return ""
+    return (
+        "town first: family member below %d free slots before starting %s "
+        "(waits up to %d minutes)"
+        % (
+            bag_pressure.TOWN_RUN_FREE_SLOTS,
+            mode,
+            int(bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS // 60),
+        )
+    )
+
+
 def _drive_raid(keyword: str, family: str, names: list, source: str,
                 withheld: list | None = None, first_kill: bool = False,
                 gather: bool = False, queue_id: int = 0) -> int:
@@ -8007,8 +8046,14 @@ def _attunement_facts(family: str, leader: str, names: list, job: str,
         cur.execute(attunestep.SPAWN_SQL, (attunestep.LOTHOS,))
         spawn_rows = [dict(r) for r in cur.fetchall()]
         try:
-            cur.execute(attunestep.RECENT_SQL,
-                        (attunestep.SOURCE, attunestep.ROW_RETRY_SECONDS))
+            cur.execute(
+                attunestep.RECENT_SQL,
+                (
+                    attunestep.SOURCE,
+                    attunestep.ROW_RETRY_SECONDS,
+                    attunestep.ROW_RETRY_SECONDS,
+                ),
+            )
             recent_rows = [dict(r) for r in cur.fetchall()]
         except pymysql.err.MySQLError as exc:
             if not (exc.args and exc.args[0] in (1054, 1146)):
@@ -8065,7 +8110,11 @@ def _hydraxian_facts(names: list) -> hydraxian.Facts:
         recent_rows = _hydraxian_optional_rows(
             cur,
             hydraxian.RECENT_SQL,
-            (hydraxian.SOURCE, hydraxian.ROW_RETRY_SECONDS),
+            (
+                hydraxian.SOURCE,
+                hydraxian.ROW_RETRY_SECONDS,
+                hydraxian.ROW_RETRY_SECONDS,
+            ),
             "recent quest commands",
         )
     return hydraxian.facts_from_rows(
@@ -8108,6 +8157,32 @@ def _insert_hydraxian_row(name: str, command: str) -> int:
     return _insert_quest_row(name, command, hydraxian.SOURCE, "Hydraxian quest")
 
 
+# Static acore_world dungeon quest templates and giver spawns, keyed by zones
+# string (#4473): immutable for the bridge process lifetime, so _dungeonquest_facts
+# reads them once instead of once per family on every queue pass.
+_DUNGEON_QUEST_WORLD_CACHE: dict = {}
+
+
+def _dungeonquest_world(cur, zones: str) -> tuple:
+    cached = _DUNGEON_QUEST_WORLD_CACHE.get(zones)
+    if cached is not None:
+        return cached
+    cur.execute(dungeonquests.QUEST_SQL.format(zones=zones))
+    quests = tuple(cur.fetchall())
+    entries = sorted(
+        ({int(row.get("starter") or 0) for row in quests}
+         | {int(row.get("ender") or 0) for row in quests}) - {0}
+    )
+    givers = ()
+    if entries:
+        cur.execute(dungeonquests.GIVERS_SQL.format(
+            entries=", ".join(str(x) for x in entries)))
+        givers = tuple(cur.fetchall())
+    if quests:
+        _DUNGEON_QUEST_WORLD_CACHE[zones] = (quests, givers)
+    return quests, givers
+
+
 def _dungeonquest_facts(family: dict, keyword: str, leader: str,
                         due: bool, mid_run: bool) -> dungeonquests.Facts:
     names = list(family["names"])
@@ -8123,8 +8198,7 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             if not (exc.args and exc.args[0] in (1054, 1146)):
                 raise
             snapshots = []
-        cur.execute(dungeonquests.QUEST_SQL.format(zones=zones))
-        quests = list(cur.fetchall())
+        quests, givers = _dungeonquest_world(cur, zones)
         cur.execute(dungeonquests.REWARDED_SQL.format(holes=holes), tuple(names))
         rewarded = list(cur.fetchall())
         cur.execute(dungeonquests.LOG_SQL.format(holes=holes), tuple(names))
@@ -8147,26 +8221,19 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] in (1054, 1146, 1265)):
                     raise
-        entries = sorted(
-            ({int(row.get("starter") or 0) for row in quests}
-             | {int(row.get("ender") or 0) for row in quests}) - {0}
-        )
-        givers = []
-        if entries:
-            cur.execute(dungeonquests.GIVERS_SQL.format(
-                entries=", ".join(str(x) for x in entries)))
-            givers = list(cur.fetchall())
         try:
-            cur.execute(dungeonquests.RECENT_SQL,
-                        ("overseer:dungeon-quests", 600))
+            cur.execute(
+                dungeonquests.RECENT_SQL,
+                ("overseer:dungeon-quests", 600, 600),
+            )
             recent = list(cur.fetchall())
         except pymysql.err.MySQLError as exc:
             if not (exc.args and exc.args[0] in (1054, 1146)):
                 raise
             recent = []
     return dungeonquests.facts_from_rows(
-        keyword, leader, members, quests, rewarded, log_rows, snapshots,
-        givers, recent, due=due, mid_run=mid_run, held=held)
+        keyword, leader, members, list(quests), rewarded, log_rows, snapshots,
+        list(givers), recent, due=due, mid_run=mid_run, held=held)
 
 
 def _insert_dungeonquest_row(name: str, command: str,
@@ -8222,8 +8289,14 @@ def _legacy_facts(guilds: list) -> dungeonquests.LegacyFacts:
         cur.execute(dungeonquests.LEGACY_RUNS_SQL)
         runs = list(cur.fetchall())
         runs += _legacy_family_runs(cur)
-        cur.execute(dungeonquests.RECENT_SQL, (dungeonquests.LEGACY_SOURCE,
-                                               dungeonquests.LEGACY_RETRY_SECONDS))
+        cur.execute(
+            dungeonquests.RECENT_SQL,
+            (
+                dungeonquests.LEGACY_SOURCE,
+                dungeonquests.LEGACY_RETRY_SECONDS,
+                dungeonquests.LEGACY_RETRY_SECONDS,
+            ),
+        )
         recent = list(cur.fetchall())
     return dungeonquests.legacy_facts_from_rows(
         snaps, log_rows, rewarded, spawns, runs, recent)
@@ -8672,10 +8745,24 @@ def _apply_queue_move(
         return move.why
     withheld: list = []
     if raidrun.is_raid(move.keyword):
-        written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
-                              withheld=withheld, first_kill=move.first_kill,
-                              gather=bool(move.start),
-                              queue_id=int(move.start or 0))
+        bag_wait = globals().get("_raid_bag_wait")
+        bag_why = (
+            bag_wait(
+                names,
+                jobs.raid_job(move.keyword) or "",
+                move.order_source,
+                claim_store,
+            )
+            if move.start and bag_wait is not None
+            else ""
+        )
+        if bag_why:
+            written = _withheld(withheld, bag_why)[0]
+        else:
+            written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
+                                  withheld=withheld, first_kill=move.first_kill,
+                                  gather=bool(move.start),
+                                  queue_id=int(move.start or 0))
     else:
         written, _ = _drive_dungeon(move.keyword, move.wanted, names,
                                     campaignqueue.SOURCE, withheld=withheld,
@@ -13603,6 +13690,8 @@ class Bridge(discord.Client):
         # no progress for classquest.OWED_HOURS (_class_owed_names).
         self._class_owed_by: dict = {}
         self._class_owing = _PersistentOwing()
+        # name -> when the plan first held a level boat back for its class quest.
+        self._class_ashore_since: dict = {}
         # The class quest book as the last job pass read it, and the class
         # quest parties up (classparty.py): their members are held out of the
         # dungeon passes and the guild jobs while they stand.
@@ -28191,6 +28280,7 @@ class Bridge(discord.Client):
             class_candidates=facts.get("class_candidates", ()),
             hunts=self._class_hunts, now=time.time(),
             owing=self._class_owing,
+            ashore_since=getattr(self, "_class_ashore_since", None),
             # The class quest walks the realm has room for (guildroute).
             far_slots=guildroute.far_slots_free(
                 facts.get("far_open"), FAR_WALKS_AT_ONCE),
@@ -30850,15 +30940,21 @@ class Bridge(discord.Client):
             state = townerrand.note_run(state)
             _TOWN_ERRANDS[key] = state
         else:
-            # A RAID ON ITS WAY TO ITS DOOR IS A RUN UNDER WAY (#3734): no
-            # errand starts and one under way ends, or its hearthstone takes
-            # the raid head home in the middle of the walk. No bag changed, so
-            # note_run is not told. Looked up: the adapter tests load this
-            # method in isolation.
+            # A RAID OF THE FAMILY'S OWN IN FORM..RESTAGE IS A RUN UNDER WAY
+            # (#2571, #3734): no errand starts and one under way ends, or its
+            # hearthstone takes the raid head home while gathering. No bag
+            # changed, so note_run is not told. Looked up: the adapter tests
+            # load this method in isolation.
+            raid_phase = globals().get("_active_raid_phase")
             staging = globals().get("_staging_phase")
-            in_run = (staging is not None
-                      and await asyncio.to_thread(staging, leader)
-                      in townslot.RAID_DOOR_PHASES)
+            in_run = (
+                (raid_phase is not None
+                 and await asyncio.to_thread(raid_phase, leader)
+                 in townslot.RAID_ACTIVE_PHASES)
+                or (staging is not None
+                    and await asyncio.to_thread(staging, leader)
+                    in townslot.RAID_DOOR_PHASES)
+            )
         slot = self._cohort_town_slot(_cohort_key(cohort))
         label = _family_label(cohort)
         critical = False
@@ -30970,10 +31066,10 @@ class Bridge(discord.Client):
             for n in attending)
         step_done = False
         aim_lost = False
-        if state.phase == townerrand.STEPS:
+        if not in_run and state.phase == townerrand.STEPS:
             step_done = await self._town_errand_step(
                 state, names, leader, positions, cohort, now)
-        elif townerrand.aim_now(state, now):
+        elif not in_run and townerrand.aim_now(state, now):
             # A WALK THAT KEEPS ENDING IS COUNTED (#2151). The aim this pass
             # wrote last time is gone from the leader's column: the module
             # ended the walk (a refusal, a stuck leader, a quest drive that
@@ -36366,12 +36462,14 @@ class Bridge(discord.Client):
         free, _stuck = await asyncio.to_thread(
             _campaign_bags, names, free, lambda _free: _bag_hold_last_stuck(names))
         withheld = jev_activity.withheld(True, free)
-        if not withheld:
+        if not withheld and not jobs.is_raid_job(active):
             wait_withhold = getattr(self, "_vendor_wait_withholds", None)
             if wait_withhold is not None and await wait_withhold(names, name):
                 return "", ""
         phase = await asyncio.to_thread(_staging_phase, name) if withheld else ""
-        if not townslot.campaign_owns_traveller(active, job, withheld, bool(phase)):
+        if (not jobs.is_raid_job(active)
+                and not townslot.campaign_owns_traveller(
+                    active, job, withheld, bool(phase))):
             return "", ""
         if phase:
             return name, "%s, staging in %s through a bag withhold" % (active, phase)
@@ -46102,10 +46200,12 @@ def _fetch_seat_auctioneers(map_ids) -> tuple:
 def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
     """The item plan shadow's inputs, read with the passes' own reads (#1973).
 
-    A roster member's equips are the module's gear drive's, so the plan's
-    gear verdict for one is the drive's rule (#2381): a piece the drive
-    declines is not carried for ever as an upgrade. A failed read leaves the
-    item-level verdict, as before."""
+    For every member equipscore can judge, the plan's gear verdict matches
+    what the equip pass (`_scored_equips`) would order, by item guid (#2381,
+    #3731): a declined piece falls on to the plan's next rules, while item
+    level stays the judge only for members equipscore cannot judge. A failed
+    read marks `drive_unread=True` so carried gear is kept.
+    """
     extras = itemplan_reads.read(
         names, family, rows, gear_rows, worn_rows, connect=_connect,
         bank_rows=_fetch_bank_items, guild_setup=_fetch_guild_bank_setup,
@@ -46121,22 +46221,38 @@ def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
         extras, loot_route=_loot_route, house_closed=house_closed,
         inbound=reagentplan.inbound_slots(_craft_plans_of(names)))
     try:
-        roster = set(_fetch_enabled_roster_names())
-        drive = _drive_verdicts([n for n in names if n in roster])
+        drive = _drive_verdicts(names, planned=True)
     except (OSError, pymysql.err.MySQLError) as exc:
         log.warning("itemplan: could not read the gear drive's verdicts: %s", exc)
-        return extras
-    return dataclasses.replace(extras, drive_verdict=drive)
+        unread = dict(extras.unread)
+        unread[itemplan_shadow.WORN_GEAR] = (
+            "equip verdicts read failed: %s" % type(exc).__name__
+        )
+        return dataclasses.replace(extras, drive_unread=True, unread=unread)
+    return dataclasses.replace(extras, drive_verdict=drive, drive_by_guid=True)
 
 
-def _drive_verdicts(names) -> dict:
-    """{member: {entry: verdict}} by the module's gear drive rule (#2381) for
-    the named roster members, read with the equip pass's own reads."""
+def _drive_verdicts(names, *, planned: bool = False) -> dict:
+    """{member: {entry or guid: verdict}} by the equip judge (#2381, #3731).
+
+    `planned=False` (default) returns entry-keyed drive verdicts for
+    `_equip_upgrades`. `planned=True` returns guid-keyed verdicts matching
+    `_scored_equips` (plus `waiting_on_skill`) for `_itemplan_reads`.
+    """
     names = list(names)
     if not names:
         return {}
-    return equipscore.drive_verdicts(
-        _fetch_wearers(names), _fetch_scored_gear(names), names, _jev_item_book())
+    wearers = _fetch_wearers(names)
+    gear_rows = _fetch_scored_gear(names)
+    book = _jev_item_book()
+    if planned:
+        return equipscore.plan_verdicts(
+            wearers, gear_rows, names,
+            keep_names=OWNER_KEEPS,
+            tanks=_fetch_shield_tanks(names),
+            book=book,
+        )
+    return equipscore.drive_verdicts(wearers, gear_rows, names, book)
 
 
 def _sale_guid(sale):
@@ -48327,6 +48443,74 @@ def _module_flies_the_eye() -> bool:
     return str((row or {}).get("value") or "") == classquest.FLY_EYE_CAPABILITY
 
 
+def _guild_bank_read_full_for_depositor(holder: str) -> bool:
+    """True when `holder`'s guild bank setup was read and every non-raid tab is full."""
+    guild = _fetch_guild_bank_setup([holder])
+    if not guild:
+        return False
+    depositors, tabs = bank._guild_tabs(guild)
+    non_raid = [
+        (free if holder in depositors else 0)
+        for tab, free in tabs.items()
+        if tab != itemplan.GUILD_TAB_RAID
+    ]
+    return bool(non_raid) and all(free <= 0 for free in non_raid)
+
+
+def _cached_enabled_roster_names(cache) -> set:
+    if cache is not None and "enabled_roster" in cache:
+        return cache["enabled_roster"]
+    roster = set(_fetch_enabled_roster_names())
+    if cache is not None:
+        cache["enabled_roster"] = roster
+    return roster
+
+
+def _holder_full_banks_for_gear(holder: str) -> bool:
+    """Whether `holder` is under BAG_FLOOR free slots with full banks (#3731).
+
+    For a raid seat (outside `overseer_roster`), the guild bank does not count
+    because a seat has no guild deposit route: under BAG_FLOOR plus personal
+    bank read and full is enough. For head family members (`overseer_roster`),
+    both personal bank and guild bank must be read as full. Fails closed.
+    """
+    cache = _plan_cache()
+    if cache is not None and holder in cache.get("full_banks_gear", {}):
+        return cache["full_banks_gear"][holder]
+    try:
+        free_map = _fetch_free_slots([holder])
+        under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+        bank_members = (
+            bank.members_from_rows(_fetch_bank_items([holder]), [holder])
+            if under_floor
+            else ()
+        )
+        personal_full = bool(bank_members) and bank_members[0].bank_free <= itemplan.BANK_RESERVE
+        if not personal_full:
+            result = False
+        elif holder not in _cached_enabled_roster_names(cache):
+            result = True
+        else:
+            result = _guild_bank_read_full_for_depositor(holder)
+    except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+        log.warning("loot policy: could not read bank/bag fullness for %s", holder)
+        return False
+    if cache is not None:
+        cache.setdefault("full_banks_gear", {})[holder] = result
+    return result
+
+
+def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
+    """Full-banks gear vendor exit judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    return _holder_full_banks_for_gear(holder)
+
+
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
@@ -48479,6 +48663,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     green_judge = globals().get("_is_surplus_green_gear")
     starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
+    full_banks_judge = globals().get("_is_full_banks_gear_exit")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -48504,6 +48689,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         grey_starter=starter_judge,
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
+        full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -50017,6 +50203,30 @@ def _staging_phase(leader: str) -> str:
         row = cur.fetchone()
     phase = str((row or {}).get("phase") or "")
     return phase if phase in townslot.STAGING_PHASES else ""
+
+
+# Three hours matches a raid order's live lifetime (guildrun.LIVE_RAID_SEAT_SECONDS)
+# so a raid still in ASSEMBLE past one hour continues to block town errands (#2571).
+RAID_ACTIVE_PHASE_FRESH_SECONDS = 3 * 3600
+
+
+def _active_raid_phase(leader: str) -> str:
+    """The townslot.RAID_ACTIVE_PHASES phase `leader`'s raid is in, or "".
+
+    Fails closed to "" on missing table or DB error.
+    """
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_STAGING_PHASE_SQL, (leader, RAID_ACTIVE_PHASE_FRESH_SECONDS))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return ""
+        log.warning("town errand: reading active raid phase for %s failed: %s",
+                    leader, exc)
+        return ""
+    phase = str((row or {}).get("phase") or "")
+    return phase if phase in townslot.RAID_ACTIVE_PHASES else ""
 
 
 def _raid_door_walk(leader: str, aim: str) -> bool:
