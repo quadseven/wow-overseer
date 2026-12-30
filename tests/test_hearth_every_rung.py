@@ -152,6 +152,10 @@ def by_blackrock_idle(m):
     return guildjobs.blackrock_idle_step(shifted, idle_minutes=6.0)
 
 
+def by_the_potion_leave(m):
+    return guildjobs.potion_leave_step(guildjobs.replace(m, potion_leave=True))
+
+
 RUNGS = {
     "death_loop_hearth": by_the_death_loop,
     "hearth_step": by_the_failed_gear_walk,
@@ -162,6 +166,7 @@ RUNGS = {
     "level_cross_step": by_the_dead_crossing,
     "_cross_step": by_the_dead_class_crossing,
     "blackrock_idle_step": by_blackrock_idle,
+    "potion_leave_step": by_the_potion_leave,
 }
 
 

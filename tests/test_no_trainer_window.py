@@ -238,6 +238,7 @@ class TheBridgePlansUnassignedCandidates(unittest.IsolatedAsyncioTestCase):
                 _kept_with_bank_policy=lambda *args: {},
                 _with_purses_and_reserves=lambda members, *args: members,
                 _guild_campaign_door=lambda *args: "",
+                _potion_leave_stops=lambda *args: (False, frozenset()),
                 _fetch_mount_facts=lambda *args: {},
                 _crossings_open=lambda: None,
                 _crossings_held=dict,
