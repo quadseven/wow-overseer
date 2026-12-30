@@ -42631,7 +42631,7 @@ def _start_family_carry(carry: familycarry.Carry, family_names: list) -> int:
         cur.execute(
             "INSERT INTO overseer_guild_run (guild, band, composition, keyword, tank, "
             "proposer, members, dungeon_by, composition_by, carry_start) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'family-carry', 'roster', %s)",
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'roster', %s)",
             (
                 comp.tank.guild[:24],
                 guildrun.band_of(comp.levels)[:8],
@@ -42640,6 +42640,7 @@ def _start_family_carry(carry: familycarry.Carry, family_names: list) -> int:
                 comp.tank.name[:12],
                 carry.family[:12],
                 guildrun.members_text(comp)[:255],
+                familycarry.CHOSEN_BY,
                 carry_start,
             ),
         )
