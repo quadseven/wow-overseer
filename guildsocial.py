@@ -87,6 +87,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 import campaignplan
+import classquest
 import gearscore
 import gearupgrades
 import guildrun
@@ -314,11 +315,13 @@ SKILLS_SQL = (
 ATTUNEMENT_QUESTS = tuple(int(q) for q in preraid.ATTUNEMENT_QUESTS)
 ATTUNEMENT_DOOR = "blackrock-depths"
 QUESTS_SQL = (
-    "SELECT c.name, q.ID AS quest, q.LogTitle AS title, q.QuestSortID AS zone "
+    "SELECT c.name, q.ID AS quest, q.LogTitle AS title, q.QuestSortID AS zone, "
+    "COALESCE(a.AllowableClasses, 0) AS allowable_classes "
     "FROM character_queststatus s JOIN characters c ON c.guid = s.guid "
     "JOIN acore_world.quest_template q ON q.ID = s.quest "
+    "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE s.status = 3 AND c.name IN ({holes}) AND (q.QuestSortID IN ({zones}) "
-    "OR q.ID IN (%s))" % ", ".join(str(q) for q in ATTUNEMENT_QUESTS)
+    "OR q.ID IN (%s))" % ", ".join(str(q) for q in ATTUNEMENT_QUESTS)  # noqa: S608 - ATTUNEMENT_QUESTS is a tuple of integer constants
 )
 # The bosses of each door's map, and their loot (map_server's dungeon plan
 # reads, narrowed to green and better). The world does not change under a
@@ -487,13 +490,21 @@ class Need:
     node: bool = False
     # The Core Fragment for the member's Attunement to the Core (#4101).
     attunement: bool = False
+    # A class quest that needs this dungeon (#4863): exempt from the 24h
+    # bad-record door cap beside attunement.
+    class_quest: bool = False
+
+    @property
+    def exempt_bad_record(self) -> bool:
+        return self.attunement or self.class_quest
 
     @property
     def rank(self) -> tuple:
-        """Best first: the Core Fragment, a pre-raid pick, then a drop by its
-        gain, then a quest."""
+        """Best first: the Core Fragment, a class quest, a pre-raid pick, then
+        a drop by its gain, then a quest."""
         return (
             not self.attunement,
+            not self.class_quest,
             not self.preraid,
             self.quest != 0,
             -self.gain,
@@ -535,13 +546,26 @@ def gear_by_name(member_rows: list, worn_rows: list, skill_rows: list) -> dict:
 
 
 def quests_by_name(rows: list) -> dict:
-    """name -> [(quest id, title, zone)] from QUESTS_SQL rows."""
+    """name -> [(quest id, title, zone, allowable_classes)] from QUESTS_SQL rows."""
     out: dict = {}
     for row in rows:
         out.setdefault(str(row["name"]), []).append(
-            (int(row["quest"]), str(row.get("title") or ""), int(row.get("zone") or 0))
+            (
+                int(row["quest"]),
+                str(row.get("title") or ""),
+                int(row.get("zone") or 0),
+                int(row.get("allowable_classes") or 0),
+            )
         )
     return out
+
+
+def _is_class_quest(zone: int, allowable_classes: int) -> bool:
+    """Whether a quest is restricted to one class (classquest's own rule)."""
+    return (
+        int(allowable_classes) in classquest.SINGLE_CLASS_MASKS
+        or int(zone) in classquest.CLASS_OF_SORT
+    )
 
 
 def mate_from_row(row: dict, gear: dict | None = None) -> Mate | None:
@@ -757,17 +781,27 @@ def needs_for(
                     best = need
         if best is not None:
             out.append(best)
-        for quest, title, zone in dungeon_quests:
-            if zones.get(door.keyword) == int(zone):
-                out.append(
-                    Need(
-                        member=member.name,
-                        keyword=door.keyword,
-                        item=str(title),
-                        quest=int(quest),
-                    )
-                )
+        picked_quest = None
+        for qrow in dungeon_quests:
+            quest, title, zone = qrow[0], qrow[1], qrow[2]
+            allowable = int(qrow[3]) if len(qrow) > 3 else 0
+            if zones.get(door.keyword) != int(zone):
+                continue
+            is_cq = _is_class_quest(int(zone), allowable)
+            candidate = Need(
+                member=member.name,
+                keyword=door.keyword,
+                item=str(title),
+                quest=int(quest),
+                class_quest=is_cq,
+            )
+            if is_cq:
+                picked_quest = candidate
                 break
+            if picked_quest is None:
+                picked_quest = candidate
+        if picked_quest is not None:
+            out.append(picked_quest)
     fragment = attunement_need(member, all_doors, faction, quests)
     if fragment is not None:
         out.append(fragment)
@@ -1871,7 +1905,9 @@ def _levels_with_another_door(board: _Board, guild: str) -> list:
             if member.name not in board.lent
             and seatable(member)
             and any(
-                not _record(board, guild, need.keyword).rests(board.now)
+                not _record(board, guild, need.keyword).rests(
+                    board.now, exempt_bad_record=need.exempt_bad_record
+                )
                 and need.keyword in board.doors
                 and _may_ask_for(member, board.doors[need.keyword], faction, guildmates)
                 for need in board.needs.get(member.name, [])
@@ -1884,11 +1920,17 @@ def _record(board: _Board, guild: str, keyword: str) -> guildrun.GuildDoor:
     return board.door_runs.get((guild, keyword), guildrun.NO_GUILD_DOOR)
 
 
-def _rests(board: _Board, guild: str, mate: Mate, keyword: str) -> bool:
-    """Whether the door is resting for the guild (#4457), and somebody free
-    within BAND_SPREAD of this asker, itself included, needs another one. With
-    no other door for a party of its level, the guild still goes."""
-    return _record(board, guild, keyword).rests(board.now) and any(
+def _rests(
+    board: _Board, guild: str, mate: Mate, keyword: str, *, need: Need | None = None
+) -> bool:
+    """Whether the door is resting for the guild (#4457, #4863), and somebody
+    free within BAND_SPREAD of this asker, itself included, needs another one.
+    With no other door for a party of its level, the guild still goes. A
+    member's class quest or attunement is exempt from the 24h bad-record cap."""
+    exempt = bool(need is not None and need.exempt_bad_record)
+    return _record(board, guild, keyword).rests(
+        board.now, exempt_bad_record=exempt
+    ) and any(
         abs(level - int(mate.member.level)) <= guildrun.BAND_SPREAD
         for level in _levels_with_another_door(board, guild)
     )
@@ -1897,11 +1939,14 @@ def _rests(board: _Board, guild: str, mate: Mate, keyword: str) -> bool:
 def _rested_words(board: _Board, name: str, mate: Mate, guild: str) -> str:
     """The resting doors this asker needs and is not offered, each with the
     runs that rest it (GuildDoor.words); "" when none."""
-    keywords = dict.fromkeys(n.keyword for n in board.needs.get(name, []))
+    by_keyword: dict = {}
+    for n in board.needs.get(name, []):
+        by_keyword.setdefault(n.keyword, []).append(n)
     return "; ".join(
         _record(board, guild, k).words(guild, board.doors[k].place)
-        for k in keywords
-        if k in board.doors and _rests(board, guild, mate, k)
+        for k, k_needs in by_keyword.items()
+        if k in board.doors
+        and all(_rests(board, guild, mate, k, need=n) for n in k_needs)
     )
 
 
@@ -1970,7 +2015,7 @@ def _fragment_first(board: _Board, name: str, mate: Mate, guild: str, asked, opt
     door = board.doors.get(need.keyword)
     if door is None or (name, door.keyword) in board.recent_doors:
         return options
-    if _rests(board, guild, mate, door.keyword):
+    if _rests(board, guild, mate, door.keyword, need=need):
         return options
     faction = board.factions.get(guild, "")
     if not _may_ask_for(mate.member, door, faction, _free_guildmates(board, guild)):
@@ -2000,7 +2045,7 @@ def _tiered_options(
             continue
         if not _may_ask_for(mate.member, door, faction, guildmates):
             continue
-        if _rests(board, guild, mate, door.keyword):
+        if _rests(board, guild, mate, door.keyword, need=need):
             continue
         record = board.records.get(
             (door.keyword, band, shape), guildrun.NO_SHAPE_RECORD

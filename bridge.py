@@ -4817,13 +4817,63 @@ def _loop_zone_of_bind(name: str) -> int:
     return bind if guildroute.lands_in_avoided(bind, zones, here) else 0
 
 
+def _cap_level_zones(member, leveling) -> set:
+    """Open-world zones whose quest band fits level 60 for `member`'s side."""
+    if leveling is None:
+        return set()
+    side = guildlevel.side_of(member.race)
+    bands = (leveling.bands or {}).get(side, {})
+    roamers = ((getattr(leveling, "roamers", None) or {}).get(side) or {})
+    return {
+        hub.zone_id
+        for hub in levelroute.hubs_for(side)
+        if hub.friendly
+        and hub.map_id in deathloop.OPEN_WORLD_MAPS
+        and guildlevel.fits(bands.get(hub.zone_id), guildlevel.LEVEL_CAP)
+        and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, hub.zone_id, roamers)
+    }
+
+
+def _idle_shut_for_pass(members, facts, leveling, raid_seats) -> dict:
+    """Compute level-60 idle open-world shut zones for one guild jobs pass (#4341)."""
+    levels = {str(m.name): int(getattr(m, "level", 0) or 0) for m in members or ()}
+    home_zones = {}
+    level_zones = {}
+    for m in members or ():
+        hz = guildjobs._home_zone(m)
+        if hz is not None:
+            home_zones[str(m.name)] = int(hz)
+        if int(getattr(m, "level", 0) or 0) >= guildlevel.LEVEL_CAP:
+            zones = _cap_level_zones(m, leveling)
+            if zones:
+                level_zones[str(m.name)] = zones
+    return deathloop.idle_shut_zones(
+        facts.get("death_rows"),
+        levels,
+        home_zones=home_zones,
+        level_zones=level_zones,
+        already_avoided=facts.get("death_avoided"),
+        guild_zones=facts.get("guild_zone_deaths"),
+        excluded=raid_seats,
+    )
+
+
+def _merged_death_avoided(facts) -> dict:
+    """Union of loop-avoided zones and level-60 idle-shut zones for native avoidance."""
+    merged: dict = {}
+    for source in (facts.get("death_avoided"), facts.get("death_idle_shut")):
+        for name, zones in (source or {}).items():
+            merged.setdefault(name, set()).update(zones)
+    return merged
+
+
 def _write_death_avoids(members, facts) -> None:
     """Give native idle movement the same avoided zones as guild planning."""
     memos = _death_avoid_memos()
     if memos is None:
         return
     now = time.time()
-    out = deathavoid.plan(facts.get("death_avoided"),
+    out = deathavoid.plan(_merged_death_avoided(facts),
                           (str(m.name) for m in members or ()), memos, now)
     for name, value, expires in out.writes:
         _memo_upsert(deathavoid.KIND, name, value, now, expires)
@@ -27103,6 +27153,20 @@ class Bridge(discord.Client):
                      ("flightpoint", _cohort_key(cohort)), capped=False)
         # Those seats are held out of the next guild run while they go (#4152).
         self._attune_due = guildjobs.attune_due(members)
+        # Level-60 solo jobless shut zones (#4341): computed before writing
+        # death_avoid_zones so native idle movement and guildjobs see the same
+        # shut set; raid seats of an order under way are left alone (Guard 4).
+        leveling_for_shut = (
+            await asyncio.to_thread(_job_leveling, facts)
+            if spawn_walks else None
+        )
+        raid_seats = self._claims.walks.holders().get(claims.RAID_ORDER, set())
+        facts = dict(
+            facts,
+            death_idle_shut=_idle_shut_for_pass(
+                members, facts, leveling_for_shut, raid_seats
+            ),
+        )
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152) and the native-avoidance contract
         # (deathavoid.py, #3664) go out BEFORE planning: the contract must
@@ -27316,7 +27380,8 @@ class Bridge(discord.Client):
             family_holds=family_class_holds,
             loops=facts.get("death_loops"),
             risks=facts.get("death_risks"),
-            avoided=facts.get("death_avoided"))
+            avoided=facts.get("death_avoided"),
+            idle_shut=facts.get("death_idle_shut"))
         log.info("guild jobs: the plan took %.2f s on the event loop for %d "
                  "member(s)%s", time.perf_counter() - plan_started, len(members),
                  _family_label(cohort))
@@ -32974,7 +33039,8 @@ class Bridge(discord.Client):
         # A DOOR THE GUILD KEEPS LOSING RESTS (#4457), and starts again with a
         # changed dungeon module.
         door_runs = guildrun.guild_doors(facts.get("history", []), facts["now"],
-                                         facts.get("module_changed"))
+                                         facts.get("module_changed"),
+                                         active=facts.get("active_runs", ()))
         _say_door_rests(self, door_runs, facts["now"])
         waiting_pvp = {
             n for n, mv in (getattr(self, "_pvp_pass", ({}, {}))[1]).items()
@@ -41263,12 +41329,16 @@ def _fetch_guild_run_facts(bounds) -> dict:
             if guildrun.rests_members(row):
                 resting |= {m["name"] for m in guildrun._member_list(row["members"])}
         cur.execute(
-            "SELECT guild, COUNT(*) AS n FROM overseer_guild_run "
-            "WHERE state IN ('queued', 'inside') GROUP BY guild"
+            "SELECT guild, keyword, created_at FROM overseer_guild_run "
+            "WHERE state IN ('queued', 'inside')"
         )
-        by_guild = {r["guild"]: int(r["n"]) for r in cur.fetchall()}
+        active_runs = list(cur.fetchall())
+        by_guild: dict = {}
+        for r in active_runs:
+            g = r["guild"]
+            by_guild[g] = by_guild.get(g, 0) + 1
         cur.execute(
-            "SELECT id, guild, keyword, band, composition, state, outcome, deaths, ended_at "
+            "SELECT id, guild, keyword, band, composition, state, outcome, deaths, created_at, ended_at "
             "FROM overseer_guild_run WHERE state = 'ended' ORDER BY id DESC LIMIT 2000"
         )
         history = list(cur.fetchall())
@@ -41330,7 +41400,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
             "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "queued_seats": queued, "family_benched": family_benched,
-            "in_flight_by_guild": by_guild, "history": history,
+            "in_flight_by_guild": by_guild, "active_runs": active_runs, "history": history,
             "finder_floors": floors, "boss_levels": boss_levels, "recipes": recipes,
             "bag_room": bag_room}
 
@@ -42963,7 +43033,9 @@ def _open_tank_asks_by_guild(cur) -> dict:
     try:
         cur.execute(
             "SELECT id, guild, roles_needed FROM overseer_guild_ask "
-            "WHERE kind = 'dungeon' AND state = 'open'"
+            "WHERE kind = 'dungeon' AND state = 'open' "
+            "AND created_at >= NOW() - INTERVAL %s MINUTE",
+            (guildsocial.ASKS_READ_MINUTES,),
         )
         asks = list(cur.fetchall())
         if not asks:
@@ -43504,7 +43576,8 @@ async def _lift_pass(owner, facts: dict, mates: list, held: dict, lent, needs: d
     groups = seatlift.plan(
         free, levelling, doors, mobs, history, guildpug.factions(mates, guilds),
         guildrun.guild_doors(facts.get("history", []), facts["now"],
-                             facts.get("module_changed")),
+                             facts.get("module_changed"),
+                             active=facts.get("active_runs", ())),
         facts["now"], room)
     started = []
     for group in groups:
@@ -45357,6 +45430,18 @@ def _in_instance_names(cur, names: list) -> frozenset:
     )
 
 
+def _libram_tab_state(names: list) -> tuple:
+    """(depositors, tab_free) for vault libram relocations, failing closed on DB error."""
+    try:
+        setup = _fetch_guild_bank_setup(names)
+    except pymysql.err.MySQLError:
+        log.exception(
+            "guild bank: guild bank setup unreadable; skipping vault libram relocations"
+        )
+        return frozenset(), {}
+    return bank._guild_tabs(setup)
+
+
 def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     """bankforecast.plan_withdrawals over the guild's live facts; blocking.
 
@@ -45375,7 +45460,12 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     # THE VAULT'S VENDOR AND GIVE DECISIONS ARE CARRIED OUT TOO (#2602).
     clearing = any(d.action in (bankforecast.VENDOR, bankforecast.GIVE)
                    for d in forecast.decisions())
-    if not selling and not crafting and not clearing and not gear_routes:
+    depositors, tab_free = _libram_tab_state(names)
+    relocating = bool(depositors) and bankforecast.has_libram_relocations(
+        forecast, tab_free
+    )
+    if (not selling and not crafting and not clearing
+            and not gear_routes and not relocating):
         # NO CLEARANCE WANTED: an ask this family's earlier passes noted has
         # nothing left to wait for (#3634).
         _forget_vault_room_ask(names)
@@ -45387,6 +45477,9 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
             busy = (
                 guildrun.called_raid_seats(_raid_seated_names(cur))
                 | _in_instance_names(cur, names)
+            )
+            in_flight_librams = (
+                bankforecast.read_carried_librams(cur, names) if relocating else 0
             )
     except pymysql.err.MySQLError:
         log.exception("guild bank: the withdraw rights could not be read; no "
@@ -45415,10 +45508,23 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
             forecast, takers, pending=pending, planned=placed)
     surplus = bankforecast.plan_surplus_withdrawals(
         forecast, takers, planned=placed, pending=pending, busy=busy)
+    relocates = (
+        bankforecast.plan_libram_relocations(
+            forecast,
+            takers,
+            tab_free=tab_free,
+            depositors=depositors,
+            planned=placed + surplus,
+            busy=busy,
+            in_flight=in_flight_librams,
+        )
+        if relocating
+        else ()
+    )
     # THE STALL SAYS ITS NAME (#3634): nothing taken out while the vault
     # wants stacks out is the room note's, not a silent pass.
     _vault_room_note(names, forecast, takers, placed, pending, len(surplus))
-    return placed + surplus
+    return placed + surplus + relocates
 
 
 def _clearance_sales(routes) -> tuple:
@@ -50429,6 +50535,12 @@ def _fetch_job_facts(family_names: list) -> dict:
         far_open = _far_walks_open(cur)
         hunt_open = _hunts_open(cur)
         death_rows = _job_deaths(cur, sorted(guid_of))
+        guild_zone_deaths = _job_read(
+            cur,
+            "guild zone deaths",
+            deathloop.GUILD_EXPERIENCE_SQL,
+            (deathloop.AVOID_SECONDS, levelroute.LEVEL_CAP),
+        )
     # THE ONE NATURAL GATE (natural.py, #331): who may act on a guild job and
     # give the guild anything.
     eligible = _natural_contributors(list(guid_of), family_names)
@@ -50452,6 +50564,8 @@ def _fetch_job_facts(family_names: list) -> dict:
      facts["death_avoided"]) = deathloop.judge(death_rows, levels)
     # Loops forming at three deaths, for the hold flag only (#3196).
     facts["death_forming"] = deathloop.forming(death_rows, levels)
+    facts["death_rows"] = death_rows
+    facts["guild_zone_deaths"] = guild_zone_deaths
     facts["far_open"] = far_open
     facts["hunt_open"] = hunt_open
     facts["unclaimed"] = {str(r.get("name") or "") for r in unclaimed_rows} - {""}

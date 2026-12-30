@@ -98,7 +98,9 @@ class AvoidedZonePlan(unittest.TestCase):
 
     def test_bridge_writes_the_same_avoidance_for_leaders_and_idle_members(self):
         bridge = (ROOT / "bridge.py").read_text()
-        self.assertIn('deathavoid.plan(facts.get("death_avoided")', bridge)
+        self.assertIn("deathavoid.plan(_merged_death_avoided(facts)", bridge)
+        self.assertIn('facts.get("death_avoided")', bridge)
+        self.assertIn('facts.get("death_idle_shut")', bridge)
         self.assertIn(
             "_memo_upsert(deathavoid.KIND, name, value, now, expires)", bridge
         )
