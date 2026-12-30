@@ -2434,8 +2434,10 @@ def hearth_leaves_raid(m) -> bool:
 # lies over the sea could never finish it before the raid, nor could the raid be
 # ready before it did. The raid does not lose a seat that is away: the meeting
 # stone at its door summons a raid member from any map (stonegather). The bound
-# keeps the quorum of a first kill on the raid's continent all the same.
-RAID_CLASS_AWAY = 4
+# keeps the quorum of a first kill (raidrun.FIRST_KILL_QUORUM) on the raid's
+# continent all the same. It was 4: seats with a chain on Kalimdor held all four
+# places for hours, and those that need only the orb never had a turn.
+RAID_CLASS_AWAY = 8
 # A seat away keeps its place this long after its crossing, and after that while
 # its class quest makes progress (classquest.Owing). Then it is another's turn.
 RAID_CLASS_AWAY_MINUTES = 360

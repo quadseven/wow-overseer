@@ -14,6 +14,8 @@ import classquest
 import deathloop
 import guildjobs
 import guildlevel
+import raidlineup
+import raidrun
 import test_classquest_isle_creature_giver as isle
 import weaponskill
 from test_attunestep import LOTHOS_SPOT
@@ -253,6 +255,19 @@ class AFewLeaveForTheirClassQuest(unittest.TestCase):
         self.assertEqual(self.away(crew), names[: guildjobs.RAID_CLASS_AWAY])
         others = [replace(m, name=m.name + "b", guild="Oaks") for m in crew]
         self.assertEqual(len(self.away(crew + others)), 2 * guildjobs.RAID_CLASS_AWAY)
+
+    def test_a_full_bound_leaves_the_quorum_of_a_first_kill(self):
+        ashore_still = raidlineup.RAIDERS - guildjobs.RAID_CLASS_AWAY
+        self.assertGreaterEqual(ashore_still, raidrun.FIRST_KILL_QUORUM[0])
+
+    def test_four_busy_over_there_leave_room_for_the_ones_that_wait(self):
+        busy = [
+            self.owing("K%d" % i, map_id=KALIMDOR, x=-600.0, y=-4200.0)
+            for i in range(4)
+        ]
+        waiting = [self.owing("W0"), self.owing("W1")]
+        away = self.away([*busy, *waiting])
+        self.assertEqual(away, ["K0", "K1", "K2", "K3", "W0", "W1"])
 
     def test_a_seat_already_over_there_keeps_its_place(self):
         names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
