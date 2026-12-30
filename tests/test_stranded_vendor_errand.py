@@ -355,7 +355,7 @@ class TheSweepIsActuallyReached(unittest.TestCase):
         for gate in (
             "family_town_run_needed",
             "self._mid_run(",
-            "if not candidates:",
+            "if not candidates and not route_sales:",
             "_fetch_free_slots",
         ):
             with self.subTest(gate=gate):

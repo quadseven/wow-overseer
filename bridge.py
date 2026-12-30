@@ -664,6 +664,18 @@ def _follower_group_row(cur, holder: str):
     return cur.fetchone()
 
 
+def _cursor_stone_stander(cur) -> bool:
+    """Whether `overseer_build` reports `stone_stander = stone` on `cur`."""
+    try:
+        cur.execute(_MODULE_STONE_STANDER_SQL)
+        row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return False
+        raise
+    return stonegather.family_clickers_supported((row or {}).get("value"))
+
+
 def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     """Is `command` a walk the world would refuse `holder` as a follower? (#995)
 
@@ -673,7 +685,9 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     for a quester at questers.SELL_FLOOR free slots or fewer) is let through
     for a follower, as the module's gate does (#1962), and says so. So are a
     raid seat's bag-loop sale walk and its walk to a banker (#3745): a seat
-    follows the raid head whenever a raid order stands.
+    follows the raid head whenever a raid order stands. A raid-stone walk or
+    release (`source == stonegather.SOURCE`) passes only when the module
+    reports `stone_stander = stone` (#2571).
     """
     if not followhold.is_walk(command):
         return False
@@ -683,13 +697,27 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     seat_sale = action == guildjobs.SEAT_SELL_ACTION + "-walk"
     bank = action == guildjobs.SEAT_BANK_ACTION + "-walk"
     sale = quester_sale or seat_sale
-    why = _FOLLOWERS.held(holder, command, group, time.monotonic(), sale=sale, bank=bank)
+    stone = (
+        source == stonegather.SOURCE
+        and stonegather.is_stone_walk(command)
+        and _cursor_stone_stander(cur)
+    )
+    why = _FOLLOWERS.held(
+        holder, command, group, time.monotonic(), sale=sale, bank=bank, stone=stone
+    )
     following = group is not None and group.follows
     if why:
         log.info("follower errand: %s", why)
-    elif following and followhold.passes_following(command, sale, bank):
+    elif following and followhold.passes_following(command, sale, bank, stone=stone):
         if quester_sale:
             log.info("questers: %s is grouped as a follower and sells with full bags", holder)
+        elif stone:
+            log.info(
+                "raid stone: %s is grouped as a follower and walks to the meeting "
+                "stone (%s)",
+                holder,
+                command,
+            )
         else:
             log.info("seat bags: %s is grouped as a follower and walks to make bag room "
                      "(%s)", holder, command)
@@ -13712,9 +13740,21 @@ class Bridge(discord.Client):
         self._still_hold_since: dict = _ClockMemo(
             "still_hold", "standing still hold", _bag_wait_memo, _bag_wait_from_memo,
             _bag_wait_clock, STILL_HOLD_MEMO_SECONDS)
+        # When each Molten Core seat's class-quest hold out of new 5-man guild
+        # runs began (guildrun.class_quest_holds, #4431), kept over a restart.
+        self._class_hold_since: dict = _ClockMemo(
+            "class_hold", "class-quest hold", _class_hold_memo,
+            _class_hold_from_memo, _class_hold_clock, CLASS_HOLD_MEMO_SECONDS)
+        # cohort key -> {name: (quest_id, progress_mark)} for seats with an
+        # actionable class quest, populated by _plan_guild_jobs (#4431).
+        self._class_hold_due_by: dict = {}
+        # cohort key -> frozenset of member names read by _plan_guild_jobs;
+        # only confirmed-clear names are forgotten from _class_hold_since.
+        self._class_hold_seen_by: dict = {}
         # The seats the last guild jobs pass named due at Lothos
         # (guildjobs.attune_due), which the guild run passes hold (#4152).
         self._attune_due: frozenset = frozenset()
+        self._attune_seen: frozenset = frozenset()
         # Equip rows whose outcome has already been logged, by row id, so each
         # answer is said once (#146).
         self._equip_reported: set = set()
@@ -14027,7 +14067,7 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
-                     "_attune_hold_since", "_class_roads", "_leader_stands",
+                     "_attune_hold_since", "_class_roads", "_class_hold_since", "_leader_stands",
                      "_still_hold_since"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
@@ -18032,16 +18072,36 @@ class Bridge(discord.Client):
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(
             seats, stone, walks, tries, allow_family=allow_family)
+        written = []
+        held = []
         for name in step.walkers:
             row_id = await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
                 "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
             if row_id:
                 pending.add(name)
-        _RAID_STONE_HELD[family] = set(step.names)
+                written.append(name)
+            else:
+                held.append(name)
+        _RAID_STONE_HELD[family] = set(step.names) - set(held)
         self._raid_stone_hold()
-        if step.walkers:
+        if written and not held:
             log.info("raid stone: %s: %s",
                      campaignqueue._family(family), step.why)
+        elif written and held:
+            log.info(
+                "raid stone: %s: %s (written: %s; held: %s)",
+                campaignqueue._family(family),
+                step.why,
+                ", ".join(written),
+                ", ".join(held),
+            )
+        elif held:
+            log.info(
+                "raid stone: %s: walk to the stone held for %s (no row written; "
+                "follower guard or module lacks stone_stander)",
+                campaignqueue._family(family),
+                ", ".join(held),
+            )
 
     async def _raid_stone_summon(self, step) -> dict:
         """Write one summon at the stone and wait for its answer."""
@@ -21358,7 +21418,8 @@ class Bridge(discord.Client):
     async def _vendor_pass_mode(self, names: list, free_slots: dict,
                                 sellable_counts: dict, in_run: bool,
                                 held_seller_for_leader: bool = False,
-                                campaign_owns: bool = False) -> str:
+                                campaign_owns: bool = False,
+                                member_levels: dict | None = None) -> str:
         """Whether `_vendor_once` travels, sells where it stands, or stops (#225).
 
         Selling alone may not clear the withhold line when a bag would. The
@@ -21456,6 +21517,42 @@ class Bridge(discord.Client):
                      bag_pressure.CAMPAIGN_ADMIT_FREE_SLOTS, free_slots,
                      sellable_counts, bag_pressure.TOWN_RUN_FREE_SLOTS)
             trip_worth = True
+        raid_heads = globals().get("_raid_head_names")
+        order_gathering = globals().get("_family_order_gathering")
+        if (
+            not trip_worth
+            and not in_run
+            and raid_heads is not None
+            and member_levels is not None
+        ):
+            heads = raid_heads()
+            now_mono = time.monotonic()
+            cooldowns = globals().get("_RAID_HEAD_FLOOR_COOLDOWN") or {}
+            gathering = (
+                bool(await asyncio.to_thread(order_gathering, names))
+                if order_gathering is not None
+                else False
+            )
+            if not gathering and bag_pressure.raid_head_floor_trip_worth(
+                free_slots,
+                sellable_counts,
+                heads=heads,
+                levels=member_levels,
+                cooldown_until=cooldowns,
+                now=now_mono,
+            ):
+                globals().get("_mark_raid_head_floor_active", lambda *a: None)(
+                    heads, free_slots, cooldowns, now_mono
+                )
+                log.info(
+                    "economy: a raid-leading family member is under %d free "
+                    "slots (free slots %s, sellable %s) - a vendor trip goes "
+                    "to reach the raid bag floor",
+                    bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS,
+                    free_slots,
+                    sellable_counts,
+                )
+                trip_worth = True
         withheld = not trip_worth and jev_activity.withheld(
             await asyncio.to_thread(_campaign_waiting, names), free_slots)
         mode = bag_pressure.vendor_pass_mode(trip_worth, withheld, in_run)
@@ -21881,16 +21978,21 @@ class Bridge(discord.Client):
         # AND NO TRIP SELLS FOR IT, so its count is none, not unread (#4485):
         # an unread member keeps the family held for a vendor it never reaches.
         globals().get("_note_vendor_sellable", lambda *a: None)(left_behind, {})
+        member_levels = globals().get("_levels_from_worn", lambda _w: {})(worn)
         mode = await self._vendor_pass_mode(
             trip_names, trip_free, trip_sellable, in_run,
             held_seller_for_leader=bool(held_seller_for_leader),
             campaign_owns=bool(slot.campaign),
+            member_levels=member_levels,
         )
         step = bag_pressure.aim_step_in_mode(step, mode)
         if mode == bag_pressure.VENDOR_MODE_NONE:
             # Said with the counts, because "below the trigger" and "nobody a
             # vendor could lift past it" are different reasons to stay home and
             # the second one used to be invisible (tracker-e3de33e8).
+            globals().get("_update_raid_head_floor_cooldown", lambda *a, **k: None)(
+                free_slots, still_walking=False
+            )
             log.info("economy: no vendor trip is worth taking - free slots %s "
                      "against sellable %s at a trigger of %d",
                      free_slots, sellable_counts,
@@ -21954,12 +22056,13 @@ class Bridge(discord.Client):
         # a bank; a sale here would race them to the counter.
         candidates = _without_bank_keeps(
             candidates, bank_keeps, "economy")
-        if floor_sales:
-            seen_guids = {c.item_guid for c in candidates}
-            candidates = tuple(candidates) + tuple(
-                c for c in floor_sales if c.item_guid not in seen_guids
+        candidates = globals().get(
+            "_merge_floor_sales", lambda c, _f: c
+        )(candidates, floor_sales)
+        if not candidates and not route_sales:
+            globals().get("_update_raid_head_floor_cooldown", lambda *a, **k: None)(
+                free_slots, still_walking=False
             )
-        if not candidates:
             log.info("economy: no safe carried vendor goods")
             return
         # A sale is owned by the character carrying that item, so the ROWS are
@@ -22097,6 +22200,9 @@ class Bridge(discord.Client):
         )
         globals().get("_note_vendor_wait_progress", lambda *_a: None)(
             names, inserted)
+        globals().get("_finish_raid_head_floor_trip", lambda *_a: None)(
+            free_slots, aimed, step
+        )
         _report_vendor_claim(slot, aimed, inserted)
         return inserted
 
@@ -28308,6 +28414,7 @@ class Bridge(discord.Client):
                      ("flightpoint", _cohort_key(cohort)), capped=False)
         # Those seats are held out of the next guild run while they go (#4152).
         self._attune_due = guildjobs.attune_due(members)
+        self._attune_seen = frozenset(m.name for m in members)
         # Level-60 solo jobless shut zones (#4341): computed before writing
         # death_avoid_zones so native idle movement and guildjobs see the same
         # shut set; raid seats of an order under way are left alone (Guard 4).
@@ -28354,6 +28461,9 @@ class Bridge(discord.Client):
         # said here, once (#2611).
         for holder, source, hold in plan.bag_holds:
             _say_retry_hold(self, "guild jobs", holder, source, hold)
+        # The seats left without a bag turn are named, uncapped (#3731).
+        for line in plan.bag_waits:
+            log.info("guild jobs: %s", line)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
             log.info("guild jobs: %s", line)
@@ -28609,6 +28719,19 @@ class Bridge(discord.Client):
         # A member that OWES a class quest is held out of every dungeon
         # formation, hunting or not (guildjobs.owed_members).
         self._class_owed_by[_cohort_key(cohort)] = dict(plan.owed)
+        all_owed = {**plan.owed, **plan.released}
+        due_by = getattr(self, "_class_hold_due_by", None)
+        if due_by is None:
+            due_by = self._class_hold_due_by = {}
+        due_by[_cohort_key(cohort)] = {
+            m.name: (all_owed[m.name].quest, guildjobs.progress_mark(m))
+            for m in members
+            if m.name in all_owed
+        }
+        seen_by = getattr(self, "_class_hold_seen_by", None)
+        if seen_by is None:
+            seen_by = self._class_hold_seen_by = {}
+        seen_by[_cohort_key(cohort)] = frozenset(m.name for m in members)
         working = guildjobs.working_class_quest_here(
             members,
             facts.get("class_book") if spawn_walks else None,
@@ -34278,6 +34401,16 @@ class Bridge(discord.Client):
         # A MEMBER THAT STANDS STILL WAITS FOR A GUILD JOB (#4431).
         members = _skip_bag_room(members, skipped, _still_held(self, facts),
                                  guildrun.STOOD_STILL)
+        # A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT (#4431).
+        already_held = (
+            {str(r["name"]) for r in facts.get("rows") or () if r.get("name")}
+            - {m.name for m in members}
+        )
+        members = _skip_bag_room(
+            members, skipped,
+            _class_quest_held(self, facts, already_held=already_held),
+            guildrun.MC_CLASS_QUEST_HOLD,
+        )
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -34370,7 +34503,10 @@ class Bridge(discord.Client):
         self._guild_run_names.update(reserved)
         # THE CLASS QUEST IS OWED BEFORE ANY DUNGEON: a member that owes one is
         # not free to any dungeon ask, run or pick-up group, hunting or not.
-        owed = _class_owed_names(self)
+        # Level-60 Molten Core seats are governed by the bounded MC class-quest
+        # hold below (_apply_class_quest_hold, #4431).
+        mc_cap = guildrun.mc_seats_at_cap(facts.get("rows"), seats=raidteams.seat_names())
+        owed = _class_owed_names(self) - mc_cap
         held, needs = _hold_owed(held, needs, owed)
         facts = dict(facts, busy=set(facts["busy"]) | owed)
         # A FAMILY'S TANK AND HEALER WHILE THE FAMILY IS IDLE (familyseat,
@@ -34397,6 +34533,12 @@ class Bridge(discord.Client):
         # spoken for by one ask after another, it was given no guild job.
         held, lent, needs = _hold_bag_room(held, lent, needs, _still_held(self, facts),
                                            guildrun.STOOD_STILL)
+        # A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT NEW 5-MAN
+        # RUNS (#4431), within a 6h/6h bound and tank floor, unless its own
+        # class quest needs that dungeon.
+        held, lent, needs, class_quest_doors = _apply_class_quest_hold(
+            self, facts, held, lent, needs, doors
+        )
         # THE RAID SEATS BELOW 60 GO FIRST (seatlift): their groups are formed
         # here, not asked for, and what is left of the guild asks as before.
         if spaced:
@@ -34445,7 +34587,8 @@ class Bridge(discord.Client):
             releasable_tanks=releasable_tanks,
             fire_asks_today=facts.get("fire_asks_today"),
             fire_askers_today=facts.get("fire_askers_today", frozenset()),
-            wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()))
+            wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()),
+            class_quest_doors=class_quest_doors)
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -44073,7 +44216,12 @@ def _drop_class_plan(owner, cohort) -> None:
     """Forget one cohort's class quest helps, holds and owed members, and set
     the bridge's _class_helps and _classquest_held to the other cohorts'."""
     key = _cohort_key(cohort)
-    for by in (*_class_plans_by(owner), getattr(owner, "_class_owed_by", {})):
+    for by in (
+        *_class_plans_by(owner),
+        getattr(owner, "_class_owed_by", {}),
+        getattr(owner, "_class_hold_due_by", {}),
+        getattr(owner, "_class_hold_seen_by", {}),
+    ):
         by.pop(key, None)
     _fold_class_plans(owner)
 
@@ -44165,6 +44313,16 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
 ATTUNE_HOLD_MEMO_SECONDS = guildrun.ATTUNE_HOLD_EVERY_SECONDS + 3600
 
 
+def _sync_hold_clock(book: dict, clock: dict, confirmed_clear) -> None:
+    """Update a hold-clock book in place, forgetting only names whose guild
+    jobs pass ran since start and confirmed them clear (not owing/due)."""
+    for name in [n for n in book if n not in clock and n in confirmed_clear]:
+        del book[name]
+    for name, entry in clock.items():
+        if name not in book or book[name] != entry:
+            book[name] = entry
+
+
 def _attune_held(owner, facts: dict) -> frozenset:
     """The raid seats held this pass for their walk to Lothos before a run
     (guildrun.attune_holds, #4152): the seats the last guild jobs pass named
@@ -44173,14 +44331,12 @@ def _attune_held(owner, facts: dict) -> frozenset:
     book = getattr(owner, "_attune_hold_since", None)
     if book is None:
         book = owner._attune_hold_since = {}
+    due = getattr(owner, "_attune_due", ()) or ()
     held, clock = guildrun.attune_holds(
-        getattr(owner, "_attune_due", ()) or (), dict(book), time.monotonic(),
+        due, dict(book), time.monotonic(),
         exempt=guildrun.levelling_seats(facts.get("rows")))
-    for name in [n for n in book if n not in clock]:
-        del book[name]
-    for name, start in clock.items():
-        if name not in book or book[name] != start:
-            book[name] = start
+    seen = getattr(owner, "_attune_seen", None) or frozenset()
+    _sync_hold_clock(book, clock, set(seen) - set(due))
     return held
 
 
@@ -44206,6 +44362,92 @@ def _still_held(owner, facts: dict) -> frozenset:
         if name not in book or book[name] != start:
             book[name] = start
     return held
+
+
+# The MC class-quest hold clock outlives one 6h-held + 6h-runnable cycle (#4431).
+CLASS_HOLD_MEMO_SECONDS = guildrun.CLASS_HOLD_EVERY_SECONDS + 3600
+
+
+def _class_hold_memo(entry, offset) -> list:
+    start, mark = entry
+    return [float(start) + offset, mark]
+
+
+def _class_hold_from_memo(value, offset) -> tuple:
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return (float(value[0]) - offset, _PersistentOwing._tuples(value[1]))
+    return (float(value) - offset, None)
+
+
+def _class_hold_clock(entry) -> float:
+    return float(entry[0]) if isinstance(entry, (list, tuple)) else float(entry)
+
+
+def _class_hold_due(owner) -> dict:
+    """name -> (quest_id, progress_mark) across every cohort's last job pass."""
+    out = {}
+    for cohort_due in (getattr(owner, "_class_hold_due_by", None) or {}).values():
+        out.update(cohort_due)
+    return out
+
+
+def _class_quest_held(owner, facts: dict, already_held=frozenset()) -> frozenset:
+    """Molten Core seats at 60 held this pass for an actionable class quest
+    (guildrun.class_quest_holds, #4431). Logs one line per pass with held names."""
+    book = getattr(owner, "_class_hold_since", None)
+    if book is None:
+        book = owner._class_hold_since = {}
+    due = _class_hold_due(owner)
+    held, clock = guildrun.class_quest_holds(
+        due,
+        dict(book),
+        time.monotonic(),
+        rows=facts.get("rows") or (),
+        already_held=already_held,
+        mc_seats=raidteams.seat_names(),
+    )
+    seen = {
+        n for names in (getattr(owner, "_class_hold_seen_by", None) or {}).values()
+        for n in names
+    }
+    _sync_hold_clock(book, clock, seen - set(due))
+    log.info("guild runs: class-quest hold (%d): %s", len(held),
+             ", ".join(sorted(held)) or "none")
+    return held
+
+
+def _apply_class_quest_hold(owner, facts: dict, held: dict, lent, needs: dict,
+                            doors) -> tuple:
+    """Apply the bounded Molten Core class-quest hold to social-pass state.
+
+    Seats whose own class quest needs a dungeon are exempted for that dungeon
+    only (returned in `door_limited`); all other held seats are placed in
+    `held` via `_hold_bag_room`."""
+    mc_held = _class_quest_held(owner, facts, already_held=held)
+    if not mc_held:
+        return held, lent, needs, {}
+    due_quests = {
+        name: entry[0]
+        for name, entry in _class_hold_due(owner).items()
+        if isinstance(entry, (tuple, list)) and entry
+    }
+    quest_doors = guildrun.class_quest_doors(
+        needs, due_quests=due_quests,
+        book=getattr(owner, "_class_book", None), doors=doors,
+    )
+    full_held = {n for n in mc_held if not quest_doors.get(n)}
+    door_limited = {n: quest_doors[n] for n in mc_held if quest_doors.get(n)}
+    held, lent, needs = _hold_bag_room(
+        held, lent, needs, full_held, guildrun.MC_CLASS_QUEST_HOLD,
+    )
+    if door_limited:
+        lent = set(lent or ()) - set(door_limited)
+        needs = dict(needs)
+        for name, allowed in door_limited.items():
+            needs[name] = [
+                need for need in needs.get(name, ()) if need.keyword in allowed
+            ]
+    return held, lent, needs, door_limited
 
 
 def _skip_bag_room(members: list, skipped: dict, short,
@@ -49103,10 +49345,106 @@ def _is_mana_rune_sell(holder: str, row: dict) -> bool:
 _ALL_SEAT_NAMES = frozenset().union(
     *(seatbags.seat_names(g) for g in raidteams.GROUPS)
 )
+_ALL_HEAD_NAMES = frozenset(
+    name
+    for groups in raidteams.GROUPS.values()
+    if groups
+    for s in groups[0]
+    for name in ((s.name, s.was) if s.was else (s.name,))
+)
+_NO_ROGUE_HEAD_NAMES = frozenset(
+    name
+    for groups in raidteams.GROUPS.values()
+    if groups and not any(s.class_id == lockbox.ROGUE for s in groups[0])
+    for s in groups[0]
+    for name in ((s.name, s.was) if s.was else (s.name,))
+)
+_RAID_HEAD_FLOOR_COOLDOWN: dict[str, float] = {}
+_RAID_HEAD_FLOOR_ACTIVE: set[str] = set()
+
+
+def _raid_head_names() -> frozenset:
+    """The ten head-family members who lead the raid (group 0 of each guild)."""
+    return _ALL_HEAD_NAMES
+
+
+def _family_order_gathering(names: list) -> bool:
+    """True when the family is farming or armed on an active/queued dungeon or
+    raid order. Fails closed as True on DB/OS error so no order is disrupted."""
+    try:
+        if _family_farming(names):
+            return True
+        waiting = _campaign_jobs(names)
+        if waiting and any(job in waiting for job in _jobs_of(names).values()):
+            return True
+    except (pymysql.err.MySQLError, OSError):
+        return True
+    return False
+
+
+def _mark_raid_head_floor_active(
+    heads, free_slots: dict, cooldowns: dict, now_mono: float
+) -> None:
+    """Record under-floor raid heads whose bag-floor trip is now active (#3731)."""
+    for h in heads:
+        free = (free_slots or {}).get(h)
+        if (
+            isinstance(free, int)
+            and 0 <= free < bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS
+            and float((cooldowns or {}).get(h, 0.0)) <= now_mono
+        ):
+            _RAID_HEAD_FLOOR_ACTIVE.add(h)
+
+
+def _update_raid_head_floor_cooldown(
+    free_slots: dict, *, still_walking: bool = False
+) -> None:
+    """Update the two-hour post-trip cooldown for raid-head bag-floor trips (#3731)."""
+    now_mono = time.monotonic()
+    for name, free in (free_slots or {}).items():
+        if isinstance(free, int) and free >= bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS:
+            _RAID_HEAD_FLOOR_ACTIVE.discard(name)
+    finished = set()
+    if not still_walking:
+        finished = {name for name in list(_RAID_HEAD_FLOOR_ACTIVE) if name in (free_slots or {})}
+        _RAID_HEAD_FLOOR_ACTIVE.difference_update(finished)
+    updated = bag_pressure.raid_head_floor_cooldown_update(
+        _RAID_HEAD_FLOOR_COOLDOWN, free_slots, finished, now_mono
+    )
+    _RAID_HEAD_FLOOR_COOLDOWN.clear()
+    _RAID_HEAD_FLOOR_COOLDOWN.update(updated)
+
+
+def _merge_floor_sales(candidates, floor_sales) -> tuple:
+    """Append `floor_sales` not already in `candidates` by item guid."""
+    if not floor_sales:
+        return candidates
+    seen_guids = {c.item_guid for c in candidates}
+    return tuple(candidates) + tuple(
+        c for c in floor_sales if c.item_guid not in seen_guids
+    )
+
+
+def _levels_from_worn(worn) -> dict[str, int]:
+    """Extract {name: level} from worn-gear rows for raid-head level checks."""
+    return {
+        str(r["name"]): int(r["level"])
+        for r in (worn or ())
+        if r.get("name") and r.get("level") is not None
+    }
+
+
+def _finish_raid_head_floor_trip(free_slots: dict, aimed: bool, step) -> None:
+    """Update raid-head cooldown from vendor-pass completion state (#3731)."""
+    _update_raid_head_floor_cooldown(
+        free_slots,
+        still_walking=bool(aimed or step == bag_pressure.VENDOR_ERRAND_HOLD),
+    )
 
 
 def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
-    """Non-rogue raid-seat lockbox vendor exit judge for `lootpolicy.decide` (#3731)."""
+    """Non-rogue raid-seat or no-rogue head-family lockbox vendor exit judge
+    for `lootpolicy.decide` (#3731)."""
     if bankforecast._fire_resistance_random_property(
         row.get("random_property_id"), book=_jev_item_book()
     ):
@@ -49116,11 +49454,14 @@ def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
     holder_class = lootpolicy._int(row.get("holder_class"))
     if holder_class is None or holder_class == lockbox.ROGUE:
         return False
-    if holder not in _ALL_SEAT_NAMES:
-        return False
     cache = _plan_cache()
-    if holder in _cached_enabled_roster_names(cache):
-        return False
+    # A no-rogue head family (on overseer_roster) sells lockboxes under
+    # BAG_FLOOR; every other holder must be a raid seat outside overseer_roster.
+    if holder not in _NO_ROGUE_HEAD_NAMES:
+        if holder not in _ALL_SEAT_NAMES:
+            return False
+        if holder in _cached_enabled_roster_names(cache):
+            return False
     if cache is not None and holder in cache.get("seat_lockbox_under_floor", {}):
         return cache["seat_lockbox_under_floor"][holder]
     try:
@@ -59820,6 +60161,12 @@ def _quester_catalogue():
             creature_npc_entries=questers.creature_npc_entries,
             giving_objects=classquest.giving_objects,
         )
+        # The vendors of the items these quests ask for (#2002).
+        shops = _class_rows(
+            cur, "quester shops", questers.SHOP_SQL, "items",
+            {int(q.get("item%d" % n) or 0) for q in loaded.quests
+             for n in range(1, 7)} - {0},
+        ) if loaded is not None else []
     if loaded is None:
         return None
     (
@@ -59854,6 +60201,7 @@ def _quester_catalogue():
         links, chests, object_rows, conditions,
         summoner_rows=summoners,
         trigger_rows=triggers,
+        shop_rows=shops,
     )
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))

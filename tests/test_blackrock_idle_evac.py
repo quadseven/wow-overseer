@@ -226,6 +226,20 @@ class BlackrockIdleEvacTests(unittest.TestCase):
         self.assertEqual(len(evac_holders), guildjobs.BLACKROCK_EVAC_LIMIT)
         self.assertNotIn("Raider", evac_holders)
 
+    def test_a_family_that_owes_a_class_quest_does_not_stop_the_guilds_pass(self):
+        # The family's candidates are members, not names, and a member cannot be
+        # hashed: a set of them threw in the last step and lost the whole plan.
+        head = _member("Head", role=guildjobs.FAMILY)
+        for candidates in ([head], (), None):
+            with self.subTest(candidates=candidates):
+                res = guildjobs.plan(
+                    [_member("Idler")],
+                    leveling=_world(),
+                    blackrock_idle={"Idler": 6.0, "Head": 6.0},
+                    family_candidates=candidates,
+                )
+                self.assertEqual(["Idler"], [s.holder for s in res.steps])
+
     def test_track_blackrock_idle_starts_in_box_and_resets_on_order_or_exit(self):
         m_in = _member("Crag")
         m_out = _member("Crag", x=-6500.0, y=-1100.0)

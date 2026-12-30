@@ -8,10 +8,11 @@
 # Every member of the Zug family is seeded at Mining 5 of 75 with the Mining spell, so a rise cannot come
 # from anywhere but a pick; the family starts beside Gazlowe in the Barrens and is grouped around Zug so
 # the followers walk with the leader (a solo headless bot has no master). The act waits for the cast to be
-# online, because a job row for a character who is not online is refused. Four backpack slots are freed
-# for every member so a pick has somewhere to land. Cast, ceiling, act and observations are unchanged
-# from the first decree; no item is seeded or taken away, so whether the template family already holds a
-# pick is shown only by a run.
+# online, because a job row for a character who is not online is refused. Twelve backpack slots are freed
+# for every member: a farm order sends a family with 3 or fewer free slots to town before any walk
+# (GATHER_MIN_FREE_SLOTS in gatheraim.py), so the four slots freed before were down to that wall once a
+# member had bought its pick. Act and observations are unchanged from the first decree; no item is
+# seeded, so whether the template family already holds a pick is shown only by a run.
 # Scope: a Mining value above the seeded 5 for at least one member at the end. The strategies themselves
 # are in the bot's memory, not a table, so the skill number is the evidence, as the ticket's box says.
 # Fix: wow-overseer pull 3606.
@@ -27,7 +28,7 @@ runs: {control: 3, treatment: 3}
 duration: 1h
 cast:
   - who: family:zug
-    set: {alive: true, free_backpack_slots: 4, skills: {Mining: {value: 5, max: 75}}, spells_add: [2575], at: {creature: "Gazlowe"}}
+    set: {alive: true, free_backpack_slots: 12, skills: {Mining: {value: 5, max: 75}}, spells_add: [2575], at: {creature: "Gazlowe"}}
     ceiling: "Mining 5 of 75 and the Mining spell for each member, free backpack slots and position; no level, gold, gear or item"
 arrange:
   - group: {members: family:zug, leader: Zug}

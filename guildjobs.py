@@ -501,10 +501,18 @@ SEAT_DUE_MIN_SALES = 3
 # SEAT_BANK_VISIT rows and one walk.
 SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_ACTION})
 SEAT_BAG_STEPS_PER_GUILD = 6
+# A SEAT'S SALE HAS TURNS OF ITS OWN (#3731): sharing the 6 above with deposits
+# and destroys left seats with full bags and a planned sale without a turn.
+SEAT_SELL_STEPS_PER_GUILD = 20
 # Honor-bought raid combat potions (18839 / 18841, #2425): at most 6 buyers per
-# guild per pass, only in the faction's honor-vendor capital city.
+# guild per pass, on the continent of the faction's honor vendor.
 HONOR_POTION_ACTION = "honor-potion"
 HONOR_POTION_STEPS_PER_GUILD = 6
+# A seat outside the vendor's city makes the walk only for this many potions.
+HONOR_POTION_WALK_FOR = 5
+# Free slots the buy leaves. Less than SEAT_BAG_FLOOR, which is room for the
+# raid's loot: a seat with fewer potions than it needs has a use for the slot.
+HONOR_POTION_FREE = 2
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
 # Free slots a member keeps when it takes a gift out of its bank.
@@ -982,6 +990,9 @@ class JobsPlan:
     # (seat, source, retrygate.Hold) per bag step the retry gate holds
     # (seat_bag_holds); the bridge logs each once.
     bag_holds: tuple = ()
+    # One line per guild that names the seats whose bag step got no turn this
+    # pass (_bag_waits). Its own field for the same reason as loop_lines.
+    bag_waits: tuple = ()
     # name -> plain reason an owed class quest was not offered this pass.
     class_holds: dict = field(default_factory=dict)
     # guild -> {"focus", "members", "craft", "farm", "gathering"} (GUILD_FOCUS)
@@ -1271,10 +1282,15 @@ def retry_passing(source) -> frozenset:
     if action_of(source) == classquest.MOONGLADE_ACTION:
         return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
-        # A full realm (#4400) or an in-flight character (#4431) is no failure
-        # of the member's crossing; the step waits for landing and
-        # crossing_cooling still spaces the asks.
-        return FULL_REALM | frozenset({guildroute.CROSS_IN_FLIGHT_REASON})
+        # A full realm (#4400), an in-flight character, or an arrival
+        # ("the character is already on that map") (#4431) is no failure of
+        # the member's crossing; the step clears and moves on.
+        return FULL_REALM | frozenset(
+            {
+                guildroute.CROSS_IN_FLIGHT_REASON,
+                guildroute.CROSS_ALREADY_THERE_REASON,
+            }
+        )
     if action_of(source) == classquest.ACTION + "-walk":
         # A class-quest walk refused in flight waits for landing inside the
         # step (#4431), so in-flight refusals do not trip the retry gate.
@@ -3011,12 +3027,23 @@ def flightpoint_step(m, recent, cap, far=None):
     )
 
 
-def honor_potion_step(m, recent, cap):
-    """Buy Combat Healing (18839) and Combat Mana (18841) potions for honor
-    while a raid seat stands in its faction's honor-vendor capital city (#2425).
+def _honor_potion_walk(m, cap) -> bool:
+    """Whether a seat outside the vendor's city may walk to it: on its own, and
+    with the cap the module asks for a walk that long."""
+    if m.grouped or not _free_alone(m):
+        return False
+    return float(cap) > guildroute.TRAINER_WALK_YARDS
 
-    Never crosses a continent, never pulls a seat off a class quest, attunement,
-    or raid, and keeps free bag slots at or above SEAT_BAG_FLOOR.
+
+def honor_potion_step(m, recent, cap, far=None):
+    """Buy Combat Healing (18839) and Combat Mana (18841) potions for honor from
+    the faction's honor vendor, for a raid seat on that vendor's continent
+    (#2425). They bind and a character holds ten of each, so every seat goes for
+    itself and fills up at once.
+
+    Never crosses a continent and never pulls a seat off a class quest,
+    attunement, or raid. A walk from outside the vendor's city takes one of the
+    realm's far walk slots (`far`), and each one that fails doubles the wait.
     """
     if m.role != RAIDER or not m.eligible or not m.online or not m.alive or m.in_combat:
         return None
@@ -3025,9 +3052,12 @@ def honor_potion_step(m, recent, cap):
     if _cooling(m, HONOR_POTION_ACTION, recent):
         return None
     vendor = raidsupply.HONOR_POTION_VENDORS.get(guildlevel.side_of(m.race))
-    if not vendor:
+    if not vendor or m.map_id != vendor["map_id"]:
         return None
-    if m.map_id != vendor["map_id"] or m.zone_id != vendor["zone_id"]:
+    in_city = m.zone_id == vendor["zone_id"]
+    if not in_city and not _honor_potion_walk(m, cap):
+        return None
+    if _walk_cooling(m.name, recent, HONOR_POTION_ACTION):
         return None
     have_heal = sum(m.count(e) for e in raidsupply.HEALING_POTIONS)
     need_heal = max(0, raidsupply.HONOR_POTION_TARGET - have_heal)
@@ -3043,12 +3073,16 @@ def honor_potion_step(m, recent, cap):
     if not buys:
         return None
     new_slots = sum(1 for entry, _ in buys if m.count(entry) == 0)
-    if int(m.free_slots) - new_slots < SEAT_BAG_FLOOR:
+    if int(m.free_slots) - new_slots < HONOR_POTION_FREE:
         return None
     total_count = sum(n for _, n in buys)
+    if not in_city and total_count < HONOR_POTION_WALK_FOR:
+        return None
     need_honor = total_count * raidsupply.HONOR_POTION_PRICE_HONOR
     need_copper = total_count * raidsupply.HONOR_POTION_PRICE_COPPER
     if int(m.honor or 0) < need_honor or int(m.money or 0) < need_copper:
+        return None
+    if not in_city and far is not None and not far.take(m.name):
         return None
     rows = tuple(
         guildcorps.Row(
@@ -3093,12 +3127,12 @@ def honor_potion_step(m, recent, cap):
 
 
 def raid_seat_step(m, recent, cap, far=None):
-    """The flight point Thorium Point, Molten Core attunement, then capital
-    honor combat potions (#2425)."""
+    """The flight point Thorium Point, Molten Core attunement, then honor combat
+    potions (#2425)."""
     return (
         flightpoint_step(m, recent, cap, far)
         or attune_step(m, recent, cap, far)
-        or honor_potion_step(m, recent, cap)
+        or honor_potion_step(m, recent, cap, far)
     )
 
 
@@ -6959,7 +6993,10 @@ class _PlannerState:
     class_instead: list = field(default_factory=list)
     standing: list = field(default_factory=list)  # (member, step, held class step)
     left_out: set = field(default_factory=set)  # names (_own_error_only)
-    due_full_bags: dict = field(default_factory=dict)  # guild -> names
+    # (guild, _bag_turn) -> names
+    due_full_bags: dict = field(default_factory=dict)
+    # name -> guild of a seat whose bag step got no turn
+    no_bag_turn: dict = field(default_factory=dict)
 
 
 # ONE MEMBER'S ERROR IS ITS OWN (#4469). An AttributeError in one member's class
@@ -7031,6 +7068,7 @@ def _plan_counters():
             "flightpoint",
             "standing",
             "seatbag",
+            "seatsell",
             "honorpotion",
         )
     }
@@ -7076,13 +7114,11 @@ def _plan_members(inputs, state):
         with _own_error_only(m.name, inputs, state):
             if _class_eligible(m, inputs):
                 class_eligible.add(m.name)
-            if (
-                _seat_bag_due(m)
-                and m.name not in state.busy
-                and seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
-                is not None
-            ):
-                state.due_full_bags.setdefault(m.guild, set()).add(m.name)
+            if _seat_bag_due(m) and m.name not in state.busy:
+                due = seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
+                if due is not None:
+                    key = (m.guild, _bag_turn(due))
+                    state.due_full_bags.setdefault(key, set()).add(m.name)
     ordered = _class_ordered(
         [m for m in planning_members if m.name not in state.left_out],
         inputs.classes,
@@ -7519,8 +7555,28 @@ def _member_room_offer(member, inputs, state):
     return _member_value(inputs.equip_room, member.name)
 
 
+def _bag_turn(step) -> str:
+    """The counter a seat's bag step takes its turn from: a sale has its own."""
+    return "seatsell" if step.action == SEAT_SELL_ACTION else "seatbag"
+
+
+def _bag_waits(state) -> tuple:
+    """One line per guild naming the seats left without a bag turn. A seat given
+    another step in its place does not wait."""
+    started = {step.holder for step in state.steps}
+    waiting: dict[str, list] = {}
+    for name, guild in sorted(state.no_bag_turn.items()):
+        if name not in started:
+            waiting.setdefault(guild, []).append(name)
+    return tuple(
+        "%s: %d seat(s) wait for a bag turn: %s" % (guild, len(names), ", ".join(names))
+        for guild, names in sorted(waiting.items())
+    )
+
+
 def _seat_bag_limit(member, step, allowance, state):
-    """Keep bag turns for unplanned raid seats whose bags have no free slot.
+    """Keep bag turns for unplanned raid seats whose bags have no free slot and
+    whose step takes the same kind of turn (_bag_turn).
 
     _plan_members reads the due, retry-gate-eligible bag rungs without
     choosing a job or taking a travel slot. A seat with a plan line has already had its turn.
@@ -7532,9 +7588,8 @@ def _seat_bag_limit(member, step, allowance, state):
         return allowance
     if _seat_bag_due(member):
         return allowance
-    waiting = state.due_full_bags.get(member.guild, set()).difference(
-        state.lines, state.busy, state.left_out
-    )
+    due = state.due_full_bags.get((member.guild, _bag_turn(step)), set())
+    waiting = due.difference(state.lines, state.busy, state.left_out)
     return max(0, allowance - len(waiting))
 
 
@@ -7573,6 +7628,12 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
             state.class_holds[member.name] = _class_hold_reason(member.name, why)
         _release_slots(member.name, state.far, inputs.hunts)
         spent = bool(no_boat) or started.get(member.guild, 0) >= int(admission_limit)
+        if (
+            spent
+            and step.action in SEAT_BAG_ACTIONS
+            and not _step_refusal(member, state.busy, {}, 1, step)
+        ):
+            state.no_bag_turn[member.name] = member.guild
         step = _step_instead(
             member, step, started, admission_limit, spent, inputs, state
         )
@@ -7701,6 +7762,7 @@ def _finish_plan(inputs, state):
         notes=tuple(state.notes),
         gear_holds=tuple(state.gear_holds),
         bag_holds=tuple(bag_holds),
+        bag_waits=_bag_waits(state),
         class_holds=state.class_holds,
         focus=state.tally,
         helps=tuple(state.helps),
@@ -8629,7 +8691,8 @@ def _allowance(step, counters, per_guild, looping=None):
     guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone, and
     ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing),
     FLIGHTPOINT_STEPS_PER_GUILD for the walks to Thorium Point, and
-    SEAT_BAG_STEPS_PER_GUILD for a raid seat's bag loop. A hearth or
+    SEAT_SELL_STEPS_PER_GUILD for a raid seat's sale, and
+    SEAT_BAG_STEPS_PER_GUILD for the rest of its bag loop. A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
     loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's. A crossing
     given one of the realm's counted slots is started against none (_Boats)."""
@@ -8644,8 +8707,10 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["attune"], ATTUNE_STEPS_PER_GUILD
     if step.action == FLIGHTPOINT_ACTION and not _rides_across(step):
         return counters["flightpoint"], FLIGHTPOINT_STEPS_PER_GUILD
+    if step.action == SEAT_SELL_ACTION:
+        return counters[_bag_turn(step)], SEAT_SELL_STEPS_PER_GUILD
     if step.action in SEAT_BAG_ACTIONS:
-        return counters["seatbag"], SEAT_BAG_STEPS_PER_GUILD
+        return counters[_bag_turn(step)], SEAT_BAG_STEPS_PER_GUILD
     if step.action == HONOR_POTION_ACTION:
         return counters["honorpotion"], HONOR_POTION_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
@@ -9687,7 +9752,14 @@ def _member_step(
         if step is not None:
             return step, step.said, supply_note, gear_note
     step, doing, level_note = level_step(
-        m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
+        m,
+        leveling,
+        recent,
+        cap,
+        loop,
+        campaign,
+        avoid_zones=avoided_zones,
+        classes=classes,
     )
     if step is not None or doing:
         return step, doing, supply_note, gear_note
@@ -9764,7 +9836,9 @@ def _level_avoid(loop, avoid_zones):
     return avoided | {int(z) for z in avoid_zones or ()}
 
 
-def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
+def level_step(
+    m, world, recent, cap, loop=None, campaign="", avoid_zones=(), classes=None
+):
     """(step or None, what it does, a note): a member that has outgrown
     where it stands (its quests there have run out, or its band) walks to the
     flight master of a quest hub where it has open quests (guildlevel.py).
@@ -9795,7 +9869,9 @@ def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
     from it. levelroute keeps the member, as it keeps every roster member
     outside a death loop.
     """
-    return _level_decision(m, world, recent, cap, loop, campaign, avoid_zones)[:3]
+    return _level_decision(
+        m, world, recent, cap, loop, campaign, avoid_zones, classes=classes
+    )[:3]
 
 
 def _level_outgrown(m, world, loop, avoided_zones=()):
@@ -9835,7 +9911,9 @@ def _undergeared_for_escape(member, loop):
     )
 
 
-def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
+def _level_decision(
+    m, world, recent, cap, loop=None, campaign="", avoid_zones=(), classes=None
+):
     """level_step's (step or None, what it does, a note), and fourth the
     reason of a branch that returns none of the three: blocked
     (_level_blocked_why), not outgrown, already at the flight master, or the
@@ -9879,6 +9957,14 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         return (*level_orb_step(m, choice, why, recent, cap), "")
     if choice.crosses:
         return (*level_cross_step(m, choice, why, recent), "")
+    if (
+        classes is not None
+        and int(m.level or 0) >= guildlevel.LEVEL_CAP
+        and m.role == RAIDER
+        and not m.raid_called
+        and works_class_quest(m, classes, recent)
+    ):
+        return None, "", "", "it owes a class quest"
     master = choice.master
     place = choice.place or master.name
     if guildlevel.there(m.map_id, m.x, m.y, master):
@@ -10736,6 +10822,13 @@ def death_loop_first(
         step = seat_loop_first(m, kept, recent, cap)
         if step is not None:
             return step, step.said, held, ""
+        # An owed class quest always comes before a level walk (#4431).
+        if (
+            book is not None
+            and not m.raid_called
+            and works_class_quest(m, book, recent)
+        ):
+            return None
         step = death_loop_resume(
             m, loop, recent, leveling, cap, avoided_zones=avoided_zones
         )
@@ -10767,6 +10860,16 @@ def death_loop_first(
         m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
     )
     if step is None and _goes_by_class_quest(m, note, recent):
+        return None
+    # A same-map level walk never comes before an owed class quest (#4431);
+    # boats keep their own class_ashore bound above.
+    if (
+        step is not None
+        and not _rides_across(step)
+        and book is not None
+        and not m.raid_called
+        and works_class_quest(m, book, recent)
+    ):
         return None
     if home_in_loop_zone(m, loop, avoided_zones):
         where = loop.place if home_in_loop_zone(m, loop) else _home_place(m)
@@ -12506,6 +12609,8 @@ def crossing_cooling(name, recent, skip=frozenset()) -> bool:
     if not rows:
         return False
     newest = min(rows, key=lambda r: int(r.age_minutes))
+    if newest.refusal == guildroute.CROSS_ALREADY_THERE_REASON:
+        return False
     if newest.refusal and newest.retryable:
         minutes = (
             classquest.cross_cap_retry_minutes(name)
@@ -14670,11 +14775,11 @@ PVP_STEPS_PER_GUILD = 10
 PVP_WALK_BACKOFF_MINUTES = 60
 
 
-def pvp_walk_cooldown(name, recent) -> int:
-    """Minutes to wait after this member's failed walks to a PvP vendor, 0
-    when its newest such walk did not fail."""
+def pvp_walk_cooldown(name, recent, action=pvpgear.ACTION) -> int:
+    """Minutes to wait after this member's failed walks to an honor vendor for
+    `action`, 0 when its newest such walk did not fail."""
     rows = sorted(
-        (r for r in recent or () if r.name == name and r.action == pvpgear.ACTION
+        (r for r in recent or () if r.name == name and r.action == action
          and r.walk),
         key=lambda r: int(r.age_minutes),
     )  # fmt: skip
@@ -14688,10 +14793,10 @@ def pvp_walk_cooldown(name, recent) -> int:
     return min(PVP_WALK_BACKOFF_MINUTES * 2 ** (failed - 1), TRAIN_BACKOFF_CAP_MINUTES)
 
 
-def _pvp_walk_cooling(name, recent) -> bool:
-    minutes = pvp_walk_cooldown(name, recent)
+def _walk_cooling(name, recent, action=pvpgear.ACTION) -> bool:
+    minutes = pvp_walk_cooldown(name, recent, action)
     return any(
-        r.name == name and r.action == pvpgear.ACTION and r.walk
+        r.name == name and r.action == action and r.walk
         and int(r.age_minutes) < minutes
         for r in recent or ()
     )  # fmt: skip
@@ -14822,7 +14927,7 @@ def _pvp_first(
         return None, "", False
     if _cooling(m, pvpgear.ACTION, recent):
         return None, "", False
-    if move.kind == pvpgear.BUY and _pvp_walk_cooling(m.name, recent):
+    if move.kind == pvpgear.BUY and _walk_cooling(m.name, recent):
         return None, "", False
     if move.kind == pvpgear.BUY and buy_room_short(m, pvpgear.ACTION, recent):
         return _pvp_room(m, aim, recent, cap, kept, book, crafters, master)
@@ -15063,6 +15168,8 @@ def stalled_level_first(m, leveling, recent, cap, room=True):
     no walk to make (level_step). A member held on its level crossing (level_cross_step) stays
     held, with no class row written over the crossing."""
     if not room or leveling is None:
+        return None
+    if int(m.level or 0) >= guildlevel.LEVEL_CAP and m.role == RAIDER:
         return None
     left, failed = class_stall_hold(m.name, recent)
     if not left:
@@ -15463,7 +15570,7 @@ def _evacuate_blackrock_idlers(inputs, state) -> None:
         return
     started = {step.holder for step in state.steps}
     family_names = (
-        set(inputs.family_candidates)
+        {m.name for m in inputs.family_candidates or ()}
         | {m.name for m in inputs.family_members}
         | (
             set(getattr(inputs.leveling, "roster", ()) or ())
