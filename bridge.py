@@ -30235,7 +30235,8 @@ class Bridge(discord.Client):
         await self._resume_job_walks_once()
         cycle = float(os.environ.get("GUILD_JOBS_CYCLE_SECONDS",
                                      str(nowstatus.GUILD_JOBS_DEFAULT_CYCLE_SECONDS)))
-        await self._read_class_book_ahead(min(cycle, 420.0))
+        await self._read_class_book_ahead(
+            min(cycle, GUILD_JOBS_FIRST_WAIT_SECONDS))
         while not self.is_closed():
             try:
                 await self._guild_jobs_once()
@@ -52362,6 +52363,10 @@ _QUEST_FACTS_RETRY_SECONDS = 600
 # ahead of the first job pass (Bridge._read_class_book_ahead). A read the realm
 # cannot answer is None and asked again next pass.
 _CLASS_BOOK: "classquest.Book | None" = None
+# How long _guild_jobs_loop waits before its first pass (#4473): quiet slot
+# with no other loop waking at 80s, still fits two _class_book attempts
+# (t=0s and t=70s), and lands the first guildjobs orders inside 3 minutes.
+GUILD_JOBS_FIRST_WAIT_SECONDS = 80.0
 # How long the read ahead of the first job pass waits before it asks again.
 CLASS_BOOK_RETRY_SECONDS = 60.0
 # Set when the book was built with no `conditions` rows (a schema without the
