@@ -127,7 +127,14 @@ def map_payload(**over):
 EK_PATH = "/api/v3/map?continent=0"
 
 
-def render(query=None, payloads=None, now_ms=None, shapes=SHAPES, **read_over):
+def families(**names):
+    held = [{"key": key, "names": list(who)} for key, who in names.items()]
+    return {"data": {"shell": {"families": held}}}
+
+
+def render(
+    query=None, payloads=None, now_ms=None, shapes=SHAPES, now=None, **read_over
+):
     reads = {}
     for path, payload in (payloads or {EK_PATH: map_payload()}).items():
         read = {
@@ -140,6 +147,8 @@ def render(query=None, payloads=None, now_ms=None, shapes=SHAPES, **read_over):
         }
         read.update(read_over)
         reads[path] = read
+    if now is not None:
+        reads["/api/v3/now"] = {"data": now}
     if shapes is not None:
         reads["/shapes.json"] = {
             "data": shapes,
@@ -188,8 +197,8 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
     def test_defaults_to_eastern_kingdoms_and_switches_continent_in_one_read(self):
         ek = render()
         self.assertEqual(ek["reads"], [EK_PATH])
-        self.assertEqual(ek["once"], ["/shapes.json"])
-        self.assertEqual(set(ek["asked"]), {EK_PATH, "/shapes.json"})
+        self.assertEqual(ek["once"], ["/shapes.json", "/api/v3/now"])
+        self.assertEqual(set(ek["asked"]), {EK_PATH, "/shapes.json", "/api/v3/now"})
         self.assertIn("#/next/map?continent=0", ek["markup"])
         self.assertIn("#/next/map?continent=1", ek["markup"])
         self.assertIn("Other continents (1)", ek["markup"])
@@ -302,6 +311,40 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn('<span class="v">1</span><span class="k">Alliance</span>', out)
         self.assertIn('<span class="v">2</span><span class="k">Horde</span>', out)
         self.assertIn("1 with no side measured", out)
+
+    def test_family_members_stand_out_and_are_drawn_over_the_rest(self):
+        members = [member("Ash"), member("Birch"), member("Cedar", placement="clamped")]
+        out = self.drawn(members, now=families(Ash=["Ash", "Cedar", "Dogwood"]))
+        picture = out[out.index('<svg class="nm-svg"') : out.index("</figure>")]
+        self.assertEqual(2, picture.count('data-family="yes"'))
+        self.assertLess(picture.index("Birch ("), picture.index("Ash ("))
+        self.assertIn('r="12" data-family="yes"', picture)
+        self.assertIn('width="24" height="24" data-family="yes"', picture)
+        self.assertIn(
+            "Family member", out[out.index('aria-label="Placement legend"') :]
+        )
+        css = (HERE / "app" / "views" / "nextmap.css").read_text()
+        rule = css[css.index('.nm-svg [data-family="yes"]') :]
+        self.assertIn("fill: var(--color-accent)", rule[: rule.index("}")])
+
+    def test_the_families_card_names_who_is_here_and_where(self):
+        out = self.drawn(
+            [member("Ash", zone="ElwynnForest"), member("Birch")],
+            now=families(Ash=["Ash", "Dogwood"], Fir=["Fir"]),
+        )
+        card = out[out.index('aria-label="Families"') :]
+        card = card[: card.index("</section>")]
+        self.assertIn("Ash in Elwynn Forest", card)
+        self.assertIn("1 of 2 here", card)
+        self.assertIn("0 of 1 here", card)
+        self.assertNotIn("Birch", card)
+
+    def test_families_nobody_read_are_not_claimed(self):
+        for now in (None, {}, {"data": {"shell": {"families": [{"names": None}]}}}):
+            with self.subTest(now):
+                out = self.drawn([member("Ash")], now=now)
+                self.assertNotIn('data-family="yes"', out)
+                self.assertNotIn('aria-label="Families"', out)
 
     def test_an_unknown_side_never_reaches_the_markup_as_a_side(self):
         out = self.drawn(self.crowd(["constructor"]))
