@@ -4083,12 +4083,21 @@ def _bank_wait_seconds(names, now: float | None = None) -> tuple[int, int]:
     return moves, int(max(0.0, ts - since))
 
 
+_SELL_FIRST_STATE: dict[tuple, bag_pressure.SellFirstState] = {}
+
+
 def _note_vendor_wait_progress(names, count: int = 1) -> None:
     """Mark the family's active vendor/bank-wait withhold as having progressed."""
     if int(count or 0) <= 0:
         return
     key = tuple(sorted(str(n) for n in (names or ())))
-    if not key or key not in _VENDOR_WAIT_WITHHOLD:
+    if not key:
+        return
+    if key in _SELL_FIRST_STATE:
+        _SELL_FIRST_STATE[key] = bag_pressure.sell_first_on_sale(
+            _SELL_FIRST_STATE[key]
+        )
+    if key not in _VENDOR_WAIT_WITHHOLD:
         return
     updated = bag_pressure.vendor_wait_mark_progress(_VENDOR_WAIT_WITHHOLD[key])
     if updated is not None:
@@ -4108,7 +4117,14 @@ def _note_vendor_wait_empty_trip(
 ) -> None:
     """Restart the 2h clock after a trip ends having sold/banked nothing (#1983)."""
     key = tuple(sorted(str(n) for n in (names or ())))
-    if not key or key not in _VENDOR_WAIT_WITHHOLD:
+    if not key:
+        return
+    ts = time.monotonic() if now is None else float(now)
+    if kind == "vendor" and key in _SELL_FIRST_STATE:
+        _SELL_FIRST_STATE[key] = bag_pressure.sell_first_on_empty_visit(
+            _SELL_FIRST_STATE[key], ts
+        )
+    if key not in _VENDOR_WAIT_WITHHOLD:
         return
     if kind == "vendor" and _BANK_PLANNED_MOVES.get(key, 0) >= bag_pressure.VENDOR_WAIT_BANK_MIN_STACKS:
         return
@@ -4116,7 +4132,6 @@ def _note_vendor_wait_empty_trip(
         int(_VENDOR_SELLABLE.get(n, 0) or 0) > 0 for n in key
     ):
         return
-    ts = time.monotonic() if now is None else float(now)
     updated = bag_pressure.vendor_wait_after_empty_trip(
         _VENDOR_WAIT_WITHHOLD[key], ts)
     if updated is not None:
@@ -21841,7 +21856,10 @@ class Bridge(discord.Client):
         aimed = await self._take_vendor_aim(step, leader, cohort)
         nearby = getattr(self, "_aim_nearby_vendor_sellers", None)
         if nearby is not None:
-            await nearby(candidates, leader, in_run, route_sales=route_sales)
+            await nearby(
+                candidates, leader, in_run, route_sales=route_sales,
+                free_slots=free_slots,
+            )
         # THE ITEM PLAN'S VENDOR ROUTE (#1977) rides this town run: its
         # own switch, off by default, and only the sales its helper
         # returns reach the queue. Looked up: the economy tests load
@@ -21858,14 +21876,31 @@ class Bridge(discord.Client):
 
     async def _aim_nearby_vendor_sellers(
         self, candidates, leader: str, in_run: bool, route_sales=(),
+        free_slots: dict | None = None,
     ) -> int:
         """Give any member within NEARBY_VENDOR_SELL_YARDS of a vendor its own
-        walk to sell at once, whether the family is gathered or not (#2571)."""
+        walk to sell at once, whether the family is gathered or not (#2571).
+
+        Only members at/under TOWN_RUN_FREE_SLOTS or holding at least
+        SELL_FIRST_MIN_SALES planned sales walk off; never overwrites a raid
+        stone, raid door, or stay aim.
+        """
         if in_run:
             return 0
+        counts: dict[str, int] = {}
+        for item in candidates:
+            counts[item.holder] = counts.get(item.holder, 0) + 1
+        for sale in route_sales or ():
+            counts[sale.holder] = counts.get(sale.holder, 0) + 1
+        slots = free_slots or {}
         holders = sorted(
-            {c.holder for c in candidates}
-            | {s.holder for s in (route_sales or ())}
+            name
+            for name, n in counts.items()
+            if n >= bag_pressure.SELL_FIRST_MIN_SALES
+            or (
+                slots.get(name) is not None
+                and int(slots[name]) <= bag_pressure.TOWN_RUN_FREE_SLOTS
+            )
         )
         if not holders:
             return 0
@@ -21874,9 +21909,15 @@ class Bridge(discord.Client):
             await asyncio.to_thread(inside_of, holders)
             if inside_of is not None else frozenset()
         )
+        stone_held = (
+            set().union(*_RAID_STONE_HELD.values()) if _RAID_STONE_HELD else set()
+        )
+        door_walk = globals().get("_raid_door_walk")
         aimable = globals().get("_economy_aimable", lambda _c, names, _i: names)
         aimed = 0
         for name in aimable("economy", holders, inside):
+            if name in stone_held:
+                continue
             town = await asyncio.to_thread(_fetch_town, name)
             if town.vendor:
                 continue
@@ -21885,6 +21926,14 @@ class Bridge(discord.Client):
                 continue
             current = await asyncio.to_thread(_current_travel_npc, name)
             if current == "vendor":
+                continue
+            raid_door = bool(
+                current and door_walk is not None
+                and await asyncio.to_thread(door_walk, name, current)
+            )
+            if bag_pressure.sell_aim_protected(
+                current, held_at_stone=(name in stone_held), raid_door=raid_door
+            ):
                 continue
             if await asyncio.to_thread(
                 _write_trade_errand,
@@ -21916,6 +21965,14 @@ class Bridge(discord.Client):
         if not bag_pressure.sell_first_blocks_walk(
             free_slots, sellable, vendor_yards, target_yards
         ):
+            return False
+        key = tuple(sorted(str(n) for n in names))
+        allowed, updated = bag_pressure.sell_first_allow(
+            _SELL_FIRST_STATE.get(key, bag_pressure.SellFirstState()),
+            time.monotonic(),
+        )
+        _SELL_FIRST_STATE[key] = updated
+        if not allowed:
             return False
         await self._claim_town_slot(
             "economy", leader, "vendor", urgent=True,

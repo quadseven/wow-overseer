@@ -4198,6 +4198,53 @@ def disenchant_arrivals(gifts, carried_by: dict) -> tuple:
 # Sell-first thresholds for families at the bag floor near a vendor (#2571).
 SELL_FIRST_MIN_SALES = 3
 NEARBY_VENDOR_SELL_YARDS = 150.0
+SELL_FIRST_WINDOW_SECONDS = CAMPAIGN_RESUME_CEILING_SECONDS
+SELL_FIRST_COOLDOWN_SECONDS = 2 * 3600.0
+
+
+@dataclass(frozen=True)
+class SellFirstState:
+    """Bounded window and cooldown for a family's sell-first yield (#2571)."""
+
+    started: float = 0.0
+    cooldown_until: float = 0.0
+
+
+def sell_first_allow(state: SellFirstState, now: float) -> tuple[bool, SellFirstState]:
+    """Whether sell-first may yield a bank/guild-bank/mail walk at `now` (#2571).
+
+    Ends 45 minutes after it began (`SELL_FIRST_WINDOW_SECONDS`) and enters a
+    2-hour cooldown (`SELL_FIRST_COOLDOWN_SECONDS`) unless a sale lands first.
+    """
+    if state.cooldown_until and now < state.cooldown_until:
+        return False, state
+    if state.started <= 0.0:
+        return True, SellFirstState(started=now)
+    if now - state.started >= SELL_FIRST_WINDOW_SECONDS:
+        return False, SellFirstState(cooldown_until=now + SELL_FIRST_COOLDOWN_SECONDS)
+    return True, state
+
+
+def sell_first_on_empty_visit(state: SellFirstState, now: float) -> SellFirstState:
+    """End an active sell-first yield when a vendor visit passes with no gain."""
+    if state.started <= 0.0:
+        return state
+    return SellFirstState(cooldown_until=now + SELL_FIRST_COOLDOWN_SECONDS)
+
+
+def sell_first_on_sale(state: SellFirstState) -> SellFirstState:
+    """Clear the sell-first window and cooldown once a sale lands."""
+    return SellFirstState()
+
+
+def sell_aim_protected(
+    current_aim: str, *, held_at_stone: bool = False, raid_door: bool = False
+) -> bool:
+    """Whether a member's current travel aim must never be overwritten to sell."""
+    if held_at_stone or raid_door:
+        return True
+    low = str(current_aim or "").strip().lower()
+    return "stay" in low or "stone" in low
 
 
 def sell_first_blocks_walk(
