@@ -15189,10 +15189,11 @@ class Bridge(discord.Client):
         # GROUND THE FAMILY DIED ON TWICE IS NOT A WALK (#2457): a ground aim
         # whose line from the leader crosses a death disc is not written.
         # Looked up like _fetch_family_death_spots above: the check is advisory.
-        refuse = None if by_portal else globals().get("_death_disc_refusal")
+        refuse = globals().get("_death_disc_refusal")
         # A ROLE KEYWORD IS JUDGED TOO: the helper looks up the nearest holder
         # and answers "" for anything it cannot place (a flight node, an entry).
-        if refuse:
+        # Nobody walks the line to a portal's landing.
+        if refuse and not by_portal:
             refusal = await asyncio.to_thread(refuse, leader, aim)
             if refusal:
                 # A REFUSAL STRANDS THE WALK; A DETOUR DOES NOT (#2540): a
