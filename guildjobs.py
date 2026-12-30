@@ -808,6 +808,9 @@ class Member:
     banker: object = None  # a Spot
     # Item guids in its own bank that a raid seat is to get (firegift.py, #4768).
     banked_gifts: tuple = ()
+    # Item guids of starved herbs in this member's personal bank (#2410 Slice 3b);
+    # taken out at a banker only when already in a capital so Slice 3a posts them.
+    banked_herbs: tuple = ()
     # Item guids in its own bank that a mustering Molten Core seat takes out
     # for its own fire resistance set when a banker is on its way (#4750).
     muster_fire_banked: tuple = ()
@@ -5685,7 +5688,15 @@ def _seat_sell_step(m, kept, cap, recent=()):
 def _seat_bank_step(m, cap):
     """The plan's deposits for a seat short of room: a walk to the banker the
     seat read nearest it, then one `deposit guid:` row per stack."""
-    stacks = list(m.plan_bank or ())[:SEAT_BANK_VISIT]
+    raw = list(m.plan_bank or ())
+    if (
+        m.role != FAMILY
+        and not getattr(m, "raid_called", False)
+        and m.starved_herbs
+        and _starved_herb_total(m, m.starved_herbs) >= STARVED_HERB_POST_MIN
+    ):
+        raw = [c for c in raw if int(c.entry) not in m.starved_herbs]
+    stacks = raw[:SEAT_BANK_VISIT]
     spot = m.banker
     if not stacks or spot is None:
         return None
@@ -5711,6 +5722,49 @@ def _seat_bank_step(m, cap):
             source_for(SEAT_BANK_ACTION + "-walk", m.name),
         ),
         goal=spot.name or "a banker",
+    )
+
+
+HERB_FETCH_MAX = 4
+HERB_FETCH_FREE = 4
+
+
+def _herb_fetch_step(m, cap):
+    """Bounded personal-bank withdrawal of starved herbs when already in a town
+    with a bank (#2410 Slice 3b). Once in bags, Slice 3a posts them to the
+    starved family alchemist."""
+    if not m.banked_herbs or m.banker is None:
+        return None
+    if not _in_capital(m) or not m.online or not m.alive or m.in_combat:
+        return None
+    if getattr(m, "raid_called", False) or m.free_slots is None:
+        return None
+    take = min(HERB_FETCH_MAX, max(0, int(m.free_slots) - HERB_FETCH_FREE))
+    guids = m.banked_herbs[:take]
+    if not guids:
+        return None
+    return guildcorps.Step(
+        m.name,
+        SEAT_BANK_ACTION,
+        int(m.banker.spawn),
+        "%s walks to a banker in town to withdraw %d starved herb stack(s)"
+        % (m.name, len(guids)),
+        rows=tuple(
+            guildcorps.Row(
+                "bank",
+                "withdraw guid:%d" % int(guid),
+                "",
+                source_for(SEAT_BANK_ACTION, m.name),
+            )
+            for guid in guids
+        ),
+        walk=guildcorps.Row(
+            "job",
+            m.banker.command + _cap_word(cap),
+            "",
+            source_for(SEAT_BANK_ACTION + "-walk", m.name),
+        ),
+        goal=m.banker.name or "a banker",
     )
 
 
@@ -5884,6 +5938,8 @@ def _seat_rungs(m, kept, recent, cap):
         ]
     if m.banked_gifts and _can_go_to_town(m):
         rungs.append((SEAT_BANK_ACTION, lambda: _gift_fetch_step(m, cap)))
+    if m.banked_herbs and _in_capital(m) and _can_go_to_town(m):
+        rungs.append((SEAT_BANK_ACTION, lambda: _herb_fetch_step(m, cap)))
     for action, build in rungs:
         cool = (
             _sale_cooling(m, action, recent)
@@ -6999,6 +7055,7 @@ def _bag_errand_waiting(member, inputs) -> bool:
         or member.plan_bank
         or member.plan_destroy
         or member.banked_gifts
+        or member.banked_herbs
         or _offer_for(inputs.bags, member.name) is not None
         or _offer_for(inputs.equip_room, member.name) is not None
     )

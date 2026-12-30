@@ -431,6 +431,61 @@ def attach_muster_fire(members, own_banked, bankers_for, cap) -> list:
     return out
 
 
+def _keep_carried_herbs_out_of_bank(m):
+    """Keep carried starved herbs (>= STARVED_HERB_POST_MIN) out of plan_bank
+    so a stack withdrawn on pass 1 is posted on pass 2 rather than re-banked."""
+    if m.role == guildjobs.FAMILY or getattr(m, "raid_called", False):
+        return m
+    if not m.starved_herbs or not m.plan_bank:
+        return m
+    if (
+        guildjobs._starved_herb_total(m, m.starved_herbs)
+        < guildjobs.STARVED_HERB_POST_MIN
+    ):
+        return m
+    kept = tuple(c for c in m.plan_bank if int(c.entry) not in m.starved_herbs)
+    return replace(m, plan_bank=kept) if len(kept) != len(m.plan_bank) else m
+
+
+def _can_fetch_herbs(m, by_name, counts) -> bool:
+    return (
+        m.role != guildjobs.FAMILY
+        and m.name in by_name
+        and counts.get(m.name, 0) >= guildjobs.STARVED_HERB_POST_MIN
+        and guildjobs._in_capital(m)
+        and not getattr(m, "raid_called", False)
+    )
+
+
+def attach_herbs(members, banked_herbs, bankers_for, cap) -> list:
+    """Attach starved-herb personal-bank guids for off-roster members who are
+    already in a capital with a bank and hold at least STARVED_HERB_POST_MIN
+    starved herbs in bank (#2410 Slice 3b)."""
+    by_name: dict = {}
+    counts: dict = {}
+    for name, guid, count in sorted(banked_herbs or ()):
+        by_name.setdefault(str(name), []).append(int(guid))
+        counts[str(name)] = counts.get(str(name), 0) + int(count or 0)
+    going = [m for m in members if _can_fetch_herbs(m, by_name, counts)]
+    spots = _spots_for(going, by_name, bankers_for) if going else []
+    going_names = {m.name for m in going}
+    out = []
+    for m in members:
+        m = _keep_carried_herbs_out_of_bank(m)
+        if m.name not in going_names:
+            out.append(m)
+            continue
+        mine = set(by_name[m.name])
+        if any(int(c.guid) in mine for c in m.plan_bank):
+            kept = tuple(c for c in m.plan_bank if int(c.guid) not in mine)
+            m = replace(m, plan_bank=kept)
+        spot = m.banker or nearest_banker(m, spots, cap)
+        if spot is not None:
+            m = replace(m, banked_herbs=tuple(by_name[m.name]), banker=spot)
+        out.append(m)
+    return out
+
+
 class Memo:
     """Each seat's last plan, so the whole bags are read and planned at most
     once in REFRESH_SECONDS per seat, not on every guild job pass."""
