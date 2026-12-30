@@ -209,6 +209,12 @@ class MoongladeTeleportTests(unittest.TestCase):
         ]
         self.assertIsNone(guildjobs.retry_hold(source, str(MOONGLADE_SPELL), rows))
 
+    def test_bridge_spells_read_includes_moonglade_spell(self):
+        from pathlib import Path
+
+        bridge_src = (Path(__file__).resolve().parent.parent / "bridge.py").read_text()
+        self.assertIn("classquest.MOONGLADE_SPELL", bridge_src)
+
 
 if __name__ == "__main__":
     unittest.main()

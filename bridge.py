@@ -50797,7 +50797,8 @@ def _fetch_job_facts(family_names: list) -> dict:
             classreagents.all_reagent_entries(spell_reagents, guildjobs.CRAFT_SPELLS))
         spell_rows = _job_read(cur, "spells", _JOB_SPELLS_SQL.format(
             guids=everyone,
-            spells=ids([guildjobs.RITUAL_OF_SUMMONING, *sorted(guildjobs.CRAFT_SPELLS),
+            spells=ids([guildjobs.RITUAL_OF_SUMMONING, classquest.MOONGLADE_SPELL,
+                        *sorted(guildjobs.CRAFT_SPELLS),
                         *(book.spell_ids() if book else ()), *reagent_spells])))
         log_rows, done_rows = _class_member_reads(cur, book, everyone)
         aura_rows = _job_read(
