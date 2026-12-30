@@ -51251,7 +51251,7 @@ def _fetch_blackrock_idle_context(members) -> tuple[set, set, set]:
                 "FROM overseer_dungeon_queue q "
                 "JOIN overseer_roster r "
                 "ON r.family COLLATE utf8mb4_unicode_ci = q.family COLLATE utf8mb4_unicode_ci "
-                "JOIN characters c ON c.name = r.name COLLATE utf8mb4_bin "
+                "JOIN characters c ON c.name = r.name "
                 "JOIN guild_member gm ON gm.guid = c.guid "
                 "JOIN guild g ON g.guildid = gm.guildid "
                 "WHERE q.status = 'active'"
@@ -51267,7 +51267,7 @@ def _fetch_blackrock_idle_context(members) -> tuple[set, set, set]:
             "blackrock idle evac: context unreadable (%s); skipping evac this pass",
             exc,
         )
-        return set(), set(crater_names), set()
+        return set(crater_names), set(crater_names), set()
 
 
 def _fetch_active_raid_seats() -> frozenset:

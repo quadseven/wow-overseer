@@ -15051,7 +15051,7 @@ def track_blackrock_idle(
     in_run=(),
     raid_active_guilds=(),
 ) -> dict:
-    """Update the in-memory clock of when each idle guild member entered the
+    """Refresh the in-memory clock of when each idle guild character entered the
     Blackrock Mountain crater box without an order (#2571).
 
     The five-minute timer starts when a member is first seen inside the crater
@@ -15075,7 +15075,7 @@ def track_blackrock_idle(
             or m.name in busy_set
             or m.name in grouped_set
             or m.name in run_set
-            or m.guild in raid_guilds
+            or (bool(m.guild) and m.guild in raid_guilds)
             or _has_open_order(m.name, recent)
         ):
             continue
