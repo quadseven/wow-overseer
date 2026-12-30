@@ -149,6 +149,7 @@ import mountbuy
 import places
 import purse
 import pvpgear
+import questledger
 import raidlineup
 import raidroles
 import raidrun
@@ -907,6 +908,9 @@ class Recent:
     abandoned: int = 0
     # The quest id a `take quest:` row took, 0 for any other row.
     taken: int = 0
+    # For a `take quest:<id>` refused with "already in the quest log", the live
+    # quest status DoQuest reported (1=complete, 3=incomplete, 5=failed).
+    live_quest_status: int = 0
     # Why the module refused the row, "" when it did not, and whether it said
     # the refusal would pass (the realm's far walk walls, a dead character).
     refusal: str = ""
@@ -1240,10 +1244,19 @@ def retry_passing(source) -> frozenset:
     if action_of(source) == classquest.MOONGLADE_ACTION:
         return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
-        # A full realm is no failure of the member's crossing (#4400): five
-        # refusals at the ceiling held a finished quest for three hours.
+        # A full realm (#4400) or an in-flight character (#4431) is no failure
+        # of the member's crossing; the step waits for landing and
         # crossing_cooling still spaces the asks.
-        return FULL_REALM
+        return FULL_REALM | frozenset({guildroute.CROSS_IN_FLIGHT_REASON})
+    if action_of(source) == classquest.ACTION + "-walk":
+        # A class-quest walk refused in flight waits for landing inside the
+        # step (#4431), so in-flight refusals do not trip the retry gate.
+        return frozenset({guildroute.WALK_IN_FLIGHT_REASON})
+    if action_of(source) == classquest.ACTION:
+        # A duplicate take refused "already in the quest log" feeds its live
+        # status into the quest log (with_recent_takes), so the follow-up
+        # HUNT/USE, TURN_IN, or ABANDON step must not be held by the gate (#4431).
+        return frozenset({questledger.ALREADY_IN_LOG})
     if action_of(source) == hunterpet.ACTION + "-walk":
         # A tame walk refused for the hunter's own state asks again on the
         # short clock (_step_row_wait), so the gate must not give it up (#3499).
@@ -10452,6 +10465,42 @@ def level_orb_step(m, choice, why, recent, cap):
     return step, said, ""
 
 
+def _hearthed_since(name, recent, minutes: int) -> bool:
+    """Whether `name` landed a non-failed hearth row younger than `minutes`."""
+    return any(
+        r.name == name
+        and r.action == "hearth"
+        and r.status not in retrygate.FAILED
+        and int(r.age_minutes) < int(minutes)
+        for r in recent or ()
+    )
+
+
+def _crossing_died_row(name, recent, to_map=None, skip=frozenset()):
+    """The newest level crossing row for `name` when it ended in death on the
+    way within CROSS_DEATH_HOLD_MINUTES and no hearth has landed since, else
+    None (#3844)."""
+    rows = [
+        r
+        for r in recent or ()
+        if r.name == name
+        and r.action == guildlevel.CROSS_ACTION
+        and r.action not in skip
+    ]
+    if not rows:
+        return None
+    newest = min(rows, key=lambda r: (int(r.age_minutes), -int(r.row_id)))
+    if (newest.refusal or newest.reason) != classquest.CROSS_DIED_REFUSAL:
+        return None
+    if int(newest.age_minutes) >= classquest.CROSS_DEATH_HOLD_MINUTES:
+        return None
+    if to_map is not None and int(newest.dest or 0) not in (0, int(to_map)):
+        return None
+    if _hearthed_since(name, recent, int(newest.age_minutes)):
+        return None
+    return newest
+
+
 def level_cross_step(m, choice, why, recent):
     """(step or None, what it does, a note) for a member whose level hub lies
     across the water, from map 530 or from the other continent
@@ -10463,7 +10512,13 @@ def level_cross_step(m, choice, why, recent):
     is young (crossing_cooling) it is held with no row, saying where it goes,
     so no other job is written over the crossing; a crossing the module
     refused for good (class_walls) is named in the notes and not asked again
-    until classquest.CROSS_WALL_MINUTES have passed."""
+    until classquest.CROSS_WALL_MINUTES have passed.
+
+    After a crossing that ended in the member's death on the way (#3844), its
+    next step is its hearthstone alone when ready and bound outside the zone
+    it stands in (so the next crossing starts from its inn); with no usable
+    stone the crossing waits CROSS_DEATH_HOLD_MINUTES and returns no doing
+    line so the member can do something where it stands."""
     if choice.ride_to is not None:
         to_map = int(choice.ride_to[0])
         command = classquest.ride_command(*choice.ride_to)
@@ -10475,6 +10530,32 @@ def level_cross_step(m, choice, why, recent):
     wall = crossing_walls(m, recent).get(to_map)
     if wall:
         return None, "", guildlevel.walled_note(m.name, m.level, why, choice, wall)
+    if _crossing_died_row(m.name, recent, to_map) is not None:
+        home = _home_zone(m)
+        outside = home is not None and (
+            m.zone_id is None or int(home) != int(m.zone_id)
+        )
+        if (
+            m.online
+            and m.alive
+            and not m.in_combat
+            and outside
+            and not _cooling(m, "hearth", recent)
+        ):
+            hearth = stone_step(
+                m,
+                "%s hearths home: its crossing to %s ended in death on the way"
+                % (m.name, goal),
+            )
+            if hearth is not None:
+                return hearth, hearth.said, ""
+        return (
+            None,
+            "",
+            "%s waits %d minutes before crossing to %s again: its last "
+            "crossing died on the way and its hearthstone cannot move it"
+            % (m.name, classquest.CROSS_DEATH_HOLD_MINUTES, goal),
+        )
     said = guildlevel.crossing_said(m.name, m.level, why, choice)
     if crossing_cooling(m.name, recent):
         return None, said, ""
@@ -11928,6 +12009,13 @@ def crossing_cooling(name, recent, skip=frozenset()) -> bool:
         ]
         if len(gave_up) >= classquest.CROSS_GROUND_ATTEMPTS:
             minutes = classquest.CROSS_GROUND_HOLD_MINUTES
+    if (
+        newest.action == guildlevel.CROSS_ACTION
+        and (newest.refusal or newest.reason) == classquest.CROSS_DIED_REFUSAL
+    ):
+        if _hearthed_since(name, recent, int(newest.age_minutes)):
+            return False
+        minutes = max(minutes, classquest.CROSS_DEATH_HOLD_MINUTES)
     return int(newest.age_minutes) < minutes
 
 
@@ -15047,6 +15135,7 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                     map_id = 0
         elif action in ("train", RIDING_ACTION) and map_id_by_name is not None:
             map_id = map_id_by_name.get(name, 0)
+        refusal_info = _refusal_of(row)
         out.append(
             Recent(
                 name=name,
@@ -15061,13 +15150,16 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                 spawn=_spawn_of(command),
                 abandoned=_abandoned_of(command),
                 taken=_taken_of(command, row.get("status")),
+                live_quest_status=_live_quest_status_of(
+                    command, refusal_info.get("refusal", ""), row.get("result")
+                ),
                 dest=_cross_dest_of(command),
                 row_id=_int(row.get("id"), 0),
                 map_id=map_id,
                 walk_route=_walk_route(row.get("walk_route")),
                 end_age=_int(row.get("end_age"), None),
                 **_hunt_of(row),
-                **_refusal_of(row),
+                **refusal_info,
             )
         )
     return tuple(out)
@@ -15102,13 +15194,31 @@ def with_recent_takes(m, recent):
         for r in mine
         if r.taken and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
     )
-    if not taken:
+    live_rows = sorted(
+        (
+            r
+            for r in mine
+            if r.live_quest_status
+            and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
+        ),
+        key=lambda r: (-int(r.age_minutes), int(r.row_id)),
+    )
+    if not taken and not live_rows:
         return m
     log = dict(m.quest_log or {})
     for quest in taken:
         if quest in log or quest in m.quests_done or _dropped_since_take(mine, quest):
             continue
         log[quest] = classquest.STATUS_INCOMPLETE
+    for r in live_rows:
+        quest = _take_quest_id(r.command)
+        if (
+            not quest
+            or quest in m.quests_done
+            or _dropped_since(mine, quest, int(r.age_minutes))
+        ):
+            continue
+        log[quest] = int(r.live_quest_status)
     ages = {
         quest: min(int(r.age_minutes) for r in mine if r.taken == quest)
         for quest in taken
@@ -15116,9 +15226,8 @@ def with_recent_takes(m, recent):
     return replace(m, recently_taken=taken, take_minutes=ages, quest_log=log)
 
 
-def _dropped_since_take(rows, quest) -> bool:
-    """Whether the newest row that dropped `quest` is newer than its newest take."""
-    took = min((int(r.age_minutes) for r in rows if r.taken == quest), default=None)
+def _dropped_since(rows, quest, since_age: int) -> bool:
+    """Whether a delivered abandon of `quest` is at least as new as `since_age`."""
     dropped = min(
         (
             int(r.age_minutes)
@@ -15127,16 +15236,44 @@ def _dropped_since_take(rows, quest) -> bool:
         ),
         default=None,
     )
-    return took is not None and dropped is not None and dropped <= took
+    return dropped is not None and dropped <= since_age
+
+
+def _dropped_since_take(rows, quest) -> bool:
+    """Whether the newest row that dropped `quest` is newer than its newest take."""
+    took = min((int(r.age_minutes) for r in rows if r.taken == quest), default=None)
+    return took is not None and _dropped_since(rows, quest, took)
+
+
+def _take_quest_id(command) -> int:
+    """The quest id of a `take quest:<id>` command, 0 for any other."""
+    found = re.match(r"take quest:(\d+)\b", str(command or ""))
+    return int(found.group(1)) if found else 0
 
 
 def _taken_of(command, status) -> int:
     """The quest id of a `take quest:<id>` row that went through, 0 for any
     other row."""
-    found = re.match(r"take quest:(\d+)\b", str(command or ""))
-    if not found or str(status or "") in TRAIN_FAILED:
+    if str(status or "") in TRAIN_FAILED:
         return 0
-    return int(found.group(1))
+    return _take_quest_id(command)
+
+
+def _live_quest_status_of(command, refusal, result) -> int:
+    """Live quest status reported by DoQuest on a duplicate-take refusal
+    (questledger.ALREADY_IN_LOG): 1 (complete), 3 (incomplete), or 5 (failed).
+    Falls back to STATUS_INCOMPLETE if the result JSON was truncated."""
+    if refusal != questledger.ALREADY_IN_LOG or not _take_quest_id(command):
+        return 0
+    found = re.search(r'"status":(\d+)', str(result or ""))
+    status = int(found.group(1)) if found else 0
+    if status in (
+        classquest.STATUS_COMPLETE,
+        classquest.STATUS_INCOMPLETE,
+        classquest.STATUS_FAILED,
+    ):
+        return status
+    return classquest.STATUS_INCOMPLETE
 
 
 def _abandoned_of(command) -> int:

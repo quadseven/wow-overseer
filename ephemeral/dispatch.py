@@ -467,6 +467,25 @@ class Dispatcher:
                 self._stats[key] = None
         return self._stats[key]
 
+    def _node_unschedulable(self, node):
+        """Whether the cluster has locked the node for new work (spec.unschedulable).
+
+        Read once per tick. A node the cluster cannot describe (Forbidden, a
+        missing object, a read error) answers False: no answer is as today.
+        """
+        key = ("unschedulable", node)
+        if key not in self._stats:
+            try:
+                doc = self.kube.get("nodes", node, namespace="", missing_ok=True)
+            except KubeError as exc:
+                self.log(f"node lock unreadable ({type(exc).__name__}): {exc}")
+                self._stats[key] = False
+            else:
+                self._stats[key] = bool(
+                    ((doc or {}).get("spec") or {}).get("unschedulable")
+                )
+        return self._stats[key]
+
     def _node_disk(self, node):
         if node not in self._stats:
             self._stats[node] = None
@@ -497,7 +516,7 @@ class Dispatcher:
             self.log(f"pods unreadable ({type(exc).__name__}): {exc}")
             pods = None
         for name in self.cfg.nodes:
-            if name in self.cfg.never_nodes:
+            if name in self.cfg.never_nodes or self.cfg.nodes[name].max_worlds <= 0:
                 continue
             free[name] = None
             summary = self._node_summary(name)
@@ -631,7 +650,11 @@ class Dispatcher:
             if not rid or not self._waiting(j):
                 continue
             node = self.claim_node.get(job_claim(j))
-            if node is None or node.name in self.cfg.never_nodes:
+            if (
+                node is None
+                or node.name in self.cfg.never_nodes
+                or node.max_worlds <= 0
+            ):
                 continue
             name = node.name
             if name not in missing:
@@ -1124,6 +1147,13 @@ class Dispatcher:
         if job_class(j) not in node.classes:
             return batchstore.FitVerdict(
                 False, f"node does not take class {job_class(j)!r}", True
+            )
+        if self._node_unschedulable(node.name):
+            return batchstore.FitVerdict(
+                False,
+                f"node {node.name} is locked (unschedulable)",
+                False,
+                node_local=True,
             )
         if per_node.get(node.name, 0) >= node.max_worlds:
             return batchstore.FitVerdict(
