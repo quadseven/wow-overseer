@@ -69,6 +69,7 @@ from datetime import datetime, timezone
 import auction
 import classreagents
 import classic
+import armory
 import fireplan
 import guildcorps
 import guildroute
@@ -139,13 +140,15 @@ class Raider:
         return sum(int(f) for s, f in self.worn_fire if int(s) == int(slot))
 
 
-def _worn_fire(fire_rows) -> dict:
+def _worn_fire(fire_rows, book=None) -> dict:
     """name -> ((equipment slot, fire resistance), ...) off the worn items."""
+    active_book = armory.default_item_book() if book is None else book
     worn: dict = {}
     for row in fire_rows or ():
         name = str(row.get("name") or "")
-        fire = int(row.get("fire_res") or 0)
-        worn.setdefault(name, []).append((int(row.get("slot") or 0), fire))
+        fire = armory.fire_resistance(row, active_book)
+        if fire > 0:
+            worn.setdefault(name, []).append((int(row.get("slot") or 0), fire))
     return worn
 
 

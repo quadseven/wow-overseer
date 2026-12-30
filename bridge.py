@@ -43690,7 +43690,7 @@ def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
                 for g in {m.member.guild for m in mates}}
     fire_seats = facts.get("fire_seats") or {}
     fire_entries, fire_slots, fire_totals = guildsocial.fire_seat_totals(
-        fire_seats, facts.get("fire_owned", ())
+        fire_seats, facts.get("fire_owned", ()), book=_jev_item_book()
     )
     seat_guilds = {m.name: m.member.guild for m in mates}
     seat_guilds.update(facts.get("fire_seat_guilds") or {})
@@ -52233,11 +52233,14 @@ def _survey_job_nodes(map_id: int, lock_ids) -> list:
 # guild's master, and a day of the pass's own rows (its cooldowns and its
 # ledger of withdrawals and purchases).
 _RAID_SUPPLY_WORN_SQL = (
-    "SELECT c.name, ci.slot, it.fire_res FROM characters c "
+    "SELECT c.name, ci.slot, it.fire_res, it.ItemLevel AS item_level, "
+    "it.Quality AS quality, it.InventoryType AS inventory_type, "
+    "ii.randomPropertyId AS random_property_id, ii.enchantments AS enchantments "
+    "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid AND ci.bag = 0 AND ci.slot < 19 "
     "JOIN item_instance ii ON ii.guid = ci.item "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
-    "WHERE c.guid IN ({guids}) AND it.fire_res > 0"
+    "WHERE c.guid IN ({guids}) AND (it.fire_res > 0 OR ii.randomPropertyId <> 0)"
 )
 _RAID_SUPPLY_BANK_SQL = (
     "SELECT g.name AS guild_name, g.BankMoney AS bank, c.name AS master, c.money "
