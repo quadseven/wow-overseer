@@ -27705,12 +27705,11 @@ class Bridge(discord.Client):
         # WHAT A MEMBER SELLS AND WHAT IT SAVES FOR (#771): its guild's bank
         # forecast's reserved materials (vendorsale.py) and its purchase order
         # (purse.py), laid on each member before the plan reads them.
-        raid_called = await asyncio.to_thread(_fetch_active_raid_seats)
         members = await asyncio.to_thread(
             _with_purses_and_reserves,
             members,
             facts.get("masters") or {},
-            raid_called,
+            facts.get("raid_called") or (),
         )
         self._log_purses(members)
         # GUILD_FOCUS: a craft-focus guild's members all farm and craft
@@ -51462,6 +51461,7 @@ def _fetch_job_facts(family_names: list) -> dict:
     facts["guild_zone_deaths"] = guild_zone_deaths
     facts["far_open"] = far_open
     facts["hunt_open"] = hunt_open
+    facts["raid_called"] = _fetch_active_raid_seats()
     facts["unclaimed"] = {str(r.get("name") or "") for r in unclaimed_rows} - {""}
     # Guilds that own a bank tab (#395). A schema without the table reads as
     # none, so a post never goes to a bank this world cannot show exists.
