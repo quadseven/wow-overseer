@@ -1173,6 +1173,132 @@ def vendor_pass_mode(trip_worth: bool, withheld: bool, in_run: bool) -> str:
 # sellable goods can trigger a vendor trip, unless an active dungeon owns travel.
 VENDOR_WAIT_TRIP_SECONDS = 30 * 60
 
+# How long a family with an active campaign above the bag floor may wait with
+# sellable goods or at least VENDOR_WAIT_BANK_MIN_STACKS planned bank deposits
+# before the campaign yields the traveller for one bounded trip (#1983).
+# Bounded by CAMPAIGN_RESUME_CEILING_SECONDS (45m), and after a trip that sold
+# or banked nothing the two-hour clock starts again from zero so a family never
+# loses more than one trip in two hours.
+VENDOR_WAIT_WITHHOLD_SECONDS = 2 * 3600
+VENDOR_WAIT_BANK_MIN_STACKS = 3
+
+
+@dataclass(frozen=True)
+class VendorWaitWithhold:
+    """One family's bounded vendor/bank-wait campaign withhold (#1983).
+
+    `since` is the monotonic start of the active trip window (0.0 while in
+    cooldown). `cooldown_until` is the monotonic time before which no new
+    withhold may begin. `progressed` is True once the current window has
+    written a sale or bank deposit.
+    """
+
+    since: float = 0.0
+    cooldown_until: float = 0.0
+    progressed: bool = False
+
+
+def vendor_wait_needs_trip(
+    sellable_counts: dict | None,
+    bank_moves: int = 0,
+) -> bool:
+    """Whether the family has goods a vendor or bank trip would clear (#1983)."""
+    has_sale = any(
+        isinstance(count, int) and count > 0
+        for count in (sellable_counts or {}).values()
+    )
+    has_bank = isinstance(bank_moves, int) and bank_moves >= VENDOR_WAIT_BANK_MIN_STACKS
+    return has_sale or has_bank
+
+
+def vendor_wait_withholds_campaign(
+    wait_seconds: int,
+    sellable_counts: dict | None,
+    in_run: bool,
+    *,
+    farming: bool = False,
+    raid_called: bool = False,
+    staging: bool = False,
+    bank_moves: int = 0,
+    held_seconds: float = 0.0,
+    ceiling: float = CAMPAIGN_RESUME_CEILING_SECONDS,
+    cooldown_remaining: float = 0.0,
+) -> bool:
+    """Whether a sustained vendor or bank wait yields the campaign's travel (#1983)."""
+    if in_run or farming or raid_called or staging:
+        return False
+    if cooldown_remaining > 0.0 or held_seconds >= ceiling:
+        return False
+    return wait_seconds >= VENDOR_WAIT_WITHHOLD_SECONDS and vendor_wait_needs_trip(
+        sellable_counts, bank_moves=bank_moves
+    )
+
+
+def vendor_wait_withhold_step(
+    previous: VendorWaitWithhold | None,
+    *,
+    wait_seconds: int,
+    sellable_counts: dict | None,
+    in_run: bool,
+    now: float,
+    farming: bool = False,
+    raid_called: bool = False,
+    staging: bool = False,
+    bank_moves: int = 0,
+    ceiling: float = CAMPAIGN_RESUME_CEILING_SECONDS,
+    cooldown: float = VENDOR_WAIT_WITHHOLD_SECONDS,
+) -> tuple[bool, VendorWaitWithhold | None]:
+    """Advance one family's vendor/bank-wait campaign withhold (#1983).
+
+    Returns `(withholds, next_state)`. While `withholds` is True, the campaign
+    yields the leader's travel column for up to `ceiling` (45m). Once the
+    ceiling expires without clearing the need, `next_state` enters a `cooldown`
+    (2h) from `now` so the family never loses more than one trip in two hours.
+    """
+    if previous is not None and now < previous.cooldown_until:
+        return False, previous
+    active_since = previous.since if previous is not None else 0.0
+    held = max(0.0, now - active_since) if active_since > 0.0 else 0.0
+    if active_since > 0.0 and held >= ceiling:
+        return False, VendorWaitWithhold(since=0.0, cooldown_until=now + cooldown)
+    if not vendor_wait_withholds_campaign(
+        wait_seconds,
+        sellable_counts,
+        in_run,
+        farming=farming,
+        raid_called=raid_called,
+        staging=staging,
+        bank_moves=bank_moves,
+        held_seconds=held,
+        ceiling=ceiling,
+    ):
+        if active_since > 0.0 and not previous.progressed:
+            return False, VendorWaitWithhold(since=0.0, cooldown_until=now + cooldown)
+        return False, None
+    if active_since > 0.0:
+        return True, previous
+    return True, VendorWaitWithhold(since=now)
+
+
+def vendor_wait_mark_progress(
+    previous: VendorWaitWithhold | None,
+) -> VendorWaitWithhold | None:
+    """Record that the active withhold window wrote a sale or bank deposit."""
+    if previous is None or previous.since <= 0.0 or previous.progressed:
+        return previous
+    return replace(previous, progressed=True)
+
+
+def vendor_wait_after_empty_trip(
+    previous: VendorWaitWithhold | None,
+    now: float,
+    cooldown: float = VENDOR_WAIT_WITHHOLD_SECONDS,
+) -> VendorWaitWithhold | None:
+    """Restart the two-hour clock from zero after a trip that sold/banked nothing."""
+    if previous is None or previous.since <= 0.0 or previous.progressed:
+        return previous
+    return VendorWaitWithhold(since=0.0, cooldown_until=now + cooldown)
+
 
 def vendor_wait_trip(
     wait_seconds: int,
