@@ -1489,3 +1489,68 @@ def drive_verdicts(wearer_rows, gear_rows, names, book=None, *, by_guid=False) -
                 verdicts[entry] = verdict
         out[name] = verdicts
     return out
+
+
+def _member_plan_verdicts(wearer: Wearer, on, bags, book) -> dict:
+    """{item_guid: verdict} for one judged member, matching `_scored_equips`
+    plus `waiting_on_skill`."""
+    chosen_guids = {e.guid for e in choose(wearer, on, bags, book)}
+    waiting_guids = {
+        _int(row.get("item_guid"))
+        for row, _skill in waiting_on_skill(wearer, on, bags, book)
+    }
+    verdicts: dict = {}
+    for row in bags:
+        guid = _int(row.get("item_guid"))
+        if not guid:
+            continue
+        if guid in waiting_guids:
+            verdicts[guid] = DRIVE_WEAR
+            continue
+        verdict, _why = drive_verdict(row, wearer, on, book)
+        if guid in chosen_guids and verdict == DRIVE_WEAR:
+            verdicts[guid] = DRIVE_WEAR
+        elif verdict == DRIVE_WEAR:
+            verdicts[guid] = DRIVE_KEEP
+        else:
+            verdicts[guid] = verdict
+    return verdicts
+
+
+def plan_verdicts(
+    wearer_rows,
+    gear_rows,
+    names,
+    *,
+    keep_names=(),
+    tanks=(),
+    book=None,
+) -> dict:
+    """{member: {item_guid: verdict}} matching the equip pass (`_scored_equips`)
+    for every member equipscore can judge (#3731).
+
+    Returns {} when `wearer_rows` or `gear_rows` is empty, and omits any member
+    whose class/role cannot be judged or whose scored gear rows were not read,
+    so the item plan falls back to item level only for unjudgeable members.
+    A carried piece gets DRIVE_WEAR only when `_scored_equips` would order it
+    (chosen as best per slot AND DRIVE_WEAR) or when `waiting_on_skill` holds
+    it for a weapon master.
+    """
+    if not wearer_rows or not gear_rows:
+        return {}
+    wearers = {
+        name: w
+        for name, w in _wearers(wearer_rows, names, tanks).items()
+        if w.role != statweights.UNKNOWN
+    }
+    if not wearers:
+        return {}
+    worn, carried = _split_gear(gear_rows, wearers, keep_names)
+    out: dict = {}
+    for name, wearer in wearers.items():
+        on = worn.get(name, ())
+        bags = carried.get(name, ())
+        if not on and not bags:
+            continue
+        out[name] = _member_plan_verdicts(wearer, on, bags, book)
+    return out

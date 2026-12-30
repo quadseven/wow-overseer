@@ -1628,6 +1628,11 @@ def _reconcile(
 # times. The reader's window (bridge.STAGING_PHASE_FRESH_SECONDS) bounds a phase
 # that never changes.
 RAID_DOOR_PHASES = frozenset({"ASSEMBLE", "RESTAGE", "ENTER"})
+# Every phase in which a family's own raid order is live and no family town
+# errand may start or keep running (#2571).
+RAID_ACTIVE_PHASES = frozenset(
+    {"FORM", "ASSEMBLE", "ENTER", "HOLD", "CLEAR", "RECOVER", "RESTAGE"}
+)
 STAGING_PHASES = frozenset({"RESET", "GATHERING", "BARRIER"}) | RAID_DOOR_PHASES
 
 

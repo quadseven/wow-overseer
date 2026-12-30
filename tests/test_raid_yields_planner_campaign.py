@@ -142,6 +142,7 @@ class PlannerCampaignYieldsToRaid(unittest.TestCase):
         names = ["Oak", "Ash", "Elm", "Fir", "Yew"]
         with (
             mock.patch.object(bridge, "_mark_queue", side_effect=fake_mark),
+            mock.patch.object(bridge, "_raid_bag_wait", return_value=""),
             mock.patch.object(bridge, "_drive_raid", side_effect=withheld_no_ten),
             mock.patch.object(
                 bridge, "_insert_job", side_effect=lambda *a: inserted.append(a)
@@ -157,6 +158,7 @@ class PlannerCampaignYieldsToRaid(unittest.TestCase):
         # Once the raid starts, the planner campaign finishes and the raid starts.
         with (
             mock.patch.object(bridge, "_mark_queue", side_effect=fake_mark),
+            mock.patch.object(bridge, "_raid_bag_wait", return_value=""),
             mock.patch.object(bridge, "_drive_raid", return_value=5),
             mock.patch.object(bridge, "_reset_campaign_done") as reset_done,
         ):
@@ -206,6 +208,7 @@ class PlannerCampaignYieldsToRaid(unittest.TestCase):
         move_t0 = campaignqueue.step(rows, _leader(), in_run=False)
         with (
             mock.patch.object(bridge, "_mark_queue", side_effect=fake_mark),
+            mock.patch.object(bridge, "_raid_bag_wait", return_value=""),
             mock.patch.object(bridge, "_drive_raid", side_effect=stone_wait_only),
             mock.patch.object(
                 bridge, "_jobs_of", side_effect=lambda _: dict(current_jobs)
@@ -243,6 +246,7 @@ class PlannerCampaignYieldsToRaid(unittest.TestCase):
 
         with (
             mock.patch.object(bridge, "_mark_queue", side_effect=fake_mark),
+            mock.patch.object(bridge, "_raid_bag_wait", return_value=""),
             mock.patch.object(bridge, "_drive_raid", return_value=5),
             mock.patch.object(bridge, "_reset_campaign_done") as reset_done,
         ):

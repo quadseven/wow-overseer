@@ -1172,15 +1172,15 @@ class AFamilyTheBagFloorReleasedIsNotWithheld(unittest.TestCase):
     AT_THE_FLOOR = {"Oz": 4, "Uzza": 2, "Zork": 7, "Zrog": 0, "Zug": 0}
     RELEASED = ("Uzza", "Zrog", "Zug")
 
-    def owns(self, floor_release, phase=""):
+    def owns(self, floor_release, phase="", keyword="ubrs", job="raid:ubrs"):
         world = FakeWorld(
             column="at:209:1190.3,840.6,8.9",
             free=self.AT_THE_FLOOR,
-            job="raid:ubrs",
+            job=job,
         )
         world.phase = TheStagingPhaseRead().phase(_Cursor([dict(phase=phase)]))
         world.pending = lambda: {
-            "Zug": [dict(keyword="ubrs", runs_wanted=1, status="active", id=1)]
+            "Zug": [dict(keyword=keyword, runs_wanted=1, status="active", id=1)]
         }
         me = _bridge_self(world, Clock(), _Log(), floor_release)
         _queue_pass(me, world)
@@ -1193,7 +1193,10 @@ class AFamilyTheBagFloorReleasedIsNotWithheld(unittest.TestCase):
         self.assertIn("raid:ubrs", self.owns(self.release))
 
     def test_a_family_nobody_released_is_still_withheld(self):
-        self.assertEqual("", self.owns(lambda names, free: free))
+        self.assertEqual(
+            "",
+            self.owns(lambda names, free: free, keyword="sm", job="dungeon:sm"),
+        )
 
     def test_full_bags_do_not_take_the_head_off_a_raid_at_the_door(self):
         # Read live 2026-12-21, Upper Spire order 343: in ASSEMBLE the raid head

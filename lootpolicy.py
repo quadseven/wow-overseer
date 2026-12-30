@@ -35,6 +35,15 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      the `failed_listings` judge for the count and shelves the recipe
      when the judge is absent or cannot answer, and a bound recipe never
      lists, so it never falls back.
+     A second exit from the shelf (full-banks gear fallback, itemplan rule R8,
+     #3731): when the holder is under `BAG_FLOOR` free carried slots and both
+     its personal bank and the guild bank were read as full, an uncommon piece
+     with a vendor price, or a soulbound rare piece with a vendor price, that
+     upgrades neither its holder nor (when tradable) any guildmate in reach
+     goes to the vendor. Never epics, never unbound rares, never a piece the
+     holder wears or would wear, never fire resistance gear the raid asks for,
+     never quest items, and never when any required fact was unread (HOLD
+     stays HOLD).
   3. Vendor only gray (quality 0) and junk.                           VENDOR
 
 `decide` is the whole policy: pure, rows in, a `Verdict` out. No MySQL, no
@@ -74,6 +83,10 @@ ROUTES = (VENDOR, UPGRADE, BANK_OR_AUCTION, DISENCHANT, HOLD)
 POOR = 0
 COMMON = 1
 UNCOMMON = 2
+RARE = 3
+# Molten Core fire resistance gear entries: never vendored by full-banks exit.
+_FIRE_GEAR_ENTRIES = frozenset(g.entry for g in raidsupply.FIRE_GEAR)
+_QUEST_CLASS = 12
 # item_template.class values the guild's trades and bags use: consumable,
 # container, gem, reagent, trade goods, recipe, quiver.
 _GUILD_USED_CLASSES = frozenset({0, 1, 3, 5, 7, 9, 11})
@@ -239,6 +252,7 @@ def decide(
     grey_starter=None,
     house_closed: bool = False,
     recipe_learnable=None,
+    full_banks_gear=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -319,6 +333,7 @@ def decide(
             copies,
             reach,
             surplus_green_gear,
+            full_banks_gear,
         )
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
@@ -333,6 +348,16 @@ def decide(
         )
         if green is not None:
             return green
+        full_exit = _full_banks_gear_exit(
+            row,
+            quality,
+            full_banks_gear,
+            "surplus gear no guild class can wear",
+            auction_value=auction_value,
+            enchanters=enchanters,
+        )
+        if full_exit is not None:
+            return full_exit
     if _int(row.get("item_class")) == _RECIPE_CLASS:
         fallback = _class_book_or_recipe_fallback(
             row,
@@ -377,6 +402,63 @@ def _surplus_green_gear_verdict(
     return None
 
 
+def _full_banks_gear_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is eligible for the full-banks gear vendor exit (R8, #3731).
+
+    Allows only non-equipped, non-quest, non-fire-resistance green gear with a
+    price or soulbound blue gear with a price that the holder will not grow
+    into. Fails closed on missing/unread `fire_res` or `start_quest`.
+    """
+    if not _is_equipment(row) or row.get("equipment_slot") is not None:
+        return False
+    if quality >= EPIC or (_int(row.get("sell_price")) or 0) <= 0:
+        return False
+    if not (quality == UNCOMMON or (quality == RARE and is_bound(row))):
+        return False
+    if _int(row.get("item_class")) == _QUEST_CLASS:
+        return False
+    if "start_quest" in row:
+        sq = _int(row.get("start_quest"))
+        if sq is None or sq > 0:
+            return False
+    entry = _int(row.get("entry") or row.get("item_entry")) or 0
+    if entry in _FIRE_GEAR_ENTRIES:
+        return False
+    fire_res = _int(row.get("fire_res"))
+    if fire_res is None or fire_res > 0:
+        return False
+    return not _holder_grows_into(row)
+
+
+def _full_banks_gear_exit(
+    row: dict,
+    quality: int,
+    full_banks_gear,
+    why: str,
+    auction_value=None,
+    enchanters=None,
+) -> Verdict | None:
+    """Full-banks gear vendor exit when bags are under BAG_FLOOR and both
+    personal and guild banks were read as full (#3731)."""
+    if full_banks_gear is None or not _full_banks_gear_safe(row, quality):
+        return None
+    if not bool(full_banks_gear(row)):
+        return None
+    if not is_bound(row):
+        breaker = _truly_trash(row, auction_value, enchanters)
+        if breaker:
+            return Verdict(
+                DISENCHANT,
+                why
+                + "; worth under %d copper, so %s disenchants it"
+                % (TRASH_CEILING, breaker),
+            )
+    return Verdict(
+        VENDOR,
+        why + "; bags under floor and personal and guild banks are full (R8)",
+    )
+
+
 def _wearable_verdict(
     row: dict,
     quality: int,
@@ -386,22 +468,31 @@ def _wearable_verdict(
     copies=None,
     reach=None,
     surplus_green_gear=None,
+    full_banks_gear=None,
 ) -> Verdict:
     """A piece some guild class could wear: an upgrade for somebody, or kept."""
     wanted = upgrade(row) if upgrade is not None else None
     if wanted is None:
         return Verdict(HOLD, "the guild's upgrade judge could not answer")
-    judges = (auction_value, enchanters, copies, surplus_green_gear)
+    judges = (auction_value, enchanters, copies, surplus_green_gear, full_banks_gear)
     verdict = _wanted_verdict(row, quality, wanted, *judges)
     near = tuple(wanted) if reach is None else tuple(reach(wanted))
     if verdict.route != UPGRADE or near == tuple(wanted):
         return verdict
     # KEPT ONLY FOR WHOM THE HAND-OVER REACHES (#2215). The piece was kept for
     # members no pass carries it to, so it is judged again without them. That
-    # opens the bank and the auction house only: a piece that was kept until
-    # now is neither sold nor broken down for it, which nobody could undo.
+    # opens the bank and the auction house only, unless the full-banks gear
+    # exit applies (holder under BAG_FLOOR, both banks read as full, not an
+    # upgrade for holder or any guildmate in reach, #3731).
     verdict = _wanted_verdict(row, quality, near, *judges)
     if verdict.route == UPGRADE:
+        return verdict
+    if (
+        not near
+        and row.get("holder") not in wanted
+        and verdict.route == VENDOR
+        and "personal and guild banks are full (R8)" in verdict.why
+    ):
         return verdict
     if verdict.route in (VENDOR, DISENCHANT):
         verdict = _shelve(row, "it upgrades only members out of reach", True)
@@ -416,6 +507,7 @@ def _wanted_verdict(
     enchanters,
     copies,
     surplus_green_gear=None,
+    full_banks_gear=None,
 ) -> Verdict:
     """The verdict for a piece `wanted` would put on over what they wear."""
     if wanted and is_bound(row):
@@ -425,13 +517,18 @@ def _wanted_verdict(
         wanted = tuple(name for name in wanted if holder and name == holder)
     if wanted and _is_further_copy(row, wanted, copies):
         rest = _unwanted_verdict(
-            row, quality, auction_value, enchanters, surplus_green_gear
+            row,
+            quality,
+            auction_value,
+            enchanters,
+            surplus_green_gear,
+            full_banks_gear,
         )
         return replace(rest, why="a further copy of a piece already kept; " + rest.why)
     if wanted:
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
     return _unwanted_verdict(
-        row, quality, auction_value, enchanters, surplus_green_gear
+        row, quality, auction_value, enchanters, surplus_green_gear, full_banks_gear
     )
 
 
@@ -472,6 +569,7 @@ def _unwanted_verdict(
     auction_value=None,
     enchanters=None,
     surplus_green_gear=None,
+    full_banks_gear=None,
 ) -> Verdict:
     """A piece some guild class could wear that upgrades nobody now."""
     if quality == COMMON:
@@ -493,6 +591,16 @@ def _unwanted_verdict(
     )
     if green is not None:
         return green
+    full_exit = _full_banks_gear_exit(
+        row,
+        quality,
+        full_banks_gear,
+        "surplus gear nobody in reach wears as an upgrade",
+        auction_value=auction_value,
+        enchanters=enchanters,
+    )
+    if full_exit is not None:
+        return full_exit
     return _shelve(
         row, "a guild member could use it later", True, auction_value, enchanters
     )

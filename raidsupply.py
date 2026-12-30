@@ -310,9 +310,70 @@ BLACK_LOTUS, GROMSBLOOD, STONESCALE_OIL = 13468, 8846, 13423
 SUNGRASS, THORIUM_ORE = 8838, 10620
 SANDWORM_MEAT, BOLT_OF_RUNECLOTH, DREAM_DUST, RUNE_THREAD = 20424, 14048, 11176, 14341
 GREATER_FIRE_PROTECTION, MAJOR_HEALING, MAJOR_MANA = 13457, 13446, 13444
+COMBAT_HEALING, COMBAT_MANA = 18839, 18841
+SUPERIOR_HEALING, SUPERIOR_MANA = 3928, 13443
 GREATER_ARCANE_ELIXIR, ELIXIR_OF_GIANTS, GREATER_STONESHIELD_POTION = 13454, 9206, 13455
 FIRE_PROTECTION = 6049
 FIRE_PROTECTION_RECIPE = 6055
+# Healing and mana potions that count toward the night's healing/mana supply
+# (#2425), weighted by average heal/mana (Major 1400/1800 vs Combat/Superior
+# 800/1200).
+HEALING_POTIONS = frozenset({MAJOR_HEALING, COMBAT_HEALING, SUPERIOR_HEALING})
+MANA_POTIONS = frozenset({MAJOR_MANA, COMBAT_MANA, SUPERIOR_MANA})
+HONOR_POTIONS = frozenset({COMBAT_HEALING, COMBAT_MANA})
+HEALING_EQUIV = {MAJOR_HEALING: 1400, COMBAT_HEALING: 800, SUPERIOR_HEALING: 800}
+MANA_EQUIV = {MAJOR_MANA: 1800, COMBAT_MANA: 1200, SUPERIOR_MANA: 1200}
+# Honor potion purchase constants (ExtendedCost 2354 = 1 honor, FlagsExtra 4 +
+# BuyPrice 1000 = 10 silver, unlimited stock at both faction officers, #2425).
+HONOR_POTION_PRICE_HONOR = 1
+HONOR_POTION_PRICE_COPPER = 1000
+HONOR_POTION_TARGET = 5
+HONOR_POTION_VENDORS = {
+    "alliance": {
+        "npc": 12781,
+        "name": "Master Sergeant Biggins",
+        "map_id": 0,
+        "zone_id": 1519,
+    },
+    "horde": {
+        "npc": 12793,
+        "name": "Brave Stonehide",
+        "map_id": 1,
+        "zone_id": 1637,
+    },
+}
+
+
+def needs_mana_potion(class_id, tree: str = "") -> bool:
+    """Whether a raid seat is a healer or caster that buys Combat Mana Potions (#2425)."""
+    cid = int(class_id or 0)
+    if cid in (PRIEST, MAGE, WARLOCK):
+        return True
+    if cid in (PALADIN, SHAMAN, DRUID):
+        return str(tree or "").strip().lower() not in (
+            "protection",
+            "retribution",
+            "enhancement",
+            "feral",
+            "feral combat",
+        )
+    return False
+
+
+def potion_have(entry: int, have: dict | None) -> int:
+    """Effective count held toward `entry`: healing/mana stand-ins weighted by
+    what they heal/restore relative to the Major potion (#2425)."""
+    entry = int(entry)
+    stock = have or {}
+    if entry == MAJOR_HEALING:
+        total = sum(int(stock.get(e, 0)) * w for e, w in HEALING_EQUIV.items())
+        return total // HEALING_EQUIV[MAJOR_HEALING]
+    if entry == MAJOR_MANA:
+        total = sum(int(stock.get(e, 0)) * w for e, w in MANA_EQUIV.items())
+        return total // MANA_EQUIV[MAJOR_MANA]
+    return int(stock.get(entry, 0))
+
+
 # Either fire potion is the night's fire protection (raidready.FIRE_PROTECTION).
 FIRE_PER_ROLE = (4, 2, 2, 2)
 EASTERN_KINGDOMS, KALIMDOR = 0, 1
@@ -818,7 +879,7 @@ def supply_lines(raiders, have, knowers, carriers=None, vendor_recipes=()) -> li
             if supply.quest is not None
             else _route(make, who, held, frozenset(vendor_recipes or ()))
         )
-        got = int((have or {}).get(supply.entry, 0))
+        got = potion_have(supply.entry, have)
         lines.append(
             Line(
                 supply.entry,
@@ -1606,12 +1667,17 @@ def _makes():
 def _covering(entry) -> frozenset:
     """Entries that fill the same night want as `entry`.
 
-    Either fire protection potion fills the one fire want. Everything else
-    counts only as itself.
+    Either fire protection potion fills the one fire want; Combat and Superior
+    healing/mana potions count toward Major Healing/Mana (#2425). Everything
+    else counts only as itself.
     """
     entry = int(entry)
     if entry in FIRE_POTIONS:
         return FIRE_POTIONS
+    if entry in HEALING_POTIONS:
+        return HEALING_POTIONS
+    if entry in MANA_POTIONS:
+        return MANA_POTIONS
     return frozenset({entry})
 
 
@@ -1919,6 +1985,7 @@ def handout_steps(
 
 SUPPLY_ENTRIES = frozenset(
     {s.entry for s in SUPPLIES}
+    | HONOR_POTIONS
     | {g.entry for g in FIRE_GEAR}
     | {
         e

@@ -159,9 +159,11 @@ class Extras:
 
     open_quest_items: Mapping[str, frozenset] | None = None
     gear_verdict: Mapping[tuple, str] | None = None
-    # {member: {entry: verdict}} by the module's gear drive rule, for the
-    # roster members whose equips the drive makes (#2381).
+    # {member: {entry or guid: verdict}} by the equip judge (#2381, #3731).
     drive_verdict: Mapping[str, Mapping[int, str]] | None = None
+    drive_by_guid: bool = False
+    # True when the equip verdict read failed: fail closed and keep gear (#3731).
+    drive_unread: bool = False
     worn: Mapping[str, dict] | None = None
     market: Mapping[int, tuple] | None = None
     # History failed, or the whole price read did. Live listings still stand
@@ -192,6 +194,9 @@ class Extras:
     # itemplan.Context.loot_route. None means no policy is wired in.
     loot_route: Callable | None = None
     house_closed: bool = False
+    # True/False when a caller (e.g. seatbags) already evaluated whether the
+    # guild bank was read as full before clearing guild_free; None derives it.
+    guild_bank_full: bool | None = None
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -342,10 +347,55 @@ def build_stacks(
     return out
 
 
-def _context(extras: Extras, verdicts) -> itemplan.Context:
+def _guild_bank_is_full(guild_free, family: str) -> bool | None:
+    """True when `guild_free` was read and every non-raid tab for `family` is full.
+
+    Returns None when `guild_free` was unread (None) or holds no non-raid tab
+    for `family` (fail closed).
+    """
+    if guild_free is None:
+        return None
+    tabs = [
+        free
+        for (fam, tab), free in guild_free.items()
+        if fam == family and tab != itemplan.GUILD_TAB_RAID
+    ]
+    if not tabs:
+        return None
+    return all(_int(free, 0) <= 0 for free in tabs)
+
+
+def _free_slots_read(free_slots) -> frozenset | None:
+    if free_slots is None:
+        return frozenset()
+    out = set()
+    for name, val in free_slots.items():
+        if val is not None:
+            try:
+                int(val)
+            except (TypeError, ValueError):
+                continue
+            out.add(str(name))
+    return frozenset(out)
+
+
+def _context(
+    extras: Extras,
+    verdicts,
+    verdict_keys: frozenset | None = None,
+    *,
+    family: str = "",
+    free_slots=None,
+) -> itemplan.Context:
+    guild_full = (
+        extras.guild_bank_full
+        if extras.guild_bank_full is not None
+        else _guild_bank_is_full(extras.guild_free, family)
+    )
     return itemplan.Context(
         open_quest_items=extras.open_quest_items,
         gear_verdict=verdicts or {},
+        gear_verdict_keys=verdict_keys,
         market=extras.market or {},
         history_unread=bool(extras.history_unread),
         guild_free=extras.guild_free or {},
@@ -361,6 +411,10 @@ def _context(extras: Extras, verdicts) -> itemplan.Context:
         worn_bags=extras.worn_bags,
         fishers=extras.fishers,
         inbound=extras.inbound or {},
+        bank_read=extras.bank_free is not None,
+        guild_bank_full=guild_full,
+        worn_read=verdicts is not None and not extras.drive_unread,
+        free_slots_read=_free_slots_read(free_slots),
     )
 
 
@@ -409,7 +463,8 @@ def banked_plan(
         room if extras.bank_free is not None else None,
         skills=extras.family_skills,
     )
-    ctx = _context(extras, _verdicts(extras, stacks, characters))
+    verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
+    ctx = _context(extras, verdicts, verdict_keys, family=family, free_slots=free_slots)
     plan_ = itemplan.plan(stacks, members, ctx)
     return plan_, list(zip(stacks, banked_rows, strict=True))
 
@@ -710,24 +765,39 @@ _ABSENT_NOTE = {
 }
 
 
+def _verdicts_and_keys(extras: Extras, stacks, characters):
+    """The gear verdicts and winning stack keys: given, or worked out from
+    worn gear and templates. `(None, None)` when they cannot be known."""
+    if extras.gear_verdict is not None:
+        return extras.gear_verdict, None
+    if extras.drive_unread:
+        # A failed equip verdict read keeps every carried gear stack (#3731).
+        kept = [s for s in stacks if s.carried and s.gear]
+        return (
+            {(s.holder, s.entry): "wear" for s in kept},
+            frozenset(s.key for s in kept),
+        )
+    if extras.worn is None or extras.templates is None:
+        return None, None
+    bag = itemplan_data.verdict_rows(stacks, extras.templates, characters)
+    return itemplan_data.upgrade_verdict_selection(
+        extras.worn, bag, extras.drive_verdict, by_guid=extras.drive_by_guid
+    )
+
+
 def _verdicts(extras: Extras, stacks, characters):
     """The gear verdicts: given, or worked out from worn gear and templates.
 
     None when they cannot be known: worn gear or templates were not read.
     """
-    if extras.gear_verdict is not None:
-        return extras.gear_verdict
-    if extras.worn is None or extras.templates is None:
-        return None
-    bag = itemplan_data.verdict_rows(stacks, extras.templates, characters)
-    return itemplan_data.upgrade_verdicts(extras.worn, bag, extras.drive_verdict)
+    return _verdicts_and_keys(extras, stacks, characters)[0]
 
 
 def _missing(extras: Extras, verdicts=None) -> tuple:
     """What the plan ran without, in words, with the reason a read failed."""
     absent = {
         QUEST_LOG: extras.open_quest_items is None,
-        WORN_GEAR: verdicts is None,
+        WORN_GEAR: verdicts is None or extras.drive_unread,
         AUCTION_PRICES: not extras.market,
         GUILD_ROSTER: extras.guild_crafters is None,
         GUILD_ROOM: extras.guild_free is None,
@@ -865,8 +935,8 @@ def shadow(
         extras.bank_free,
         skills=extras.family_skills,
     )
-    verdicts = _verdicts(extras, stacks, characters)
-    ctx = _context(extras, verdicts)
+    verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
+    ctx = _context(extras, verdicts, verdict_keys, family=family, free_slots=free_slots)
     plan_ = itemplan.plan(stacks, members, ctx)
     rows_by_key = {s.key: r for s, r in zip(stacks, rows, strict=True)}
     opinions = _opinions(rows, sales, keep_names, bank_keeps, clear)

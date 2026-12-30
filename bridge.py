@@ -4083,12 +4083,20 @@ def _bank_wait_seconds(names, now: float | None = None) -> tuple[int, int]:
     return moves, int(max(0.0, ts - since))
 
 
+_SELL_FIRST_STATE: dict[tuple, bag_pressure.SellFirstState] = {}
+
+
 def _note_vendor_wait_progress(names, count: int = 1) -> None:
     """Mark the family's active vendor/bank-wait withhold as having progressed."""
     if int(count or 0) <= 0:
         return
     key = tuple(sorted(str(n) for n in (names or ())))
-    if not key or key not in _VENDOR_WAIT_WITHHOLD:
+    if not key:
+        return
+    sf = globals().get("_SELL_FIRST_STATE")
+    if sf is not None and key in sf:
+        sf[key] = bag_pressure.sell_first_on_sale(sf[key])
+    if key not in _VENDOR_WAIT_WITHHOLD:
         return
     updated = bag_pressure.vendor_wait_mark_progress(_VENDOR_WAIT_WITHHOLD[key])
     if updated is not None:
@@ -4108,7 +4116,13 @@ def _note_vendor_wait_empty_trip(
 ) -> None:
     """Restart the 2h clock after a trip ends having sold/banked nothing (#1983)."""
     key = tuple(sorted(str(n) for n in (names or ())))
-    if not key or key not in _VENDOR_WAIT_WITHHOLD:
+    if not key:
+        return
+    ts = time.monotonic() if now is None else float(now)
+    sf = globals().get("_SELL_FIRST_STATE")
+    if kind == "vendor" and sf is not None and key in sf:
+        sf[key] = bag_pressure.sell_first_on_empty_visit(sf[key], ts)
+    if key not in _VENDOR_WAIT_WITHHOLD:
         return
     if kind == "vendor" and _BANK_PLANNED_MOVES.get(key, 0) >= bag_pressure.VENDOR_WAIT_BANK_MIN_STACKS:
         return
@@ -4116,7 +4130,6 @@ def _note_vendor_wait_empty_trip(
         int(_VENDOR_SELLABLE.get(n, 0) or 0) > 0 for n in key
     ):
         return
-    ts = time.monotonic() if now is None else float(now)
     updated = bag_pressure.vendor_wait_after_empty_trip(
         _VENDOR_WAIT_WITHHOLD[key], ts)
     if updated is not None:
@@ -7244,6 +7257,45 @@ def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
 
 
+_RAID_BAG_WAIT_SINCE: dict = {}
+
+
+def _raid_bag_wait(
+    names: list, mode: str, order_source: str, claim_store=None
+) -> str:
+    """Withhold starting a bridge-owned overseer:spire order while a freeable
+    family member sits below the bag floor, bounded to 45 minutes (#2571).
+
+    A person's raid order is never held here and starts at once.
+    """
+    if order_source != spirerun.SOURCE:
+        return ""
+    key = tuple(sorted(names))
+    hold_stuck = globals().get("_bag_hold_stuck")
+    free_slots, _stuck = _campaign_bags(
+        names,
+        _fetch_free_slots(names),
+        lambda free: hold_stuck(names, free, claim_store) if hold_stuck else (),
+    )
+    if not bag_pressure.family_town_run_needed(free_slots):
+        _RAID_BAG_WAIT_SINCE.pop(key, None)
+        return ""
+    now = time.monotonic()
+    since = _RAID_BAG_WAIT_SINCE.setdefault(key, now)
+    if now - since >= bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS:
+        _RAID_BAG_WAIT_SINCE.pop(key, None)
+        return ""
+    return (
+        "town first: family member below %d free slots before starting %s "
+        "(waits up to %d minutes)"
+        % (
+            bag_pressure.TOWN_RUN_FREE_SLOTS,
+            mode,
+            int(bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS // 60),
+        )
+    )
+
+
 def _drive_raid(keyword: str, family: str, names: list, source: str,
                 withheld: list | None = None, first_kill: bool = False,
                 gather: bool = False, queue_id: int = 0) -> int:
@@ -8007,8 +8059,14 @@ def _attunement_facts(family: str, leader: str, names: list, job: str,
         cur.execute(attunestep.SPAWN_SQL, (attunestep.LOTHOS,))
         spawn_rows = [dict(r) for r in cur.fetchall()]
         try:
-            cur.execute(attunestep.RECENT_SQL,
-                        (attunestep.SOURCE, attunestep.ROW_RETRY_SECONDS))
+            cur.execute(
+                attunestep.RECENT_SQL,
+                (
+                    attunestep.SOURCE,
+                    attunestep.ROW_RETRY_SECONDS,
+                    attunestep.ROW_RETRY_SECONDS,
+                ),
+            )
             recent_rows = [dict(r) for r in cur.fetchall()]
         except pymysql.err.MySQLError as exc:
             if not (exc.args and exc.args[0] in (1054, 1146)):
@@ -8065,7 +8123,11 @@ def _hydraxian_facts(names: list) -> hydraxian.Facts:
         recent_rows = _hydraxian_optional_rows(
             cur,
             hydraxian.RECENT_SQL,
-            (hydraxian.SOURCE, hydraxian.ROW_RETRY_SECONDS),
+            (
+                hydraxian.SOURCE,
+                hydraxian.ROW_RETRY_SECONDS,
+                hydraxian.ROW_RETRY_SECONDS,
+            ),
             "recent quest commands",
         )
     return hydraxian.facts_from_rows(
@@ -8108,6 +8170,32 @@ def _insert_hydraxian_row(name: str, command: str) -> int:
     return _insert_quest_row(name, command, hydraxian.SOURCE, "Hydraxian quest")
 
 
+# Static acore_world dungeon quest templates and giver spawns, keyed by zones
+# string (#4473): immutable for the bridge process lifetime, so _dungeonquest_facts
+# reads them once instead of once per family on every queue pass.
+_DUNGEON_QUEST_WORLD_CACHE: dict = {}
+
+
+def _dungeonquest_world(cur, zones: str) -> tuple:
+    cached = _DUNGEON_QUEST_WORLD_CACHE.get(zones)
+    if cached is not None:
+        return cached
+    cur.execute(dungeonquests.QUEST_SQL.format(zones=zones))
+    quests = tuple(cur.fetchall())
+    entries = sorted(
+        ({int(row.get("starter") or 0) for row in quests}
+         | {int(row.get("ender") or 0) for row in quests}) - {0}
+    )
+    givers = ()
+    if entries:
+        cur.execute(dungeonquests.GIVERS_SQL.format(
+            entries=", ".join(str(x) for x in entries)))
+        givers = tuple(cur.fetchall())
+    if quests:
+        _DUNGEON_QUEST_WORLD_CACHE[zones] = (quests, givers)
+    return quests, givers
+
+
 def _dungeonquest_facts(family: dict, keyword: str, leader: str,
                         due: bool, mid_run: bool) -> dungeonquests.Facts:
     names = list(family["names"])
@@ -8123,8 +8211,7 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             if not (exc.args and exc.args[0] in (1054, 1146)):
                 raise
             snapshots = []
-        cur.execute(dungeonquests.QUEST_SQL.format(zones=zones))
-        quests = list(cur.fetchall())
+        quests, givers = _dungeonquest_world(cur, zones)
         cur.execute(dungeonquests.REWARDED_SQL.format(holes=holes), tuple(names))
         rewarded = list(cur.fetchall())
         cur.execute(dungeonquests.LOG_SQL.format(holes=holes), tuple(names))
@@ -8147,26 +8234,19 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] in (1054, 1146, 1265)):
                     raise
-        entries = sorted(
-            ({int(row.get("starter") or 0) for row in quests}
-             | {int(row.get("ender") or 0) for row in quests}) - {0}
-        )
-        givers = []
-        if entries:
-            cur.execute(dungeonquests.GIVERS_SQL.format(
-                entries=", ".join(str(x) for x in entries)))
-            givers = list(cur.fetchall())
         try:
-            cur.execute(dungeonquests.RECENT_SQL,
-                        ("overseer:dungeon-quests", 600))
+            cur.execute(
+                dungeonquests.RECENT_SQL,
+                ("overseer:dungeon-quests", 600, 600),
+            )
             recent = list(cur.fetchall())
         except pymysql.err.MySQLError as exc:
             if not (exc.args and exc.args[0] in (1054, 1146)):
                 raise
             recent = []
     return dungeonquests.facts_from_rows(
-        keyword, leader, members, quests, rewarded, log_rows, snapshots,
-        givers, recent, due=due, mid_run=mid_run, held=held)
+        keyword, leader, members, list(quests), rewarded, log_rows, snapshots,
+        list(givers), recent, due=due, mid_run=mid_run, held=held)
 
 
 def _insert_dungeonquest_row(name: str, command: str,
@@ -8222,8 +8302,14 @@ def _legacy_facts(guilds: list) -> dungeonquests.LegacyFacts:
         cur.execute(dungeonquests.LEGACY_RUNS_SQL)
         runs = list(cur.fetchall())
         runs += _legacy_family_runs(cur)
-        cur.execute(dungeonquests.RECENT_SQL, (dungeonquests.LEGACY_SOURCE,
-                                               dungeonquests.LEGACY_RETRY_SECONDS))
+        cur.execute(
+            dungeonquests.RECENT_SQL,
+            (
+                dungeonquests.LEGACY_SOURCE,
+                dungeonquests.LEGACY_RETRY_SECONDS,
+                dungeonquests.LEGACY_RETRY_SECONDS,
+            ),
+        )
         recent = list(cur.fetchall())
     return dungeonquests.legacy_facts_from_rows(
         snaps, log_rows, rewarded, spawns, runs, recent)
@@ -8672,10 +8758,24 @@ def _apply_queue_move(
         return move.why
     withheld: list = []
     if raidrun.is_raid(move.keyword):
-        written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
-                              withheld=withheld, first_kill=move.first_kill,
-                              gather=bool(move.start),
-                              queue_id=int(move.start or 0))
+        bag_wait = globals().get("_raid_bag_wait")
+        bag_why = (
+            bag_wait(
+                names,
+                jobs.raid_job(move.keyword) or "",
+                move.order_source,
+                claim_store,
+            )
+            if move.start and bag_wait is not None
+            else ""
+        )
+        if bag_why:
+            written = _withheld(withheld, bag_why)[0]
+        else:
+            written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
+                                  withheld=withheld, first_kill=move.first_kill,
+                                  gather=bool(move.start),
+                                  queue_id=int(move.start or 0))
     else:
         written, _ = _drive_dungeon(move.keyword, move.wanted, names,
                                     campaignqueue.SOURCE, withheld=withheld,
@@ -13604,6 +13704,8 @@ class Bridge(discord.Client):
         self._class_owed_by: dict = {}
         self._class_working_by: dict = {}
         self._class_owing = _PersistentOwing()
+        # name -> when the plan first held a level boat back for its class quest.
+        self._class_ashore_since: dict = {}
         # The class quest book as the last job pass read it, and the class
         # quest parties up (classparty.py): their members are held out of the
         # dungeon passes and the guild jobs while they stand.
@@ -13713,6 +13815,10 @@ class Bridge(discord.Client):
         # across restarts.
         self._guild_still: dict = {}
         self._guild_still_restored: bool = False
+        # name -> monotonic timestamp when an idle guild member entered
+        # Blackrock Mountain without an order (#2571). In memory so a deploy
+        # begins every five-minute timer anew.
+        self._blackrock_idle_since: dict = {}
         # name -> why the last pass started nothing for a member standing still.
         self._guild_still_why: dict = {}
         # THE STARTING LANDS' RANDOM BOTS' STANDS (standstill.start_land_*,
@@ -21902,6 +22008,14 @@ class Bridge(discord.Client):
         # a new one, releasing and re-taking the counter hold. The argument and
         # the measurements are on `bag_pressure.vendor_errand_step`.
         aimed = await self._take_vendor_aim(step, leader, cohort)
+
+        async def skip_nearby(*_args, **_kwargs):
+            return 0
+
+        await getattr(self, "_aim_nearby_vendor_sellers", skip_nearby)(
+            candidates, leader, in_run, route_sales=route_sales,
+            free_slots=free_slots,
+        )
         # THE ITEM PLAN'S VENDOR ROUTE (#1977) rides this town run: its
         # own switch, off by default, and only the sales its helper
         # returns reach the queue. Looked up: the economy tests load
@@ -24349,6 +24463,119 @@ class Bridge(discord.Client):
             "back and the family walks again", leader,
         )
 
+    async def _aim_nearby_vendor_sellers(
+        self, candidates, leader: str, in_run: bool, route_sales=(),
+        free_slots: dict | None = None,
+    ) -> int:
+        """Give any member within NEARBY_VENDOR_SELL_YARDS of a vendor its own
+        walk to sell at once, whether the family is gathered or not (#2571)."""
+        if in_run:
+            return 0
+        counts: dict[str, int] = {}
+        for item in candidates:
+            counts[item.holder] = counts.get(item.holder, 0) + 1
+        for sale in route_sales or ():
+            counts[sale.holder] = counts.get(sale.holder, 0) + 1
+        slots = free_slots or {}
+        holders = sorted(
+            name
+            for name, n in counts.items()
+            if n >= bag_pressure.SELL_FIRST_MIN_SALES
+            or (
+                slots.get(name) is not None
+                and int(slots[name]) <= bag_pressure.TOWN_RUN_FREE_SLOTS
+            )
+        )
+        if not holders:
+            return 0
+        inside_of = globals().get("_members_inside_instance")
+        inside = (
+            await asyncio.to_thread(inside_of, holders)
+            if inside_of is not None else frozenset()
+        )
+        stone_held = (
+            set().union(*_RAID_STONE_HELD.values()) if _RAID_STONE_HELD else set()
+        )
+        door_walk = globals().get("_raid_door_walk")
+        aimable = globals().get("_economy_aimable", lambda _c, names, _i: names)
+        ready = []
+        for name in aimable("economy", holders, inside):
+            if name in stone_held:
+                continue
+            town = await asyncio.to_thread(_fetch_town, name)
+            if town.vendor:
+                continue
+            yards = await asyncio.to_thread(_nearest_vendor_yards, name)
+            if yards is None or yards > bag_pressure.NEARBY_VENDOR_SELL_YARDS:
+                continue
+            current = await asyncio.to_thread(_current_travel_npc, name)
+            if current == "vendor":
+                continue
+            raid_door = bool(
+                current and door_walk is not None
+                and await asyncio.to_thread(door_walk, name, current)
+            )
+            if bag_pressure.sell_aim_protected(
+                current, held_at_stone=(name in stone_held), raid_door=raid_door
+            ):
+                continue
+            ready.append(name)
+        if not ready:
+            return 0
+        writer = getattr(
+            self, "_aim_stranded_bag_pressure_members",
+            Bridge._aim_stranded_bag_pressure_members.__get__(self, Bridge),
+        )
+        return await writer(
+            holders, leader, {}, slots, in_run,
+            explicit_targets=ready, claimant="economy",
+        )
+
+    async def _sell_first_yields_to_vendor(
+        self, names: list, leader: str, target_yards: float | None,
+        claimant: str, cohort=None,
+    ) -> bool:
+        """Yield a family bank/guild-bank/mail walk to a nearer vendor (#2571)."""
+        sellable = globals().get("_VENDOR_SELLABLE", {})
+        if not any(
+            int(sellable.get(name) or 0) >= bag_pressure.SELL_FIRST_MIN_SALES
+            for name in names
+        ):
+            return False
+        present = await asyncio.to_thread(_present_members, names, leader)
+        if not present or not any(
+            int(sellable.get(name) or 0) >= bag_pressure.SELL_FIRST_MIN_SALES
+            for name in present
+        ):
+            return False
+        free_slots = await asyncio.to_thread(_fetch_free_slots, present)
+        vendor_yards = await asyncio.to_thread(_nearest_vendor_yards, leader)
+        if not bag_pressure.sell_first_blocks_walk(
+            free_slots, sellable, vendor_yards, target_yards
+        ):
+            return False
+        key = tuple(sorted(str(n) for n in names))
+        allowed, updated = bag_pressure.sell_first_allow(
+            _SELL_FIRST_STATE.get(key, bag_pressure.SellFirstState()),
+            time.monotonic(),
+        )
+        _SELL_FIRST_STATE[key] = updated
+        if not allowed:
+            return False
+        await self._claim_town_slot(
+            "economy", leader, "vendor", urgent=True,
+            cohort=_cohort_key(cohort),
+            distance=townslot.stop_yards("economy", vendor_yards),
+            closing_yards=vendor_yards,
+        )
+        log.info(
+            "%s: sell first - %s yields to nearer vendor (%.0fy vs %s) while "
+            "a member at the bag floor holds planned sales",
+            claimant, leader, vendor_yards,
+            "%.0fy" % target_yards if target_yards is not None else "far",
+        )
+        return True
+
     async def _settle_bank_errand(self, names: list, leader: str,
                                   moves_unasked: bool,
                                   cohort: str | None = None,
@@ -24439,6 +24666,11 @@ class Bridge(discord.Client):
             if far:
                 log.info("bank: leader=%s is not aimed at a banker: %s",
                          leader, far)
+                return step
+            sell_first = getattr(self, "_sell_first_yields_to_vendor", None)
+            if sell_first is not None and await sell_first(
+                names, leader, yards, "bank", cohort
+            ):
                 return step
             aimed = await self._claim_town_slot("bank", leader, "banker",
                                                  cohort=cohort, distance=yards)
@@ -25222,6 +25454,11 @@ class Bridge(discord.Client):
             return
         # THE DISTANCE MAKES A VAULT IN THE SAME TOWN A SHORT STOP
         # (townslot.STOP_CLAIMANTS), the way the mail pass's does.
+        sell_first = getattr(self, "_sell_first_yields_to_vendor", None)
+        if sell_first is not None and await sell_first(
+            names, leader, _spawn_yards(spawn), "guild bank", cohort
+        ):
+            return
         aimed = await self._claim_town_slot("guild bank", leader, vault.aim,
                                              cohort=_cohort_key(cohort),
                                              distance=_spawn_yards(spawn),
@@ -28138,6 +28375,34 @@ class Bridge(discord.Client):
         # synchronous plan, the stretch that once blocked the gateway 40 s.
         members = await asyncio.to_thread(
             _with_fallback_vendors, members, facts["recent"])
+        all_plan_members = list(members) + list(facts.get("class_candidates") or ())
+        crater_grouped, crater_in_run, crater_raid_guilds = await asyncio.to_thread(
+            _fetch_blackrock_idle_context, all_plan_members)
+        ferry_guilds = set((getattr(self, "_raid_ferry_live", None) or {}).keys())
+        claims_store = getattr(self, "_claims", None)
+        walk_claims = (
+            claims_store.walks.holders().get(claims.RAID_ORDER, ())
+            if claims_store is not None
+            else ()
+        )
+        called_names = set(facts.get("raid_called") or ()) | set(walk_claims)
+        called_guilds = {
+            m.guild for m in all_plan_members if m.name in called_names and m.guild
+        }
+        raid_active_guilds = crater_raid_guilds | ferry_guilds | called_guilds
+        blackrock_now = time.monotonic()
+        self._blackrock_idle_since = guildjobs.track_blackrock_idle(
+            getattr(self, "_blackrock_idle_since", None) or {},
+            all_plan_members,
+            blackrock_now,
+            busy=busy,
+            recent=facts["recent"],
+            grouped=crater_grouped,
+            in_run=crater_in_run,
+            raid_active_guilds=raid_active_guilds,
+        )
+        blackrock_idle = guildjobs.blackrock_idle_minutes(
+            self._blackrock_idle_since, blackrock_now)
         plan_started = time.perf_counter()
         plan = guildjobs.plan(
             members, sale_ok=sale_ok,
@@ -28160,6 +28425,7 @@ class Bridge(discord.Client):
             class_candidates=facts.get("class_candidates", ()),
             hunts=self._class_hunts, now=time.time(),
             owing=self._class_owing,
+            ashore_since=getattr(self, "_class_ashore_since", None),
             # The class quest walks the realm has room for (guildroute).
             far_slots=guildroute.far_slots_free(
                 facts.get("far_open"), FAR_WALKS_AT_ONCE),
@@ -28181,7 +28447,11 @@ class Bridge(discord.Client):
             loops=facts.get("death_loops"),
             risks=facts.get("death_risks"),
             avoided=facts.get("death_avoided"),
-            idle_shut=facts.get("death_idle_shut"))
+            idle_shut=facts.get("death_idle_shut"),
+            blackrock_idle=blackrock_idle,
+            grouped=crater_grouped,
+            in_run=crater_in_run,
+            raid_active_guilds=raid_active_guilds)
         log.info("guild jobs: the plan took %.2f s on the event loop for %d "
                  "member(s)%s", time.perf_counter() - plan_started, len(members),
                  _family_label(cohort))
@@ -30166,7 +30436,8 @@ class Bridge(discord.Client):
         await self._resume_job_walks_once()
         cycle = float(os.environ.get("GUILD_JOBS_CYCLE_SECONDS",
                                      str(nowstatus.GUILD_JOBS_DEFAULT_CYCLE_SECONDS)))
-        await self._read_class_book_ahead(min(cycle, 420.0))
+        await self._read_class_book_ahead(
+            min(cycle, GUILD_JOBS_FIRST_WAIT_SECONDS))
         while not self.is_closed():
             try:
                 await self._guild_jobs_once()
@@ -30466,6 +30737,11 @@ class Bridge(discord.Client):
                      _family_label(cohort))
             return
         urgent = await self._mail_urgent(names, cohort, letters)
+        sell_first = getattr(self, "_sell_first_yields_to_vendor", None)
+        if sell_first is not None and await sell_first(
+            names, leader, _spawn_yards(spawn), "mail", cohort
+        ):
+            return
         aimed = await self._claim_town_slot("mail", leader, post.aim,
                                              urgent=urgent,
                                              cohort=_cohort_key(cohort),
@@ -30835,15 +31111,21 @@ class Bridge(discord.Client):
             state = townerrand.note_run(state)
             _TOWN_ERRANDS[key] = state
         else:
-            # A RAID ON ITS WAY TO ITS DOOR IS A RUN UNDER WAY (#3734): no
-            # errand starts and one under way ends, or its hearthstone takes
-            # the raid head home in the middle of the walk. No bag changed, so
-            # note_run is not told. Looked up: the adapter tests load this
-            # method in isolation.
+            # A RAID OF THE FAMILY'S OWN IN FORM..RESTAGE IS A RUN UNDER WAY
+            # (#2571, #3734): no errand starts and one under way ends, or its
+            # hearthstone takes the raid head home while gathering. No bag
+            # changed, so note_run is not told. Looked up: the adapter tests
+            # load this method in isolation.
+            raid_phase = globals().get("_active_raid_phase")
             staging = globals().get("_staging_phase")
-            in_run = (staging is not None
-                      and await asyncio.to_thread(staging, leader)
-                      in townslot.RAID_DOOR_PHASES)
+            in_run = (
+                (raid_phase is not None
+                 and await asyncio.to_thread(raid_phase, leader)
+                 in townslot.RAID_ACTIVE_PHASES)
+                or (staging is not None
+                    and await asyncio.to_thread(staging, leader)
+                    in townslot.RAID_DOOR_PHASES)
+            )
         slot = self._cohort_town_slot(_cohort_key(cohort))
         label = _family_label(cohort)
         critical = False
@@ -30955,10 +31237,10 @@ class Bridge(discord.Client):
             for n in attending)
         step_done = False
         aim_lost = False
-        if state.phase == townerrand.STEPS:
+        if not in_run and state.phase == townerrand.STEPS:
             step_done = await self._town_errand_step(
                 state, names, leader, positions, cohort, now)
-        elif townerrand.aim_now(state, now):
+        elif not in_run and townerrand.aim_now(state, now):
             # A WALK THAT KEEPS ENDING IS COUNTED (#2151). The aim this pass
             # wrote last time is gone from the leader's column: the module
             # ended the walk (a refusal, a stuck leader, a quest drive that
@@ -31140,36 +31422,41 @@ class Bridge(discord.Client):
 
     async def _aim_stranded_bag_pressure_members(
         self, names: list, leader: str, positions: dict,
-        free_slots: dict, in_run: bool,
+        free_slots: dict, in_run: bool, *,
+        explicit_targets: list | None = None,
+        claimant: str = "bag pressure",
     ) -> int:
         """Give an isolated, pressured member its own same-map vendor walk."""
-        # A MEMBER AT A COUNTER IS LEFT TO SELL, NOT RE-AIMED (#2215): the
-        # aim would end the hold the module put on it so its rows find it.
-        # Looked up: the adapter tests load this method in isolation.
-        fetch_town = globals().get("_fetch_town")
-        standing = set()
-        for name in names if fetch_town is not None else ():
-            if name != leader and bool(
-                    (await asyncio.to_thread(fetch_town, name)).vendor):
-                standing.add(name)
-        at_counter = frozenset(standing)
-        # A MEMBER INSIDE AN INSTANCE IS NEVER AIMED (#2280), run row or not.
-        # Looked up: the adapter tests load this method in isolation.
-        inside_of = globals().get("_members_inside_instance")
-        inside = (
-            await asyncio.to_thread(inside_of, names)
-            if inside_of is not None else frozenset()
-        )
-        targets = bag_pressure.stranded_vendor_aims(
-            names, leader, positions, free_slots,
-            pressure=True, in_run=in_run, at_counter=at_counter,
-            inside=inside,
-        )
-        # ...NOR ONE RECALLED FROM AN ERRAND LATELY (#2280): the one check
-        # every economy aim writer asks (#2323).
-        # Looked up: the adapter tests load this method in isolation.
-        aimable = globals().get("_economy_aimable", lambda _c, names, _i: names)
-        targets = aimable("bag pressure", targets, inside)
+        if explicit_targets is not None:
+            targets = list(explicit_targets)
+        else:
+            # A MEMBER AT A COUNTER IS LEFT TO SELL, NOT RE-AIMED (#2215): the
+            # aim would end the hold the module put on it so its rows find it.
+            # Looked up: the adapter tests load this method in isolation.
+            fetch_town = globals().get("_fetch_town")
+            standing = set()
+            for name in names if fetch_town is not None else ():
+                if name != leader and bool(
+                        (await asyncio.to_thread(fetch_town, name)).vendor):
+                    standing.add(name)
+            at_counter = frozenset(standing)
+            # A MEMBER INSIDE AN INSTANCE IS NEVER AIMED (#2280), run row or not.
+            # Looked up: the adapter tests load this method in isolation.
+            inside_of = globals().get("_members_inside_instance")
+            inside = (
+                await asyncio.to_thread(inside_of, names)
+                if inside_of is not None else frozenset()
+            )
+            targets = bag_pressure.stranded_vendor_aims(
+                names, leader, positions, free_slots,
+                pressure=True, in_run=in_run, at_counter=at_counter,
+                inside=inside,
+            )
+            # ...NOR ONE RECALLED FROM AN ERRAND LATELY (#2280): the one check
+            # every economy aim writer asks (#2323).
+            # Looked up: the adapter tests load this method in isolation.
+            aimable = globals().get("_economy_aimable", lambda _c, names, _i: names)
+            targets = aimable("bag pressure", targets, inside)
         aimed = 0
         for name in targets:
             current = await asyncio.to_thread(_current_travel_npc, name)
@@ -31183,37 +31470,46 @@ class Bridge(discord.Client):
                 if current == "vendor":
                     log.info(
                         "town errand: %s is already walking to a vendor for "
-                        "bag pressure", name,
+                        "%s", name, claimant,
                     )
                 else:
                     aimed += 1
-                slot = self._stranded_vendor_slots.get(name)
-                if slot is None:
-                    slot = self._claims.slot_for(
-                        "stranded vendor:" + name,
-                        lease=townslot.LEASE_SECONDS,
-                        orphan_lease=townslot.ORPHAN_LEASE_SECONDS,
-                        releasable=_is_economy_aim,
-                        long_leases=None,
-                        firm_leases=None,
+                slots_map = getattr(self, "_stranded_vendor_slots", None)
+                claims_store = getattr(self, "_claims", None)
+                if slots_map is not None and claims_store is not None:
+                    slot = slots_map.get(name)
+                    if slot is None:
+                        slot = claims_store.slot_for(
+                            "stranded vendor:" + name,
+                            lease=townslot.LEASE_SECONDS,
+                            orphan_lease=townslot.ORPHAN_LEASE_SECONDS,
+                            releasable=_is_economy_aim,
+                            long_leases=None,
+                            firm_leases=None,
+                        )
+                        slots_map[name] = slot
+                    slot.adopt(
+                        claimant=claimant, character=name, aim="vendor",
+                        now=time.monotonic(),
                     )
-                    self._stranded_vendor_slots[name] = slot
-                slot.adopt(
-                    claimant="bag pressure", character=name, aim="vendor",
-                    now=time.monotonic(),
-                )
                 if current != "vendor":
-                    away = bag_pressure.stranded_distance(
-                        positions.get(leader), positions.get(name))
-                    log.info(
-                        "town errand: %s is cut off %s with %s free slots "
-                        "(fewer than %d); its guarded self-contained vendor "
-                        "aim was set", name,
-                        "on another map" if away is None
-                        else "%d yards from the leader on the same map" % away,
-                        (free_slots or {}).get(name),
-                        bag_pressure.CAMPAIGN_ADMIT_FREE_SLOTS,
-                    )
+                    if explicit_targets is not None:
+                        log.info(
+                            "%s: %s stands near a vendor with planned sales; "
+                            "its guarded vendor walk was set", claimant, name,
+                        )
+                    else:
+                        away = bag_pressure.stranded_distance(
+                            positions.get(leader), positions.get(name))
+                        log.info(
+                            "town errand: %s is cut off %s with %s free slots "
+                            "(fewer than %d); its guarded self-contained vendor "
+                            "aim was set", name,
+                            "on another map" if away is None
+                            else "%d yards from the leader on the same map" % away,
+                            (free_slots or {}).get(name),
+                            bag_pressure.CAMPAIGN_ADMIT_FREE_SLOTS,
+                        )
             else:
                 log.info(
                     "town errand: %s needs bag room, but another errand owns "
@@ -31326,11 +31622,15 @@ class Bridge(discord.Client):
         # Counted again from the queue's own order (#4500). Looked up: the
         # adapter tests load this method in isolation.
         ordered = globals().get("_run_ordered_at", lambda *a: 0.0)
+        bag_hold = globals().get("_BAG_HOLD", {})
         wait_until = townerrand.run_wait_until(
             state, now, run_queued=bool(campaign_waiting),
             no_room=any(int(free or 0) <= 0 for free in free_slots.values()),
             ordered=(await asyncio.to_thread(ordered, leader, now)
-                     if campaign_waiting else 0.0))
+                     if campaign_waiting else 0.0),
+            bag_withheld=bool(
+                campaign_waiting and tuple(sorted(names)) in bag_hold
+            ))
         # Observe departures from the floor even while the queue owns the next
         # start. The adapter tests also load this method in isolation.
         watch = globals().get("_solo_bank_wait")
@@ -36351,12 +36651,14 @@ class Bridge(discord.Client):
         free, _stuck = await asyncio.to_thread(
             _campaign_bags, names, free, lambda _free: _bag_hold_last_stuck(names))
         withheld = jev_activity.withheld(True, free)
-        if not withheld:
+        if not withheld and not jobs.is_raid_job(active):
             wait_withhold = getattr(self, "_vendor_wait_withholds", None)
             if wait_withhold is not None and await wait_withhold(names, name):
                 return "", ""
         phase = await asyncio.to_thread(_staging_phase, name) if withheld else ""
-        if not townslot.campaign_owns_traveller(active, job, withheld, bool(phase)):
+        if (not jobs.is_raid_job(active)
+                and not townslot.campaign_owns_traveller(
+                    active, job, withheld, bool(phase))):
             return "", ""
         if phase:
             return name, "%s, staging in %s through a bag withhold" % (active, phase)
@@ -46165,10 +46467,12 @@ def _fetch_seat_auctioneers(map_ids) -> tuple:
 def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
     """The item plan shadow's inputs, read with the passes' own reads (#1973).
 
-    A roster member's equips are the module's gear drive's, so the plan's
-    gear verdict for one is the drive's rule (#2381): a piece the drive
-    declines is not carried for ever as an upgrade. A failed read leaves the
-    item-level verdict, as before."""
+    For every member equipscore can judge, the plan's gear verdict matches
+    what the equip pass (`_scored_equips`) would order, by item guid (#2381,
+    #3731): a declined piece falls on to the plan's next rules, while item
+    level stays the judge only for members equipscore cannot judge. A failed
+    read marks `drive_unread=True` so carried gear is kept.
+    """
     extras = itemplan_reads.read(
         names, family, rows, gear_rows, worn_rows, connect=_connect,
         bank_rows=_fetch_bank_items, guild_setup=_fetch_guild_bank_setup,
@@ -46184,22 +46488,38 @@ def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
         extras, loot_route=_loot_route, house_closed=house_closed,
         inbound=reagentplan.inbound_slots(_craft_plans_of(names)))
     try:
-        roster = set(_fetch_enabled_roster_names())
-        drive = _drive_verdicts([n for n in names if n in roster])
+        drive = _drive_verdicts(names, planned=True)
     except (OSError, pymysql.err.MySQLError) as exc:
         log.warning("itemplan: could not read the gear drive's verdicts: %s", exc)
-        return extras
-    return dataclasses.replace(extras, drive_verdict=drive)
+        unread = dict(extras.unread)
+        unread[itemplan_shadow.WORN_GEAR] = (
+            "equip verdicts read failed: %s" % type(exc).__name__
+        )
+        return dataclasses.replace(extras, drive_unread=True, unread=unread)
+    return dataclasses.replace(extras, drive_verdict=drive, drive_by_guid=True)
 
 
-def _drive_verdicts(names) -> dict:
-    """{member: {entry: verdict}} by the module's gear drive rule (#2381) for
-    the named roster members, read with the equip pass's own reads."""
+def _drive_verdicts(names, *, planned: bool = False) -> dict:
+    """{member: {entry or guid: verdict}} by the equip judge (#2381, #3731).
+
+    `planned=False` (default) returns entry-keyed drive verdicts for
+    `_equip_upgrades`. `planned=True` returns guid-keyed verdicts matching
+    `_scored_equips` (plus `waiting_on_skill`) for `_itemplan_reads`.
+    """
     names = list(names)
     if not names:
         return {}
-    return equipscore.drive_verdicts(
-        _fetch_wearers(names), _fetch_scored_gear(names), names, _jev_item_book())
+    wearers = _fetch_wearers(names)
+    gear_rows = _fetch_scored_gear(names)
+    book = _jev_item_book()
+    if planned:
+        return equipscore.plan_verdicts(
+            wearers, gear_rows, names,
+            keep_names=OWNER_KEEPS,
+            tanks=_fetch_shield_tanks(names),
+            book=book,
+        )
+    return equipscore.drive_verdicts(wearers, gear_rows, names, book)
 
 
 def _sale_guid(sale):
@@ -48390,6 +48710,74 @@ def _module_flies_the_eye() -> bool:
     return str((row or {}).get("value") or "") == classquest.FLY_EYE_CAPABILITY
 
 
+def _guild_bank_read_full_for_depositor(holder: str) -> bool:
+    """True when `holder`'s guild bank setup was read and every non-raid tab is full."""
+    guild = _fetch_guild_bank_setup([holder])
+    if not guild:
+        return False
+    depositors, tabs = bank._guild_tabs(guild)
+    non_raid = [
+        (free if holder in depositors else 0)
+        for tab, free in tabs.items()
+        if tab != itemplan.GUILD_TAB_RAID
+    ]
+    return bool(non_raid) and all(free <= 0 for free in non_raid)
+
+
+def _cached_enabled_roster_names(cache) -> set:
+    if cache is not None and "enabled_roster" in cache:
+        return cache["enabled_roster"]
+    roster = set(_fetch_enabled_roster_names())
+    if cache is not None:
+        cache["enabled_roster"] = roster
+    return roster
+
+
+def _holder_full_banks_for_gear(holder: str) -> bool:
+    """Whether `holder` is under BAG_FLOOR free slots with full banks (#3731).
+
+    For a raid seat (outside `overseer_roster`), the guild bank does not count
+    because a seat has no guild deposit route: under BAG_FLOOR plus personal
+    bank read and full is enough. For head family members (`overseer_roster`),
+    both personal bank and guild bank must be read as full. Fails closed.
+    """
+    cache = _plan_cache()
+    if cache is not None and holder in cache.get("full_banks_gear", {}):
+        return cache["full_banks_gear"][holder]
+    try:
+        free_map = _fetch_free_slots([holder])
+        under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+        bank_members = (
+            bank.members_from_rows(_fetch_bank_items([holder]), [holder])
+            if under_floor
+            else ()
+        )
+        personal_full = bool(bank_members) and bank_members[0].bank_free <= itemplan.BANK_RESERVE
+        if not personal_full:
+            result = False
+        elif holder not in _cached_enabled_roster_names(cache):
+            result = True
+        else:
+            result = _guild_bank_read_full_for_depositor(holder)
+    except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+        log.warning("loot policy: could not read bank/bag fullness for %s", holder)
+        return False
+    if cache is not None:
+        cache.setdefault("full_banks_gear", {})[holder] = result
+    return result
+
+
+def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
+    """Full-banks gear vendor exit judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    return _holder_full_banks_for_gear(holder)
+
+
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
@@ -48542,6 +48930,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     green_judge = globals().get("_is_surplus_green_gear")
     starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
+    full_banks_judge = globals().get("_is_full_banks_gear_exit")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -48567,6 +48956,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         grey_starter=starter_judge,
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
+        full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -50082,6 +50472,30 @@ def _staging_phase(leader: str) -> str:
     return phase if phase in townslot.STAGING_PHASES else ""
 
 
+# Three hours matches a raid order's live lifetime (guildrun.LIVE_RAID_SEAT_SECONDS)
+# so a raid still in ASSEMBLE past one hour continues to block town errands (#2571).
+RAID_ACTIVE_PHASE_FRESH_SECONDS = 3 * 3600
+
+
+def _active_raid_phase(leader: str) -> str:
+    """The townslot.RAID_ACTIVE_PHASES phase `leader`'s raid is in, or "".
+
+    Fails closed to "" on missing table or DB error.
+    """
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_STAGING_PHASE_SQL, (leader, RAID_ACTIVE_PHASE_FRESH_SECONDS))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return ""
+        log.warning("town errand: reading active raid phase for %s failed: %s",
+                    leader, exc)
+        return ""
+    phase = str((row or {}).get("phase") or "")
+    return phase if phase in townslot.RAID_ACTIVE_PHASES else ""
+
+
 def _raid_door_walk(leader: str, aim: str) -> bool:
     """Whether `aim` is the walk of `leader`'s raid to its door (#3734): the
     aim ends at a raid door, and the raid is in one of the door phases. The
@@ -51287,6 +51701,55 @@ def _low_rung_room(guild, master, crafter_names) -> "lowrung.Room":
         return lowrung.Room()
 
 
+def _fetch_blackrock_idle_context(members) -> tuple[set, set, set]:
+    """(grouped_names, in_run_names, raid_active_guilds) for members currently
+    standing inside Blackrock Mountain (#2571).
+
+    Returns empty sets with zero DB queries when nobody is in the crater box.
+    Fails closed (marks crater members as in_run) if a DB read fails so an
+    unreadable state never evacuates a grouped or raiding character.
+    """
+    crater_names = [
+        m.name for m in (members or ())
+        if m.online and guildjobs.in_blackrock_crater(m.map_id, m.x, m.y)
+    ]
+    if not crater_names:
+        return set(), set(), set()
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            placeholders = ",".join(["%s"] * len(crater_names))
+            cur.execute(
+                "SELECT DISTINCT c.name AS name FROM characters c "  # noqa: S608 - placeholders only
+                "JOIN group_member gm ON gm.memberGuid = c.guid "
+                "WHERE c.name IN (%s)" % placeholders,
+                crater_names,
+            )
+            grouped = {str(r["name"]) for r in cur.fetchall() if r.get("name")}
+            in_run = set(_guild_run_state_names(cur, (guildrun.QUEUED, guildrun.INSIDE)))
+            cur.execute(
+                "SELECT DISTINCT q.keyword AS keyword, g.name AS guild "
+                "FROM overseer_dungeon_queue q "
+                "JOIN overseer_roster r "
+                "ON r.family COLLATE utf8mb4_unicode_ci = q.family COLLATE utf8mb4_unicode_ci "
+                "JOIN characters c ON c.name = r.name "
+                "JOIN guild_member gm ON gm.guid = c.guid "
+                "JOIN guild g ON g.guildid = gm.guildid "
+                "WHERE q.status = 'active'"
+            )
+            raid_guilds = {
+                str(r["guild"])
+                for r in cur.fetchall()
+                if r.get("guild") and raidrun.is_raid(str(r.get("keyword") or ""))
+            }
+            return grouped, in_run, raid_guilds
+    except pymysql.err.MySQLError as exc:
+        log.warning(
+            "blackrock idle evac: context unreadable (%s); skipping evac this pass",
+            exc,
+        )
+        return set(crater_names), set(crater_names), set()
+
+
 def _fetch_active_raid_seats() -> frozenset:
     """Names seated on an active raid order (collation-safe)."""
     try:
@@ -52008,7 +52471,7 @@ def _job_walk_facts(name: str, walk_id: int) -> tuple:
 # reservations keep.py's (`_KEEP`).
 _JOB_MEMBERS_SQL = (
     "SELECT g.name AS guild_name, c.guid, c.name, c.class AS class_id, c.race, "
-    "c.level, c.money, (s.name IS NOT NULL) AS online, "
+    "c.level, c.money, c.totalHonorPoints AS honor, (s.name IS NOT NULL) AS online, "
     # The snapshot's map while it is fresh: characters.map only moves at
     # logout, so a bot that has not relogged since it was moved still reads
     # its old continent here and every walk off it is planned from a place
@@ -52251,6 +52714,10 @@ _QUEST_FACTS_RETRY_SECONDS = 600
 # ahead of the first job pass (Bridge._read_class_book_ahead). A read the realm
 # cannot answer is None and asked again next pass.
 _CLASS_BOOK: "classquest.Book | None" = None
+# How long _guild_jobs_loop waits before its first pass (#4473): quiet slot
+# with no other loop waking at 80s, still fits two _class_book attempts
+# (t=0s and t=70s), and lands the first guildjobs orders inside 3 minutes.
+GUILD_JOBS_FIRST_WAIT_SECONDS = 80.0
 # How long the read ahead of the first job pass waits before it asks again.
 CLASS_BOOK_RETRY_SECONDS = 60.0
 # Set when the book was built with no `conditions` rows (a schema without the
@@ -53346,7 +53813,8 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             y=_row_float(r, "pos_y"),
             z=_row_float(r, "pos_z"),
             zone_id=_row_int(r, "zone_id"),
-            money=int(r.get("money") or 0), skills=skills.get(guid, {}),
+            money=int(r.get("money") or 0), honor=int(r.get("honor") or 0),
+            skills=skills.get(guid, {}),
             skills_read=True,
             known=frozenset(known.get(guid, ())), carried=carried.get(guid, ()),
             eligible=name in eligible, quest_log=quest_log.get(guid, {}),

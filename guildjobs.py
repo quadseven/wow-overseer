@@ -149,6 +149,7 @@ import mountbuy
 import places
 import purse
 import pvpgear
+import raidsupply
 import questledger
 import raidlineup
 import raidroles
@@ -500,6 +501,10 @@ SEAT_DUE_MIN_SALES = 3
 # SEAT_BANK_VISIT rows and one walk.
 SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_ACTION})
 SEAT_BAG_STEPS_PER_GUILD = 6
+# Honor-bought raid combat potions (18839 / 18841, #2425): at most 6 buyers per
+# guild per pass, only in the faction's honor-vendor capital city.
+HONOR_POTION_ACTION = "honor-potion"
+HONOR_POTION_STEPS_PER_GUILD = 6
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
 # Free slots a member keeps when it takes a gift out of its bank.
@@ -522,6 +527,7 @@ COOLDOWN_MINUTES = {
     SEAT_SELL_ACTION: 20,
     SEAT_BANK_ACTION: 30,
     SEAT_DESTROY_ACTION: 20,
+    HONOR_POTION_ACTION: 30,
     # A walk to a riding trainer (riding_step): a rank is bought once.
     "riding": 180,
     # A walk to a mount vendor, its buy and the use (mount_step).
@@ -555,6 +561,8 @@ COOLDOWN_MINUTES = {
     classreagents.ACTION: classreagents.COOLDOWN_MINUTES,
     # A hunter's walk to a beast and its Tame Beast (hunterpet.py).
     hunterpet.ACTION: hunterpet.COOLDOWN_MINUTES,
+    # Evacuating an idle guild member out of Blackrock Mountain (#2571).
+    "blackrock-evac": 15,
 }
 
 # A TRAINER WALK THAT KEEPS FAILING IS ASKED LESS OFTEN (#766). Measured on the
@@ -704,6 +712,7 @@ class Member:
     # The snapshot's zone, None when no fresh snapshot was read.
     zone_id: int | None = None
     money: int = 0
+    honor: int = 0
     skills: dict = field(default_factory=dict)  # skill -> (value, max)
     # True when `skills` was read from the realm, so an empty one means "no
     # trade" and not "unread" (vendor_judge: a material no trade uses sells).
@@ -787,6 +796,9 @@ class Member:
     starved_herbs: frozenset = frozenset()
     # True when this member is seated on an active raid order (#2410 Slice 3a).
     raid_called: bool = False
+    # Why its level step rides no boat this pass: its class quest has a move to
+    # make (with_class_ashore, #4431). "" for a member free to cross.
+    class_ashore: str = ""
     # Somebody else leads the group it is in (the snapshot's group leader is
     # not its own guid): it stands where its leader stands, so its standing
     # still says nothing of it (stood_still_step).
@@ -2661,6 +2673,82 @@ def with_class_leave(members, classes, recent=(), now=0.0, owing=None) -> list:
     return [replace(m, raid_map=None) if m.name in away else m for m in members]
 
 
+# A LEVEL BOAT DOES NOT UNDO A CLASS CROSSING (#4431). A seat that had crossed for
+# its class quest was shipped back by its level step. At the level cap that boat
+# comes from the way out of death ground (death_loop_first), the only place the
+# level step still moves such a member; below the cap it comes from the walk that
+# goes ahead of a failing class step (stalled_level_first) as well. The class
+# quest's own move leaves the death ground too, so it goes instead.
+#
+# BUT NOT FOR EVER. On death ground a class step that is never written, for its
+# cooldown, a retry hold or a used-up allowance, would leave the seat dying there.
+# So the boat goes once this long has passed since it was first held back and
+# since the member's newest class quest order.
+CLASS_ASHORE_MINUTES = 30
+
+
+def _class_ashore_spent(name, recent, now, since) -> bool:
+    """Whether the class quest had its CLASS_ASHORE_MINUTES to leave the death
+    ground. `since` is name -> when the boat was first held back, kept by the
+    caller between passes and started here."""
+    waited = (float(now) - since.setdefault(name, float(now))) / 60
+    orders = [
+        int(r.age_minutes)
+        for r in recent or ()
+        if r.name == name and r.action in (classquest.ACTION, classquest.CROSS_ACTION)
+    ]
+    return min([waited, *orders]) >= CLASS_ASHORE_MINUTES
+
+
+def _class_ashore_why(m, classes, recent, now, loop, avoided, shut) -> str:
+    """Why `m` takes no boat for its level step, or "".
+
+    At the level cap as long as its class quest has a move to make; below it only
+    inside its class quest leave (class_quest_away), so a class quest that never
+    moves does not end its levelling. A seat called to a raid, or with its
+    attunement still to do, is free to cross. So is a member whose next class
+    spot stands on ground it keeps dying on, and one at the cap whose class step
+    keeps failing (class_yield): the boat is then its way out."""
+    if not (m.online and m.alive) or m.raid_called or m.attune is not None:
+        return ""
+    if int(m.level or 0) >= guildlevel.LEVEL_CAP:
+        ground = _avoid_ids(avoided) | _avoid_ids(shut)
+        if not _on_death_ground(m, loop, ground) or class_yield(m, recent):
+            return ""
+    elif not class_quest_away(m.name, recent, raid_map=m.raid_map):
+        return ""
+    if not _class_readable(m, classes):
+        return ""
+    move, _ = _class_move(with_recent_takes(m, recent), classes, recent, None, now)
+    if move is None or _death_ground_hold(m, move, loop, avoided):
+        return ""
+    return "%s takes no boat to level while its class quest has a move to make" % m.name
+
+
+def with_class_ashore(m, inputs):
+    """The member with why its level step rides no boat (class_ashore), at the
+    level cap for CLASS_ASHORE_MINUTES at most without a class order. A roster
+    family member is walked by the family route, not by the level step."""
+    if m.role == FAMILY:
+        return m
+    why = _class_ashore_why(
+        m,
+        inputs.classes,
+        inputs.recent,
+        inputs.now,
+        _offer_for(inputs.loops, m.name),
+        _member_value(inputs.avoided, m.name, ()),
+        _member_value(inputs.idle_shut, m.name, ()),
+    )
+    if not why:
+        inputs.ashore_since.pop(m.name, None)
+    elif int(m.level or 0) >= guildlevel.LEVEL_CAP and _class_ashore_spent(
+        m.name, inputs.recent, inputs.now, inputs.ashore_since
+    ):
+        why = ""
+    return replace(m, class_ashore=why) if why else m
+
+
 # A CLASS QUEST COMES BEFORE A BATTLEGROUND. A queue holds a seat for up to
 # hours, and a class step that waited one pass (its cooldown, a boat, the guild's
 # allowance) was enough to put the seat in one.
@@ -2923,9 +3011,95 @@ def flightpoint_step(m, recent, cap, far=None):
     )
 
 
+def honor_potion_step(m, recent, cap):
+    """Buy Combat Healing (18839) and Combat Mana (18841) potions for honor
+    while a raid seat stands in its faction's honor-vendor capital city (#2425).
+
+    Never crosses a continent, never pulls a seat off a class quest, attunement,
+    or raid, and keeps free bag slots at or above SEAT_BAG_FLOOR.
+    """
+    if m.role != RAIDER or not m.eligible or not m.online or not m.alive or m.in_combat:
+        return None
+    if classic.stands_outside(m) or m.free_slots is None:
+        return None
+    if _cooling(m, HONOR_POTION_ACTION, recent):
+        return None
+    vendor = raidsupply.HONOR_POTION_VENDORS.get(guildlevel.side_of(m.race))
+    if not vendor:
+        return None
+    if m.map_id != vendor["map_id"] or m.zone_id != vendor["zone_id"]:
+        return None
+    have_heal = sum(m.count(e) for e in raidsupply.HEALING_POTIONS)
+    need_heal = max(0, raidsupply.HONOR_POTION_TARGET - have_heal)
+    need_mana = 0
+    if raidsupply.needs_mana_potion(m.class_id, m.tree):
+        have_mana = sum(m.count(e) for e in raidsupply.MANA_POTIONS)
+        need_mana = max(0, raidsupply.HONOR_POTION_TARGET - have_mana)
+    buys = []
+    if need_heal > 0:
+        buys.append((raidsupply.COMBAT_HEALING, need_heal))
+    if need_mana > 0:
+        buys.append((raidsupply.COMBAT_MANA, need_mana))
+    if not buys:
+        return None
+    new_slots = sum(1 for entry, _ in buys if m.count(entry) == 0)
+    if int(m.free_slots) - new_slots < SEAT_BAG_FLOOR:
+        return None
+    total_count = sum(n for _, n in buys)
+    need_honor = total_count * raidsupply.HONOR_POTION_PRICE_HONOR
+    need_copper = total_count * raidsupply.HONOR_POTION_PRICE_COPPER
+    if int(m.honor or 0) < need_honor or int(m.money or 0) < need_copper:
+        return None
+    rows = tuple(
+        guildcorps.Row(
+            "buy",
+            "entry:%d count:%d max:%d honor:%d"
+            % (
+                entry,
+                count,
+                count * raidsupply.HONOR_POTION_PRICE_COPPER,
+                count * raidsupply.HONOR_POTION_PRICE_HONOR,
+            ),
+            "",
+            source_for(HONOR_POTION_ACTION, m.name),
+        )
+        for entry, count in buys
+    )
+    walk = guildcorps.Row(
+        "buy",
+        "walk-to-vendor item:%d%s" % (buys[0][0], _cap_word(cap)),
+        "",
+        source_for(HONOR_POTION_ACTION + "-walk", m.name),
+    )
+    parts = ", ".join(
+        "%d %s"
+        % (
+            count,
+            "Combat Healing Potion"
+            if entry == raidsupply.COMBAT_HEALING
+            else "Combat Mana Potion",
+        )
+        for entry, count in buys
+    )
+    return guildcorps.Step(
+        m.name,
+        HONOR_POTION_ACTION,
+        buys[0][0],
+        "%s buys %s from %s (%d honor)" % (m.name, parts, vendor["name"], need_honor),
+        rows=rows,
+        walk=walk,
+        goal=vendor["name"],
+    )
+
+
 def raid_seat_step(m, recent, cap, far=None):
-    """The flight point Thorium Point first, then the Molten Core attunement."""
-    return flightpoint_step(m, recent, cap, far) or attune_step(m, recent, cap, far)
+    """The flight point Thorium Point, Molten Core attunement, then capital
+    honor combat potions (#2425)."""
+    return (
+        flightpoint_step(m, recent, cap, far)
+        or attune_step(m, recent, cap, far)
+        or honor_potion_step(m, recent, cap)
+    )
 
 
 def attune_step(m, recent, cap, far=None):
@@ -6540,6 +6714,7 @@ def _plan(
     cross_slots=None,
     cross_held=None,
     owing=None,
+    ashore_since=None,
     still=None,
     supply=None,
     class_reagents=None,
@@ -6560,6 +6735,10 @@ def _plan(
     campaign="",
     family_members=(),
     family_danger=None,
+    blackrock_idle=None,
+    grouped=(),
+    in_run=(),
+    raid_active_guilds=(),
 ) -> JobsPlan:
     """Every member's job this pass, and the steps to start.
 
@@ -6667,6 +6846,7 @@ def _plan(
         now=now,
         far_slots=far_slots,
         owing=owing,
+        ashore_since={} if ashore_since is None else ashore_since,
         still=still,
         supply=supply,
         class_reagents=class_reagents,
@@ -6682,6 +6862,10 @@ def _plan(
         idle_shut=idle_shut,
         bags=bags,
         campaign=campaign,
+        blackrock_idle=blackrock_idle or {},
+        grouped=frozenset(str(n) for n in (grouped or ())),
+        in_run=frozenset(str(n) for n in (in_run or ())),
+        raid_active_guilds=frozenset(str(g) for g in (raid_active_guilds or ())),
     )
     state = _PlannerState(
         counters=_plan_counters(),
@@ -6700,6 +6884,7 @@ def _plan(
     _plan_members(inputs, state)
     _grant_crossings(inputs, state)
     _start_standing_steps(inputs, state)
+    _evacuate_blackrock_idlers(inputs, state)
     return _finish_plan(inputs, state)
 
 
@@ -6731,6 +6916,7 @@ class _PlanInputs:
     now: Any
     far_slots: Any
     owing: Any
+    ashore_since: Any
     still: Any
     supply: Any
     class_reagents: Any
@@ -6746,6 +6932,10 @@ class _PlanInputs:
     idle_shut: Any
     bags: Any
     campaign: Any
+    blackrock_idle: Any = None
+    grouped: Any = frozenset()
+    in_run: Any = frozenset()
+    raid_active_guilds: Any = frozenset()
 
 
 @dataclass
@@ -6841,6 +7031,7 @@ def _plan_counters():
             "flightpoint",
             "standing",
             "seatbag",
+            "honorpotion",
         )
     }
 
@@ -6936,6 +7127,7 @@ def _plan_ordered_member(member, inputs, state):
     if member.role == BANKER:
         _plan_banker_member(member, inputs, state)
         return
+    member = with_class_ashore(member, inputs)
     if member.role == UNASSIGNED and _plan_unassigned_escape(member, inputs, state):
         return
     if member.role == UNASSIGNED and _plan_roamer_out(member, inputs, state):
@@ -8454,6 +8646,8 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["flightpoint"], FLIGHTPOINT_STEPS_PER_GUILD
     if step.action in SEAT_BAG_ACTIONS:
         return counters["seatbag"], SEAT_BAG_STEPS_PER_GUILD
+    if step.action == HONOR_POTION_ACTION:
+        return counters["honorpotion"], HONOR_POTION_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
         return counters["room"], ROOM_STEPS_PER_GUILD
     if step.action == restsupply.ACTION:
@@ -10472,6 +10666,13 @@ def death_risk_first(
     return None, line, _join(note, line), extra
 
 
+def _goes_by_class_quest(m, note, recent) -> bool:
+    """Whether the escape's boat was held back for the class quest (`note`,
+    level_cross_step) and the class step may be asked now (class_yield)."""
+    held = bool(m.class_ashore) and note == m.class_ashore
+    return held and not class_yield(m, recent)
+
+
 def death_loop_first(
     m,
     loop,
@@ -10499,6 +10700,8 @@ def death_loop_first(
     from those rungs, so no quest or grind of that zone is planned for it,
     and the pass logs one line naming why the escape issued nothing
     (_death_loop_no_escape_line).
+    A boat held back for the class quest (class_ashore, #4431) ends the rung
+    with None: the class quest's next move leaves that ground too, so it goes.
     Off that ground, None: the pass plans as usual, and its level walk never
     chooses the loop's zone (level_step, with the loop as its avoid), so no
     rung sends the member back into that zone while the loop is listed,
@@ -10563,6 +10766,8 @@ def death_loop_first(
     step, doing, note = level_step(
         m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
     )
+    if step is None and _goes_by_class_quest(m, note, recent):
+        return None
     if home_in_loop_zone(m, loop, avoided_zones):
         where = loop.place if home_in_loop_zone(m, loop) else _home_place(m)
         note = _join(
@@ -10787,7 +10992,11 @@ def level_cross_step(m, choice, why, recent):
     next step is its hearthstone alone when ready and bound outside the zone
     it stands in (so the next crossing starts from its inn); with no usable
     stone the crossing waits CROSS_DEATH_HOLD_MINUTES and returns no doing
-    line so the member can do something where it stands."""
+    line so the member can do something where it stands.
+
+    A member whose class quest has a move to make (class_ashore, #4431) rides
+    no boat for its level: the note says so. Its hearthstone after a death on
+    the way still comes first."""
     if choice.ride_to is not None:
         to_map = int(choice.ride_to[0])
         command = classquest.ride_command(*choice.ride_to)
@@ -10821,10 +11030,13 @@ def level_cross_step(m, choice, why, recent):
         return (
             None,
             "",
-            "%s waits %d minutes before crossing to %s again: its last "
+            m.class_ashore
+            or "%s waits %d minutes before crossing to %s again: its last "
             "crossing died on the way and its hearthstone cannot move it"
             % (m.name, classquest.CROSS_DEATH_HOLD_MINUTES, goal),
         )
+    if m.class_ashore:
+        return None, "", m.class_ashore
     said = guildlevel.crossing_said(m.name, m.level, why, choice)
     if crossing_cooling(m.name, recent):
         return None, said, ""
@@ -15032,6 +15244,266 @@ def stone_step(m, said, onward=()):
         return None
     row = guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
     return guildcorps.Step(m.name, "hearth", 0, said, rows=(row, *onward))
+
+
+# NOBODY IDLES IN BLACKROCK MOUNTAIN (#2571). Measured from 254 magma deaths
+# over seven days (x -7948.4..-7204.7, y -1324.3..-788.8) and the four
+# Blackrock Mountain dungeon/raid doors in entrances.json (229/469, 230, 409),
+# widened by ~50 yards while staying well clear of Flame Crest, Morgan's Vigil,
+# and Thorium Point.
+BLACKROCK_CRATER_MAP = 0
+BLACKROCK_CRATER_X = (-8000.0, -7120.0)
+BLACKROCK_CRATER_Y = (-1380.0, -740.0)
+BLACKROCK_IDLE_MINUTES = 5
+BLACKROCK_EVAC_LIMIT = 6
+BLACKROCK_EVAC_ACTION = "blackrock-evac"
+BLACKROCK_CAMP_HUB = {
+    levelroute.HORDE: "burning",
+    levelroute.ALLIANCE: "burning-a",
+}
+
+
+def in_blackrock_crater(map_id, x, y) -> bool:
+    """True when (map_id, x, y) lies inside the open-world Blackrock Mountain
+    crater box (including its dungeon/raid doors)."""
+    if map_id is None or x is None or y is None:
+        return False
+    return (
+        int(map_id) == BLACKROCK_CRATER_MAP
+        and BLACKROCK_CRATER_X[0] <= float(x) <= BLACKROCK_CRATER_X[1]
+        and BLACKROCK_CRATER_Y[0] <= float(y) <= BLACKROCK_CRATER_Y[1]
+    )
+
+
+def _has_open_order(name: str, recent) -> bool:
+    """True when `name` has an in-flight overseer_command row in `recent`."""
+    return any(
+        r.name == name
+        and r.status in IN_FLIGHT_STATUSES
+        and int(r.age_minutes) < WALK_IN_FLIGHT_MINUTES
+        for r in (recent or ())
+    )
+
+
+def track_blackrock_idle(
+    since: dict,
+    members,
+    now: float,
+    *,
+    busy=(),
+    recent=(),
+    grouped=(),
+    in_run=(),
+    raid_active_guilds=(),
+) -> dict:
+    """Refresh the in-memory clock of when each idle guild character entered the
+    Blackrock Mountain crater box without an order (#2571).
+
+    The five-minute timer starts when a member is first seen inside the crater
+    without an order, group, run, or live guild raid order; leaving the box or
+    receiving any order clears its entry. Kept in memory so a deploy begins
+    every timer anew.
+    """
+    prev = dict(since or {})
+    busy_set = {str(n) for n in (busy or ())}
+    grouped_set = {str(n) for n in (grouped or ())}
+    run_set = {str(n) for n in (in_run or ())}
+    raid_guilds = {str(g) for g in (raid_active_guilds or ())}
+    out = {}
+    for m in members or ():
+        if (
+            not m.online
+            or not m.alive
+            or m.in_combat
+            or m.role == FAMILY
+            or not in_blackrock_crater(m.map_id, m.x, m.y)
+            or m.name in busy_set
+            or m.name in grouped_set
+            or m.name in run_set
+            or (bool(m.guild) and m.guild in raid_guilds)
+            or _has_open_order(m.name, recent)
+        ):
+            continue
+        out[m.name] = prev.get(m.name, float(now))
+    return out
+
+
+def blackrock_idle_minutes(since: dict, now: float) -> dict:
+    """name -> minutes spent idle inside Blackrock Mountain."""
+    return {
+        name: max(0.0, (float(now) - float(ts)) / 60.0)
+        for name, ts in (since or {}).items()
+    }
+
+
+def _blackrock_camp_master(m, leveling):
+    """Nearest side camp HubMaster (Flame Crest for Horde, Morgan's Vigil for
+    Alliance) from `leveling.masters`, or None when unavailable."""
+    if leveling is None:
+        return None
+    side = guildlevel.side_of(m.race)
+    hub_key = BLACKROCK_CAMP_HUB.get(side)
+    if not hub_key:
+        return None
+    return (getattr(leveling, "masters", None) or {}).get(hub_key)
+
+
+def blackrock_idle_step(
+    m,
+    *,
+    idle_minutes,
+    recent=(),
+    leveling=None,
+    cap=guildroute.MAIL_RUN_YARDS,
+    grouped=False,
+    in_run=False,
+    raid_active=False,
+    busy=(),
+):
+    """Move an idle guild member out of Blackrock Mountain (#2571), or None.
+
+    Prefers the member's own hearthstone when off cooldown and bound outside
+    the crater; otherwise walks to the nearest camp of its side (Horde Flame
+    Crest, Alliance Morgan's Vigil). Never touches roster family members,
+    dead/fighting/offline members, members with an open order, grouped
+    members, members in a run, or guilds with a live raid order.
+    """
+    if (
+        not m.online
+        or not m.alive
+        or m.in_combat
+        or m.role == FAMILY
+        or m.attune is not None
+        or grouped
+        or in_run
+        or raid_active
+        or m.name in (busy or ())
+        or (leveling is not None and m.name in (getattr(leveling, "roster", ()) or ()))
+        or not in_blackrock_crater(m.map_id, m.x, m.y)
+        or float(idle_minutes or 0.0) < BLACKROCK_IDLE_MINUTES
+        or _has_open_order(m.name, recent)
+        or _cooling(m, BLACKROCK_EVAC_ACTION, recent)
+    ):
+        return None
+
+    home_outside = (
+        m.home_map is not None
+        and int(m.home_map) == BLACKROCK_CRATER_MAP
+        and not in_blackrock_crater(m.home_map, m.home_x, m.home_y)
+    )
+    if home_outside and not _cooling(m, "hearth", recent):
+        said = "%s: idle in Blackrock Mountain for %dm; hearthing out" % (
+            m.name,
+            int(idle_minutes),
+        )
+        hearth = stone_step(m, said)
+        if hearth is not None:
+            return hearth
+
+    master = _blackrock_camp_master(m, leveling)
+    if master is None:
+        return None
+    camp = (
+        "Flame Crest"
+        if guildlevel.side_of(m.race) == levelroute.HORDE
+        else "Morgan's Vigil"
+    )
+    said = "%s: idle in Blackrock Mountain for %dm; walking to %s" % (
+        m.name,
+        int(idle_minutes),
+        camp,
+    )
+    row = guildcorps.Row(
+        "job",
+        "walk-to-spawn creature:%d%s" % (int(master.spawn), _cap_word(cap)),
+        "",
+        source_for(BLACKROCK_EVAC_ACTION, m.name),
+    )
+    return guildcorps.Step(
+        m.name, BLACKROCK_EVAC_ACTION, int(master.spawn), said, rows=(row,)
+    )
+
+
+def _class_quest_in_blackrock(m, book) -> bool:
+    """True when `m` holds or owes a class quest whose objective spawns lie
+    inside Blackrock Mountain."""
+    if book is None:
+        return False
+    qids = {int(q) for q in (m.quest_log or ()) if int(q) in book.quests}
+    owed = classquest.owed(book, m)
+    if owed is not None and owed.quest in book.quests:
+        qids.add(owed.quest)
+    for qid in qids:
+        quest = book.quests[qid]
+        spawns = (
+            *quest.starters,
+            *quest.enders,
+            *quest.fields,
+            *quest.source_fields,
+            *(s for u in quest.uses for s in u.spots),
+        )
+        if any(
+            in_blackrock_crater(
+                getattr(s, "map_id", None),
+                getattr(s, "x", None),
+                getattr(s, "y", None),
+            )
+            for s in spawns
+        ):
+            return True
+    return False
+
+
+def _evacuate_blackrock_idlers(inputs, state) -> None:
+    """Evacuate up to BLACKROCK_EVAC_LIMIT idle guild members out of Blackrock
+    Mountain after all active class-quest, attunement, raid-seat, and standing
+    steps have been planned (#2571)."""
+    idle_map = inputs.blackrock_idle or {}
+    if not idle_map:
+        return
+    started = {step.holder for step in state.steps}
+    family_names = (
+        set(inputs.family_candidates)
+        | {m.name for m in inputs.family_members}
+        | (
+            set(getattr(inputs.leveling, "roster", ()) or ())
+            if inputs.leveling is not None
+            else set()
+        )
+    )
+    evacuated = 0
+    for member in _all_plan_members(inputs):
+        if evacuated >= BLACKROCK_EVAC_LIMIT:
+            break
+        if (
+            member.name in started
+            or member.name in family_names
+            or member.name in state.class_holds
+            or member.name in inputs.doors
+            or _class_quest_in_blackrock(member, inputs.classes)
+        ):
+            continue
+        minutes = idle_map.get(member.name)
+        if not minutes:
+            continue
+        step = blackrock_idle_step(
+            member,
+            idle_minutes=minutes,
+            recent=inputs.recent,
+            leveling=inputs.leveling,
+            cap=inputs.cap,
+            grouped=member.name in inputs.grouped,
+            in_run=member.name in inputs.in_run,
+            raid_active=member.guild in inputs.raid_active_guilds,
+            busy=state.busy,
+        )
+        if step is None:
+            continue
+        state.steps.append(step)
+        state.busy.add(member.name)
+        state.lines[member.name] = step.said
+        started.add(member.name)
+        evacuated += 1
 
 
 # The longest reason the stuck list shows for one member.

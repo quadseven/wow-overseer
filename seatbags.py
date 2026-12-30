@@ -177,7 +177,10 @@ def plan_for(
     mine = [r for r in rows if str(r.get("holder")) in names]
     if not names or not mine:
         return SeatPlan()
-    extras = replace(extras, guild_free={}, guild_crafters=())
+    # A raid seat has no guild-bank deposit route, so the guild bank does not
+    # count against its full-banks surplus gear exit (#3731): under BAG_FLOOR
+    # with personal bank read and full is enough.
+    extras = replace(extras, guild_free={}, guild_crafters=(), guild_bank_full=True)
     report = itemplan_shadow.shadow(
         names,
         family,
