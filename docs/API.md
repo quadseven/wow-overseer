@@ -536,8 +536,8 @@ body is read.
 
 ## `GET /api/v3/guildbank`
 
-- Query: `guild`, `q`, `limit`, `cursor`
-- Answers: a family guild's bank as searchable text rows, capped and cursor paged.
+- Query: `guild`, `tab`, `q`, `limit`, `cursor`
+- Answers: a family guild's bank as searchable text rows, one tab or all, capped and cursor paged.
 - Example: `overseer get /api/v3/guildbank guild=cave`
 
 ## `GET /api/v3/loot`

@@ -1,4 +1,4 @@
-"""GET /api/v3/guildbank?guild=cave&q=cloth&limit=50&cursor=X - a family guild's bank as searchable text rows, capped and cursor paged.
+"""GET /api/v3/guildbank?guild=cave&tab=0&q=cloth&limit=50&cursor=X - a family guild's bank as searchable text rows, one tab or all, capped and cursor paged.
 
 The existing v2 bank read is the one source: its closed guild set, bound
 queries, tab and item caps and truncated flag are composed here, never
@@ -16,8 +16,11 @@ and no exception words; a measured empty bank is empty and not partial.
 Nothing about who deposited or owns an item is read by the source or sent
 here.
 
-Guild, query, limit and cursor are validated and bounded before any realm
-read, and a cursor is bound to its guild and query, so a cursor made for
+A tab narrows the rows to that tab, so one tab's slots fit one page; the
+tab summaries and the bank's own totals stay the whole bank's.
+
+Guild, tab, query, limit and cursor are validated and bounded before any
+realm read, and a cursor is bound to its guild, tab and query, so a cursor made for
 other filters is refused rather than paging the wrong list. Read-only.
 """
 
@@ -44,6 +47,7 @@ QUERY_MAX = 64
 GUILD_MAX = 64
 CURSOR_MAX = 200
 _LIMIT = re.compile(r"[0-9]{1,3}")
+_TAB = re.compile(r"[0-9]")
 
 
 def _one(query: dict, key: str) -> str:
@@ -52,16 +56,16 @@ def _one(query: dict, key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _fingerprint(guild: str, wanted: str) -> str:
-    raw = (guild.casefold() + "\0" + wanted.casefold()).encode()
+def _fingerprint(guild: str, wanted: str, tab: int | None) -> str:
+    raw = (guild.casefold() + "\0" + wanted.casefold() + "\0" + str(tab)).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def _cursor(row: dict, guild: str, wanted: str) -> str:
+def _cursor(row: dict, guild: str, wanted: str, tab: int | None) -> str:
     raw = json.dumps(
         {
             "k": [row["tab"], row["slot"], row["entry"]],
-            "f": _fingerprint(guild, wanted),
+            "f": _fingerprint(guild, wanted, tab),
         },
         separators=(",", ":"),
         sort_keys=True,
@@ -69,7 +73,7 @@ def _cursor(row: dict, guild: str, wanted: str) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _after(cursor: str, guild: str, wanted: str):
+def _after(cursor: str, guild: str, wanted: str, tab: int | None):
     """The (tab, slot, entry) a cursor pages after, () for no cursor, or
     None when it is not one this read made for these filters. A position,
     not an offset, so an item banked or taken between pages cannot shift
@@ -85,24 +89,24 @@ def _after(cursor: str, guild: str, wanted: str):
         return None
     if not isinstance(held, dict) or set(held) != {"k", "f"}:
         return None
-    if held["f"] != _fingerprint(guild, wanted):
+    if held["f"] != _fingerprint(guild, wanted, tab):
         return None
     key = held["k"]
     if not isinstance(key, list) or len(key) != 3:
         return None
     if any(not isinstance(v, int) or isinstance(v, bool) for v in key):
         return None
-    tab, slot, entry = key
-    if not (0 <= tab < v2bank.MAX_TABS and 0 <= slot <= 999 and 0 <= entry <= 10**9):
+    at_tab, slot, entry = key
+    if not (0 <= at_tab < v2bank.MAX_TABS and 0 <= slot <= 999 and 0 <= entry <= 10**9):
         return None
     return tuple(key)
 
 
 def _parameters(query: dict, ctx):
-    """(guild, wanted, limit, after), or (status, refusal) before any read."""
+    """(guild, wanted, tab, limit, after), or (status, refusal) before any read."""
     if any(
         isinstance(query.get(k), list) and len(query[k]) > 1
-        for k in ("guild", "q", "limit", "cursor")
+        for k in ("guild", "tab", "q", "limit", "cursor")
     ):
         return 400, {"error": "one value per parameter"}
     asked = _one(query, "guild").strip()
@@ -113,6 +117,10 @@ def _parameters(query: dict, ctx):
     wanted = _one(query, "q").strip()
     if len(wanted) > QUERY_MAX or any(ord(c) < 32 for c in wanted):
         return 400, {"error": "q is not a bounded item name"}
+    raw_tab = _one(query, "tab").strip()
+    if raw_tab and not (_TAB.fullmatch(raw_tab) and int(raw_tab) < v2bank.MAX_TABS):
+        return 400, {"error": "tab is not a bank tab"}
+    tab = int(raw_tab) if raw_tab else None
     raw_limit = _one(query, "limit").strip()
     if raw_limit and not _LIMIT.fullmatch(raw_limit):
         return 400, {"error": "limit is not a bounded count"}
@@ -122,10 +130,10 @@ def _parameters(query: dict, ctx):
     guild = _scope.guild(ctx, asked)
     if guild is None:
         return 404, _scope.no_such_guild(ctx)
-    after = _after(_one(query, "cursor").strip(), guild, wanted)
+    after = _after(_one(query, "cursor").strip(), guild, wanted, tab)
     if after is None:
         return 400, {"error": "cursor is not for these filters"}
-    return guild, wanted, limit, after
+    return guild, wanted, tab, limit, after
 
 
 def _row(tab: dict, cell: dict) -> dict:
@@ -196,8 +204,11 @@ def _tab_summary(tabs: list) -> list:
     ]
 
 
-def _answer(bank: dict, guild: str, wanted: str, limit: int, after: tuple, at: int):
+def _answer(bank: dict, held: tuple, at: int):
+    guild, wanted, only, limit, after = held
     rows = [_row(tab, cell) for tab in bank["tabs"] for cell in tab.get("items") or []]
+    if only is not None:
+        rows = [r for r in rows if r["tab"] == only]
     if wanted:
         needle = wanted.casefold()
         rows = [r for r in rows if needle in r["name"].casefold()]
@@ -220,17 +231,19 @@ def _answer(bank: dict, guild: str, wanted: str, limit: int, after: tuple, at: i
             "items_in_read": bank["item_total"],
             "matched_in_read": matched,
             "truncated": bank["truncated"],
-            "next_cursor": _cursor(page[-1], guild, wanted) if more and page else None,
+            "next_cursor": _cursor(page[-1], guild, wanted, only)
+            if more and page
+            else None,
         },
     )
 
 
 def page(query: dict, ctx) -> tuple[int, dict]:
-    """GET /api/v3/guildbank?guild=cave&q=cloth&limit=50&cursor=X - a family guild's bank as searchable text rows, capped and cursor paged."""
+    """GET /api/v3/guildbank?guild=cave&tab=0&q=cloth&limit=50&cursor=X - a family guild's bank as searchable text rows, one tab or all, capped and cursor paged."""
     held = _parameters(query, ctx)
     if isinstance(held[0], int):
         return held
-    guild, wanted, limit, after = held
+    guild = held[0]
     at = int(time.time())
     try:
         status, bank = v2bank.page({"guild": [guild]}, ctx)
@@ -239,7 +252,7 @@ def page(query: dict, ctx) -> tuple[int, dict]:
         return 200, _failed(guild, at)
     if status != 200:
         return status, bank
-    return 200, _answer(bank, guild, wanted, limit, after, at)
+    return 200, _answer(bank, held, at)
 
 
 ROUTES = {"/api/v3/guildbank": page}
