@@ -4086,10 +4086,6 @@ def _bank_wait_seconds(names, now: float | None = None) -> tuple[int, int]:
 _SELL_FIRST_STATE: dict[tuple, bag_pressure.SellFirstState] = {}
 
 
-async def _noop_async(*_args, **_kwargs) -> int:
-    return 0
-
-
 def _note_vendor_wait_progress(names, count: int = 1) -> None:
     """Mark the family's active vendor/bank-wait withhold as having progressed."""
     if int(count or 0) <= 0:
@@ -21856,7 +21852,11 @@ class Bridge(discord.Client):
         # a new one, releasing and re-taking the counter hold. The argument and
         # the measurements are on `bag_pressure.vendor_errand_step`.
         aimed = await self._take_vendor_aim(step, leader, cohort)
-        await getattr(self, "_aim_nearby_vendor_sellers", _noop_async)(
+
+        async def skip_nearby(*_args, **_kwargs):
+            return 0
+
+        await getattr(self, "_aim_nearby_vendor_sellers", skip_nearby)(
             candidates, leader, in_run, route_sales=route_sales,
             free_slots=free_slots,
         )
@@ -31261,17 +31261,23 @@ class Bridge(discord.Client):
                         now=time.monotonic(),
                     )
                 if current != "vendor":
-                    away = bag_pressure.stranded_distance(
-                        positions.get(leader), positions.get(name))
-                    log.info(
-                        "town errand: %s is cut off %s with %s free slots "
-                        "(fewer than %d); its guarded self-contained vendor "
-                        "aim was set", name,
-                        "on another map" if away is None
-                        else "%d yards from the leader on the same map" % away,
-                        (free_slots or {}).get(name),
-                        bag_pressure.CAMPAIGN_ADMIT_FREE_SLOTS,
-                    )
+                    if explicit_targets is not None:
+                        log.info(
+                            "%s: %s stands near a vendor with planned sales; "
+                            "its guarded vendor walk was set", claimant, name,
+                        )
+                    else:
+                        away = bag_pressure.stranded_distance(
+                            positions.get(leader), positions.get(name))
+                        log.info(
+                            "town errand: %s is cut off %s with %s free slots "
+                            "(fewer than %d); its guarded self-contained vendor "
+                            "aim was set", name,
+                            "on another map" if away is None
+                            else "%d yards from the leader on the same map" % away,
+                            (free_slots or {}).get(name),
+                            bag_pressure.CAMPAIGN_ADMIT_FREE_SLOTS,
+                        )
             else:
                 log.info(
                     "town errand: %s needs bag room, but another errand owns "
@@ -31385,16 +31391,13 @@ class Bridge(discord.Client):
         # adapter tests load this method in isolation.
         ordered = globals().get("_run_ordered_at", lambda *a: 0.0)
         bag_hold = globals().get("_BAG_HOLD", {})
-        raid_bag_hold = globals().get("_RAID_BAG_WAIT_SINCE", {})
-        hold_key = tuple(sorted(names))
         wait_until = townerrand.run_wait_until(
             state, now, run_queued=bool(campaign_waiting),
             no_room=any(int(free or 0) <= 0 for free in free_slots.values()),
             ordered=(await asyncio.to_thread(ordered, leader, now)
                      if campaign_waiting else 0.0),
             bag_withheld=bool(
-                campaign_waiting
-                and (hold_key in bag_hold or hold_key in raid_bag_hold)
+                campaign_waiting and tuple(sorted(names)) in bag_hold
             ))
         # Observe departures from the floor even while the queue owns the next
         # start. The adapter tests also load this method in isolation.
