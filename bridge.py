@@ -52253,7 +52253,17 @@ _BANK_ITEMS_SQL = (
     "       ii.itemEntry AS entry, it.BagFamily AS bag_family, "
     "       it.RequiredSkill AS required_skill, "
     "       it.RequiredSkillRank AS required_rank, it.lockid AS lock_id, "
-    "       it.startquest AS start_quest, ii.flags AS instance_flags "
+    "       it.startquest AS start_quest, ii.flags AS instance_flags, "
+    # Whether an open quest of the holder starts from the stack or names it
+    # (bank._idle_starter).
+    "       EXISTS (SELECT 1 FROM character_queststatus qs "
+    "         JOIN acore_world.quest_template qt ON qt.ID = qs.quest "
+    "         WHERE qs.guid = ci.guid AND qs.status <> 0 "
+    "         AND (qs.quest = it.startquest OR ii.itemEntry IN ("
+    "         qt.RequiredItemId1, qt.RequiredItemId2, qt.RequiredItemId3, "
+    "         qt.RequiredItemId4, qt.RequiredItemId5, qt.RequiredItemId6, "
+    "         qt.ItemDrop1, qt.ItemDrop2, qt.ItemDrop3, qt.ItemDrop4, "
+    "         qt.StartItem))) AS quest_open "
     "FROM character_inventory ci "
     "JOIN characters c                  ON c.guid = ci.guid "
     "JOIN item_instance ii              ON ii.guid = ci.item "
