@@ -1,0 +1,358 @@
+"""Pre-start muster gate for a queued Molten Core raid order (#4874).
+
+WHY THIS EXISTS. A queued Molten Core order previously wrote overseer_raid_seat
+and started FORM/ASSEMBLE immediately, while approved seats were mid-dungeon in
+Dire Maul or Scholomance or standing on Kalimdor/map 530. Module ASSEMBLE times
+out after 105 minutes, so a raid that starts with 26-29 seats on Eastern
+Kingdoms fails quorum before its seats finish their dungeons and cross the sea.
+
+THE MUSTER. While a Molten Core order stands first in the queue, `_drive_raid`
+holds the start before `overseer_raid_seat` and `raid:moltencore` are written:
+
+  1. All 40 planned seats are held as called from minute 0 (no new guild run,
+     ask, battleground queue, ferry away, class trip, or far walk).
+  2. Active dungeon runs finish undisturbed for LEAVE_RUN_SECONDS (45 min);
+     after that, seats still inside leave the way a player leaves (`leave-group`
+     alone so the exit does not break a hearth cast; the next pass hearths or
+     ferries them outside), never in combat.
+  3. Off-continent seats outside an instance travel at once: `raidhearth` when
+     bound on the door's continent, and `raidferry` from Kalimdor and map 530.
+  4. The order starts as soon as EARLY_QUORUM (34 seats, 3 tanks, 9 healers)
+     stand on the door's continent outside an instance, or after
+     QUORUM_FALLBACK_SECONDS (90 min) with LATE_QUORUM (30 seats, 3 tanks, 8
+     healers); otherwise it logs plainly who is missing and waits on.
+  5. One log line per pass names here, on the way, waits for a portal, in a
+     run, and blocked.
+
+The muster's start timestamp lives in `overseer_bridge_memo` (`MEMO_KIND`) keyed
+by `(family, queue_id)` so bridge deploys do not reset the 45m/90m clock, and is
+cleared only after `overseer_raid_seat` is written.
+
+PURE: seats, door, and elapsed seconds in; Decision out. No MySQL, no clock.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import raidhearth
+import raidrun
+
+SOURCE = "raid-muster"
+MEMO_KIND = "raid_muster_start"
+MEMO_TTL_SECONDS = 24 * 3600
+KEYWORDS = frozenset({raidrun.MOLTEN_CORE})
+
+# Seats in an active dungeon run finish undisturbed for 45 minutes; after that,
+# non-combat seats still inside leave the party (and hearth on a later pass).
+LEAVE_RUN_SECONDS = 45 * 60
+# After 90 minutes, the muster drops from EARLY_QUORUM (34/3/9) to
+# raidrun.FIRST_KILL_QUORUM (30/3/8).
+QUORUM_FALLBACK_SECONDS = 90 * 60
+EARLY_QUORUM = (34, 3, 9)
+LATE_QUORUM = raidrun.FIRST_KILL_QUORUM
+
+# Open-world maps outside an instance; 609 is the death-knight starting map.
+OPEN_MAPS = raidhearth.OPEN_MAPS
+FERRY_MAPS = frozenset({1, 530})
+DK_START_MAP = 609
+# Drop the held set of a cancelled/gone order after 5 minutes (passes run every
+# minute).
+STALE_SECONDS = 5 * 60
+
+
+@dataclass(frozen=True)
+class Seat:
+    """One planned raid seat's live state for a muster pass."""
+
+    name: str
+    role: str = "dps"
+    online: bool = False
+    alive: bool = False
+    in_combat: bool = False
+    map_id: int | None = None
+    x: float | None = None
+    y: float | None = None
+    home_map: int | None = None
+    home_x: float | None = None
+    home_y: float | None = None
+    in_run: bool = False
+    grouped: bool = False
+    has_stone: bool = True
+    hearth_ready: bool = True
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One pass's muster judgement."""
+
+    ready: bool
+    why: str
+    held: tuple = ()
+    hearths: tuple = ()
+    leave_runs: tuple = ()
+    here: tuple = ()
+    on_the_way: tuple = ()
+    waits_portal: tuple = ()
+    in_a_run: tuple = ()
+    blocked: tuple = ()
+    log_line: str = ""
+
+
+def memo_subject(family: str, queue_id: int = 0) -> str:
+    """Stable memo key for one queued Molten Core order."""
+    return f"{family}:{int(queue_id)}" if int(queue_id or 0) > 0 else str(family)
+
+
+def elapsed_since(memo_value, now: float) -> tuple[float, float, bool]:
+    """Return (started_at, elapsed_seconds, should_write) from a stored memo
+    dict (or None on first pass) and current wall clock `now`. Pure."""
+    if isinstance(memo_value, dict) and memo_value.get("started_at") is not None:
+        started = float(memo_value["started_at"])
+        return started, max(0.0, float(now) - started), False
+    started = float(now)
+    return started, 0.0, True
+
+
+def read_failure_why(keyword: str, elapsed: float) -> str:
+    """Hold a pass on a transient DB read failure before QUORUM_FALLBACK_SECONDS
+    (90 min); only past 90 minutes does a failed read let the order start."""
+    if elapsed >= QUORUM_FALLBACK_SECONDS:
+        return ""
+    return (
+        f"muster holds {keyword}: seat state could not be read this pass; "
+        f"retrying ({int(elapsed // 60)}m/{QUORUM_FALLBACK_SECONDS // 60}m)"
+    )
+
+
+def _door_map(door: dict) -> int:
+    return int(door["map"])
+
+
+def _classify_seat(s: Seat, door_map: int) -> tuple[str, str]:
+    """Return (bucket, reason) for one seat: 'here', 'on_the_way',
+    'waits_portal', 'in_a_run', or 'blocked'."""
+    if not s.online:
+        return "blocked", "offline"
+    if s.map_id is None:
+        return "blocked", "position unread"
+    here_map = int(s.map_id)
+    if here_map == DK_START_MAP:
+        return "blocked", "death-knight start map"
+    if s.in_run or here_map not in OPEN_MAPS:
+        return "in_a_run", "in dungeon run" if s.in_run else f"inside map {here_map}"
+    if not s.alive:
+        return "blocked", "dead"
+    if here_map == door_map:
+        return "here", ""
+    if here_map in FERRY_MAPS:
+        if s.home_map is not None and int(s.home_map) == door_map:
+            return "on_the_way", f"map {here_map}"
+        return "waits_portal", f"map {here_map}"
+    return "blocked", f"map {here_map}"
+
+
+def _should_hearth(
+    s: Seat,
+    door: dict,
+    backed_off: set,
+    head_on_map: bool,
+    head: str,
+    family_set: set,
+) -> bool:
+    """Whether an open-world mustering seat should cast its hearthstone now
+    using raidhearth's own distance and head-first rules."""
+    if not (s.online and s.alive and not s.in_combat):
+        return False
+    if s.name in backed_off or not s.has_stone or not s.hearth_ready:
+        return False
+    if s.map_id is None or int(s.map_id) not in OPEN_MAPS or s.in_run:
+        return False
+    if s.home_map is None or int(s.home_map) != _door_map(door):
+        return False
+    if not head_on_map and s.name != head and s.name in family_set:
+        return False
+    if int(s.map_id) == _door_map(door):
+        if None in (s.x, s.y, s.home_x, s.home_y):
+            return False
+        walk = math.hypot(float(s.x) - door["x"], float(s.y) - door["y"])
+        left = math.hypot(float(s.home_x) - door["x"], float(s.home_y) - door["y"])
+        if walk - left < raidhearth.SAVES_YARDS:
+            return False
+    return True
+
+
+def _counts(here_seats) -> tuple[int, int, int]:
+    """(total, tanks, healers) among seats standing on the door's continent."""
+    tanks = sum(1 for s in here_seats if s.role == "tank")
+    healers = sum(1 for s in here_seats if s.role == "healer")
+    return len(here_seats), tanks, healers
+
+
+def _meets(have: tuple[int, int, int], want: tuple[int, int, int]) -> bool:
+    return have[0] >= want[0] and have[1] >= want[1] and have[2] >= want[2]
+
+
+def _format_log(
+    family: str,
+    keyword: str,
+    elapsed: float,
+    ready: bool,
+    have: tuple[int, int, int],
+    want: tuple[int, int, int],
+    here: tuple,
+    on_the_way: tuple,
+    waits_portal: tuple,
+    in_a_run: tuple,
+    blocked: tuple,
+) -> str:
+    """One log line per pass naming here, on the way, waits for a portal,
+    in a run, and blocked."""
+    state = "ready" if ready else "waiting"
+    mins = max(0, int(elapsed // 60))
+    blk = ", ".join(f"{n} ({r})" for n, r in blocked) or "none"
+    return (
+        f"raid muster: {family} {keyword} ({mins}m): {state} "
+        f"({have[0]}/{want[0]} seats, T {have[1]}/{want[1]}, H {have[2]}/{want[2]}); "
+        f"here ({len(here)}): {', '.join(here) or 'none'}; "
+        f"on the way ({len(on_the_way)}): {', '.join(on_the_way) or 'none'}; "
+        f"waits for a portal ({len(waits_portal)}): {', '.join(waits_portal) or 'none'}; "
+        f"in a run ({len(in_a_run)}): {', '.join(in_a_run) or 'none'}; "
+        f"blocked ({len(blocked)}): {blk}"
+    )
+
+
+def _partition_seats(seats, door_map: int) -> tuple:
+    """Split `seats` into (here_seats, on_the_way, waits_portal, in_a_run, blocked)."""
+    here_seats, on_the_way, waits_portal, in_a_run, blocked = [], [], [], [], []
+    for s in seats:
+        bucket, reason = _classify_seat(s, door_map)
+        if bucket == "here":
+            here_seats.append(s)
+        elif bucket == "on_the_way":
+            on_the_way.append(s.name)
+        elif bucket == "waits_portal":
+            waits_portal.append(s.name)
+        elif bucket == "in_a_run":
+            in_a_run.append(s)
+        else:
+            blocked.append((s.name, reason))
+    return here_seats, tuple(on_the_way), tuple(waits_portal), in_a_run, tuple(blocked)
+
+
+def _pending_actions(
+    seats,
+    in_a_run,
+    door: dict,
+    elapsed: float,
+    backed_off_hearth,
+    backed_off_leave,
+    head: str,
+    family_members,
+) -> tuple[tuple, tuple]:
+    """Return (hearths, leave_runs) for a muster that is still waiting."""
+    door_map = _door_map(door)
+    backed_h = set(backed_off_hearth or ())
+    backed_l = set(backed_off_leave or ())
+    family_set = set(family_members or ())
+    head_on_map = not head or any(
+        s.name == head and s.map_id is not None and int(s.map_id) == door_map
+        for s in seats
+    )
+    hearths = tuple(
+        s.name
+        for s in seats
+        if _should_hearth(s, door, backed_h, head_on_map, head, family_set)
+    )
+    if elapsed < LEAVE_RUN_SECONDS:
+        return hearths, ()
+    leave_runs = tuple(
+        s.name
+        for s in in_a_run
+        if s.online and s.alive and not s.in_combat and s.name not in backed_l
+    )
+    return hearths, leave_runs
+
+
+def evaluate(
+    family: str,
+    keyword: str,
+    seats,
+    door: dict,
+    elapsed: float,
+    *,
+    backed_off_hearth=(),
+    backed_off_leave=(),
+    head: str = "",
+    family_members=(),
+) -> Decision:
+    """Judge whether a queued Molten Core order may start FORM now (#4874)."""
+    if keyword not in KEYWORDS or not door:
+        return Decision(ready=True, why="")
+    seats = tuple(seats or ())
+    held = tuple(s.name for s in seats)
+    here_seats, on_the_way_t, waits_portal_t, in_a_run, blocked_t = _partition_seats(
+        seats, _door_map(door)
+    )
+    here_names = tuple(s.name for s in here_seats)
+    in_run_names = tuple(s.name for s in in_a_run)
+    have = _counts(here_seats)
+    want = LATE_QUORUM if elapsed >= QUORUM_FALLBACK_SECONDS else EARLY_QUORUM
+    ready = _meets(have, EARLY_QUORUM) or (
+        elapsed >= QUORUM_FALLBACK_SECONDS and _meets(have, LATE_QUORUM)
+    )
+    log_line = _format_log(
+        family,
+        keyword,
+        elapsed,
+        ready,
+        have,
+        want,
+        here_names,
+        on_the_way_t,
+        waits_portal_t,
+        in_run_names,
+        blocked_t,
+    )
+    if ready:
+        return Decision(
+            ready=True,
+            why="",
+            held=held,
+            here=here_names,
+            on_the_way=on_the_way_t,
+            waits_portal=waits_portal_t,
+            in_a_run=in_run_names,
+            blocked=blocked_t,
+            log_line=log_line,
+        )
+    hearths, leave_runs = _pending_actions(
+        seats,
+        in_a_run,
+        door,
+        elapsed,
+        backed_off_hearth,
+        backed_off_leave,
+        head,
+        family_members,
+    )
+    why = (
+        f"muster holds {keyword}: {have[0]}/{want[0]} on continent "
+        f"(T {have[1]}/{want[1]}, H {have[2]}/{want[2]}), "
+        f"{len(on_the_way_t)} on the way, {len(waits_portal_t)} waits for a portal, "
+        f"{len(in_run_names)} in a run, {len(blocked_t)} blocked"
+    )
+    return Decision(
+        ready=False,
+        why=why,
+        held=held,
+        hearths=hearths,
+        leave_runs=leave_runs,
+        here=here_names,
+        on_the_way=on_the_way_t,
+        waits_portal=waits_portal_t,
+        in_a_run=in_run_names,
+        blocked=blocked_t,
+        log_line=log_line,
+    )
