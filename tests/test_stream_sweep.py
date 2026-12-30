@@ -6,6 +6,7 @@ which worked while the classic page polled it. Nothing polls it now, so the
 map server runs the same expiry on a daemon thread of its own.
 """
 
+import contextlib
 import logging
 import pathlib
 import sys
@@ -68,7 +69,14 @@ def row(name, quiet_for, state="live", mode="pov"):
 class TheSweep(unittest.TestCase):
     def sweep(self, rows):
         store = FakeStore(rows)
-        with mock.patch.object(map_server, "_connect", store.connect):
+        with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
+            mock.patch.object(map_server, "_connect", store.connect),
+        ):
             expired = map_server.sweep_quiet_streams(clock=lambda: NOW)
         return expired, store
 
@@ -128,7 +136,14 @@ class TheTimer(unittest.TestCase):
         expired = threading.Event()
 
         def sweep():
-            with mock.patch.object(map_server, "_connect", store.connect):
+            with (
+                mock.patch.object(
+                    map_server,
+                    "_mysql_lock",
+                    side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+                ),
+                mock.patch.object(map_server, "_connect", store.connect),
+            ):
                 if map_server.sweep_quiet_streams(clock=lambda: NOW):
                     expired.set()
 

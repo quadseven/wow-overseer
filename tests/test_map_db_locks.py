@@ -422,5 +422,170 @@ class TwoServersOnOneDatabase(unittest.TestCase):
             holder.close()
 
 
+class BackgroundTimersOnOneDatabase(unittest.TestCase):
+    """Two replicas ticking or starting together must not double-sweep or double-delete."""
+
+    def test_stream_sweep_only_holder_runs_when_two_replicas_tick_together(self):
+        db = FakeSharedMySQL()
+        a_in_sweep = threading.Event()
+        release_a = threading.Event()
+        fetch_callers = []
+        expire_callers = []
+
+        def fetch_streams():
+            name = threading.current_thread().name
+            fetch_callers.append(name)
+            if name == "replica-a":
+                a_in_sweep.set()
+                release_a.wait(timeout=5)
+            return [{"character": "Grug", "last_seen_seconds": 0.0, "state": "live"}]
+
+        def stream_expire(rows, now):
+            expire_callers.append(threading.current_thread().name)
+            return ["Grug"]
+
+        results = {}
+
+        def run_sweep(label):
+            results[label] = map_server.sweep_quiet_streams(clock=lambda: 10_000.0)
+
+        with (
+            mock.patch.object(map_server, "_connect", side_effect=db.connect),
+            mock.patch.object(map_server, "_fetch_streams", side_effect=fetch_streams),
+            mock.patch.object(map_server, "stream_expire", side_effect=stream_expire),
+        ):
+            t_a = threading.Thread(target=run_sweep, args=("a",), name="replica-a")
+            t_b = threading.Thread(target=run_sweep, args=("b",), name="replica-b")
+            t_a.start()
+            self.assertTrue(a_in_sweep.wait(timeout=5))
+            # Replica B ticks while Replica A holds the non-blocking lock.
+            t_b.start()
+            t_b.join(timeout=5)
+            self.assertEqual(results["b"], [])
+            release_a.set()
+            t_a.join(timeout=5)
+
+        self.assertEqual(results, {"a": ["Grug"], "b": []})
+        self.assertEqual(fetch_callers, ["replica-a"])
+        self.assertEqual(expire_callers, ["replica-a"])
+        self.assertIsNone(db.owner(map_server._STREAM_SWEEP_DB_LOCK))
+
+    def test_clip_tick_only_holder_scans_and_deletes_when_two_replicas_start_together(
+        self,
+    ):
+        db = FakeSharedMySQL()
+        a_in_scan = threading.Event()
+        release_a = threading.Event()
+        scan_callers = []
+        sweep_callers = []
+
+        def scan_clips():
+            name = threading.current_thread().name
+            scan_callers.append(name)
+            if name == "replica-a":
+                a_in_scan.set()
+                release_a.wait(timeout=5)
+            return {"written": 1, "expired": 0, "timed_out": 0}
+
+        def sweep_clips(*, sweep_partials=True):
+            sweep_callers.append(threading.current_thread().name)
+            return {"timed_out": 0, "deleted": 1, "partial": 0}
+
+        results = {}
+
+        def run_tick(label):
+            results[label] = map_server.clip_tick()
+
+        with (
+            mock.patch.object(map_server, "_connect", side_effect=db.connect),
+            mock.patch.object(map_server, "scan_clips", side_effect=scan_clips),
+            mock.patch.object(map_server, "sweep_clips", side_effect=sweep_clips),
+        ):
+            t_a = threading.Thread(target=run_tick, args=("a",), name="replica-a")
+            t_b = threading.Thread(target=run_tick, args=("b",), name="replica-b")
+            t_a.start()
+            self.assertTrue(a_in_scan.wait(timeout=5))
+            # Replica B starts its clip tick concurrently and must skip cleanly.
+            t_b.start()
+            t_b.join(timeout=5)
+            self.assertEqual(results["b"], {})
+            release_a.set()
+            t_a.join(timeout=5)
+
+        self.assertEqual(
+            results,
+            {"a": {"written": 1, "expired": 0, "timed_out": 0}, "b": {}},
+        )
+        self.assertEqual(scan_callers, ["replica-a"])
+        self.assertEqual(sweep_callers, ["replica-a"])
+        self.assertIsNone(db.owner(map_server._CLIP_SCAN_DB_LOCK))
+
+    def test_clip_tick_releases_lock_and_still_sweeps_when_scan_raises(self):
+        db = FakeSharedMySQL()
+        swept = []
+
+        def sweep_clips(*, sweep_partials=True):
+            swept.append(db.owner(map_server._CLIP_SCAN_DB_LOCK))
+            return {"timed_out": 0, "deleted": 0, "partial": 0}
+
+        with (
+            mock.patch.object(map_server, "_connect", side_effect=db.connect),
+            mock.patch.object(
+                map_server, "scan_clips", side_effect=RuntimeError("boom")
+            ),
+            mock.patch.object(map_server, "sweep_clips", side_effect=sweep_clips),
+        ):
+            with self.assertRaises(RuntimeError):
+                map_server.clip_tick()
+
+        self.assertEqual(swept, [1])
+        self.assertIsNone(db.owner(map_server._CLIP_SCAN_DB_LOCK))
+        self.assertTrue(db.connections[0].closed)
+
+    def test_clip_tick_sweeps_partial_uploads_when_database_is_down(self):
+        calls = []
+
+        def sweep_partials(root):
+            calls.append(root)
+            return 2
+
+        with (
+            mock.patch.object(
+                map_server, "_connect", side_effect=RuntimeError("db down")
+            ),
+            mock.patch.object(map_server, "_clips_root", return_value="/clips"),
+            mock.patch.object(
+                map_server.clipcutter, "sweep_partials", side_effect=sweep_partials
+            ),
+            self.assertLogs(map_server.log, level="INFO") as seen,
+            self.assertRaises(RuntimeError),
+        ):
+            map_server.clip_tick()
+
+        self.assertEqual(calls, ["/clips"])
+        self.assertEqual(
+            [r.getMessage() for r in seen.records],
+            [
+                "clip sweep after a failed scan: timed out 0, files deleted 0, "
+                "partial uploads removed 2"
+            ],
+        )
+
+    def test_mysql_lock_logs_warning_when_get_lock_returns_null(self):
+        conn = _StaticLockConn({"acquired": None})
+        with (
+            self.assertLogs(map_server.log, level="WARNING") as seen,
+            self.assertRaises(map_server.LockNotAcquiredError),
+        ):
+            with map_server._mysql_lock(
+                "wow_map_clip_scan", timeout=0, connect=lambda: conn
+            ):
+                pass
+        self.assertTrue(
+            any("wow_map_clip_scan" in r.getMessage() for r in seen.records),
+            [r.getMessage() for r in seen.records],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
