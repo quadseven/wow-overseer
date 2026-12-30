@@ -10434,6 +10434,32 @@ def _strand_fetch_first(watch, leader: str, to_go: float | None = None) -> str:
     return strandhearth.fetch_first(watch, leader, time.monotonic(), to_go)
 
 
+_FAMILY_LED_BY_SQL = (
+    "SELECT r.name FROM overseer_roster r JOIN overseer_roster head "
+    "ON head.family = r.family AND head.family <> '' "
+    "WHERE head.name = %s AND r.enabled = 1 ORDER BY r.name"
+)
+
+
+def _full_members_away(leader: str) -> tuple:
+    """(members at the bag floor, those of them out of `leader`'s reach) of a
+    family whose run waits, or ((), ()) (#2117).
+
+    Only a waiting run makes their room the family's business. Reach is
+    townerrand.out_of_reach, with anyone inside an instance read at its door,
+    so a member or a leader with no position is never away. Blocking."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_FAMILY_LED_BY_SQL, (leader,))
+        names = [str(row["name"]) for row in cur.fetchall()]
+    full = _at_floor(names, _fetch_free_slots(names)) if names else []
+    if not full or not _campaign_waiting(names):
+        return (), ()
+    doors = guildjobs.entrances()
+    places = {name: townerrand.errand_standing(at, doors)
+              for name, at in _fetch_positions(sorted({leader, *full})).items()}
+    return tuple(full), tuple(townerrand.out_of_reach(full, places, leader))
+
+
 _HEARTH_ENDS_SQL = (
     "SELECT s.map_id, s.pos_x, s.pos_y, s.pos_z, h.mapId AS home_map, "
     "h.posX AS home_x, h.posY AS home_y, h.posZ AS home_z "
@@ -15245,6 +15271,28 @@ class Bridge(discord.Client):
                         "while %s has not closed on it; the module's fetch "
                         "goes back for it first (#3183)",
                         leader, claimant, aim, stranded)
+                return False
+            _ERRAND_HOLD_SAID.pop(said, None)
+        # NOR A WALK THAT SERVES NOBODY WHO IS FULL (#2117). The run waits for
+        # bag room, every member at the floor is far off, and a sale or a
+        # mailbox serves only who stands there: the walk took the leader from
+        # the fetch and made no room. The door above waits until a member has
+        # stopped closing; this one does not. Looked up like the holds above.
+        full_away = globals().get("_full_members_away")
+        if (full_away is not None and not traveller and column != aim
+                and claimant in strandhearth.FULL_AWAY_WALKS):
+            full, away = await asyncio.to_thread(full_away, leader)
+            said = (leader, "full away")
+            if strandhearth.full_away_hold(
+                    self.__dict__.setdefault("_full_away_holds", {}),
+                    leader, full, away, time.monotonic()):
+                if _ERRAND_HOLD_SAID.get(said) != away:
+                    _ERRAND_HOLD_SAID[said] = away
+                    log.info(
+                        "town slot: %s takes no new errand (%s asked for %s) "
+                        "while its run waits for bag room and every full "
+                        "member is far off (%s); the fetch goes first (#2117)",
+                        leader, claimant, aim, ", ".join(away))
                 return False
             _ERRAND_HOLD_SAID.pop(said, None)
         now = time.monotonic()
