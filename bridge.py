@@ -7987,7 +7987,8 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
             return _spire_withdraw(family, names, rows, standing)
         move = spirerun.ending(rows, bool(standing.get("cleared")),
                                float(standing.get("age") or 0),
-                               int(standing.get("restages") or 0))
+                               int(standing.get("restages") or 0),
+                               quorum_ended=bool(standing.get("quorum_ended")))
         if move is None:
             return False
         log.info("spire: %s: %s", campaignqueue._family(family),

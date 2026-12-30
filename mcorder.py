@@ -280,6 +280,7 @@ def ending(rows: list, standing: dict) -> campaignqueue.Move | None:
         int(standing.get("restages") or 0),
         KEYWORD,
         SOURCE,
+        quorum_ended=bool(standing.get("quorum_ended")),
     )
 
 

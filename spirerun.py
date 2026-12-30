@@ -133,16 +133,35 @@ _RESTAGES = (
     "AND (a.phase = 'ENTER' OR SUBSTR(a.detail, 1, %d) = '%s')))"
     % (len(HEAD_ARRIVED), HEAD_ARRIVED)
 )
+# WHEN THE MODULE ENDS AN ORDER FOR NO QUORUM (#2571). mod-overseer writes a
+# phase=IDLE event whose detail ends with this phrase (overseer_decisions.cpp)
+# and holds IDLE permanently until a new order is given. A wipe also returns to
+# IDLE, without this suffix, because the module re-forms after sickness.
+ORDER_ENDED = "the order ends"
+_QUORUM_ENDED = (
+    "EXISTS(SELECT 1 FROM overseer_dungeon_run_event e WHERE "  # noqa: S608 - constant fragments only
+    "e.family = q.family COLLATE utf8mb4_unicode_ci "
+    "AND e.kind = 'phase' AND e.phase = 'IDLE' "
+    "AND SUBSTR(e.detail, -%d) = '%s' "
+    "AND e.created_at >= q.started_at "
+    "AND NOT EXISTS (SELECT 1 FROM overseer_dungeon_run_event a WHERE "
+    "a.family = e.family AND a.id > e.id "
+    "AND a.kind = 'phase' AND a.phase IN ('FORM', 'ENTER')))"
+    % (len(ORDER_ENDED), ORDER_ENDED)
+)
 # The standing entry: how long it has run, how long since it was written,
-# whether it has a clear, and how often its head failed the door walk since it
-# last stood at the door.
+# whether it has a clear, how often its head failed the door walk since it
+# last stood at the door, and whether the module already ended the order for
+# want of a quorum.
 STANDING_SQL = (
     "SELECT TIMESTAMPDIFF(SECOND, q.started_at, NOW()) AS age, "  # noqa: S608 - constant fragments only
     "TIMESTAMPDIFF(SECOND, q.created_at, NOW()) AS queued_age, "
     + _CLEARED
     + ") AS cleared, "
     + _RESTAGES
-    + " AS restages FROM overseer_dungeon_queue q WHERE q.id = %s"
+    + " AS restages, "
+    + _QUORUM_ENDED
+    + " AS quorum_ended FROM overseer_dungeon_queue q WHERE q.id = %s"
 )
 SHIFT_SQL = (
     "UPDATE overseer_dungeon_queue SET position = position + 1 "
@@ -485,15 +504,17 @@ def ending(
     restages: int = 0,
     keyword: str = KEYWORD,
     source: str = SOURCE,
+    quorum_ended: bool = False,
 ):
     """The campaignqueue.Move that ends a raid's own standing entry, or None.
 
     `keyword` and `source` name the raid and the self-order's writer: this
     module's, or mcorder's for Molten Core.
 
-    It ends on a clear, at the night's ceiling, or once the head has failed
-    the door walk RESTAGES_TO_END times without arriving. An operator's own
-    order is left to the operator. The next pass starts the family's next
+    It ends on a clear, when the module ended the order for want of a quorum
+    (IDLE with ORDER_ENDED), at the night's ceiling, or once the head has
+    failed the door walk RESTAGES_TO_END times without arriving. An operator's
+    own order is left to the operator. The next pass starts the family's next
     entry, because the head row has moved on. Ended without a clear, the next
     order waits out AFTER_FAILURE_SECONDS, or AFTER_NO_ENTRY_SECONDS when the
     raid never went in.
@@ -505,6 +526,8 @@ def ending(
         return None
     if cleared:
         why = "cleared"
+    elif quorum_ended:
+        why = "the module ended the order for want of a quorum at the door"
     elif int(restages) >= RESTAGES_TO_END:
         why = "the head failed the door walk %d times" % int(restages)
     elif age_seconds >= CEILING_SECONDS:
