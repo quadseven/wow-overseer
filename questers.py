@@ -491,10 +491,6 @@ _USE_ROW = re.compile(r"^use-gameobject (\d+)\s*$")
 TURN_IN_RETRY_MINUTES = 6 * 60
 # The quest ledger's reason column.
 REASON_WIDTH = 255
-# Quest errands find a live NPC within 20 yards, while spawn walks end at the
-# stored spawn position. Stop near the creature spawn so movement leaves as
-# much of that search radius as possible. Keep object approaches wider to avoid
-# ending inside a large object's collision area.
 # A QUESTER BUYS A HELD QUEST'S ITEM (#2002). Look To The Stars asks for one Bronze
 # Tube, which its best droppers give in under 2 percent of kills and a vendor near
 # its giver sells for 8 silver. The move is the two rows the guild members buy
@@ -517,6 +513,10 @@ BUY_WAITS = {
     "item is for the other faction": 24 * 60,
     "item is not bought with gold": 24 * 60,
 }
+# Quest errands find a live NPC within 20 yards, while spawn walks end at the
+# stored spawn position. Stop near the creature spawn so movement leaves as
+# much of that search radius as possible. Keep object approaches wider to avoid
+# ending inside a large object's collision area.
 QUESTER_NPC_NEAR = 1
 QUESTER_OBJECT_NEAR = 12
 QUESTER_HUNT_NEAR = 12
@@ -571,8 +571,6 @@ STARTERS_SQL = questworld.QUESTER_STARTERS_SQL
 ENDERS_SQL = questworld.ENDERS_SQL
 SUMMONED_NPCS_SQL = questworld.SUMMONED_NPCS_SQL
 
-# The questers: where each stands (the snapshot, fresh within two minutes),
-# its quest log with each quest's counters summed, and what it was rewarded.
 # THE SHOPS THAT SELL A REQUIRED ITEM (#2002): gold lines of vendors that always
 # stand on a classic continent, one row per (item, spawn). A limited line counts:
 # the module answers "vendor is out of stock" and the buy waits (BUY_WAITS).
@@ -593,6 +591,8 @@ SHOP_SQL = (
     + ") <> 0 AND "
     + towntrip.REAL_SPAWN_SQL
 )
+# The questers: where each stands (the snapshot, fresh within two minutes),
+# its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, c.money, "
     "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
