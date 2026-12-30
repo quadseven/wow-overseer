@@ -54082,17 +54082,35 @@ def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
     return out
 
 
+_CROSSING_LEAVE_SQL = "SELECT value FROM overseer_build WHERE name = '%s'" % (
+    classwindow.LEAVE_FACT)
+
+
+def _crossing_leave_supported() -> bool:
+    """Whether the running module takes a leave on a crossing row. Unread is no."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_CROSSING_LEAVE_SQL)
+            return classwindow.leave_supported((cur.fetchone() or {}).get("value"))
+    except Exception:
+        log.exception("class window: the module's build could not be read; nobody crosses")
+        return False
+
+
 def _note_class_trip(step, now: float) -> None:
     """A family member set off on a class quest walk inside its window. One that
     cannot be noted is no trip: the step goes on and nothing waits for it."""
     try:
         seen = _CLASS_OPEN.get(step.holder)
         spot = getattr(step.move, "spot", None)
-        if (seen is None or spot is None or step.walk is None
-                or step.action != classquest.ACTION):
+        crosses = _is_crossing(step)
+        if (seen is None or step.action != classquest.ACTION
+                or not (crosses or (spot is not None and step.walk is not None))):
             return
-        seconds = min(seen.window.left, classwindow.trip_seconds(
-            familyclass._yards(seen.member, spot), seen.window))
+        # A crossing is given its whole leave: how long the boat takes is not known.
+        seconds = seen.window.left if crosses else min(
+            seen.window.left, classwindow.trip_seconds(
+                familyclass._yards(seen.member, spot), seen.window))
         _CLASS_TRIPS[step.holder] = classwindow.Trip(
             step.holder, seen.family, seen.window.kind, now + seconds, time.time())
     except Exception:
@@ -54122,8 +54140,9 @@ def _class_trips_now(names) -> list:
         with _connect() as conn, conn.cursor() as cur:
             for trip in trips:
                 cur.execute(classwindow.TRIP_ROW_SQL, (
-                    trip.name, guildjobs.source_for(classquest.ACTION, trip.name),
-                    guildjobs.source_for(classquest.ACTION + "-walk", trip.name),
+                    trip.name, *(guildjobs.source_for(action, trip.name) for action in (
+                        classquest.ACTION, classquest.ACTION + "-walk",
+                        classquest.CROSS_ACTION, "hearth")),
                     int(trip.began)))
                 if classwindow.over(trip, cur.fetchone()):
                     _CLASS_TRIPS.pop(trip.name, None)
@@ -54194,9 +54213,11 @@ def _family_class_state(facts) -> tuple:
         leader = family_of.get(m.name)
         return windows.get(leader) if m.map_id == lands.get(leader) else None
 
+    leave = (any(w.kind == classwindow.NO_QUORUM for w in windows.values())
+             and _crossing_leave_supported())
     candidates = [
         dataclasses.replace(m, individual_class_walk=m.name in individual_walkers,
-                            class_window=window_of(m))
+                            class_window=window_of(m), crossing_leave=leave)
         for m in members if m.name in idle
     ]
     # A member on a town errand is busy though the claims table does not say so
@@ -54227,8 +54248,10 @@ def _family_danger(members, book, recent) -> dict:
         try:
             # The move the walk makes (walls and avoids), and only for a member
             # that would walk: one in reach, or held for distance, needs no read.
-            spot = guildjobs.class_move_spot(m, book, recent)
-            if spot is None or not familyclass.needs_ground_read(m, spot):
+            spot = guildjobs.family_ground_spot(m, book, recent)
+            across = spot is not None and int(spot.map_id) != int(m.map_id or 0)
+            if spot is None or not (across and m.crossing_leave
+                                    or familyclass.needs_ground_read(m, spot)):
                 continue
             top = _gather_danger(int(spot.map_id), float(spot.x), float(spot.y))
         except (pymysql.err.MySQLError, OSError, TypeError, ValueError):

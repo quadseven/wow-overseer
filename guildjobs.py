@@ -126,6 +126,7 @@ import classask
 import classic
 import classhunt
 import classquest
+import classwindow
 import familyclass
 import council
 import craft
@@ -863,6 +864,8 @@ class Member:
     individual_class_walk: bool = False
     # The family's open class window (classwindow.Window, #4431), or None.
     class_window: object = None
+    # The running module takes a leave on a crossing row (classwindow, #4431).
+    crossing_leave: bool = False
     # Completed quest -> personal bank stacks missing from the bags (#4400).
     quest_withdrawals: dict = field(default_factory=dict)
     quest_banker: classquest.Spawn | None = None
@@ -7985,14 +7988,17 @@ def _plan_family_class_member(
         log_riding_hold(m, family_riding_hold(m, recent))
         mount()
         return
-    gap_hold = familyclass.holds(m, step.move, recent)
+    # A crossing was judged whole when it was planned (_family_cross_step).
+    crosses = step.move.kind == classquest.CROSS
+    gap_hold = "" if crosses else familyclass.holds(m, step.move, recent)
     log_riding_hold(m, ("class_step_first", "gap_hold")[bool(gap_hold)])
     if gap_hold:
         class_holds[m.name] = _class_hold_reason(m.name, gap_hold)
         _release_slots(m.name, far, None)
         mount()
         return
-    unsafe = familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+    ground = replace(step.move, spot=step.spot) if crosses else step.move
+    unsafe = familyclass.danger_hold(m, ground, (danger or {}).get(m.name))
     if boats.slots.rations(step):
         why = _queue_class_boat(m, step, recent, boats, busy, unsafe)
         if why:
@@ -12807,6 +12813,88 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
 # that landed for a class quest in one day, eight crossed to the same map twice or
 # more. So the crossing for a finished quest carries the walk to its ender and the
 # hand-in, and the bridge writes them when it lands (bridge._class_cross_row).
+def _family_cross_step(m, move, recent, book, cap):
+    """(step or None, why it is held): a family follower's hand-in across the
+    sea (#4431): the crossing with a leave, the walk to the ender, the hand-in
+    and the hearthstone home. Every row after the crossing is written ashore."""
+    quest = book.quest(move.quest)
+    kind, spawns, use = classquest.next_work(quest, m)
+    if kind != classquest.TURN_IN or use is not None:
+        return None, familyclass.NOT_A_GAP_STEP
+    if not (m.alive and m.online and m.follows and m.individual_class_walk):
+        return None, "%s is no follower that may leave its family now" % m.name
+    spot = next(
+        (
+            s
+            for s in classquest.own_side(m, spawns)
+            if int(s.map_id) == int(move.to_map)
+        ),
+        None,
+    )
+    if spot is None:
+        return None, familyclass.CROSSING_HOLD % m.name
+    shores = weaponskill.LANDINGS.get(
+        (guildlevel.side_of(getattr(m, "race", None)), int(move.to_map)), ()
+    )
+    pier = _nearest_landing(m)
+    if not shores or pier is None or not pier_walk_fits(pier[3]):
+        return None, "%s stands too far from its boat" % m.name
+    # Which landing the boat takes is the module's choice: the far one counts.
+    ashore = max(math.hypot(spot.x - x, spot.y - y) for _node, x, y in shores)
+    long = classwindow.crossing_refusal(ashore, m.class_window)
+    if long:
+        return None, "%s's %s" % (m.name, long)
+    if (
+        m.home_map is None
+        or int(m.home_map) != int(m.map_id)
+        or _cooling(m, "hearth", recent)
+    ):
+        return None, "%s's hearthstone does not bring it home now" % m.name
+    if class_crossing_cooling(m.name, recent):
+        return None, "%s's last crossing is young" % m.name
+    rows = _landing_rows(m, move, book, recent, cap)
+    if len(rows) < 2:
+        return None, "%s cannot hand in at once when it lands" % m.name
+    cross = guildcorps.Row(
+        "job",
+        "%s leave:%d"
+        % (
+            classquest.cross_command(move.to_map),
+            classwindow.leave_minutes(m.class_window),
+        ),
+        "",
+        source_for(classquest.CROSS_ACTION, m.name),
+    )
+    home = guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
+    said = "%s, hands it in and hearths home" % move.said
+    return (
+        guildcorps.Step(
+            m.name,
+            classquest.ACTION,
+            int(move.quest),
+            said,
+            rows=(cross, *rows, home),
+            goal=classquest.MAP_WORDS.get(int(move.to_map), ""),
+            spot=spot,
+            move=move,
+        ),
+        "",
+    )
+
+
+def family_ground_spot(m, book, recent, now=0.0):
+    """The spot whose ground a family member's class step is judged on: where the
+    walk goes, or the ender across the sea."""
+    if m.crossing_leave and m.class_window is not None:
+        move, _blocked = _class_move(
+            with_recent_takes(m, recent), book, recent, None, now
+        )
+        if move is not None and move.kind == classquest.CROSS:
+            step, _held = _family_cross_step(m, move, recent, book, 0.0)
+            return step.spot if step is not None else None
+    return class_move_spot(m, book, recent, now)
+
+
 def _landing_rows(m, move, book, recent, cap) -> tuple:
     """Walk to the orb quest's starter, or to the use it is left at, or to a
     finished quest's ender. Walk alone if the bags cannot hold the quest items.
@@ -13800,7 +13888,11 @@ def class_step(
         return None, "", note
     if m.role == FAMILY:
         # A roster family member takes only a class step it can make in the gap
-        # between two runs (familyclass.py, #2336).
+        # between two runs (familyclass.py, #2336), or a hand-in across the sea
+        # in the wait after a missed quorum (_family_cross_step).
+        if move.kind == classquest.CROSS and m.crossing_leave:
+            step, held = _family_cross_step(m, move, recent, book, cap)
+            return step, step.said if step else "", _join(note, held) if held else note
         held = familyclass.holds(m, move, recent)
         if not held and move.spot is not None:
             if across_the_water(m, _class_spot(move)):
@@ -16348,7 +16440,8 @@ def _cross_dest_of(command) -> int:
     """The map id of a `cross-to-map map:<id>` or `ride-to-stop map:<id> ...`
     command, else 0."""
     found = re.match(
-        r"(?:cross-to-map map:(\d+)\s*$|ride-to-stop map:(\d+) )", str(command or "")
+        r"(?:cross-to-map map:(\d+)(?: leave:\d+)?\s*$|ride-to-stop map:(\d+) )",
+        str(command or ""),
     )
     return int(found.group(1) or found.group(2)) if found else 0
 
