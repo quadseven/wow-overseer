@@ -29861,6 +29861,12 @@ class Bridge(discord.Client):
         if classquest.is_cross_row(row.command):
             await self._class_cross_row(step, row, cap)
             return False
+        # A family druid's teleport with a leave: its quest there, then home.
+        if guildjobs.leave_cast(row.command):
+            if await self._job_row(step, row, cap):
+                await self._errand_then_home(
+                    step, jobwalks.rows_after(step, row), cap, "stands in Moonglade")
+            return False
         # A class quest hunt row (classhunt.py) is followed to its end.
         if classhunt.is_hunt_row(row.command):
             await self._class_hunt_row(step, row)
@@ -29975,7 +29981,22 @@ class Bridge(discord.Client):
             log.info("guild jobs: %s did not land (crossing row %d): %s", step.holder,
                      row_id, str((answer or {}).get("detail") or "no answer"))
             return
-        await self._run_rest(step, rest, cap)
+        await self._errand_then_home(step, rest, cap)
+
+    async def _errand_then_home(self, step, rest, cap: float, why="is ashore") -> None:
+        """Run what a member does across the sea, then its hearth home when the
+        step has one, also after an errand that failed (#4431)."""
+        home = rest[-1] if rest and rest[-1].kind == "hearth" else None
+        errand = rest[:-1] if home is not None else rest
+        if errand:
+            await self._run_rest(step, errand, cap, why)
+        if home is None:
+            return
+        if await asyncio.to_thread(_on_its_leaders_land, step.holder):
+            log.info("class window: %s stands on its leader's land; it follows and "
+                     "keeps its stone", step.holder)
+            return
+        await self._run_step_row(step, home, cap)
 
     async def _orb_ashore(self, step, row_id: int, rest, cap: float) -> None:
         """Follow one click, including a click found at restart. Never click twice."""
@@ -54266,22 +54287,65 @@ def _crossing_leave_supported() -> bool:
         return False
 
 
+# A member's newest finished cast or hearth. `unchanged` is one that left the
+# character where it was.
+_NEWEST_CAST_SQL = (
+    "SELECT status FROM overseer_command WHERE target_name = %s "
+    "AND kind IN ('hearth', 'cast') "
+    "AND status NOT IN ('pending', 'claimed', 'verifying') ORDER BY id DESC LIMIT 1")
+
+
+def _casts_failed(members) -> set:
+    """The druids of `members` whose newest cast did not start, or whose rows
+    could not be read: none of them is asked to teleport (#4431)."""
+    druids = [m.name for m in members
+              if classquest.MOONGLADE_SPELL in (m.known or ())]
+    if not druids:
+        return set()
+    failed = set()
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            for name in druids:
+                cur.execute(_NEWEST_CAST_SQL, (name,))
+                if (cur.fetchone() or {}).get("status") == "unchanged":
+                    failed.add(name)
+    except Exception:
+        log.exception("class window: the newest casts could not be read; no druid "
+                      "teleports")
+        return set(druids)
+    return failed
+
+
+def _on_its_leaders_land(name: str) -> bool:
+    """Whether a member on a class quest trip stands on its leader's map. Unread
+    is no: its stone brings it home as planned."""
+    trip = _CLASS_TRIPS.get(name)
+    if trip is None:
+        return False
+    at = _fetch_positions([name, trip.family])
+    maps = [(at.get(n) or {}).get("map_id") for n in (name, trip.family)]
+    return maps[0] is not None and maps[0] == maps[1]
+
+
 def _note_class_trip(step, now: float) -> None:
     """A family member set off on a class quest walk inside its window. One that
     cannot be noted is no trip: the step goes on and nothing waits for it."""
     try:
         seen = _CLASS_OPEN.get(step.holder)
         spot = getattr(step.move, "spot", None)
-        crosses = _is_crossing(step)
+        teleports = any(guildjobs.leave_cast(r.command) for r in step.rows)
+        away = teleports or _is_crossing(step)
         if (seen is None or step.action != classquest.ACTION
-                or not (crosses or (spot is not None and step.walk is not None))):
+                or not (away or (spot is not None and step.walk is not None))):
             return
-        # A crossing is given its whole leave: how long the boat takes is not known.
-        seconds = seen.window.left if crosses else min(
+        # A trip across the sea is given the whole window: how long a boat takes
+        # is not known, and its hearth home ends it sooner.
+        seconds = seen.window.left if away else min(
             seen.window.left, classwindow.trip_seconds(
                 familyclass._yards(seen.member, spot), seen.window))
         _CLASS_TRIPS[step.holder] = classwindow.Trip(
-            step.holder, seen.family, seen.window.kind, now + seconds, time.time())
+            step.holder, seen.family, seen.window.kind, now + seconds, time.time(),
+            away)
     except Exception:
         log.exception("class window: %s's trip could not be noted; no run waits for it",
                       step.holder)
@@ -54311,7 +54375,7 @@ def _class_trips_now(names) -> list:
                 cur.execute(classwindow.TRIP_ROW_SQL, (
                     trip.name, *(guildjobs.source_for(action, trip.name) for action in (
                         classquest.ACTION, classquest.ACTION + "-walk",
-                        classquest.CROSS_ACTION, "hearth")),
+                        classquest.CROSS_ACTION, classquest.MOONGLADE_ACTION, "hearth")),
                     int(trip.began)))
                 if classwindow.over(trip, cur.fetchone()):
                     _CLASS_TRIPS.pop(trip.name, None)
@@ -54382,11 +54446,12 @@ def _family_class_state(facts) -> tuple:
         leader = family_of.get(m.name)
         return windows.get(leader) if m.map_id == lands.get(leader) else None
 
-    leave = (any(w.kind == classwindow.NO_QUORUM for w in windows.values())
-             and _crossing_leave_supported())
+    leave = bool(windows) and _crossing_leave_supported()
+    failed = _casts_failed(m for m in members if m.name in idle) if leave else ()
     candidates = [
         dataclasses.replace(m, individual_class_walk=m.name in individual_walkers,
-                            class_window=window_of(m), crossing_leave=leave)
+                            class_window=window_of(m), crossing_leave=leave,
+                            cast_failed=m.name in failed)
         for m in members if m.name in idle
     ]
     # A member on a town errand is busy though the claims table does not say so

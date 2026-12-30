@@ -238,7 +238,9 @@ class TheTripAcross(CrossingTest):
         with mock.patch.object(bridge, "_connect", return_value=conn):
             bridge._class_trips_now([m.name])
         _sql, args = cur.execute.call_args.args
-        self.assertEqual({r.source for r in step.rows}, set(args[1:-1]))
+        # A druid's teleport is no row of a shaman's step (test_classwindow_glade).
+        teleport = guildjobs.source_for(classquest.MOONGLADE_ACTION, m.name)
+        self.assertEqual({r.source for r in step.rows} | {teleport}, set(args[1:-1]))
 
 
 class TheModuleIsAsked(unittest.TestCase):
