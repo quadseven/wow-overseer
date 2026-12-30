@@ -9,6 +9,7 @@ BuyPrice 10000) and needs Riding 75.
 The examples: Grug, a level 43 human warrior, and Bonk, a level 25 Draenei.
 """
 
+import dataclasses
 import unittest
 
 import guildjobs
@@ -108,6 +109,88 @@ class WhereTheVendorIs(unittest.TestCase):
         )
 
 
+HORDE = 690  # item_template.AllowableRace of every Horde race
+ALLIANCE = 1101
+ORC, TROLL = 2, 8
+
+
+def horse(entry, price, rank, **over):
+    """A skeletal horse of Tirisfal's seller: any Horde race may buy one."""
+    return mountbuy.Offer(
+        4731,
+        entry,
+        price,
+        rank,
+        0,
+        "Horse %d" % entry,
+        **dict(dict(races=HORDE, x=2250.0, y=328.0), **over),
+    )
+
+
+BONES = (horse(13331, 10000, 75), horse(13334, 100000, 150))
+WOLF = mountbuy.Offer(
+    3362, 1132, 10000, 75, 1, "Wolf", races=HORDE, x=2159.0, y=-4654.0
+)
+RAPTOR = mountbuy.Offer(
+    7952, 8588, 10000, 75, 1, "Raptor", races=HORDE, x=-858.0, y=-4883.0
+)
+
+
+class AnySellerOfItsSide(unittest.TestCase):
+    """The world lets every race of a side buy from every mount seller of that
+    side, and a member's own race's seller may stand across the water (#2642)."""
+
+    def pick(self, stock, **over):
+        return decide(
+            **dict(
+                dict(
+                    name="Snaga",
+                    level=60,
+                    race=ORC,
+                    riding=(150, 150),
+                    money=5000000,
+                    facts=mountbuy.Facts(False, stock),
+                ),
+                **over,
+            )
+        )
+
+    def test_another_races_seller_on_its_map_will_do(self):
+        d = self.pick((WOLF,) + BONES, riding=RIDES)
+        self.assertEqual((mountbuy.BUY, 13331), (d.kind, d.offer.entry))
+
+    def test_its_own_races_seller_comes_first_on_the_same_map(self):
+        d = self.pick((RAPTOR, WOLF), map_id=1, x=-850.0, y=-4880.0 + 500)
+        self.assertEqual(WOLF, d.offer)
+
+    def test_then_the_nearest(self):
+        near = mountbuy.Offer(
+            3685, 15277, 10000, 75, 1, "Kodo", races=HORDE, x=0.0, y=0.0
+        )
+        for spot, want in (((-800.0, -4800.0), RAPTOR), ((10.0, 10.0), near)):
+            d = self.pick((near, RAPTOR), map_id=1, x=spot[0], y=spot[1])
+            self.assertEqual(want, d.offer)
+
+    def test_the_seller_it_stands_beside_beats_its_own_races(self):
+        d = self.pick((RAPTOR, WOLF), map_id=1, x=-857.0, y=-4882.0)
+        self.assertEqual((RAPTOR, True), (d.offer, d.beside))
+
+    def test_the_fast_one_when_skill_and_gold_allow(self):
+        self.assertEqual(13334, self.pick(BONES).offer.entry)
+        self.assertEqual(13331, self.pick(BONES, riding=RIDES).offer.entry)
+        self.assertEqual(13331, self.pick(BONES, money=100000, reserve=1).offer.entry)
+
+    def test_never_the_other_sides_nor_one_that_wants_a_name_there(self):
+        for over in (dict(races=ALLIANCE), dict(races=0), dict(reputation=68)):
+            d = self.pick((WOLF, horse(1, 10000, 75, **over)))
+            self.assertEqual("", d.kind, over)
+            self.assertIn("stands on another map", d.why)
+
+    def test_beside_is_a_few_yards_and_a_known_spot(self):
+        for x, beside in ((2256.9, True), (2258.0, False), (None, False)):
+            self.assertIs(beside, self.pick(BONES, x=x, y=328.0).beside)
+
+
 class ACarriedMount(unittest.TestCase):
     def test_a_carried_mount_item_is_used_not_bought_again(self):
         d = decide(carried=((5656, 15, 5),), money=0)
@@ -130,6 +213,21 @@ class TheRow(unittest.TestCase):
             "name": "Reins of the Pinto",
         }
         self.assertEqual(PINTO, mountbuy.offer_from_row(row))
+
+    def test_the_row_says_who_may_buy_and_where_the_seller_stands(self):
+        row = dict(
+            vendor=4731,
+            entry=13331,
+            price=10000,
+            rank=75,
+            map_id=0,
+            name="Horse 13331",
+            races=690,
+            reputation=0,
+            x=2250.0,
+            y=328.0,
+        )
+        self.assertEqual(BONES[0], mountbuy.offer_from_row(row))
 
 
 def grug(**over):
@@ -169,6 +267,14 @@ class TheMountWalk(unittest.TestCase):
             [(r.kind, r.command) for r in step.rows],
         )
         self.assertIn("Grug walks to its race's mount vendor to buy", step.said)
+
+    def test_beside_the_seller_it_buys_without_a_walk(self):
+        pinto = dataclasses.replace(PINTO, x=-9460.0, y=65.0)
+        facts = mountbuy.Facts(False, (pinto,))
+        step, note = guildjobs.mount_step(grug(), facts, (), 100)
+        self.assertEqual(("", None), (note, step.walk))
+        self.assertEqual(["buy", "cast"], [r.kind for r in step.rows])
+        self.assertIn("beside it", step.said)
 
     def test_a_carried_mount_is_only_used(self):
         held = guildjobs.Carried(9001, 2414, 1, 15, 5, name="Reins of the Pinto")
