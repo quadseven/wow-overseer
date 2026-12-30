@@ -1765,6 +1765,9 @@ class _Board:
     # without deadlocking when every tank is in a queue (#4863).
     all_mates: tuple = ()
     releasable_tanks: frozenset = frozenset()
+    # Molten Core seats held for a class quest except for the dungeon(s) that
+    # their own class quest needs (#4431): name -> frozenset of door keywords.
+    class_quest_doors: dict = field(default_factory=dict)
 
     @property
     def free(self) -> dict:
@@ -1773,6 +1776,10 @@ class _Board:
     def passing(self, name: str) -> bool:
         """Held for a moment only (combat): waited out, not closed over."""
         return self.held.get(name, "offline") in PASSING
+
+    def blocked_for_door(self, name: str, keyword: str) -> bool:
+        allowed = self.class_quest_doors.get(name)
+        return allowed is not None and keyword not in allowed
 
     def current(self, ask: Ask) -> list:
         return [a for a in self.by_ask.get(ask.id, []) if a.id not in self.gone]
@@ -1836,7 +1843,7 @@ def _ending(board: _Board, ask: Ask) -> tuple | None:
     asker_gone = ask.asker not in board.free_mates and (
         asker_held not in PASSING and asker_held != ON_A_GUILD_JOB
     )
-    if door is None or asker_gone:
+    if door is None or asker_gone or board.blocked_for_door(ask.asker, ask.target):
         return "cancel", ""
     return None
 
@@ -1853,7 +1860,8 @@ def _close(board: _Board, live: list) -> tuple:
             withdraw += [
                 a.id
                 for a in yeses
-                if a.member not in board.free_mates and not board.passing(a.member)
+                if (a.member not in board.free_mates and not board.passing(a.member))
+                or board.blocked_for_door(a.member, ask.target)
             ]
             continue
         how, line = ending
@@ -1871,7 +1879,9 @@ def _form(board: _Board, still: list, can_form: bool) -> tuple:
     form, filled = None, []
     free = board.free
     for ask in still:
-        if (ask.asker, ask.target) in board.wipe_barred_doors:
+        if (ask.asker, ask.target) in board.wipe_barred_doors or board.blocked_for_door(
+            ask.asker, ask.target
+        ):
             continue
         door = board.doors[ask.target]
         holders = _fragment_holders(board, door)
@@ -1881,8 +1891,9 @@ def _form(board: _Board, still: list, can_form: bool) -> tuple:
                 n: m
                 for n, m in free.items()
                 if (n, ask.target) not in board.wipe_barred_doors
+                and not board.blocked_for_door(n, ask.target)
             }
-            if board.wipe_barred_doors
+            if board.wipe_barred_doors or board.class_quest_doors
             else free
         )
         seated = seat(ask, board.current(ask), eligible, door, faction, holders)
@@ -1976,7 +1987,12 @@ def _candidates(board: _Board, ask: Ask, open_seats: list, spoken: set) -> list:
     )
     options = []
     for name, mate in board.free_mates.items():
-        if mate.member.guild != ask.guild or name in spoken or name in before:
+        if (
+            mate.member.guild != ask.guild
+            or name in spoken
+            or name in before
+            or board.blocked_for_door(name, door.keyword)
+        ):
             continue
         if (name, ask.target) in board.wipe_barred_doors:
             continue
@@ -2831,6 +2847,7 @@ def plan_pass(
     fire_asks_today=None,
     fire_askers_today=frozenset(),
     wipe_barred_doors=frozenset(),
+    class_quest_doors=None,
 ) -> Pass:
     """One pass of the social layer.
 
@@ -2870,6 +2887,7 @@ def plan_pass(
         lent,
         recipes,
     )
+    board.class_quest_doors = dict(class_quest_doors or {})
     live = [a for a in asks if a.state in LIVE_ASKS and a.kind == KIND_DUNGEON]
     expire, cancel, withdraw, still = _close(board, live)
     # The bars read the asks as this pass leaves them, not as they were read.
