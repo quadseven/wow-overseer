@@ -221,6 +221,7 @@ class Seat:
     role: str = ""
     yards_from_meeting: float | None = None
     busy: bool = False
+    class_quest_away: bool = False
 
 
 @dataclass(frozen=True)
@@ -504,6 +505,8 @@ def _free_fault(seat: Seat, taken: frozenset) -> str:
         return "the character is following someone"
     if seat.family_campaign:
         return "a family campaign is armed"
+    if seat.class_quest_away:
+        return "the character is away on a class quest"
     return ""
 
 
@@ -630,6 +633,7 @@ def _needed(
         other.name != seat.name
         and other.raid_map == DEST_MAP
         and _as_int(other.map_id) == meeting_map
+        and not other.class_quest_away
         for other in seats
     )
 

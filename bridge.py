@@ -7930,6 +7930,28 @@ def _fetch_module_crossing() -> str:
     return str((row or {}).get("value") or "")
 
 
+# WHETHER THE MODULE KEEPS NON-HEAD FAMILY SEATS AT THE MEETING STONE (#2571).
+# Its build report carries `stone_stander = stone` when it does; no row or no
+# overseer_build table fails closed to today's behaviour.
+_MODULE_STONE_STANDER_SQL = (
+    "SELECT value FROM overseer_build WHERE name = 'stone_stander'"
+)
+
+
+def _fetch_module_stone_stander() -> bool:
+    """Whether the module's build report declares `stone_stander = stone`."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_MODULE_STONE_STANDER_SQL)
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return False
+        log.warning("raid stone: reading overseer_build stone_stander failed: %s", exc)
+        return False
+    return stonegather.family_clickers_supported((row or {}).get("value"))
+
+
 # The family column arrives with tracker-f8b83909's SQL; a roster without it
 # is one family, keyed ''. A roster without the campaign columns cannot run a
 # queue at all, and reads as nobody.
@@ -17694,13 +17716,18 @@ class Bridge(discord.Client):
         books = self.__dict__.setdefault("_raid_stone_asked", {})
         for gone in set(books) - {order[1] for order in orders}:
             del books[gone]
+        if not orders:
+            return False
+        allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
         moved = False
         for order in orders:
             book = books.setdefault(order[1], {"seats": {}, "released": False})
-            moved = await self._raid_stone_step(order, book) or moved
+            moved = await self._raid_stone_step(
+                order, book, allow_family=allow_family) or moved
         return moved
 
-    async def _raid_stone_step(self, order, book: dict) -> bool:
+    async def _raid_stone_step(self, order, book: dict, *,
+                               allow_family: bool | None = None) -> bool:
         """Summon one seat for one order, or let its pair go. True for a summon."""
         family, _queue_id, seats, stone, inside = order
         now = time.monotonic()
@@ -17714,12 +17741,29 @@ class Bridge(discord.Client):
                 seats, stone, inside, asked, door=door, stalled=stalled):
             await self._raid_stone_release(family, stone, book)
             return False
+        if allow_family is None:
+            allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
         step = stonegather.summon(
-            seats, stone, inside, asked, door=door, stalled=stalled)
+            seats,
+            stone,
+            inside,
+            asked,
+            allow_family=allow_family,
+            door=door,
+            stalled=stalled,
+        )
         if step is None:
-            if not book["released"] and len(stonegather.clickers(seats, stone)) < 2:
+            if (not book["released"]
+                    and len(stonegather.clickers(
+                        seats, stone, allow_family=allow_family)) < 2):
                 await self._raid_stone_regather(
-                    family, seats, stone, book, walks=walks)
+                    family,
+                    seats,
+                    stone,
+                    book,
+                    allow_family=allow_family,
+                    walks=walks,
+                )
             return False
         answer = await self._raid_stone_summon(step)
         said = answer.get("detail") or answer.get("status") or "no answer"
@@ -17734,6 +17778,7 @@ class Bridge(discord.Client):
 
     async def _raid_stone_regather(self, family: str, seats, stone,
                                    book: dict, *,
+                                   allow_family: bool = False,
                                    walks: dict | None = None) -> None:
         """Send up to two raid seats to the stone when an active raid has no pair."""
         if walks is None:
@@ -17747,7 +17792,8 @@ class Bridge(discord.Client):
             pending.discard(name)
             if walk is None or not walk.no_try:
                 tries[name] = tries.get(name, 0) + 1
-        step = stonegather.regather(seats, stone, walks, tries)
+        step = stonegather.regather(
+            seats, stone, walks, tries, allow_family=allow_family)
         for name in step.walkers:
             row_id = await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
                 "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
@@ -23113,9 +23159,13 @@ class Bridge(discord.Client):
         # The keep cap gives way too (#747), only by what the forecast allots
         # each holder, so the guild never drops below its target in one sweep.
         forecast = await asyncio.to_thread(_bank_forecast, names)
+        # The banked stacks share the allotment (#747): the bank pass takes
+        # the freed ones out, and they are listed once they are in the bags.
+        banked = await asyncio.to_thread(_fetch_banked_materials, names)
         over = clearance.material_surplus(
             materials_over, materials.REAGENTS,
-            over_target=forecast.over_target, release=forecast.release)
+            over_target=forecast.over_target, release=forecast.release,
+            banked=banked)
         surplus_rows = [dict(row, material_surplus=True)
                         for row in materials_over if row["item_guid"] in over]
         # WHAT A MEMBER TOOK OUT OF THE VAULT FOR THE HOUSE (bankforecast) is
@@ -42649,7 +42699,7 @@ def _start_family_carry(carry: familycarry.Carry, family_names: list) -> int:
         cur.execute(
             "INSERT INTO overseer_guild_run (guild, band, composition, keyword, tank, "
             "proposer, members, dungeon_by, composition_by, carry_start) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'family-carry', 'roster', %s)",
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'roster', %s)",
             (
                 comp.tank.guild[:24],
                 guildrun.band_of(comp.levels)[:8],
@@ -42658,6 +42708,7 @@ def _start_family_carry(carry: familycarry.Carry, family_names: list) -> int:
                 comp.tank.name[:12],
                 carry.family[:12],
                 guildrun.members_text(comp)[:255],
+                familycarry.CHOSEN_BY,
                 carry_start,
             ),
         )
@@ -43786,6 +43837,145 @@ def _raid_ferry_lineup(guild):
     return names, roles
 
 
+def _raid_ferry_called(owner) -> set:
+    """Seats currently called by a raid order (claims.RAID_ORDER)."""
+    claims_store = getattr(owner, "_claims", None)
+    if claims_store is None:
+        return set()
+    return set(claims_store.walks.holders().get(claims.RAID_ORDER, ()))
+
+
+def _raid_ferry_class_crossings(cur):
+    """Recent outward/return class-quest crossings, or () on a read failure."""
+    prefix = guildjobs.source_for(classquest.CROSS_ACTION, "%")
+    sql = (
+        "SELECT target_name, command, source, status, "
+        "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age "
+        "FROM overseer_command "
+        "WHERE source LIKE %s AND status IN ('applied', 'unchanged') "
+        "AND created_at > NOW() - INTERVAL 1 DAY"
+    )
+    try:
+        cur.execute(sql, (prefix,))
+        return guildjobs.recent_from_rows(list(cur.fetchall()))
+    except Exception:
+        log.exception("raid ferry runner failed for the class crossing read")
+        return ()
+
+
+def _raid_ferry_class_away(owner, cur, members) -> set:
+    """Members away on a class-quest crossing within
+    guildjobs.RAID_CLASS_AWAY_MINUTES whose class quest is not done.
+
+    Any unreadable table degrades to empty so the ferry stays as it is today.
+    """
+    recent = _raid_ferry_class_crossings(cur)
+    if not recent:
+        return set()
+    candidates = [
+        row
+        for row in members or ()
+        if guildjobs.class_quest_away(
+            str(row.get("name") or ""),
+            recent,
+            raid_map=raidferry.DEST_MAP,
+            has_class_quest=True,
+        )
+    ]
+    if not candidates:
+        return set()
+    book = getattr(owner, "_class_book", None) or _CLASS_BOOK
+    if book is None:
+        return set()
+    guids = sorted(
+        {
+            _raid_ferry_int(row.get("guid"))
+            for row in candidates
+            if _raid_ferry_int(row.get("guid")) > 0
+        }
+    )
+    if not guids:
+        return set()
+    marks = ", ".join(["%s"] * len(guids))
+    qlog: dict = {}
+    qdone: dict = {}
+    qspells: dict = {}
+    try:
+        cur.execute(
+            "SELECT guid, quest, status FROM character_queststatus "  # noqa: S608
+            "WHERE guid IN (" + marks + ")",
+            tuple(guids),
+        )
+        for row in cur.fetchall():
+            qlog.setdefault(_raid_ferry_int(row.get("guid")), {})[
+                _raid_ferry_int(row.get("quest"))
+            ] = _raid_ferry_int(row.get("status"))
+        cur.execute(
+            "SELECT guid, quest FROM character_queststatus_rewarded "  # noqa: S608
+            "WHERE guid IN (" + marks + ")",
+            tuple(guids),
+        )
+        for row in cur.fetchall():
+            qdone.setdefault(_raid_ferry_int(row.get("guid")), set()).add(
+                _raid_ferry_int(row.get("quest"))
+            )
+        spell_ids = book.spell_ids()
+        if spell_ids:
+            smarks = ", ".join(["%s"] * len(spell_ids))
+            cur.execute(
+                "SELECT guid, spell FROM character_spell "  # noqa: S608
+                "WHERE guid IN (" + marks + ") AND spell IN (" + smarks + ")",
+                (*guids, *spell_ids),
+            )
+            for row in cur.fetchall():
+                qspells.setdefault(_raid_ferry_int(row.get("guid")), set()).add(
+                    _raid_ferry_int(row.get("spell"))
+                )
+    except Exception:
+        log.exception("raid ferry runner failed for the class quest read")
+        return set()
+    away = set()
+    for row in candidates:
+        name = str(row.get("name") or "")
+        guid = _raid_ferry_int(row.get("guid"))
+        probe = SimpleNamespace(
+            name=name,
+            class_id=_raid_ferry_int(row.get("class_id")),
+            race=_raid_ferry_int(row.get("race")),
+            level=_raid_ferry_int(row.get("level")),
+            map_id=_raid_ferry_int(row.get("map_id")),
+            x=float(row.get("x") or 0),
+            y=float(row.get("y") or 0),
+            quest_log=qlog.get(guid, {}),
+            quests_done=qdone.get(guid, frozenset()),
+            known=qspells.get(guid, frozenset()),
+            carries=frozenset(),
+            count={},
+            recently_taken=frozenset(),
+        )
+        member_qlog = qlog.get(guid, {})
+        has_open = any(
+            member_qlog.get(qid)
+            in (classquest.STATUS_COMPLETE, classquest.STATUS_INCOMPLETE)
+            for qid in book.quests
+        )
+        has_late = any(
+            member_qlog.get(qid) == classquest.STATUS_COMPLETE
+            for qid in book.late
+        )
+        owed = None if (has_open or has_late) else classquest.owed(book, probe)
+        has_work = (
+            has_open
+            or has_late
+            or (owed is not None and owed.to_map != raidferry.DEST_MAP)
+        )
+        if guildjobs.class_quest_away(
+            name, recent, raid_map=raidferry.DEST_MAP, has_class_quest=has_work
+        ):
+            away.add(name)
+    return away
+
+
 def _raid_ferry_load(owner):
     """The Facts for every guild this pass, or () when the read failed.
 
@@ -43811,12 +44001,13 @@ def _raid_ferry_load(owner):
             bags = _raid_ferry_bags(cur, guids)
             roster = _raid_ferry_roster(cur)
             live_names, live_roles = _raid_ferry_live_seats(cur)
+            class_away = _raid_ferry_class_away(owner, cur, members)
     except Exception:
         log.exception("raid ferry runner failed for the member read")
         return ()
     return _raid_ferry_assemble(
         owner, cleared, meetings, members, spells, bags, roster,
-        live_names, live_roles)
+        live_names, live_roles, class_away=class_away)
 
 
 def _raid_ferry_busy(owner) -> set:
@@ -43830,7 +44021,7 @@ def _raid_ferry_busy(owner) -> set:
 
 
 def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
-                         roster, live_names, live_roles):
+                         roster, live_names, live_roles, *, class_away=()):
     """Turn the reads into one Facts per guild. Names are matched here."""
     roster_names = set()
     family_of = {}
@@ -43849,6 +44040,7 @@ def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
         family for family, job_list in jobs_by_family.items()
         if any(raidferry.campaign_armed(job) for job in job_list)}
     busy = _raid_ferry_busy(owner)
+    away = set(class_away or ()) - _raid_ferry_called(owner)
     live = getattr(owner, "_raid_ferry_live", None)
     failed = getattr(owner, "_raid_ferry_failed", None)
     if not isinstance(live, dict):
@@ -43887,7 +44079,7 @@ def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
                     row, guild, faction, meet_guid, meet_x, meet_y, cleared,
                     lineup_names, lineup_roles, live_names, live_roles,
                     roster_names, family_of, armed, busy, spells, bags,
-                    meet_map=meet_map))
+                    meet_map=meet_map, class_away=away))
             found.append(raidferry.Facts(
                 guild=guild,
                 faction=faction,
@@ -43905,7 +44097,7 @@ def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
 def _raid_ferry_seat(row, guild, faction, meet_guid, meet_x, meet_y, cleared,
                      lineup_names, lineup_roles, live_names, live_roles,
                      roster_names, family_of, armed, busy, spells, bags,
-                     *, meet_map: int = raidferry.MEETING_MAP):
+                     *, meet_map: int = raidferry.MEETING_MAP, class_away=()):
     """One member as the planner's Seat. The raid continent is the east."""
     name = str(row.get("name") or "")
     guid = _raid_ferry_int(row.get("guid"))
@@ -43946,7 +44138,8 @@ def _raid_ferry_seat(row, guild, faction, meet_guid, meet_x, meet_y, cleared,
         teleport_runes=_raid_ferry_int(counts.get(raidferry.RUNE_TELEPORT)),
         role=role,
         yards_from_meeting=yards,
-        busy=name in busy)
+        busy=name in busy,
+        class_quest_away=name in class_away)
 
 
 async def _raid_ferry_gather(owner, action):
@@ -45243,6 +45436,57 @@ _BANKER_SPAWNS_SQL = (
 )
 
 
+def _fetch_banked_starved_herbs(members) -> list:
+    """[(name, item_guid, count)] of starved herbs in personal banks for
+    off-roster members already standing in a capital (#2410 Slice 3b)."""
+    eligible = [
+        m
+        for m in members or ()
+        if m.role != guildjobs.FAMILY
+        and m.starved_herbs
+        and guildjobs._in_capital(m)
+        and not getattr(m, "raid_called", False)
+    ]
+    if not eligible:
+        return []
+    names = sorted({m.name for m in eligible})
+    entries = sorted({int(e) for m in eligible for e in m.starved_herbs})
+    if not names or not entries:
+        return []
+    herbs_of = {m.name: m.starved_herbs for m in eligible}
+    n_marks = ",".join(["%s"] * len(names))
+    e_marks = ",".join(["%s"] * len(entries))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT c.name AS name, ii.guid AS guid, "  # noqa: S608 - bound placeholders only
+                "ii.itemEntry AS entry, ii.count AS count "
+                "FROM character_inventory ci "
+                "JOIN characters c ON c.guid = ci.guid "
+                "JOIN item_instance ii ON ii.guid = ci.item "
+                f"WHERE c.name IN ({n_marks}) AND ii.itemEntry IN ({e_marks}) "
+                "AND ((ci.bag = 0 AND ci.slot BETWEEN 39 AND 66) OR "
+                "ci.bag IN (SELECT b.item FROM character_inventory b "
+                "WHERE b.guid = c.guid AND b.bag = 0 "
+                "AND b.slot BETWEEN 67 AND 73))",
+                (*names, *entries),
+            )
+            out = []
+            for r in cur.fetchall():
+                nm = str(r["name"] or "")
+                entry = int(r["entry"] or 0)
+                if entry in herbs_of.get(nm, ()):
+                    out.append((nm, int(r["guid"]), int(r["count"] or 0)))
+            return out
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            log.warning(
+                "seat bags: banked starved herbs unreadable (%s); skipping", exc
+            )
+            return []
+        raise
+
+
 def _seat_bag_relief(members, cap):
     """(members with each seat's plan attached, log lines), blocking.
 
@@ -45263,6 +45507,10 @@ def _seat_bag_relief(members, cap):
             if own_banked:
                 members = seatbags.attach_muster_fire(
                     members, own_banked, _fetch_banker_spots, cap)
+        banked_herbs = _fetch_banked_starved_herbs(members)
+        if banked_herbs or any(m.starved_herbs and m.plan_bank for m in members):
+            members = seatbags.attach_herbs(
+                members, banked_herbs, _fetch_banker_spots, cap)
         return members, lines
     except Exception:
         log.exception("seat bags: the plan failed; the pass carries on without it")
@@ -46439,6 +46687,59 @@ def _fetch_clearance_materials(names: list) -> list:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(sql, list(names) + reagents)
         return [dict(row) for row in cur.fetchall()]
+
+
+# The same stacks on the other side of the counter: the personal bank's item
+# slots and the bags in its bank bag positions (Player.h).
+_BANKED_MATERIALS_SQL = _CLEARANCE_MATERIALS_SQL.replace(
+    "ci.slot BETWEEN 23 AND 38", "ci.slot BETWEEN 39 AND 66"
+).replace("bag.slot BETWEEN 19 AND 22", "bag.slot BETWEEN 67 AND 73")
+
+
+def _fetch_banked_materials(names: list) -> list:
+    """Rows of every banked stack of a named crafting material."""
+    if not names:
+        return []
+    reagents = sorted(materials.REAGENTS)
+    sql = _BANKED_MATERIALS_SQL % (
+        ",".join(["%s"] * len(names)), ",".join(["%s"] * len(reagents)))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, list(names) + reagents)
+        return [dict(row) for row in cur.fetchall()]
+
+
+_PAST_TARGET_WHY = "the guild holds more of it than it will use, so it is sold"
+
+
+def _banked_surplus_leaves(names: list) -> dict:
+    """item guid -> why, for each stack the forecast allots for sale (#747).
+
+    They join the bank plan's `plan_leaves`: a banked one is taken out while
+    its holder keeps `itemplan.BAG_FLOOR` free slots, and a carried one is
+    never put down, so clearance lists or vendors it. Only holders with an
+    allotment are named. Blocking.
+    """
+    forecast = _bank_forecast(names)
+    if not forecast.release:
+        return {}
+    carried = _fetch_clearance_materials(names)
+    banked = _fetch_banked_materials(names)
+    freed = clearance.material_surplus(
+        carried, materials.REAGENTS, over_target=forecast.over_target,
+        release=forecast.release, banked=banked)
+    return {
+        int(row["item_guid"]): _PAST_TARGET_WHY
+        for row in carried + banked
+        if row["item_guid"] in freed
+        and row["holder"] in forecast.release.get(int(row["entry"]), {})
+    }
+
+
+def _without_deposits_of(routed, guids) -> "itemplan_route.Routed":
+    """`routed` less its deposits of `guids`, which are on their way out."""
+    return dataclasses.replace(routed, moves=tuple(
+        m for m in routed.moves
+        if not (m.verb == bank.DEPOSIT and m.guid in guids)))
 
 
 # The clearance shape of a carried stack the family took out of a guild vault
@@ -55374,6 +55675,8 @@ def _plan_bank(names: list) -> "bank.Plan":
                 guid: why for guid, why in plan_leaves.items()
                 if guid not in expired_grace
             }
+        for_market = _banked_surplus_leaves(names)
+        plan_leaves = {**plan_leaves, **for_market}
         # A recipe the designated crafters route to somebody stays in the bags
         # for the hand-off, and comes back out of the bank for it (#248).
         storage = bank.storage_from(
@@ -55390,7 +55693,8 @@ def _plan_bank(names: list) -> "bank.Plan":
             # A REAGENT THE CRAFTER'S OWN ERRAND IS SHORT OF COMES OUT (#774).
             craft_wants=reagentplan.bank_wants(_craft_plans_of(names)),
             dropped_second_sets=_bank_dropped_second_sets(names),
-            # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604).
+            # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604),
+            # NOR IS A MATERIAL PAST THE GUILD'S TARGET (#747).
             plan_leaves=plan_leaves, plan_unread=plan_unread,
             gift_books=gift_books,
             # WHAT THE ITEM PLAN LEAVES IN A BANK IS NOT FETCHED BACK OUT.
@@ -55413,7 +55717,8 @@ def _plan_bank(names: list) -> "bank.Plan":
                       if _campaign_waiting(names) else 0)
         # THE ITEM PLAN'S DEPOSITS ARE PLANNED FIRST (#2502): a crafter's fetch of
         # its own reagent counts the room they make, and merge sends them ahead.
-        routed = _without_fire_gifts(_itemplan_bank_routes(names), names)
+        routed = _without_deposits_of(
+            _without_fire_gifts(_itemplan_bank_routes(names), names), for_market)
         members = bank.members_from_rows(rows, names)
         bag_facts = bankbags.with_bank_state(
             _fetch_bank_bag_facts(names), members)

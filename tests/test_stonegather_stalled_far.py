@@ -145,6 +145,9 @@ class StalledSeatNearDoorCountsAsFar(unittest.TestCase):
 
         clock = [1000.0]
         with (
+            mock.patch.object(
+                bridge, "_fetch_module_stone_stander", return_value=False
+            ),
             mock.patch.object(bridge, "_raid_stone_active_walks", return_value={}),
             mock.patch.object(bridge, "_raid_door", return_value=DOOR),
             mock.patch.object(bridge.time, "monotonic", side_effect=lambda: clock[0]),

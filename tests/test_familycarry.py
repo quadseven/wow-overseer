@@ -3,7 +3,9 @@
 import unittest
 import asyncio
 import json
+import re
 import types
+from pathlib import Path
 from unittest import mock
 
 import familycarry
@@ -23,6 +25,8 @@ from test_guildrun import (
     WARRIOR,
     member,
 )
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def family():
@@ -310,6 +314,37 @@ class FamilyCarryContract(unittest.TestCase):
         self.assertTrue(any("overseer_guild_run" in sql for sql, _ in statements))
         self.assertEqual("BEGIN", statements[0][0])
         self.assertEqual("COMMIT", statements[-1][0])
+
+        sql, args = next(s for s in statements if "INTO overseer_guild_run" in s[0])
+        self.assert_the_run_row_fits(sql, args)
+
+    def assert_the_run_row_fits(self, sql, args):
+        """Every word of the run row fits its column: the realm's strict mode
+        refuses a longer one, and the carry would never start."""
+        source = (ROOT / "bridge.py").read_text(encoding="utf-8")
+        table = source.split("CREATE TABLE IF NOT EXISTS overseer_guild_run (", 1)[1]
+        table = table.split("ENGINE=", 1)[0]
+        widths = {
+            name: int(size)
+            for name, size in re.findall(r'" (\w+) VARCHAR\((\d+)\)', table)
+        }
+        widths["proposer"] = int(
+            re.search(r"ADD COLUMN proposer VARCHAR\((\d+)\)", source).group(1)
+        )
+        names, values = re.fullmatch(
+            r"INSERT INTO overseer_guild_run \((.*)\) VALUES \((.*)\)", sql
+        ).groups()
+        left = iter(args)
+        row = {
+            name: next(left) if value == "%s" else value.strip("'")
+            for name, value in zip(names.split(", "), values.split(", "), strict=True)
+        }
+        self.assertEqual([], list(left))
+        self.assertEqual(familycarry.CHOSEN_BY, row["dungeon_by"])
+        checked = [name for name in row if name in widths]
+        self.assertEqual(9, len(checked), checked)
+        for name in checked:
+            self.assertLessEqual(len(row[name]), widths[name], name)
 
     def test_finished_run_releases_carry_job_without_rewriting_order(self):
         names = [m.name for m in family()]

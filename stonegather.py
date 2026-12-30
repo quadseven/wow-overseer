@@ -60,6 +60,14 @@ REGATHER_REST_SECONDS = 300.0
 MAX_REGATHER_WALKS = 3
 # Refusal when the module is already walking the seat to the door: loses no try.
 WALK_BUSY = "a walk is already under way for this character"
+# Build-report fact emitted by mod-overseer once it keeps non-head family seats
+# standing at the meeting stone. Without it, family seats stay excluded so an
+# un-upgraded module does not pull them back off the stone.
+STONE_STANDER_FACT = "stone_stander"
+STONE_STANDER_CAPABILITY = "stone"
+# Matches mod-overseer's FAMILY_MEETING_STONE_MAX_YARDS: only nearby non-head
+# family seats (e.g. already at the raid door) are asked to walk to the stone.
+FAMILY_STONE_MAX_YARDS = 200.0
 # The order does not wait for the pair for ever. An Upper Spire order waits less:
 # only five of its ten seats can click. They are picked by who can reach the stone
 # (spirerun.with_reach), and one of them needs up to 20 minutes for its walk.
@@ -94,6 +102,11 @@ def enabled(environ=None) -> bool:
     """RAID_STONE_GATHER, on unless it is turned off."""
     env = os.environ if environ is None else environ
     return str(env.get("RAID_STONE_GATHER", "1")).strip() not in ("0", "false", "off")
+
+
+def family_clickers_supported(build_value) -> bool:
+    """Whether the module build fact says non-head family seats stay at the stone."""
+    return str(build_value or "").strip().lower() == STONE_STANDER_CAPABILITY
 
 
 def pair_wait(keyword: str) -> float:
@@ -192,13 +205,17 @@ def release_command(stone) -> str:
     return stone.command
 
 
-def clickers(seats, stone) -> tuple:
+def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
     """The seats that can click the stone now, the nearest first. The leader is
-    summoned and never clicks, nor does the family: its raid job walks it on."""
+    summoned and never clicks; non-head family seats may click only when
+    `allow_family` is true (the module carries STONE_STANDER_FACT)."""
     there = [
         s
         for s in seats
-        if s.alive and not (s.head or s.family) and yards(s, stone) <= AT_STONE_YARDS
+        if s.alive
+        and not s.head
+        and (allow_family or not s.family)
+        and yards(s, stone) <= AT_STONE_YARDS
     ]
     return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
 
@@ -295,10 +312,22 @@ def pair(
     return Pair(False, there, walkers, why, names)
 
 
-def _may_regather(seat: Seat, stone, walks: dict, tries: dict, raid: int) -> bool:
+def _may_regather(
+    seat: Seat,
+    stone,
+    walks: dict,
+    tries: dict,
+    raid: int,
+    *,
+    allow_family: bool = False,
+) -> bool:
     if not raid or seat.group != raid:
         return False
-    if seat.head or seat.family or seat.busy or not seat.alive or seat.in_combat:
+    if seat.head or seat.busy or not seat.alive or seat.in_combat:
+        return False
+    if seat.family and (
+        not allow_family or yards(seat, stone) > FAMILY_STONE_MAX_YARDS
+    ):
         return False
     if tries.get(seat.name, 0) >= MAX_REGATHER_WALKS:
         return False
@@ -312,7 +341,14 @@ def _may_regather(seat: Seat, stone, walks: dict, tries: dict, raid: int) -> boo
     return rested and yards(seat, stone) < math.inf
 
 
-def regather(seats, stone, walks: dict, tries: dict | None = None) -> Pair:
+def regather(
+    seats,
+    stone,
+    walks: dict,
+    tries: dict | None = None,
+    *,
+    allow_family: bool = False,
+) -> Pair:
     """Send seats of the active raid's own group to the stone while under way.
 
     Picks the nearest eligible seats on the stone's continent (within NEAR_YARDS
@@ -324,7 +360,7 @@ def regather(seats, stone, walks: dict, tries: dict | None = None) -> Pair:
     if not raid:
         return Pair(False, why="the raid has not formed yet")
     raid_seats = [s for s in seats if s.group == raid]
-    there = clickers(raid_seats, stone)
+    there = clickers(raid_seats, stone, allow_family=allow_family)
     if len(there) >= 2:
         why = "%s and %s stand at the stone" % there[:2]
         return Pair(True, there[:2], why=why, names=there[:2])
@@ -342,7 +378,8 @@ def regather(seats, stone, walks: dict, tries: dict | None = None) -> Pair:
         (
             s
             for s in raid_seats
-            if s.name not in there and _may_regather(s, stone, walks, counts, raid)
+            if s.name not in there
+            and _may_regather(s, stone, walks, counts, raid, allow_family=allow_family)
         ),
         key=lambda s: (yards(s, stone), s.name),
     )
@@ -420,6 +457,7 @@ def summon(
     inside_map: int,
     asked: dict,
     *,
+    allow_family: bool = False,
     door=None,
     stalled: frozenset | set = (),
 ) -> Summon | None:
@@ -430,7 +468,7 @@ def summon(
     the rest come before. A seat that could not come is asked again after every
     other seat had its turn. `asked` is name -> Ask.
     """
-    pair_now = clickers(seats, stone)
+    pair_now = clickers(seats, stone, allow_family=allow_family)
     if len(pair_now) < 2:
         return None
     raid = {seat.name: seat.group for seat in seats}[pair_now[0]]
