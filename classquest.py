@@ -3273,7 +3273,7 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
             move = _isle_route(book, member, move)
         if move.kind == BLOCKED:
             blocked.append(blocked_sentence(member, move))
-            if held is None and _held_here(book, member, move):
+            if held is None and _held_here(book, member, move, held_off):
                 held = move
             continue
         if move.kind in (CROSS, ISLE_ORB) and held is not None:
@@ -3430,11 +3430,15 @@ def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
 # reward. Moves on the same continent still go.
 
 
-def _held_here(book: Book, member, move: Move) -> bool:
+def _held_here(book: Book, member, move: Move, held_off=frozenset()) -> bool:
     """True when a BLOCKED move is a HOLDING one, its quest is in the member's
-    log, and its work (the objective, or a use's targets) lies on the member's
-    map."""
-    if move.blocker not in HOLDING or not _status(member, move.quest):
+    log, it is not held off (or permanently refused), and its work (the
+    objective, or a use's targets) lies on the member's map."""
+    if (
+        move.blocker not in HOLDING
+        or not _status(member, move.quest)
+        or int(move.quest) in (held_off or ())
+    ):
         return False
     quest = book.quests.get(int(move.quest))
     if quest is None or member.map_id is None:

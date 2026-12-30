@@ -11601,10 +11601,18 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
         if marks and book
         else {}
     )
+    perm_marked = (
+        classquest.marked_places(
+            book, {g: age for g, age in marks.items() if g in permanent}
+        )
+        if marks and permanent and book
+        else {}
+    )
     merged = dict(avoid)
     _leave_resting(m, book, resting_entries(m.name, recent, book), merged)
     if not marked:
         return merged, off
+    perm_quests = set()
     for quest, spots in marked.items():
         places = tuple(p[:3] for p in spots)
         left = tuple(dict.fromkeys(tuple(merged.get(quest, ())) + places))
@@ -11612,7 +11620,12 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
             left = classquest.roll_oldest(
                 m, book.quests[quest], left, rollable.get(quest, ())
             )
+            perm_places = tuple(p[:3] for p in perm_marked.get(quest, ()))
+            if perm_places and classquest.all_tried(m, book.quests[quest], perm_places):
+                perm_quests.add(quest)
         merged[quest] = left
+    if perm_quests:
+        off = frozenset(off) | frozenset(perm_quests)
     return merged, off
 
 
