@@ -143,6 +143,12 @@ export function resolve(route) {
     return { view: "economy", section: "economy", params: { tab } };
   }
   if (top === "gaming") return { view: "gaming", section: "gaming", params: {} };
+  // A preview of the server verdict. It is not a section in the nav, and
+  // #/now/server stays the current page (#4125).
+  if (top === "next" && p[1] === "server") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextserver", section: "", params: {} };
+  }
   if (top === "operator") return { view: "operator", section: "", params: {} };
   // A preview beside production, with no section or nav entry of its own.
   if (top === "next" && p[1] === "economy") {

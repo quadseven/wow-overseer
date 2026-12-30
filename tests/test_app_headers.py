@@ -4,7 +4,7 @@ Verifies that:
 - Every routed view module in app/router.js (all 15 dashboard views plus
   notfound.js) imports and calls pageHead from app/ui.js, and app/views/_members.js
   does not define a private head() helper.
-- Every one of the 27 routed dashboard surfaces renders <header class="page-head">
+- Every one of the 28 routed dashboard surfaces renders <header class="page-head">
   with a non-empty <h1> and a non-empty dynamic <p class="summary"> above tabs
   and detail tables when reads are populated, and keeps <header class="page-head">
   with <h1> and a non-empty loading or notMeasured() summary when reads are
@@ -54,8 +54,9 @@ globalThis.document = {
 };
 """
 
-# All 27 routed dashboard surfaces across the 18 routed dashboard view modules
-# in app/router.js (notfound.js is the 19th, fallback view, tested separately).
+# All 28 routed surfaces across the 19 routed view modules in app/router.js
+# (notfound.js is the fallback view, tested separately). nextserver is the
+# #/next/server preview from #4125, not a nav section.
 SURFACES = [
     ("now", "#/now"),
     ("family", "#/now/family/grug"),
@@ -88,6 +89,7 @@ SURFACES = [
     ("nextmap", "#/next/map"),
     ("gaming", "#/gaming"),
     ("operator", "#/operator"),
+    ("nextserver", "#/next/server"),
 ]
 
 
@@ -98,7 +100,7 @@ def _routed_views():
 
 
 def _populated_reads():
-    """Minimal fictional server read payloads covering all 27 routed surfaces."""
+    """Minimal fictional server read payloads covering all 28 routed surfaces."""
     roster_members = [
         {
             "name": "Grug",
@@ -257,6 +259,50 @@ def _populated_reads():
                 "runs": [],
                 "families": [],
                 "recent_runs": [],
+            },
+        },
+        "/api/v3/server": {
+            "generated_at": 1700000000,
+            "partial": False,
+            "sources": {"eye": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "verdict": {
+                    "tone": "ok",
+                    "label": "Realm up",
+                    "tiers_on": 1,
+                    "tiers_total": 1,
+                    "stale": False,
+                },
+                "eye": {
+                    "checked_at": 1700000000,
+                    "stale": False,
+                    "tiers": [
+                        {
+                            "tier": "world",
+                            "state": "ON",
+                            "value": "up",
+                            "headline": "World up",
+                            "switch": "",
+                            "expanded": False,
+                        }
+                    ],
+                    "strip": [],
+                },
+                "whats_live": {
+                    "expanded": False,
+                    "checked_at": 1700000000,
+                    "bridge": {},
+                    "realm": {"state": "UP"},
+                    "prs": [],
+                    "unmeasured": [],
+                },
+                "upstream": {
+                    "expanded": False,
+                    "checked_at": 1700000000,
+                    "state": "ready",
+                    "rows": [],
+                },
             },
         },
         "/api/v3/attention": {
@@ -891,7 +937,7 @@ def validate_surface_header(markup, label, require_summary=True):
 
 
 def _resolve_surfaces():
-    """Resolve all 27 surface hashes through app/router.js."""
+    """Resolve all 28 surface hashes through app/router.js."""
     hashes = [h for _, h in SURFACES]
     return node_module(
         "router.js",
@@ -998,7 +1044,7 @@ class HeaderStructureContract(unittest.TestCase):
         views = _routed_views()
         # Acceptance criterion (#748): all routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 22, views)
+        self.assertEqual(len(views), 23, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -1026,8 +1072,8 @@ class HeaderStructureContract(unittest.TestCase):
         shutil.which("node"), "node is needed to run the app's modules"
     )
     def test_surface_matrix_covers_every_dashboard_view(self):
-        # Acceptance criterion (#748): every routed dashboard view, 27 routed surfaces.
-        self.assertEqual(len(SURFACES), 31)
+        # Acceptance criterion (#748): every routed dashboard view, 32 routed surfaces.
+        self.assertEqual(len(SURFACES), 32)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)
@@ -1109,7 +1155,7 @@ class HeaderContractChecker(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class RoutedSurfaceHeaders(unittest.TestCase):
-    """Runtime contract tests rendering all 27 routed surfaces in Node."""
+    """Runtime contract tests rendering all 28 routed surfaces in Node."""
 
     def test_all_routed_surfaces_render_page_head_with_dynamic_summary(self):
         populated = _populated_reads()

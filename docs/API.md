@@ -536,8 +536,8 @@ body is read.
 
 ## `GET /api/v3/guildbank`
 
-- Query: `guild`, `q`, `limit`, `cursor`
-- Answers: a family guild's bank as searchable text rows, capped and cursor paged.
+- Query: `guild`, `tab`, `q`, `limit`, `cursor`
+- Answers: a family guild's bank as searchable text rows, one tab or all, capped and cursor paged.
 - Example: `overseer get /api/v3/guildbank guild=cave`
 
 ## `GET /api/v3/loot`
@@ -557,6 +557,12 @@ body is read.
 - Query: none
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
+
+## `GET /api/v3/server`
+
+- Query: none
+- Answers: the server verdict, eye tiers abnormal first, with what is live and upstream collapsed unless abnormal.
+- Example: `overseer get /api/v3/server`
 
 ## `GET /api/wall`
 

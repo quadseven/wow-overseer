@@ -133,5 +133,55 @@ class LeftWithTheQuest(unittest.TestCase):
         self.assertIsNone(classquest.next_move(trials(), member)[0])
 
 
+BRAZIER_WALK = "walk-to-spawn gameobject:27222 max:5000"
+LIGHT_IT = "use-gameobject %d" % BRAZIER
+
+
+class TheUseBehindTheTake(unittest.TestCase):
+    """The take was made three times and the brazier never lit: the next pass
+    came minutes later, after a sale or a battleground queue."""
+
+    def rows(self, book=None, recent=(), **over):
+        member = paladin(**{"quest_log": {}, **over})
+        step = guildjobs.class_step(member, book or trials(), list(recent), 5000)[0]
+        return [r.command for r in step.rows]
+
+    def test_the_brazier_follows_the_take_in_the_same_step(self):
+        self.assertEqual(self.rows(), ["take quest:%d" % TRIAL, BRAZIER_WALK, LIGHT_IT])
+
+    def test_so_it_does_for_one_that_comes_through_the_orb(self):
+        self.assertEqual(
+            self.rows(map_id=EASTERN, x=1900.0, y=250.0),
+            [
+                guildjobs.ISLE_CLICK,
+                "walk-to-spawn creature:1 max:5000",
+                "take quest:%d" % TRIAL,
+                BRAZIER_WALK,
+                LIGHT_IT,
+            ],
+        )
+
+    def test_a_full_bag_takes_the_quest_and_stops_there(self):
+        self.assertEqual(self.rows(free_slots=0), ["take quest:%d" % TRIAL])
+
+    def test_a_use_on_another_map_is_no_part_of_the_step(self):
+        book = trials()
+        quest = book.quests[TRIAL]
+        use = quest.uses[0]
+        far = tuple(classquest.replace(s, map_id=KALIMDOR) for s in use.spots)
+        book.quests[TRIAL] = classquest.replace(
+            quest, uses=(classquest.replace(use, spots=far),)
+        )
+        self.assertEqual(self.rows(book), ["take quest:%d" % TRIAL])
+
+    def test_a_hunt_is_left_to_the_next_pass(self):
+        book = trials()
+        quest = book.quests[TRIAL]
+        book.quests[TRIAL] = classquest.replace(
+            quest, uses=(), fields=quest.uses[0].spots
+        )
+        self.assertEqual(self.rows(book), ["take quest:%d" % TRIAL])
+
+
 if __name__ == "__main__":
     unittest.main()

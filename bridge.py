@@ -50,6 +50,7 @@ import lootpolicy
 import speakgate
 import bag_upgrade
 import bank
+import bankportal
 import bankbags
 import bankforecast
 import housedemand
@@ -15094,7 +15095,8 @@ class Bridge(discord.Client):
                                distance: float | None = None,
                                priority_after: float | None = None,
                                traveller: str | None = None,
-                               closing_yards: float | None = None) -> bool:
+                               closing_yards: float | None = None,
+                               by_portal: bool = False) -> bool:
         """Ask for the family's one traveller, and act on the answer (tracker-8cabd791).
 
         THE ONE DOOR EVERY TOWN ERRAND NOW GOES THROUGH. Seven passes write
@@ -15150,6 +15152,9 @@ class Bridge(discord.Client):
         for the death discs and its aim are the member's, and `cohort` names
         the slot that holds its lease. Everything else about the door is
         unchanged, so the member's farm walk takes its turn like any errand.
+
+        `by_portal` SAYS NO GROUND IS WALKED (bankportal.py): the family's mage
+        takes the leader there, so the death discs on the line are not asked.
         """
         if traveller:
             leader = traveller
@@ -15188,7 +15193,8 @@ class Bridge(discord.Client):
         refuse = globals().get("_death_disc_refusal")
         # A ROLE KEYWORD IS JUDGED TOO: the helper looks up the nearest holder
         # and answers "" for anything it cannot place (a flight node, an entry).
-        if refuse:
+        # Nobody walks the line to a portal's landing.
+        if refuse and not by_portal:
             refusal = await asyncio.to_thread(refuse, leader, aim)
             if refusal:
                 # A REFUSAL STRANDS THE WALK; A DETOUR DOES NOT (#2540): a
@@ -29828,9 +29834,11 @@ class Bridge(discord.Client):
             bag_room_made = bool(campaign_waiting) and bag_pressure.bag_room_made(
                 free_slots, sellable=stock_up(names) if stock_up else None)
             if bag_pressure_needed and not in_run:
-                await self._aim_stranded_bag_pressure_members(
-                    names, leader, positions, free_slots, in_run,
-                )
+                # A member still to follow through the portal is not cut off.
+                if not state.home or state.phase == townerrand.STEPS:
+                    await self._aim_stranded_bag_pressure_members(
+                        names, leader, positions, free_slots, in_run,
+                    )
         leader_at_hub = townerrand.in_range(
             hub, positions.get(leader), townerrand.HUB_YARDS)
         if (state.phase == townerrand.GO and not leader_at_hub and not in_run):
@@ -29862,8 +29870,10 @@ class Bridge(discord.Client):
             # exact compare-and-swap) before the empty-column read.
             # Looked up: the adapter tests load this method in isolation.
             column = globals().get("_current_travel_npc")
+            # NOT WHILE A PORTAL IS WAITED FOR: the module's book names no errand
+            # walk then, and an aim handed back would call the mage off.
             if (state.phase == townerrand.GO and state.go_aimed
-                    and column is not None):
+                    and column is not None and not state.crossing):
                 standing = await asyncio.to_thread(column, leader)
                 signal = globals().get("_walk_intent_signal")
                 clear = globals().get("_release_trade_errand")
@@ -29877,8 +29887,19 @@ class Bridge(discord.Client):
                     aim_lost = not await asyncio.to_thread(column, leader)
                 else:
                     aim_lost = not standing
-            if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
+            if state.crossing:
+                aimed = await self._town_errand_aim(
+                    leader, _hub_aim(hub), cohort, by_portal=True)
+            else:
+                aimed = await self._town_errand_aim(leader, _hub_aim(hub), cohort)
+            if aimed:
                 state = townerrand.aimed(state)
+        # Looked up: the adapter tests stub the family.
+        portal = getattr(self, "_town_errand_portal", None)
+        spot = {}
+        if (portal is not None and not in_run and not bag_room_made
+                and townerrand.gather_over(state, now, gathered)):
+            spot = await portal(state, names, leader, positions, label)
         if _TOWN_ERRANDS.get(key) is not stored:
             # RELEASED WHILE THIS PASS RAN (#3731). Written back, the released
             # errand kept the family's one travel column with nobody at the
@@ -29896,7 +29917,16 @@ class Bridge(discord.Client):
             bag_room_made=bag_room_made,
             stalled=_queue_stall_floor(names),
             hub_yards=townerrand.yards_to(hub, positions.get(leader)),
+            home_yards=townerrand.yards_to(state.home, positions.get(leader)),
             aim_lost=aim_lost)
+        # Not over an errand that ended in this very pass.
+        if spot and new.active:
+            new, line = townerrand.cross(state, now, spot)
+        if new.active and new.hub != state.hub:
+            # THE OLD PLACE'S AIM GOES BACK, or the leader keeps walking to it
+            # and the next aim waits behind it for its lease.
+            await asyncio.to_thread(
+                _release_trade_errand, leader, _hub_aim(state.hub))
         failed = townerrand.unlanded_aim(state, new)
         if failed:
             memory = globals().get("_TOWN_ERRAND_RELEASED")
@@ -30552,13 +30582,39 @@ class Bridge(discord.Client):
                  ", ".join(far), label)
         return townerrand.hearthing(state, now)
 
-    async def _town_errand_aim(self, leader, aim, cohort) -> bool:
+    async def _town_errand_portal(self, state, names, leader, positions,
+                                  label) -> dict:
+        """The capital's banker this gathered bag-room errand goes on to by its
+        own mage's portal (bankportal.py), or {} for the errand as it stands.
+        Asked once, as the wait at the home hub ends, and a read that fails
+        costs only the portal."""
+        if (state.home
+                or state.route or state.why != townerrand.BAG_PRESSURE_WHY
+                or not bankportal.enabled()):
+            return {}
+        try:
+            answer = await asyncio.to_thread(
+                _bank_portal_answer, list(names), leader, state.hub, positions)
+        except Exception:
+            log.exception("town errand: the bank portal could not be judged%s; "
+                          "the errand goes on at home", label)
+            return {}
+        if answer.spot:
+            log.info("town errand: %s can open the way to %s%s", answer.mage,
+                     answer.spot.get("place", "the bank"), label)
+        else:
+            log.info("town errand: no portal to a bank%s: %s", label, answer.why)
+        return answer.spot
+
+    async def _town_errand_aim(self, leader, aim, cohort,
+                               by_portal=False) -> bool:
         """Aim the leader through the town slot, urgently, as the errand."""
         if not aim:
             return False
+        ways = {"by_portal": True} if by_portal else {}
         return await self._claim_town_slot(
             TOWN_ERRAND_CLAIMANT, leader, aim, urgent=True,
-            cohort=_cohort_key(cohort))
+            cohort=_cohort_key(cohort), **ways)
 
     async def _town_errand_step(self, state, names, leader, positions,
                                 cohort, now) -> bool:
@@ -48869,6 +48925,7 @@ def _fetch_corps_facts(family_names: list) -> dict:
         # THE RAID'S ITEMS AND CRAFTS RIDE THE SAME READS (#275), so one pass
         # sees the corps' cloth and the raid's herbs, potions and recipes.
         entries = ids(sorted(guildcorps.PATH_ENTRIES | set(guildcorps.BAG_ITEMS)
+                             | {guildcorps.RUNE_OF_PORTALS}
                              | raidsupply.SUPPLY_ENTRIES))
         spells = ids(sorted(guildcorps.PATH_SPELLS | raidsupply.SUPPLY_SPELLS))
         skills = ids(sorted(guildcorps.SKILL_NAMES))
@@ -54015,6 +54072,48 @@ def _fetch_errand_banker_stops(leader: str, standing) -> list:
             if exc.args and exc.args[0] in (1054, 1146):
                 return []
             raise
+
+
+def _fetch_portal_landings(spells) -> dict:
+    """teleport spell -> {map_id, x, y} where the realm says it lands."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT ID AS spell, MapID AS map_id, PositionX AS x, "  # noqa: S608 - placeholders from a COUNT, values still bound
+            "PositionY AS y FROM acore_world.spell_target_position "
+            "WHERE ID IN (%s)" % ", ".join(["%s"] * len(spells)), list(spells))
+        return {int(row["spell"]): dict(row) for row in cur.fetchall()}
+
+
+def _bank_portal_answer(names: list, leader: str, hub: dict, positions: dict):
+    """bankportal.decide for one gathered family. Blocking. The cheap reads come
+    first: most families have no mage that could open a way."""
+    buyers, _table = _fetch_family_reagent_buyers(names)
+    side = _fetch_teams([leader]).get(leader, "")
+    spells = [spell for pair in bankportal.CAPITALS.get(side, ()) for spell in pair]
+    if not spells:
+        return bankportal.Answer(why="the family's side is unread")
+    landings = _fetch_portal_landings(spells)
+    mask = (situation.ALLIANCE_MASK if side == raidferry.ALLIANCE
+            else situation.HORDE_MASK)
+
+    def near(at):
+        return townerrand.vendor_stops(_fetch_errand_banker_stops(
+            leader, {"map_id": at["map_id"], "pos_x": at["x"], "pos_y": at["y"]}),
+            mask, kind="banker")
+
+    bankers = {}
+    for _mage, portal, landing in bankportal.routes(side, hub, buyers, landings):
+        if portal not in bankers:
+            bankers[portal] = near(landing)
+    home, free, deposits = [], {}, {}
+    if bankers:
+        home = near(hub)
+        _sellable, _moves, free, deposits = _bank_first_reads(names)
+    return bankportal.decide(bankportal.Facts(
+        side=side, hub=hub, names=tuple(names), positions=positions,
+        mages=tuple(buyers), landings=landings, bankers=bankers,
+        home_bankers=tuple(home),
+        free_slots=free, deposits=deposits))
 
 
 def _bank_first_reads(names: list, here=None) -> tuple:

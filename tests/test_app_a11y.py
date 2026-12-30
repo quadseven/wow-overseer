@@ -1186,6 +1186,7 @@ class TheTouchTargets(unittest.TestCase):
             "#/economy/bank",
             "#/gaming",
             "#/operator",
+            "#/next/server",
             "#/not-a-route",
         ]
         # Unrelated portrait-only content target tracked outside this PR:
@@ -1384,6 +1385,22 @@ const FIXTURES = {
   },
   "/api/trades": { trades: [], professions: [{ name: "Blacksmithing", crafters: [{ name: "Tanker", skill: 300, max: 300 }] }] },
   "/api/decree": { decrees: [] },
+  "/api/v3/server": {
+    generated_at: 1700000000,
+    partial: false,
+    sources: { eye: { state: "ok", checked_at: 1700000000 } },
+    unknowns: [],
+    data: {
+      verdict: { tone: "ok", label: "Realm up", tiers_on: 1, tiers_total: 1, stale: false },
+      eye: {
+        checked_at: 1700000000, stale: false,
+        tiers: [{ tier: "world", state: "ON", value: "up", headline: "World up", switch: "", expanded: false }],
+        strip: [],
+      },
+      whats_live: { expanded: false, checked_at: 1700000000, bridge: {}, realm: { state: "UP" }, prs: [], unmeasured: [] },
+      upstream: { expanded: false, checked_at: 1700000000, state: "ready", rows: [] },
+    },
+  },
 };
 
 const rules390 = loadAppRules(APP_DIR, PORTRAIT_TOUCH);
@@ -1452,6 +1469,7 @@ console.log(JSON.stringify({ views: [...views].sort(), portrait, landscape }));
                 "map",
                 "member",
                 "members",
+                "nextserver",
                 "notfound",
                 "now",
                 "operator",

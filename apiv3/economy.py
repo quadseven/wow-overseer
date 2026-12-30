@@ -29,6 +29,7 @@ from decimal import Decimal
 from armory import PROFESSION_NAMES
 from apiv2 import _scope
 from apiv2._context import shared_build
+from classic import MAX_PROFESSION_SKILL
 
 from . import _envelope
 
@@ -236,15 +237,18 @@ def _sources(states: dict, at: int) -> dict:
     return {label: _envelope.source(state, at) for label, state in states.items()}
 
 
+def _data(guilds: list | None) -> dict:
+    """The answer's body; skill_cap is what a best_skill is measured against."""
+    return {"guilds": guilds, "skill_cap": MAX_PROFESSION_SKILL, "basis": BASIS}
+
+
 def build_economy(ctx, at: int) -> dict:
     """The whole answer from its aggregate reads, at `at` Unix seconds."""
     names = [row["name"] for row in ctx.families.guilds()]
     labels = ("guilds", "bank", "auctions", "professions")
     if not names:
         states = {label: _envelope.NONE for label in labels}
-        return _envelope.envelope(
-            at, _sources(states, at), [], {"guilds": [], "basis": BASIS}
-        )
+        return _envelope.envelope(at, _sources(states, at), [], _data([]))
     rows, ok = _read(
         "guilds",
         lambda: ctx.read.must(
@@ -254,9 +258,7 @@ def build_economy(ctx, at: int) -> dict:
     if not ok:
         states = {label: _envelope.NONE for label in labels}
         states["guilds"] = _envelope.FAILED
-        return _envelope.envelope(
-            at, _sources(states, at), ["guilds"], {"guilds": None, "basis": BASIS}
-        )
+        return _envelope.envelope(at, _sources(states, at), ["guilds"], _data(None))
     found = {row.get("name"): row for row in rows if isinstance(row, dict)}
     ids = [_required(found[name].get("guildid")) for name in names if name in found]
     sections, states = {}, {"guilds": _envelope.OK}
@@ -278,7 +280,7 @@ def build_economy(ctx, at: int) -> dict:
         at,
         _sources(states, at),
         _unknowns(guilds, states),
-        {"guilds": guilds, "basis": BASIS},
+        _data(guilds),
     )
 
 

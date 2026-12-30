@@ -100,6 +100,8 @@ class TheTotals(unittest.TestCase):
             set(out),
             {"generated_at", "version", "partial", "sources", "unknowns", "data"},
         )
+        # classic.py: professions stop at 300 on a level-60 world.
+        self.assertEqual(out["data"]["skill_cap"], 300)
         cave, bonkers = out["data"]["guilds"]
         self.assertEqual(cave["name"], "Cave")
         self.assertEqual(cave["members"], 3)

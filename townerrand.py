@@ -257,6 +257,16 @@ def watching_arrival(hub: dict, standing) -> bool:
 
 GATHER_YARDS = 12.0
 
+# THE FAMILY MAGE'S PORTAL TO THE BANK (bankportal.py). The module asks a mage
+# for a portal on a 15 second poll, up to three times, casts for ten seconds and
+# sends the leader through first. The aim itself is written one pass later. A
+# leader not at the landing after this long, or this far from home on foot, is on
+# no portal, and the errand goes on at home.
+PORTAL_SECONDS = 180.0
+PORTAL_STRAY_YARDS = 300.0
+# This near its banker the leader has landed; the rest is a walk in the city.
+LANDED_YARDS = 900.0
+
 # The entry test: gear in the post, or a member this short of slots (or with
 # no main hand) with at least this much of its own gold, or a sibling with
 # START_FAMILY_PURSE to fund it.
@@ -295,6 +305,10 @@ class State:
     # How a bag-room errand makes room: '' is the vendor, else ROUTE_BANKER or
     # ROUTE_VAULT (`bank_route`). The hub is then that counter, not a mailbox.
     route: str = ""
+    # The hub the family left, or is leaving, by its mage's portal (`cross`), and
+    # whether the leader is still to land. Empty for every other errand.
+    home: dict = field(default_factory=dict)
+    crossing: bool = False
     # What the errand went to town for, once it ended: `end` writes the
     # release over `why`.
     went_for: str = ""
@@ -1382,6 +1396,65 @@ def hearthing(state: State, now: float) -> State:
     return replace(state, hearth_until=now + HEARTH_SECONDS)
 
 
+def gather_over(state: State, now: float, gathered: bool) -> bool:
+    """Whether this pass ends the wait at the hub, whoever is there."""
+    return state.phase == GATHER and (
+        gathered or now - state.phase_since >= GATHER_SECONDS
+    )
+
+
+def cross(state: State, now: float, spot: dict) -> tuple:
+    """A family gathered at home goes on to `spot`, a capital's banker, by its
+    mage's portal. The errand's own start and ceiling stand."""
+    return (
+        replace(
+            state,
+            phase=GO,
+            phase_since=now,
+            hub=dict(spot),
+            route=ROUTE_BANKER,
+            home=dict(state.hub),
+            crossing=True,
+            go_best=-1.0,
+            go_best_at=0.0,
+            go_aimed=False,
+            go_restarts=0,
+        ),
+        "the family stands together; its mage opens the way to %s"
+        % spot.get("place", "the bank"),
+    )
+
+
+def _crossing(state: State, now: float, hub_yards, home_yards) -> tuple:
+    """A leader on its way through the portal: landed, not yet, or given up."""
+    if hub_yards is not None and hub_yards <= LANDED_YARDS:
+        return (
+            replace(state, crossing=False, phase_since=now),
+            "the leader is through the portal and walks to the banker",
+        )
+    strayed = home_yards is not None and home_yards > PORTAL_STRAY_YARDS
+    if not strayed and now - state.phase_since < PORTAL_SECONDS:
+        return state, ""
+    return (
+        replace(
+            state,
+            phase=STEPS,
+            phase_since=now,
+            step=0,
+            hub=dict(state.home),
+            route="",
+            home={},
+            crossing=False,
+        ),
+        "no portal took the leader (%s); the errands go on at home"
+        % (
+            "it set off on foot"
+            if strayed
+            else "not landed in %ds" % int(PORTAL_SECONDS)
+        ),
+    )
+
+
 def aim_now(state: State, now: float) -> bool:
     """Whether the leader may be aimed: not inside a hearth's cast window."""
     return now >= state.hearth_until
@@ -1447,6 +1520,7 @@ def advance(
     bag_pressure_needed: bool = False,
     bag_room_made: bool = False,
     hub_yards: float | None = None,
+    home_yards: float | None = None,
     aim_lost: bool = False,
 ) -> tuple:
     """The next state and one sentence about what changed ('' when nothing).
@@ -1492,9 +1566,11 @@ def advance(
         return end(state, now, "the errand's %ds ceiling" % int(TOTAL_SECONDS))
     held = now - state.phase_since
     if state.phase == GO:
+        if state.crossing and not leader_at_hub:
+            return _crossing(state, now, hub_yards, home_yards)
         if leader_at_hub:
             return (
-                replace(state, phase=GATHER, phase_since=now),
+                replace(state, phase=GATHER, phase_since=now, crossing=False),
                 "the leader stands at the mailbox; the family gathers",
             )
         if held >= GO_SECONDS:
