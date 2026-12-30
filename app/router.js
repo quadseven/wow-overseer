@@ -155,6 +155,10 @@ export function resolve(route) {
     if (p.length > 2) return { view: "notfound", section: "", params: {} };
     return { view: "nextloot", section: "", params: {} };
   }
+  if (top === "next" && p[1] === "map") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextmap", section: "", params: {} };
+  }
   return { view: "notfound", section: "", params: {} };
 }
 

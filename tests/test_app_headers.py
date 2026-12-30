@@ -85,6 +85,7 @@ SURFACES = [
     ("nexteconomy", "#/next/economy"),
     ("nexteconomy", "#/next/economy/cave"),
     ("nextloot", "#/next/loot"),
+    ("nextmap", "#/next/map"),
     ("gaming", "#/gaming"),
     ("operator", "#/operator"),
 ]
@@ -745,6 +746,40 @@ def _populated_reads():
                 "next_cursor": None,
             },
         },
+        "/api/v3/map": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"map": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "continent": "0",
+                "continents": [
+                    {"id": "0", "name": "Eastern Kingdoms", "placed": 1},
+                ],
+                "members": [
+                    {
+                        "name": "Grug",
+                        "level": 60,
+                        "map_id": 0,
+                        "faction": "horde",
+                        "zone": "Elwynn Forest",
+                        "combat": False,
+                        "bot": True,
+                        "age_seconds": 5,
+                        "continent": "0",
+                        "u": 0.5,
+                        "v": 0.5,
+                        "placement": "measured",
+                        "instance": False,
+                    }
+                ],
+                "instance_members": [],
+                "other_continents": [],
+                "unplaced_members": [],
+                "freshest_seconds": 5,
+            },
+        },
     }
 
 
@@ -963,7 +998,7 @@ class HeaderStructureContract(unittest.TestCase):
         views = _routed_views()
         # Acceptance criterion (#748): all routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 21, views)
+        self.assertEqual(len(views), 22, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -992,7 +1027,7 @@ class HeaderStructureContract(unittest.TestCase):
     )
     def test_surface_matrix_covers_every_dashboard_view(self):
         # Acceptance criterion (#748): every routed dashboard view, 27 routed surfaces.
-        self.assertEqual(len(SURFACES), 30)
+        self.assertEqual(len(SURFACES), 31)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)

@@ -504,6 +504,12 @@ body is read.
 - Answers: every family, member and run that needs a look, worst first, with the families and the runs.
 - Example: `overseer get /api/v3/attention`
 
+## `GET /api/v3/chat`
+
+- Query: `channel`, `family`, `guild`, `limit`, `hours`, `cursor`
+- Answers: one bounded raw scan of a closed chat scope, newest first, with scanned and dropped counts.
+- Example: `overseer get /api/v3/chat channel=X`
+
 ## `GET /api/v3/clips`
 
 - Query: `limit`, `cursor`
@@ -533,6 +539,12 @@ body is read.
 - Query: `limit`, `cursor`
 - Answers: one bounded page of notable loot stories, newest first, with a stable cursor.
 - Example: `overseer get /api/v3/loot limit=20`
+
+## `GET /api/v3/map`
+
+- Query: `continent`
+- Answers: every fresh member with a named placement, instance and unplaced members explicit.
+- Example: `overseer get /api/v3/map continent=X`
 
 ## `GET /api/v3/now`
 
