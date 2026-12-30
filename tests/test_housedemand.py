@@ -24,18 +24,19 @@ def _block(signature: str) -> str:
 
 class HouseClosedTests(unittest.TestCase):
     def test_a_window_with_no_sale_closes_the_house(self):
-        shut, sold, total = housedemand.closed(["expired"] * 20)
-        self.assertEqual((shut, sold, total), (True, 0, 20))
+        # Source: #2605 unified closed-house window (30 finished lots).
+        shut, sold, total = housedemand.closed(["expired"] * 30)
+        self.assertEqual((shut, sold, total), (True, 0, 30))
 
     def test_one_sale_keeps_the_house_open(self):
-        self.assertFalse(housedemand.closed(["expired"] * 19 + ["sold"])[0])
+        self.assertFalse(housedemand.closed(["expired"] * 29 + ["sold"])[0])
 
     def test_too_few_lots_is_not_a_verdict(self):
-        self.assertFalse(housedemand.closed(["expired"] * 5)[0])
+        self.assertFalse(housedemand.closed(["expired"] * 29)[0])
         self.assertFalse(housedemand.closed([])[0])
 
     def test_only_the_newest_window_counts(self):
-        rows = ["expired"] * 20 + ["sold"] * 50
+        rows = ["expired"] * 30 + ["sold"] * 50
         self.assertTrue(housedemand.closed(rows)[0])
 
     def test_other_outcomes_are_not_counted(self):
@@ -50,9 +51,9 @@ class HouseClosedTests(unittest.TestCase):
 class BridgeWiringTests(unittest.TestCase):
     def test_listing_skips_a_closed_house(self):
         body = _block("    async def _auction_sell_house(")
-        self.assertIn("_house_is_closed(house)", body)
+        self.assertIn("_house_state(house)", body)
         self.assertLess(
-            body.index("_house_is_closed"), body.index("_fetch_auction_listings")
+            body.index("_house_state"), body.index("_fetch_auction_listings")
         )
 
     def test_clearance_reads_no_market_from_a_closed_house(self):

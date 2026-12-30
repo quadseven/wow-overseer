@@ -59,8 +59,8 @@ class TheExecutorSendsAHolderToTheCounter(unittest.IsolatedAsyncioTestCase):
         )
         queued = []
         bridge = import_bridge()
-        executor._itemplan_auction_walk = lambda *args: (
-            bridge.Bridge._itemplan_auction_walk(executor, *args)
+        executor._itemplan_auction_walk = lambda *args, **kwargs: (
+            bridge.Bridge._itemplan_auction_walk(executor, *args, **kwargs)
         )
         shadow.reset()
 
