@@ -57,6 +57,7 @@ import places
 import racespells
 import situation
 import taughtspells
+from townerrand import TOWN_SERVICE_YARDS
 
 LOG_PREFIX = "guild training:"
 # The command log's source for a class trainer walk: `guildtrain:<member>`.
@@ -877,7 +878,7 @@ def on_island(walker) -> bool:
     )
 
 
-def _hearth_home(trainee, here, bind_map, valid_maps, hearthed):
+def _hearth_home(trainee, here, bind_map, valid_maps, hearthed, why=""):
     """(Hearth or None, note) for a stranded member whose hearthstone is bound
     on a trainer map other than `here`; (None, "") when it is not."""
     if bind_map is None or _int(bind_map, -1) == here:
@@ -897,16 +898,42 @@ def _hearth_home(trainee, here, bind_map, valid_maps, hearthed):
             guild=trainee.guild,
             bind_map=target,
             source="%s:%s" % (HEARTH_SOURCE, trainee.name),
-            said="%s hearths to map %d for its class trainer: no boat the "
-            "module sails takes it off map %d" % (trainee.name, target, here),
+            said="%s hearths to map %d for its class trainer: %s"
+            % (
+                trainee.name,
+                target,
+                why or "no boat the module sails takes it off map %d" % here,
+            ),
         ),
         "",
     )
 
 
-def _hearth_state(binds, hearthed) -> dict:
+def _near_payable_trainer(trainee, bind, trainer_spawns, spells, cap) -> bool:
+    """A nearby friendly trainer on the bind's land explicitly teaches a payable spell."""
+    if not spells:
+        return False
+    land = ground(bind.map, places.zone_id_at(bind.map, bind.x, bind.y))
+    for row in _friendly(trainee.class_id, trainee.race_id, trainer_spawns):
+        if _int(row.get("map"), -1) != bind.map or row.get("ground") != land:
+            continue
+        if not row.get("spells", frozenset()) & spells:
+            continue
+        at = guildroute.point_of(row.get("x"), row.get("y"), row.get("z"))
+        if at is not None and math.dist((bind.x, bind.y, bind.z), at) <= min(
+            TOWN_SERVICE_YARDS, cap
+        ):
+            return True
+    return False
+
+
+def _hearth_state(binds, hearthed, ready_binds) -> dict:
     """plan's state entries for the stranded members' hearths."""
-    return {"binds": dict(binds or {}), "hearthed": frozenset(hearthed or ())}
+    return {
+        "binds": dict(binds or {}),
+        "hearthed": frozenset(hearthed or ()),
+        "ready_binds": dict(ready_binds or {}),
+    }
 
 
 def _active_crossings_by_guild(
@@ -927,6 +954,49 @@ def _active_crossings_by_guild(
     return counts
 
 
+# A cap refusal is asked again after a few minutes, spread so the refused
+# seats do not return together. That is right for one full boat. It is not
+# right when the realm stays full: train-cross then asks the same member all
+# day, and twenty of those refusals with nothing applied is the corps
+# dead-loop (#4253). After this many, inside a day and with nothing else
+# ending the streak, the member waits out the long backoff and is written no
+# row. The first tries still use the short retry.
+TRAIN_CAP_BURST = 3
+TRAIN_CAP_HOLD_MINUTES = 120
+TRAIN_CAP_WINDOW_MINUTES = 24 * 60
+
+
+def train_cap_backoff(name, recent) -> str:
+    """Why `name` waits out a train-cross cap backoff, "" when it may ask."""
+    rows = sorted(
+        (
+            r
+            for r in recent or ()
+            if r.name == name
+            and r.action == guildjobs.TRAIN_CROSS_ACTION
+            and int(r.age_minutes) < TRAIN_CAP_WINDOW_MINUTES
+        ),
+        key=lambda r: int(r.age_minutes),
+    )
+    streak = 0
+    for row in rows:
+        if not classquest.is_cross_cap_refusal(row.refusal):
+            break
+        streak += 1
+    if streak < TRAIN_CAP_BURST:
+        return ""
+    newest = int(rows[0].age_minutes)
+    if newest >= TRAIN_CAP_HOLD_MINUTES:
+        return ""
+    left = TRAIN_CAP_HOLD_MINUTES - newest
+    return "%s waits %d more minute%s to cross for its class trainer: %s" % (
+        name,
+        left,
+        "" if left == 1 else "s",
+        classquest.CROSS_AT_ONCE_PREFIX,
+    )
+
+
 def _plan_stranded_crossing(
     trainee: Trainee,
     walker,
@@ -937,6 +1007,8 @@ def _plan_stranded_crossing(
     binds=None,
     hearthed=frozenset(),
     counted=False,
+    ready_bind=None,
+    cap=guildroute.FAR_WALK_YARDS,
 ) -> tuple[Cross | Hearth | None, str]:
     """Plan one crossing step for a stranded trainee, or explain why it waits.
     With the realm's free crossings `counted`, plan gives them out and the
@@ -958,12 +1030,22 @@ def _plan_stranded_crossing(
             "%s waits on a map change: unknown side for class trainer crossing"
             % trainee.name,
         )
-    valid_maps = trainer_maps(
-        trainee.class_id,
-        trainee.race_id,
-        trainer_spawns,
-        payable(trainee.due, trainee.money),
-    )
+    spells = payable(trainee.due, trainee.money)
+    valid_maps = trainer_maps(trainee.class_id, trainee.race_id, trainer_spawns, spells)
+    if (
+        ready_bind is not None
+        and ready_bind.map != here
+        and trainee.name not in hearthed
+        and _near_payable_trainer(trainee, ready_bind, trainer_spawns, spells, cap)
+    ):
+        return _hearth_home(
+            trainee,
+            here,
+            ready_bind.map,
+            valid_maps,
+            hearthed,
+            why="its bind is near a trainer with a spell it can buy",
+        )
     walls = guildjobs.class_walls(trainee.name, cross_recent)
     trip = crossing_for(
         team, here, _int(getattr(walker, "zone_id", 0)), valid_maps, walls
@@ -986,6 +1068,9 @@ def _plan_stranded_crossing(
             "%s waits to cross for its class trainer: crossing cooldown is active"
             % trainee.name,
         )
+    held = train_cap_backoff(trainee.name, cross_recent)
+    if held:
+        return None, held
     if not counted and started_cross.get(trainee.guild, 0) >= cross_limit:
         return (
             None,
@@ -1099,6 +1184,8 @@ def _step_for_trainee(
             state["binds"],
             state["hearthed"],
             counted=state["counted"],
+            ready_bind=state["ready_binds"].get(t.name),
+            cap=state["cap"],
         )
     return _plan_walk_step(t, walker, state)
 
@@ -1120,6 +1207,7 @@ def plan(
     cross_slots=None,
     refused_here=(),
     bad_ground=(),
+    ready_binds=None,
 ) -> tuple:
     """(walks, notes): which members walk or cross to their class trainer.
 
@@ -1132,7 +1220,9 @@ def plan(
     crossings, or is named once in the notes and written no row. A stranded
     member on the island, or one no boat takes, whose hearthstone is bound on
     a trainer map (`binds`, name -> map) hearths there instead, unless it is
-    in `hearthed` (a hearth used inside the hour).
+    in `hearthed` (a hearth used inside the hour). Prefer a ready stone
+    (`ready_binds`, name -> bind point) over a crossing when its bind on another
+    map is near a trainer that teaches a spell the member can buy.
 
     `cross_slots` (classquest.CrossSlots) is the crossings the realm has room
     for, shared with every other planner (#4454): the crossings go to them in
@@ -1170,7 +1260,7 @@ def plan(
         "counted": slots.free is not None,
         "refused_here": frozenset(refused_here),
         "bad_ground": frozenset(bad_ground),
-        **_hearth_state(binds, hearthed),
+        **_hearth_state(binds, hearthed, ready_binds),
     }
     walks, notes = [], []
 

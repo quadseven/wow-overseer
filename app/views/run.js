@@ -13,7 +13,7 @@ import {
 } from "./_runs.js";
 import { toSeconds, fromClock, ageOf, nowSeconds, since, clock } from "../models/time.js";
 import { formedAt, endedAt, lastAt, chose, cause } from "../models/guildruns.js";
-import { guilds, guildSlug, firstGuild } from "../families.js";
+import { guilds } from "../families.js";
 
 const THOUGHTS = 30;
 const SHOWN = 40;
@@ -46,10 +46,6 @@ export function readFailed(read) {
 function byIdPending(ctx) {
   const one = ctx.get(runPath(ctx.params.id));
   return one.data === undefined && !one.error;
-}
-
-function guildKey(r) {
-  return guildSlug(r.guild) || firstGuild();
 }
 
 // What the seats said between the run forming and coming back, oldest first.
@@ -306,15 +302,17 @@ function leadTag(r) {
 // figures a reader checks mid run, the stall line, then the progress bar
 // and the boss list. Who proposed the run, why it went and how it came back
 // live in the timeline's steps, not stacked on top of these facts.
-export function leadCard(r, now) {
+// `headed` is the page's own call: its header already says the unverified or
+// the shortfall sentence, so the card does not say it again.
+export function leadCard(r, now, headed) {
   const total = Number(r.bosses_total) || 0;
   const secs = insideSeconds(r, now);
   const stall = stallLine(r, now);
   const unv = unverified(r);
   const short = unv ? null : shortfall(r);
   return html`<div class="card g-r-lead"><span class="g-r-state">${stateSentence(r)}</span>
-${unv ? html`<span class="g-r-unverified">${unv}</span>` : ""}
-${short ? html`<span class="g-r-shortfall">${short}</span>` : ""}
+${unv && !headed ? html`<span class="g-r-unverified">${unv}</span>` : ""}
+${short && !headed ? html`<span class="g-r-shortfall">${short}</span>` : ""}
 <div class="g-r-figs"><div class="g-r-fig"><span class="g-r-fig-v">${unv ? "unverified" : total ? (Number(r.bosses_done) || 0) + " / " + total : "not measured"}</span><span class="g-r-fig-l">Bosses</span></div><div class="g-r-fig"><span class="g-r-fig-v">${secs !== null ? duration(secs) : "not measured"}</span><span class="g-r-fig-l">Time inside</span></div><div class="g-r-fig"><span class="g-r-fig-v">${Number(r.deaths) || 0}</span><span class="g-r-fig-l">Deaths</span></div></div>
 ${stall ? html`<span class="g-r-stall" data-gt="${stall.tone}">${stall.text}</span>` : ""}
 ${bossPips(r)}${bossGroups(r)}</div>`;
@@ -372,7 +370,7 @@ export function runSummary(r, now) {
 }
 
 export default {
-  css: ["views/guild.css"],
+  css: ["views/guild.css", "views/run.css"],
   every: 15000,
   // The runs out now and the last thirty back come with /api/guildruns; an
   // older run (the chronicle links them) is read on its own by id.
@@ -412,27 +410,29 @@ export default {
 ${state("empty", "No run #" + ctx.params.id + " in the guild runs the realm has recorded.", raw(guilds().map((g) => html`<a href="${"#/guilds/" + g.slug + "/runs"}">${g.name} runs</a>`.s).join(" | ")))}`;
     }
     if (tlRun !== String(ctx.params.id)) { tlRun = String(ctx.params.id); tlFilter = "all"; }
-    const g = guildKey(r);
     const when = r.state === "inside" ? "started " + since(formedAt(r)) : since(lastAt(r));
     const upd = Math.max(one.at || 0, gr.at || 0);
     const fresh = upd ? " | updated " + clock(fromClock(upd)) + " | refreshes every 15 seconds" : "";
     const { summary, tone } = runSummary(r);
     const head = pageHead({
       title: r.place || "A dungeon",
-      back: { href: "#/guilds/" + g + "/runs", label: (r.guild || g) + " runs" },
+      back: { href: "#/runs", label: "Runs" },
       aside: html`run #${r.id} | ${r.guild} | ${when}${fresh}`,
       actions: leadTag(r),
       summary,
       tone,
     });
     return html`${head}
-<div class="g-r-grid">
+<div class="g-r-grid rd">
 <div class="g-r-col">
-${leadCard(r)}${runNotes(r)}
-<div class="card g-list"><div class="g-list-head">${cardHead("Seats", 2, "g-card-title")}<span class="muted">${plural((r.members || []).length, "seat")}</span></div>${seatRows(r)}</div>
+${leadCard(r, undefined, true)}
+<div class="card g-list"><div class="g-list-head">${cardHead("Seats", 2, "g-card-title")}<span class="muted">${plural((r.members || []).length, "seat")}</span></div><div class="rd-seats">${seatRows(r)}</div></div>
 ${reading ? gearReading() : gearRows(r)}
 </div>
+<div class="g-r-col">
 <div class="card g-r-timeline"><div class="g-r-tl-head">${cardHead("Timeline", 2, "g-card-title")}<span class="muted">${isInside(r) ? "Newest first" : "Oldest first"}</span></div><div class="g-r-filters" role="group" aria-label="Timeline filter">${TL_FILTERS.map(([k, label]) => html`<button type="button" class="chip" data-tl-filter="${k}" aria-pressed="${tlFilter === k ? "true" : "false"}">${label}</button>`)}</div><div id="g-r-timeline">${timeline(r, tlFilter)}</div></div>
+${runNotes(r)}
+</div>
 </div>`;
   },
   after(main, ctx) {

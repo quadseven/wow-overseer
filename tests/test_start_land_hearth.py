@@ -102,7 +102,9 @@ class TheStoneMustStayClassic(unittest.TestCase):
         self.assertIn("where it stands", self.why(here, SUNSTRIDER_INN))
 
     def test_the_hour_and_the_back_off_hold(self):
-        self.assertIn("last hour", self.why(bot(), SUNSTRIDER_INN, hearthed={"Elfa"}))
+        self.assertIn(
+            "still cooling", self.why(bot(), SUNSTRIDER_INN, hearthed={"Elfa"})
+        )
         self.assertIn("backing off", self.why(bot(), SUNSTRIDER_INN, held={"Elfa"}))
 
 

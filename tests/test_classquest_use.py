@@ -954,10 +954,17 @@ class TheBridgeFollowsTheAnswer(unittest.TestCase):
     def test_the_chest_read_covers_the_items_the_take_does_not_hand_over(self):
         body = BRIDGE[BRIDGE.index("def _class_use_reads") :]
         body = body[: body.index("def _class_rows")]
-        self.assertIn('provided = {int(r["provided0"]) for r in quests', body)
-        self.assertNotIn('r[f"provided{i}"]', body)
-        self.assertIn('r.get(f"source{i}")', body)
-        self.assertIn('"ids", items | sources | set(classquest.FOCUS_ITEMS))', body)
+        self.assertIn("questworld.load_class_uses", body)
+        self.assertIn("focus_items=classquest.FOCUS_ITEMS", body)
+        self.assertIn("object_loot_sql=questworld.OBJECT_LOOT_SQL", body)
+        world = (HERE / "questworld.py").read_text(encoding="utf-8")
+        loader = world[
+            world.index("def load_class_uses(") : world.index("def load_class_book(")
+        ]
+        self.assertIn('provided = {int(r["provided0"]) for r in quests', loader)
+        self.assertNotIn('r[f"provided{i}"]', loader)
+        self.assertIn('r.get(f"source{i}")', loader)
+        self.assertIn("items | sources | set(focus_items)", loader)
 
     def test_the_use_row_is_written_as_a_quest_row_of_the_class_step(self):
         body = BRIDGE[BRIDGE.index("def _insert_corps_row") :]

@@ -17,3 +17,5 @@ wow-addons/
 __pycache__/
 *.pyc
 .ruff_cache/
+# Repo/package agent instruction files are never runtime image code (Refs #4733).
+**/AGENTS.md

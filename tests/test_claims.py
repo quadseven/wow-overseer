@@ -415,7 +415,7 @@ class PerCohortSlots(unittest.TestCase):
 class WalkLedgerAndOccupancyRegistry(unittest.TestCase):
     """Single canonical guild walk occupancy seam on Claims (#3766)."""
 
-    def test_registry_covers_all_nine_guild_walk_passes(self):
+    def test_registry_covers_all_ten_guild_walk_passes(self):
         labels = [label for label, _attr in claims.GUILD_WALK_SOURCES]
         attrs = [attr for _label, attr in claims.GUILD_WALK_SOURCES]
         self.assertEqual(len(labels), len(set(labels)))
@@ -432,6 +432,7 @@ class WalkLedgerAndOccupancyRegistry(unittest.TestCase):
                 "_post_walks",
                 "_train_walks",
                 "_gear_fetch_walks",
+                "_raid_ferry_names",
             },
         )
 

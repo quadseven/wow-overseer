@@ -24,6 +24,7 @@ import pathlib
 import re
 import unittest
 
+import attunestep
 import craft_supply
 import learnaim
 import townslot
@@ -68,7 +69,7 @@ def _guard_namespace():
 
     Pulled out of bridge.py's own AST rather than copied here, so what runs is
     the shipping source and not a second version of it that could agree with
-    the test while disagreeing with the realm. The two modules they reach for
+    the test while disagreeing with the realm. The modules they reach for
     are imported for real: `travel.is_ground_aim` is what decides that an `at:`
     aim is a ground aim, and `craft_supply.VENDOR_ROLE` is the keyword the
     numeric refinement is allowed to be written over.
@@ -91,7 +92,11 @@ def _guard_namespace():
             "expected ECONOMY_ERRANDS, _retaskable_from and _is_economy_aim at "
             "bridge.py's top level, found %d" % len(out)
         )
-    namespace = {"travel": travel, "craft_supply": craft_supply}
+    namespace = {
+        "attunestep": attunestep,
+        "travel": travel,
+        "craft_supply": craft_supply,
+    }
     # S102 is `exec`, and the answer to it is the argument in this file's
     # docstring rather than a wider rule. What is executed is not a string this
     # test built: it is three nodes lifted out of bridge.py's own AST, by name,

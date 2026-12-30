@@ -210,7 +210,7 @@ class TheBridgeRunsThePass(unittest.TestCase):
         body = self.body("async def _gear_routing_once(")
         for needle in (
             "_read_gear_routing",
-            "gearrouting.plan(",
+            "_routing_report",
             "gearroutingexec.execute, report, world, _insert_route",
             "_insert_route",
             "_recent_route_keys",

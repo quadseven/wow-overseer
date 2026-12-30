@@ -218,12 +218,15 @@ class ThePage(unittest.TestCase):
         )
 
 
+LABELS_600 = (".navlink",)
+
+
 class TheTokens(unittest.TestCase):
     TOKENS = (APP / "tokens.css").read_text(encoding="utf-8")
     CSS = (APP / "app.css").read_text(encoding="utf-8")
 
     def test_dark_and_light_both_exist_and_the_system_decides_by_default(self):
-        self.assertIn("--color-bg: #161826;", self.TOKENS)
+        self.assertIn("--color-bg: #0B0F19;", self.TOKENS)
         self.assertIn(':root[data-theme="light"]', self.TOKENS)
         self.assertIn("@media (prefers-color-scheme: light)", self.TOKENS)
         self.assertIn(':root:not([data-theme="dark"])', self.TOKENS)
@@ -281,8 +284,11 @@ class TheTokens(unittest.TestCase):
         )
 
     def test_headings_never_go_above_500(self):
-        for weight in re.findall(r"font-weight:\s*(\d+)", self.TOKENS + self.CSS):
-            self.assertLessEqual(int(weight), 500)
+        # The bar's 12px labels are 600 in the design; nothing else is over 500.
+        for rule in re.findall(r"([^{}]+)\{([^{}]*)\}", self.TOKENS + self.CSS):
+            most = 600 if rule[0].strip().split("\n")[-1] in LABELS_600 else 500
+            for weight in re.findall(r"font-weight:\s*(\d+)", rule[1]):
+                self.assertLessEqual(int(weight), most, rule[0].strip())
 
     def test_the_tooltip_stays_dark_in_both_themes(self):
         light = self.TOKENS[self.TOKENS.index(':root[data-theme="light"]') :]
@@ -331,16 +337,17 @@ class TheServer(unittest.TestCase):
     def test_ghosts_and_stuck_are_counted_from_the_roster_everywhere(self):
         # The wall carries no ghost state, so Now said "Ghosts not measured"
         # while Members listed ghosts; the guild's Stuck tile never counted.
+        # Since the Stitch port the counts come from the one /api/v3/now
+        # payload, which the bridge composes from the same roster, shaped
+        # once per draw by data.js and handed to both the chips and the
+        # summary, so the two say one count (test_app_now_port.py).
         views = APP / "views"
         now = (views / "now.js").read_text(encoding="utf-8")
         guild = (views / "guild.js").read_text(encoding="utf-8")
-        self.assertIn('"/api/v2/roster"', now)
+        self.assertIn('"/api/v3/now"', now)
+        self.assertNotIn('"/api/v2/roster"', now)
         self.assertNotIn('"/api/v2/stuck"', now)
-        # Who is a ghost or stuck is the roster model's answer (test_app_models.py),
-        # read once per draw and handed to both the chip and the summary, so the
-        # two say one count (test_app_now_attention.py).
-        self.assertEqual(now.count("D.stuckFromRoster(r)"), 1)
-        self.assertEqual(now.count("r.ghosts()"), 1)
+        self.assertEqual(now.count("D.needsCounts(m)"), 1)
         self.assertNotIn("m.ghost === true", now)
         self.assertNotIn(
             "m.ghost === true", (views / "map.js").read_text(encoding="utf-8")
@@ -632,23 +639,9 @@ const r = (h) => M.resolve(M.parse(h));
 console.log(JSON.stringify([r("#/guilds/cave/runs"), r("#/guilds"), r("#/now/family/zug"), r("#/raid/mc")]));"""
         got = node_module("router.js", script)
         self.assertEqual(got[0]["params"], {"guild": "cave", "tab": "runs"})
-        self.assertEqual(got[1], {"redirect": "#/now"})
+        self.assertEqual(got[1]["view"], "guilds")
         self.assertEqual(got[2]["params"], {"family": "zug"})
         self.assertEqual(got[3], {"redirect": "#/now"})
-
-    def test_the_nav_lists_the_realms_families_and_guilds(self):
-        realm = {
-            "families": [{"key": "Ard", "names": ["Ard"]}],
-            "guilds": [{"name": "Ironpact", "family": "Ard"}],
-        }
-        got = node_module(
-            "shell.js",
-            "console.log(JSON.stringify([M.SUBS.now, M.SUBS.guilds, M.SUBS.raid]));",
-            realm=realm,
-        )
-        self.assertIn(["Ard family", "#/now/family/ard"], got[0])
-        self.assertEqual(got[1], [["Ironpact", "#/guilds/ironpact"]])
-        self.assertEqual(got[2], [["Ironpact", "#/raid/mc/ironpact"]])
 
     def test_a_realm_answer_without_the_names_keeps_what_was_learned(self):
         got = node_module(
@@ -810,29 +803,14 @@ class PhoneShellAndSearch(unittest.TestCase):
         for rule in rules:
             self.assertNotRegex(rule, r"grid-template-columns:\s*repeat\(\d")
 
-    def test_phone_now_drops_topbar_and_puts_controls_in_stage_strip(self):
-        self.assertIn(
-            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", self.CSS
-        )
-        self.assertIn(
-            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
-            self.CSS,
-        )
-        self.assertIn(
-            ".stage:not([hidden])[data-compact] + .topbar { display: none; }",
-            self.NOW_CSS,
-        )
-        self.assertIn(
-            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
-            self.NOW_CSS,
-        )
+    def test_phone_now_keeps_the_header_and_its_controls(self):
+        # The header is on every phone page, so the strip that stands in for a
+        # picture carries only its state and Retry.
+        self.assertNotIn("+ .topbar { display: none; }", self.CSS + self.NOW_CSS)
         strip_start = self.SHELL.index('<div class="stage-strip"')
-        strip_end = self.SHELL.index("</div>", strip_start)
-        strip = self.SHELL[strip_start:strip_end]
-        self.assertIn('data-action="search"', strip)
-        self.assertIn('data-action="theme"', strip)
-        self.assertIn('href="#/operator"', strip)
-        self.assertIn('data-slot="op-icon"', strip)
+        strip = self.SHELL[strip_start : self.SHELL.index("</div>", strip_start)]
+        self.assertIn("data-stage-retry", strip)
+        self.assertNotIn("data-action=", strip)
 
     def test_topbar_carries_age_search_operator_lock_and_theme_only(self):
         bar_start = self.SHELL.index('<header class="topbar">')
@@ -920,7 +898,6 @@ console.log(JSON.stringify({ sidenav: slots.sidenav.innerHTML, tabbar: slots.tab
         for sel in (
             ".navlink",
             ".search-btn",
-            ".subnav",
             ".op-link",
             ".stage-retry",
             ".search-hit",
@@ -936,12 +913,12 @@ console.log(JSON.stringify({ sidenav: slots.sidenav.innerHTML, tabbar: slots.tab
         sp_body = _css_block(self.SPECTATE_CSS, ".sp-mini")
         self.assertGreaterEqual(_min_px(sp_body), 44, ".sp-mini: %s" % sp_body)
 
-    def test_phone_tabbar_renders_four_primary_tabs_plus_more_while_sidebar_keeps_all_seven(
+    def test_the_bar_and_the_phone_tabs_hold_four_sections_and_more_holds_the_rest(
         self,
     ):
         script = r"""
 const slots = {
-  sidenav: { innerHTML: "" }, tabbar: { innerHTML: "" },
+  sidenav: { innerHTML: "" }, barmenu: { innerHTML: "" }, tabbar: { innerHTML: "" },
   op: { innerHTML: "" }, age: { innerHTML: "" },
   "age-short": { innerHTML: "" }, "age-state": { textContent: "" },
   "realm-state": { hidden: true, setAttribute() {}, textContent: "" },
@@ -954,7 +931,7 @@ const root = {
   querySelectorAll() { return []; },
 };
 M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
-const onNow = { sidenav: slots.sidenav.innerHTML, tabbar: slots.tabbar.innerHTML };
+const onNow = { sidenav: slots.sidenav.innerHTML, barmenu: slots.barmenu.innerHTML, tabbar: slots.tabbar.innerHTML };
 M.update(root, { section: "quests", hash: "#/quests", health: { state: "fresh", at: Date.now() }, theme: "dark" });
 const onQuests = {
   tabbar: slots.tabbar.innerHTML,
@@ -963,32 +940,27 @@ const onQuests = {
 console.log(JSON.stringify({ onNow, onQuests }));
 """
         got = node_module("shell.js", script)
-        # Desktop sidebar keeps all 7 top-level sections.
-        self.assertEqual(got["onNow"]["sidenav"].count('class="navlink"'), 7)
-        for label in (
-            "Now",
-            "Guilds",
-            "Members",
-            "Quests",
-            "Raid",
-            "Economy",
-            "Gaming",
-        ):
-            self.assertIn(label, got["onNow"]["sidenav"])
+        # The top bar holds four sections; its More menu holds the other four.
+        bar, menu = got["onNow"]["sidenav"], got["onNow"]["barmenu"]
+        self.assertEqual(bar.count('class="navlink"'), 4)
+        for label in ("Now", "Guilds", "Runs", "Members"):
+            self.assertIn(">" + label + "<", bar)
+        for label in ("Quests", "Raid", "Economy", "Gaming", "World map", "Server"):
+            self.assertIn(">" + label + "<", menu)
         # Mobile tabbar has 4 primary links + 1 More button (5 items total).
         tabbar = got["onNow"]["tabbar"]
         self.assertEqual(tabbar.count('class="tab"'), 4)
         self.assertEqual(tabbar.count('class="tab tab-more"'), 1)
-        for label in ("Now", "Guilds", "Members", "Raid", "More"):
+        for label in ("Now", "Guilds", "Runs", "Members", "More"):
             self.assertIn(label, tabbar)
-        for overflow in ("Quests", "Economy", "Gaming"):
+        for overflow in ("Quests", "Raid", "Economy", "Gaming"):
             self.assertNotIn(overflow, tabbar)
         self.assertIn('aria-expanded="false"', tabbar)
         self.assertNotIn('data-active="true"', tabbar)
         # Active overflow section highlights More and marks the sheet link current.
         self.assertIn('data-active="true"', got["onQuests"]["tabbar"])
         self.assertIn('href="#/quests" aria-current="page"', got["onQuests"]["sheet"])
-        for overflow in ("Quests", "Economy", "Gaming"):
+        for overflow in ("Quests", "Raid", "Economy", "Gaming"):
             self.assertIn(overflow, got["onQuests"]["sheet"])
 
     def test_more_button_and_sheet_propagate_overflow_section_badges(self):

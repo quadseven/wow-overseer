@@ -13,12 +13,16 @@ before the request, so a crash between the request and the write can never
 file twice: that row stays at FILING and `plan` reports it for a person.
 Reopening an issue is the brain's call, never this pass's.
 
-BOUNDED. Each pass files at most MAX_PER_PASS issues and retires at most
-MAX_RETIRE_PER_PASS open issues whose quests have completion evidence and
-only quester-bound rows (questledger.is_quester_bound, and a timed quest's
-bare failures). Completion evidence is a quester's completed ledger row, or a
-reward on a character whose naturalize reset proves it was earned by play
-(played_completions, #3529, #3418). Retired tickets keep their ledger links.
+BOUNDED. Each pass files at most MAX_PER_PASS issues, the
+QUEST_TICKET_MAX_PER_PASS setting (a whole number from 0 on, default 0: at 0
+nothing is filed and no similar ticket is commented on). At 0 the cold frees,
+the numbers for new rows and the retirement of finished quests still run. A
+pass retires at most MAX_RETIRE_PER_PASS open issues whose quests have
+completion evidence and only quester-bound rows (questledger.is_quester_bound,
+and a timed quest's bare failures). Completion evidence is a quester's
+completed ledger row, or a reward on a character whose naturalize reset
+proves it was earned by play (played_completions, #3529, #3418). Retired
+tickets keep their ledger links.
 
 NO CREDENTIAL, NO PASS. `client_from_env` answers None until the App's Secret
 is mounted and the three settings below name it, and the bridge then skips.
@@ -55,7 +59,38 @@ REPO = os.environ.get("QUEST_TICKET_REPO", "quadseven/wow-overseer")
 STATE_LABELS = ("loom:ticket", "loom:queued")
 AREA = "area:questing"
 LABELS = STATE_LABELS + (AREA,)
-MAX_PER_PASS = 5
+LIMIT_SETTING = "QUEST_TICKET_MAX_PER_PASS"
+DEFAULT_MAX_PER_PASS = 0
+
+
+def max_per_pass(environ=None) -> int:
+    """QUEST_TICKET_MAX_PER_PASS as a whole number from 0 on.
+
+    An unset setting is the default 0 with no line; a set value that is no
+    whole number from 0 on also counts as 0 and adds one warning line."""
+    env = os.environ if environ is None else environ
+    raw = env.get(LIMIT_SETTING)
+    if raw is None:
+        return DEFAULT_MAX_PER_PASS
+    text = str(raw).strip()
+    value = -1
+    if text.isascii() and text.isdigit():
+        try:
+            value = int(text)
+        except ValueError:
+            value = -1
+    if value >= 0:
+        return value
+    log.warning(
+        "questtickets: %s=%r is not a whole number from 0 on; using %d",
+        LIMIT_SETTING,
+        raw,
+        DEFAULT_MAX_PER_PASS,
+    )
+    return DEFAULT_MAX_PER_PASS
+
+
+MAX_PER_PASS = max_per_pass()
 MAX_RETIRE_PER_PASS = 10
 FILING = 0
 MEMO_KIND = "quest_tickets"
@@ -965,9 +1000,9 @@ def run(
             matched += 1
         else:
             filed += 1
-    retired = 0
+    retired = client.noted = 0
     for quest, ticket in todo.retire:
-        if retired >= MAX_RETIRE_PER_PASS:
+        if retired + client.noted >= MAX_RETIRE_PER_PASS:
             break
         count, newest = store.completion(quest)
         if count and client.retire(ticket, quest, count, newest):
@@ -1043,6 +1078,11 @@ def _holds_pending_proof(issue) -> bool:
     return True
 
 
+# An unticked box anywhere in the text, also inside a code fence: the doubt
+# keeps the ticket open.
+_OPEN_BOX_RE = re.compile(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+\[ \]")
+
+
 class Client:
     """Files and retires issues. The epic link is best kept
     apart: the issue exists by then, so a refused link never files twice. It
@@ -1054,6 +1094,7 @@ class Client:
         # names another (corpstickets.py files under its own).
         self.epic = EPIC if epic is None else int(epic)
         self.unlinked: list = []
+        self.noted = 0
         # The repository's open issues, read once per client (one pass).
         self._open: list | None = None
 
@@ -1118,6 +1159,10 @@ class Client:
         played: bool = False,
     ) -> bool:
         """Close an open issue once its quest completion is documented.
+        A ticket with an unticked box is never closed here, whoever finished
+        the quest: it gets the one comment that says so and stays open, for a
+        person to tick with proof or to close. That answers False, and `noted`
+        counts the comments so a pass can bound them.
         `played` says the count is characters of the realm, none of them a
         quester, whose reward followed a naturalize reset and was therefore
         earned by play, as the core records no time for it."""
@@ -1158,6 +1203,18 @@ class Client:
             ),
             None,
         )
+        if _OPEN_BOX_RE.search(issue.json().get("body") or ""):
+            if previous is None:
+                self.github.comment(number, text)
+                self.noted += 1
+            if self.log:
+                self.log.info(
+                    "questtickets: #%d for quest %d is finished but holds an"
+                    " unticked box; it stays open",
+                    number,
+                    quest,
+                )
+            return False
         if previous is None:
             self.github.comment(number, text)
         elif previous["body"] != text:

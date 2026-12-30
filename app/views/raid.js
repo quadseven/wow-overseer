@@ -281,7 +281,7 @@ function attuneVerdict(card, road) {
     }
   }
   if (have == null) return "";
-  return have + " of " + want + " attuned." + (have === 0 ? " Nobody can zone in." : "");
+  return have + " of " + want + " attuned." + (have === 0 ? " Each raider still owes the quest." : "");
 }
 
 function attuneCard(card, road) {
@@ -537,16 +537,18 @@ function verdictCard(ctx, card, teams, raiders, gates, roadRead) {
 function roadRow(m, counted, attempts) {
   const key = html`<span class="road-key">${m.key}</span>`;
   const tag = m.unit !== "kill" && counted && !counted.includes(m.key) ? html` <span class="tag tag-neutral">not in the total</span>` : "";
+  // One line: the badge, the name and the tag. The rule goes under it.
+  const title = html`<span class="road-title">${key} <span>${m.label}${tag}</span></span>`;
   if (m.unit === "kill") {
     const text = !m.measured ? notMeasured() : m.have ? "fallen" : attempts && attempts.entered ? "not yet" : "Not attempted yet";
-    return html`<div class="road-row"><span class="road-label">${key} ${m.label}</span><span class="road-count ${m.have ? "ok" : ""}">${text}</span></div>`;
+    return html`<div class="road-row"><span class="road-label">${title}</span><span class="road-count ${m.have ? "ok" : ""}">${text}</span></div>`;
   }
   if (!m.measured) {
-    return html`<div class="road-row"><span class="road-label">${key} ${m.label}${tag}<span class="gate-rule">${m.reason || ""}</span></span><span class="road-count">${notMeasured()}</span></div>`;
+    return html`<div class="road-row"><span class="road-label">${title}<span class="gate-rule">${m.reason || ""}</span></span><span class="road-count">${notMeasured()}</span></div>`;
   }
   const t = roadTone(m);
   const unread = m.unread ? html`<span class="dim"> | ${m.unread} not measured</span>` : "";
-  return html`<div class="road-row"><span class="road-label">${key} ${m.label}${tag}<span class="gate-rule">${m.rule}${m.note ? ". " + m.note : ""}</span></span><span class="road-count ${t}">${m.have} of ${m.want} ${m.unit}${unread}</span><span class="gate-bar" aria-hidden="true"><span style="width:${m.percent}%" data-tone="${t}"></span></span></div>`;
+  return html`<div class="road-row"><span class="road-label">${title}<span class="gate-rule">${m.rule}${m.note ? ". " + m.note : ""}</span></span><span class="road-count ${t}">${m.have} of ${m.want} ${m.unit}${unread}</span><span class="gate-bar" aria-hidden="true"><span style="width:${m.percent}%" data-tone="${t}"></span></span></div>`;
 }
 
 function roadBlocker(ctx, b, milestones, gates) {

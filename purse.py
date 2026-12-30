@@ -51,6 +51,9 @@ FOOD = "food and drink"
 REAGENTS = "class reagents"
 GEAR = "gear"
 ORDER = (SPELLS, RIDING, FOOD, REAGENTS, GEAR)
+# Approved raid seats buy class reagents before saving for riding (#2622):
+# a raid needs Ankhs and candles ahead of a faster mount.
+RAID_SEAT_ORDER = (SPELLS, FOOD, REAGENTS, RIDING, GEAR)
 
 RIDING_SKILL = 762
 
@@ -173,12 +176,13 @@ class Order:
     wants: tuple = ()
     # The member carries nothing to eat or nothing to drink (see survival).
     hungry: bool = False
+    sequence: tuple = ORDER
 
     def held_before(self, kind) -> int:
-        """Copper kept for everything ahead of `kind` in ORDER."""
-        if kind not in ORDER:
+        """Copper kept for everything ahead of `kind` in this order's sequence."""
+        if kind not in self.sequence:
             return 0
-        ahead = ORDER[: ORDER.index(kind)]
+        ahead = self.sequence[: self.sequence.index(kind)]
         return sum(w.copper for w in self.wants if w.kind in ahead)
 
     def spendable(self, kind) -> int:
@@ -242,29 +246,44 @@ class Order:
 
 
 def order(
-    name, level, purse, spells_copper=0, spells_count=0, riding_max=0, hungry=False
+    name,
+    level,
+    purse,
+    spells_copper=0,
+    spells_count=0,
+    riding_max=0,
+    hungry=False,
+    *,
+    raid_seat: bool = False,
 ) -> Order:
     """The member's purchase order.
 
     `spells_copper` and `spells_count` are the class spells it casts that its
     trainer would sell it now (classtrain.cast_due); `riding_max` its Riding
-    ceiling; `hungry` that it carries nothing to eat or nothing to drink.
+    ceiling; `hungry` that it carries nothing to eat or nothing to drink;
+    `raid_seat` switches to RAID_SEAT_ORDER (reagents ahead of riding).
     """
-    wants = []
+    sequence = RAID_SEAT_ORDER if raid_seat else ORDER
+    by_kind = {
+        FOOD: Want(FOOD, 0, FOOD),
+        REAGENTS: Want(REAGENTS, 0, REAGENTS),
+        GEAR: Want(GEAR, 0, GEAR),
+    }
     if _int(spells_copper) > 0:
-        wants.append(
-            Want(
-                SPELLS,
-                _int(spells_copper),
-                "class spells (%d it casts)" % _int(spells_count),
-            )
+        by_kind[SPELLS] = Want(
+            SPELLS,
+            _int(spells_copper),
+            "class spells (%d it casts)" % _int(spells_count),
         )
     rank = riding_due(level, riding_max)
     if rank is not None:
-        wants.append(Want(RIDING, rank.cost, rank.name, rank.spell))
-    wants.append(Want(FOOD, 0, FOOD))
-    wants.append(Want(REAGENTS, 0, REAGENTS))
-    wants.append(Want(GEAR, 0, GEAR))
+        by_kind[RIDING] = Want(RIDING, rank.cost, rank.name, rank.spell)
+    wants = tuple(by_kind[k] for k in sequence if k in by_kind)
     return Order(
-        str(name), _int(level), max(0, _int(purse)), tuple(wants), bool(hungry)
+        str(name),
+        _int(level),
+        max(0, _int(purse)),
+        wants,
+        bool(hungry),
+        sequence,
     )

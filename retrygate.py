@@ -55,6 +55,11 @@ PERMANENT = "permanent"
 
 FAILED = frozenset({"error", "unchanged"})
 
+# Every walk row the guild jobs pass writes starts with this verb, so the
+# caller's walk-only passing set (guildjobs.WALK_WALL_PASSING) applies to walk
+# rows and to nothing else.
+WALK_PREFIX = "walk-to-"
+
 # Refusals the module calls retryable that do not pass while the member stays
 # where it is. Matched on the module's literal text, so a reworded refusal
 # upstream stops matching and must be updated here. The classic gate's sentence (mod-overseer's
@@ -170,7 +175,13 @@ def target_of(command) -> str:
     return _CAP_WORD.sub("", str(command or ""))
 
 
-def hold(rows, passing=frozenset(), command="", targeted=frozenset()) -> Hold | None:
+def hold(
+    rows,
+    passing=frozenset(),
+    command="",
+    targeted=frozenset(),
+    walk_passing=frozenset(),
+) -> Hold | None:
     """The hold on a step whose newest rows (any order) are `rows`, or None
     when it may be asked now.
 
@@ -179,6 +190,15 @@ def hold(rows, passing=frozenset(), command="", targeted=frozenset()) -> Hold | 
     out: it neither counts toward the run nor ends it, so a step its caller
     already asks again on a short clock is not given up by this gate (#2138:
     the death loop's hearth, refused in a fight, was held for three hours).
+
+    A refusal whose reason is in `walk_passing` on a row that asked a walk
+    (`WALK_PREFIX`) is left out the same way. This is for a wall that belongs
+    to the realm and not to the member: a walk refused because the realm has
+    as many far walks under way as it allows (guildjobs.WALK_WALL_PASSING)
+    waits out the wall in its own step (Bridge._wait_far_turn) and on the
+    planner's clock between passes, so five of them must not read as a step
+    to give up on (#4431). The same reason on a row that is not a walk still
+    counts.
 
     With a `command` (the step's first row's), a refusal whose reason is in
     `targeted` and whose row asked another command is left out the same way:
@@ -194,6 +214,12 @@ def hold(rows, passing=frozenset(), command="", targeted=frozenset()) -> Hold | 
     for t in history:
         own = not t.command or target_of(t.command) == target_of(command)
         if t.failed and t.reason in passing:
+            continue
+        if (
+            t.failed
+            and t.reason in walk_passing
+            and (t.command.startswith(WALK_PREFIX))
+        ):
             continue
         if t.failed and keyed and not own and t.reason in targeted:
             continue

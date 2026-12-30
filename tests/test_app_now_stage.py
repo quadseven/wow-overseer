@@ -9,6 +9,7 @@ the markup holds.
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -371,7 +372,7 @@ const wall = {
   },
   at: 1, error: null, loading: false,
 };
-const get = (path) => (path === "/api/wall" ? wall : path === "/shapes.json" && fx.shapes ? fx.shapes : waiting);
+const get = (path) => (path === "/api/wall" ? wall : path === "/api/v3/now" && fx.v3 ? fx.v3 : path === "/shapes.json" && fx.shapes ? fx.shapes : waiting);
 if (fx.stamp) { console.log(JSON.stringify(now.stamp({ get }))); process.exit(0); }
 const out = now.render({ get, isPhone: fx.narrow, previousVisit: 0, params: {}, query: {} });
 console.log(JSON.stringify(String(out && out.s !== undefined ? out.s : out)));
@@ -380,7 +381,12 @@ process.exit(0);
 
 
 def render(
-    narrow, saved=None, families=("Grug", "Zug", "Mok"), stamp=False, shapes=None
+    narrow,
+    saved=None,
+    families=("Grug", "Zug", "Mok"),
+    stamp=False,
+    shapes=None,
+    v3=None,
 ):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -398,6 +404,7 @@ def render(
                         "families": list(families),
                         "stamp": stamp,
                         "shapes": shapes,
+                        "v3": v3,
                     }
                 ),
             ],
@@ -421,9 +428,7 @@ class TheNowMarkup(unittest.TestCase):
 
     def test_narrow_puts_the_staged_family_first_then_the_others(self):
         body = render(True, saved="Zug")
-        order = [
-            part.split('"')[0] for part in body.split('class="fam" data-family="')[1:]
-        ]
+        order = re.findall(r'class="fam[^"]*" data-family="([^"]+)"', body)
         self.assertEqual(order, ["Zug", "Grug", "Mok"])
 
     def test_narrow_without_a_saved_choice_stages_the_first_streamed_family(self):
@@ -441,24 +446,22 @@ class TheNowMarkup(unittest.TestCase):
 
 
 class TheStageOwnsTheTopEdge(unittest.TestCase):
-    """On a phone the picture is the first thing on the page at load: the
-    stage precedes the top bar in the shell, and the top bar scrolls away
-    beneath it."""
+    """On a phone the picture sits right under the header, before the page. The
+    header scrolls away and the picture stays at the top edge."""
 
-    def test_the_shell_draws_the_stage_before_the_top_bar_and_the_page(self):
+    def test_the_shell_draws_the_stage_under_the_header_and_before_the_page(self):
         shell = (APP / "shell.js").read_text(encoding="utf-8")
         stage = shell.index('<section class="stage" id="stage"')
-        self.assertLess(stage, shell.index('<header class="topbar">'))
-        self.assertLess(shell.index('<header class="topbar">'), shell.index("<main "))
+        self.assertLess(shell.index('<header class="topbar">'), stage)
+        self.assertLess(stage, shell.index("<main "))
 
-    def test_the_top_bar_is_dropped_only_under_a_shown_stage(self):
-        css = (APP / "views" / "now.css").read_text(encoding="utf-8")
+    def test_the_header_scrolls_away_only_over_a_shown_stage(self):
+        css = (APP / "app.css").read_text(encoding="utf-8")
+        self.assertIn(".topbar:has(+ .stage:not([hidden])) { position: static; }", css)
+        now_css = (APP / "views" / "now.css").read_text(encoding="utf-8")
         self.assertIn(
-            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", css
-        )
-        self.assertIn(
-            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
-            css,
+            ".stage:not([hidden]) {\n    position: sticky",
+            now_css.replace("display: block; ", ""),
         )
         self.assertNotIn('.app[data-view="now"] .topbar', css)
 
@@ -611,6 +614,82 @@ class NowRedrawsWhenItsOutsideInputsArrive(unittest.TestCase):
 
 
 @needs_node
+class TheV3SignatureCoversTheDrawnMemberFacts(unittest.TestCase):
+    """The v3 content signature decides whether a 5 s poll redraws. Two
+    member facts the page draws were missing from it: the head's
+    Doing/Waiting line (the info bar) and each member's level (the
+    nameplates). A poll that changed only one of them signed the same
+    and the redraw was skipped, so both are signed now."""
+
+    def payload(
+        self, line="Doing: Tanking Dire Maul. Waiting for: Healer mana", level=60
+    ):
+        env = {
+            "generated_at": 1000,
+            "version": "v3",
+            "partial": False,
+            "sources": {
+                "shell": {"state": "ok"},
+                "eye": {"state": "ok"},
+                "roster": {"state": "ok"},
+                "runs": {"state": "ok"},
+                "readiness": {},
+            },
+            "unknowns": [],
+            "data": {
+                "shell": {"families": [], "guilds": []},
+                "realm": None,
+                "attention": [],
+                "attention_total": 0,
+                "guilds": [],
+                "families": [
+                    {
+                        "key": "Grug",
+                        "leader": "Grug",
+                        "guild": "Cave",
+                        "members": [
+                            {
+                                "name": "Grug",
+                                "life": "alive",
+                                "online": True,
+                                "level": level,
+                                "line": line,
+                            }
+                        ],
+                        "online": 5,
+                        "levels": {},
+                        "stalled": False,
+                        "blocker": None,
+                        "since": None,
+                        "verdict": {"tone": "ok", "label": "Moving"},
+                    }
+                ],
+                "runs": [],
+                "recent_runs": [],
+            },
+        }
+        return {"data": env, "at": 1, "error": None, "loading": False}
+
+    def stamp(self, v3):
+        return render(True, stamp=True, v3=v3)
+
+    def test_a_change_in_a_members_doing_line_changes_the_stamp(self):
+        before = self.stamp(self.payload())
+        after = self.stamp(
+            self.payload(line="Doing: Drinking to full. Waiting for: The pull")
+        )
+        self.assertNotEqual(before, after)
+
+    def test_a_change_in_a_members_level_changes_the_stamp(self):
+        before = self.stamp(self.payload())
+        after = self.stamp(self.payload(level=59))
+        self.assertNotEqual(before, after)
+
+    def test_the_same_content_in_a_fresh_payload_signs_the_same(self):
+        self.assertEqual(self.stamp(self.payload()), self.stamp(self.payload()))
+
+
+@needs_node
 class AFamilyPickSurvivesBlockedStorage(unittest.TestCase):
     BLOCKED = """
     globalThis.window = { localStorage: {
@@ -697,18 +776,14 @@ class PhoneStageCompactAndReservedLayoutTests(unittest.TestCase):
     def test_css_reserves_stage_height_and_shares_skeleton_heights(self):
         css = (APP / "views" / "now.css").read_text(encoding="utf-8")
         self.assertIn("--now-agenda-h:", css)
-        self.assertIn("--now-cap-top-h:", css)
-        self.assertIn("--now-cap-acts-h:", css)
+        self.assertIn("--now-acts-h:", css)
         self.assertIn(".stage[data-compact]", css)
         self.assertIn(".stage-strip", css)
         self.assertIn("min-height: var(--now-agenda-h)", css)
         self.assertIn("height: var(--now-agenda-h)", css)
-        self.assertIn("min-height: var(--now-cap-top-h)", css)
-        self.assertIn("height: var(--now-cap-top-h)", css)
-        self.assertIn("min-height: var(--now-cap-acts-h)", css)
-        self.assertIn("height: var(--now-cap-acts-h)", css)
+        self.assertIn("height: var(--now-acts-h)", css)
 
-    def test_narrow_loading_reserves_caption_and_action_skeletons(self):
+    def test_narrow_loading_holds_the_place_of_the_action_buttons(self):
         script = r"""
 globalThis.document = {
   addEventListener() {},
@@ -756,9 +831,9 @@ console.log(JSON.stringify({ loadingHtml, errHtml }));
             if out.returncode != 0:
                 self.fail(out.stderr or out.stdout)
             got = json.loads(out.stdout.strip().splitlines()[-1])
-        self.assertIn("st-cap-wait", got["loadingHtml"])
-        self.assertIn("st-acts-wait", got["loadingHtml"])
-        self.assertNotIn("st-cap-wait", got["errHtml"])
+        self.assertIn("ib-wait", got["loadingHtml"])
+        self.assertIn("ib-wait", got["loadingHtml"])
+        self.assertNotIn("ib-wait", got["errHtml"])
 
     def test_stage_starts_as_compact_strip_retries_and_scroll_anchors_on_expand(self):
         script = r"""

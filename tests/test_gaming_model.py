@@ -106,7 +106,7 @@ class GamingModel(unittest.TestCase):
 
     def test_guild_readiness_counts_only_the_guilds_own_roster(self):
         got = run(
-            "M.guilds(%s,%s).map(g=>[g.name,g.size,g.at60,g.needed,g.headline])"
+            "M.guilds(%s,%s).map(g=>[g.name,g.size,g.at60,g.headline])"
             % (
                 read({"guilds": [{"name": "Cave"}, {"name": "Bonkers"}]}),
                 read(
@@ -125,10 +125,30 @@ class GamingModel(unittest.TestCase):
         self.assertEqual(
             got,
             [
-                ["Cave", 3, 2, 38, "2 of 40 raid-ready (level 60)"],
-                ["Bonkers", 1, 1, 39, "1 of 40 raid-ready (level 60)"],
+                ["Cave", 3, 2, "2 at level 60"],
+                ["Bonkers", 1, 1, "1 at level 60"],
             ],
         )
+
+    def test_a_zone_is_named_with_its_spaces(self):
+        family = {
+            "family": "Grug",
+            "members": [
+                {"name": "Grug", "present": True, "zone": "SearingGorge"},
+                {"name": "Og", "present": True, "zone": "Elwynn"},
+            ],
+        }
+        roster = {
+            "members": [
+                {"name": "Grug", "doing": "Hunting"},
+                {"name": "Og", "doing": "Hunting"},
+            ]
+        }
+        got = run(
+            "M.families([%s],%s)[0].members.map(m=>m.activity)"
+            % (read(family), read(roster))
+        )
+        self.assertEqual(got, ["Searing Gorge, Hunting", "Elwynn, Hunting"])
 
     def test_an_unread_roster_does_not_report_zero_raid_ready(self):
         got = run(
@@ -136,8 +156,8 @@ class GamingModel(unittest.TestCase):
             % read({"guilds": [{"name": "Cave"}]})
         )
         self.assertEqual(
-            [got["size"], got["at60"], got["needed"], got["headline"]],
-            [None, None, None, "raid readiness not measured"],
+            [got["size"], got["at60"], got["headline"]],
+            [None, None, "levels not measured"],
         )
 
     def test_moments_keep_the_server_story_and_link_to_its_chronicle(self):

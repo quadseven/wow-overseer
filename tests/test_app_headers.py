@@ -4,7 +4,7 @@ Verifies that:
 - Every routed view module in app/router.js (all 15 dashboard views plus
   notfound.js) imports and calls pageHead from app/ui.js, and app/views/_members.js
   does not define a private head() helper.
-- Every one of the 24 routed dashboard surfaces renders <header class="page-head">
+- Every one of the 28 routed dashboard surfaces renders <header class="page-head">
   with a non-empty <h1> and a non-empty dynamic <p class="summary"> above tabs
   and detail tables when reads are populated, and keeps <header class="page-head">
   with <h1> and a non-empty loading or notMeasured() summary when reads are
@@ -54,8 +54,9 @@ globalThis.document = {
 };
 """
 
-# All 24 routed dashboard surfaces across the 15 routed dashboard view modules
-# in app/router.js (notfound.js is the 16th fallback view, tested separately).
+# All 28 routed surfaces across the 19 routed view modules in app/router.js
+# (notfound.js is the fallback view, tested separately). nextserver is the
+# #/next/server preview from #4125, not a nav section.
 SURFACES = [
     ("now", "#/now"),
     ("family", "#/now/family/grug"),
@@ -64,6 +65,9 @@ SURFACES = [
     ("guild", "#/guilds/cave"),
     ("guild", "#/guilds/cave/runs"),
     ("guild", "#/guilds/cave/chronicle"),
+    ("runs", "#/runs"),
+    ("guilds", "#/guilds"),
+    ("attention", "#/attention"),
     ("run", "#/runs/391"),
     ("members", "#/members"),
     ("gear", "#/members/gear"),
@@ -79,8 +83,13 @@ SURFACES = [
     ("economy", "#/economy/trades"),
     ("economy", "#/economy/professions"),
     ("economy", "#/economy/bank"),
+    ("nexteconomy", "#/next/economy"),
+    ("nexteconomy", "#/next/economy/cave"),
+    ("nextloot", "#/next/loot"),
+    ("nextmap", "#/next/map"),
     ("gaming", "#/gaming"),
     ("operator", "#/operator"),
+    ("nextserver", "#/next/server"),
 ]
 
 
@@ -91,7 +100,7 @@ def _routed_views():
 
 
 def _populated_reads():
-    """Minimal fictional server read payloads covering all 24 routed surfaces."""
+    """Minimal fictional server read payloads covering all 28 routed surfaces."""
     roster_members = [
         {
             "name": "Grug",
@@ -223,6 +232,104 @@ def _populated_reads():
             ],
         },
         "/api/v2/roster": {"members": roster_members, "count": len(roster_members)},
+        "/api/v3/now": {
+            "generated_at": 1700000000,
+            "version": "3",
+            "partial": False,
+            "sources": {
+                "shell": {"state": "ok"},
+                "eye": {"state": "ok"},
+                "roster": {"state": "ok"},
+                "runs": {"state": "ok"},
+                "readiness": {"state": "ok"},
+            },
+            "unknowns": [],
+            "data": {
+                "shell": {"families": [], "guilds": []},
+                "realm": {
+                    "verdict": {"tone": "ok", "label": "Realm is up"},
+                    "worst_tier": None,
+                    "tiers": [{"key": "REALM", "state": "ON"}],
+                    "strip": [{"label": "IN WORLD", "value": 3}],
+                    "honest": "",
+                },
+                "attention": [],
+                "attention_total": 0,
+                "guilds": [],
+                "runs": [],
+                "families": [],
+                "recent_runs": [],
+            },
+        },
+        "/api/v3/server": {
+            "generated_at": 1700000000,
+            "partial": False,
+            "sources": {"eye": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "verdict": {
+                    "tone": "ok",
+                    "label": "Realm up",
+                    "tiers_on": 1,
+                    "tiers_total": 1,
+                    "stale": False,
+                },
+                "eye": {
+                    "checked_at": 1700000000,
+                    "stale": False,
+                    "tiers": [
+                        {
+                            "tier": "world",
+                            "state": "ON",
+                            "value": "up",
+                            "headline": "World up",
+                            "switch": "",
+                            "expanded": False,
+                        }
+                    ],
+                    "strip": [],
+                },
+                "whats_live": {
+                    "expanded": False,
+                    "checked_at": 1700000000,
+                    "bridge": {},
+                    "realm": {"state": "UP"},
+                    "prs": [],
+                    "unmeasured": [],
+                },
+                "upstream": {
+                    "expanded": False,
+                    "checked_at": 1700000000,
+                    "state": "ready",
+                    "rows": [],
+                },
+            },
+        },
+        "/api/v3/attention": {
+            "data": {
+                "attention": [
+                    {
+                        "id": "stuck:Grug",
+                        "kind": "stuck",
+                        "severity": 2,
+                        "tone": "warn",
+                        "subject": "Grug",
+                        "problem": "Waiting for a vendor within reach",
+                        "since": 1700000000,
+                        "guild": "Cave",
+                        "family": "Grug",
+                        "to": {"type": "member", "id": "Grug"},
+                        "zone": "Orgrimmar",
+                        "class": "Warrior",
+                        "level": 60,
+                    }
+                ],
+                "attention_total": 1,
+                "families": [],
+                "runs": [],
+                "recent_runs": [],
+            }
+        },
         "/shapes.json": {
             "Kalimdor": {"zones": [], "bounds": [0, 0, 100, 100]},
             "Eastern Kingdoms": {"zones": [], "bounds": [0, 0, 100, 100]},
@@ -482,6 +589,19 @@ def _populated_reads():
             "ready": 1,
             "total": 2,
             "blockers": [],
+            "roster": [
+                [
+                    {
+                        "name": "Grug",
+                        "class": "Warrior",
+                        "seat": "tank",
+                        "level": 60,
+                        "class_quests": True,
+                        "attuned": False,
+                        "fire_resistance": 0,
+                    }
+                ]
+            ],
         },
         "/api/wealth": {
             "members": [
@@ -567,6 +687,145 @@ def _populated_reads():
         },
         "/api/v2/operator": {"enabled": True},
         "/api/decree": {"recent": [], "pending": []},
+        "/api/v3/loot?limit=30": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"loot": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "stories": [
+                    {
+                        "id": 101,
+                        "id_kind": "item_guid",
+                        "item": {
+                            "entry": 19019,
+                            "name": "Azure Blade",
+                            "quality": 4,
+                            "quality_name": "epic",
+                        },
+                        "guild": "Cave",
+                        "line": "Grug won Azure Blade in Molten Core.",
+                        "at": "2026-12-13T11:55:00Z",
+                        "since": "2026-12-13T11:50:00Z",
+                    }
+                ],
+                "empty": "Nothing notable in the last fortnight.",
+                "basis": "notable drops from the last 14 days",
+                "page": {
+                    "limit": 30,
+                    "returned": 1,
+                    "next_cursor": None,
+                    "more_in_window": False,
+                    "source_limit": 2000,
+                    "source_rows": 1,
+                    "source_stories": 1,
+                    "source_at_limit": False,
+                },
+            },
+        },
+        "/api/v3/economy": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"guilds": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "guilds": [
+                    {
+                        "name": "Cave",
+                        "members": 2,
+                        "purse_copper": 10000,
+                        "bank_money_copper": 5000,
+                        "bank": {"tabs": 1, "stacks": 2},
+                        "auctions": {
+                            "live_listings": 1,
+                            "listings_with_bid": 0,
+                            "live_bids": 0,
+                            "completed_sales": None,
+                        },
+                        "trades": {
+                            "trades_held": 1,
+                            "holdings": 1,
+                            "professions": [
+                                {
+                                    "skill": 171,
+                                    "name": "Alchemy",
+                                    "holders": 1,
+                                    "best_skill": 300,
+                                    "capped_holders": 1,
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "basis": {"purse": "saved character money"},
+            },
+        },
+        "/api/v3/guildbank": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"guildbank": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "guild": "Cave",
+                "tabs": [{"tab": 0, "name": "Mats", "used_in_read": 1, "total": 98}],
+                "items": [
+                    {
+                        "tab": 0,
+                        "tab_name": "Mats",
+                        "slot": 0,
+                        "entry": 2589,
+                        "name": "Linen Cloth",
+                        "count": 20,
+                        "quality": 1,
+                        "quality_name": "common",
+                        "category": "cloth",
+                        "icon": None,
+                    }
+                ],
+                "item_total": 1,
+                "items_in_read": 1,
+                "matched_in_read": 1,
+                "truncated": False,
+                "next_cursor": None,
+            },
+        },
+        "/api/v3/map": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"map": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "continent": "0",
+                "continents": [
+                    {"id": "0", "name": "Eastern Kingdoms", "placed": 1},
+                ],
+                "members": [
+                    {
+                        "name": "Grug",
+                        "level": 60,
+                        "map_id": 0,
+                        "faction": "horde",
+                        "zone": "Elwynn Forest",
+                        "combat": False,
+                        "bot": True,
+                        "age_seconds": 5,
+                        "continent": "0",
+                        "u": 0.5,
+                        "v": 0.5,
+                        "placement": "measured",
+                        "instance": False,
+                    }
+                ],
+                "instance_members": [],
+                "other_continents": [],
+                "unplaced_members": [],
+                "freshest_seconds": 5,
+            },
+        },
     }
 
 
@@ -678,7 +937,7 @@ def validate_surface_header(markup, label, require_summary=True):
 
 
 def _resolve_surfaces():
-    """Resolve all 24 surface hashes through app/router.js."""
+    """Resolve all 28 surface hashes through app/router.js."""
     hashes = [h for _, h in SURFACES]
     return node_module(
         "router.js",
@@ -783,9 +1042,9 @@ class HeaderStructureContract(unittest.TestCase):
 
     def test_every_routed_view_imports_and_calls_page_head(self):
         views = _routed_views()
-        # Acceptance criterion (#748): all 15 routed dashboard views (+ notfound)
+        # Acceptance criterion (#748): all routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 16, views)
+        self.assertEqual(len(views), 23, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -812,9 +1071,9 @@ class HeaderStructureContract(unittest.TestCase):
     @unittest.skipUnless(
         shutil.which("node"), "node is needed to run the app's modules"
     )
-    def test_surface_matrix_covers_all_15_dashboard_views_and_24_surfaces(self):
-        # Acceptance criterion (#748): 15 routed dashboard views / 24 routed surfaces.
-        self.assertEqual(len(SURFACES), 24)
+    def test_surface_matrix_covers_every_dashboard_view(self):
+        # Acceptance criterion (#748): every routed dashboard view, 32 routed surfaces.
+        self.assertEqual(len(SURFACES), 32)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)
@@ -896,9 +1155,9 @@ class HeaderContractChecker(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class RoutedSurfaceHeaders(unittest.TestCase):
-    """Runtime contract tests rendering all 24 routed surfaces in Node."""
+    """Runtime contract tests rendering all 28 routed surfaces in Node."""
 
-    def test_all_24_routed_surfaces_render_page_head_with_dynamic_summary(self):
+    def test_all_routed_surfaces_render_page_head_with_dynamic_summary(self):
         populated = _populated_reads()
         by_view = {}
         for route in _resolve_surfaces():

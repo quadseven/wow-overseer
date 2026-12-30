@@ -8,6 +8,7 @@ pass breaks a tie over the family's job with it.
 """
 
 import asyncio
+import contextlib
 import logging
 import pathlib
 import types
@@ -224,9 +225,13 @@ class AnOrderIsAFullPermutationOrItIsRefused(unittest.TestCase):
     def test_a_refused_order_is_a_400_and_never_reaches_a_write(self):
         with mock.patch.multiple(
             map_server,
+            _mysql_lock=mock.DEFAULT,
             _fetch_roster_rows=mock.DEFAULT,
             _apply_order=mock.DEFAULT,
         ) as mocks:
+            mocks["_mysql_lock"].side_effect = lambda *args, **kwargs: (
+                contextlib.nullcontext()
+            )
             mocks["_fetch_roster_rows"].return_value = roster()
             handler = order(section=decree.PRIORITIES, order=["gear", "gear"])
         self.assertEqual(handler.code, 400)
@@ -541,9 +546,13 @@ class TheReorderGoesThroughTheDecreeWritePath(unittest.TestCase):
     def test_the_endpoint_answers_like_every_other_decree(self):
         with mock.patch.multiple(
             map_server,
+            _mysql_lock=mock.DEFAULT,
             _fetch_roster_rows=mock.DEFAULT,
             _apply_order=mock.DEFAULT,
         ) as mocks:
+            mocks["_mysql_lock"].side_effect = lambda *args, **kwargs: (
+                contextlib.nullcontext()
+            )
             mocks["_fetch_roster_rows"].return_value = roster()
             mocks["_apply_order"].return_value = 1
             handler = order(section=decree.PRIORITIES, order=list(REORDERED))

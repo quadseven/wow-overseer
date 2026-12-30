@@ -480,17 +480,21 @@ class APhoneRedrawnTenTimesShowsEachSectionOnce(unittest.TestCase):
         got = run(
             """
             fx.narrow = true;
-            const sp = (target) => ({ data: { active: true, state: "arrived", arrived: true, character: "Flintt", target, run: 0, stream: "https://s.example/w" }, at: 1, error: null });
-            const live = (n) => ({ data: { dungeons: Array.from({ length: n }, (_, i) => ({ kind: "dungeon", title: "Cave " + i, place: "Cave " + i, progress: i + " of 8 bosses down", seats: [], order: { run: i + 1 } })) }, at: 1, error: null });
+            const payload = (i) => ({
+              generated_at: 1000 + i, version: "v3", partial: false,
+              sources: { shell: { state: "ok" }, eye: { state: "ok" }, roster: { state: "ok" }, runs: { state: i % 4 === 1 ? "failed" : "ok" }, readiness: {} },
+              unknowns: [],
+              data: {
+                shell: { families: [], guilds: [] },
+                realm: { verdict: { tone: "ok", label: "answering" }, worst_tier: "REALM", tiers: [{ key: "REALM", state: i % 2 ? "ON" : "OFF" }], strip: [{ label: "IN WORLD", value: String(20 + i) }], honest: {} },
+                attention: [], attention_total: 0, guilds: [], families: [], recent_runs: [],
+                runs: i % 4 === 1 ? null : Array.from({ length: 1 + (i % 3) }, (_, k) => ({ id: k + 1, live: true, guild: "Cave", place: "Cave " + k, party: [], bosses_done: null, bosses_total: null, deaths: 0, seconds_inside: 60 })),
+              },
+            });
             const reads = (i) => {
               const c = ctx("pass " + i);
               const get = c.get;
-              c.get = (p) => {
-                if (p === "/api/spectate") return sp(i % 2 ? "Flintt" : "Dire Maul");
-                if (p === "/api/live") return i % 4 === 1 ? {} : live(1 + (i % 3));
-                if (p === "/api/eye") return { data: { tiers: [{ tier: "REALM", state: i % 2 ? "ON" : "OFF" }], strip: [{ label: "IN WORLD", value: String(20 + i) }] }, at: 1, error: null };
-                return get(p);
-              };
+              c.get = (p) => (p === "/api/v3/now" ? { data: payload(i), at: 1, error: null } : get(p));
               return c;
             };
             const n = (sel) => main.querySelectorAll(sel).length;
@@ -499,7 +503,7 @@ class APhoneRedrawnTenTimesShowsEachSectionOnce(unittest.TestCase):
             for (let i = 0; i < 10; i++) {
               const markup = await draw(reads(i));
               out.push({
-                head: n(".now-head"), watcher: n('[aria-label="Watcher"]'), card: n(".sp-stage"),
+                head: n(".now-head"), watcher: n('[aria-label="Watcher"]'),
                 live: n(".sp-live"), rows: n(".sp-live-group"), rowsWanted: i % 4 === 1 ? 0 : 1 + (i % 3),
                 fams: n(".fams"), units: n(".fam"), slots: n("[data-stream]"),
               });
@@ -523,7 +527,6 @@ class APhoneRedrawnTenTimesShowsEachSectionOnce(unittest.TestCase):
                 {
                     "head": 1,
                     "watcher": 1,
-                    "card": 1,
                     "live": 1,
                     "rows": c["rowsWanted"],
                     "rowsWanted": c["rowsWanted"],
@@ -539,11 +542,12 @@ class APhoneRedrawnTenTimesShowsEachSectionOnce(unittest.TestCase):
 @needs_node
 class AMinuteOfWideRedrawsKeepsEveryPicture(unittest.TestCase):
     """#2200: the wide wall (1280 px, not a phone) drawn once a second for a
-    scripted minute, the agenda, spectate, live and eye reads changing
-    between draws the way the 5s quick and 30s full reads land. No mounted
-    video may leave the document, and after every draw the page must equal
-    what that body alone draws on an empty page. The Watcher card's own
-    picture is the fourth video and connection."""
+    scripted minute, the agenda reads changing between draws the way the
+    5s quick and 30s full reads land. No mounted video may leave the
+    document, and after every draw the page must equal what that body
+    alone draws on an empty page. (The Watcher card's own picture was the
+    fourth video before the Stitch port replaced that section with the
+    watcher line; three family pictures remain.)"""
 
     SCRIPT = """
     const sp = (i) => ({ data: { active: true, state: i % 2 ? "arrived" : "travelling", arrived: i % 2 === 1, character: "Flintt", target: i % 3 ? "Flintt" : "Dire Maul", run: i % 4, stream: "https://s.example/w" }, at: 1, error: null });
@@ -596,7 +600,7 @@ class AMinuteOfWideRedrawsKeepsEveryPicture(unittest.TestCase):
             return { mounted: first.length, out };
             """
         )
-        self.assertEqual(got["mounted"], 4)
+        self.assertEqual(got["mounted"], 3)
         self.assertEqual(len(got["out"]), 60)
         for i, c in enumerate(got["out"], start=1):
             self.assertEqual(
@@ -672,13 +676,13 @@ class AMinuteOfWideRedrawsKeepsEveryPicture(unittest.TestCase):
             """
         )
         self.assertEqual(
-            got["ended"], {"open": 3, "zug": "off", "source": None, "kept": True}
+            got["ended"], {"open": 2, "zug": "off", "source": None, "kept": True}
         )
-        self.assertEqual(got["back"]["open"], 4)
+        self.assertEqual(got["back"]["open"], 3)
         self.assertNotEqual(got["back"]["zug"], "off")
         self.assertEqual(
             got["left"],
-            {"open": 3, "held": ["Grugling", "Zugling"], "slot": True, "mok": False},
+            {"open": 2, "held": ["Grugling", "Zugling"], "slot": True, "mok": False},
         )
         self.assertTrue(got["removedOnlyMok"])
         self.assertTrue(got["stayed"])

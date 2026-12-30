@@ -7,6 +7,7 @@ browser: the accepted order, the refusals, the rows it writes, and the
 OVERSEER_OPERATOR_ACTIONS gate every decree section sits behind.
 """
 
+import contextlib
 import json
 import os
 import unittest
@@ -315,10 +316,14 @@ class TheGate(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OVERSEER_OPERATOR_ACTIONS": ""}):
             with mock.patch.multiple(
                 map_server,
+                _mysql_lock=mock.DEFAULT,
                 _fetch_roster_rows=mock.DEFAULT,
                 _fetch_guildrun_facts=mock.DEFAULT,
                 _apply_order=mock.DEFAULT,
             ) as mocks:
+                mocks["_mysql_lock"].side_effect = lambda *args, **kwargs: (
+                    contextlib.nullcontext()
+                )
                 handler = self.post()
         self.assertEqual(handler.code, 403)
         for mocked in mocks.values():
@@ -328,10 +333,14 @@ class TheGate(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OVERSEER_OPERATOR_ACTIONS": "1"}):
             with mock.patch.multiple(
                 map_server,
+                _mysql_lock=mock.DEFAULT,
                 _fetch_roster_rows=mock.DEFAULT,
                 _fetch_guildrun_facts=mock.DEFAULT,
                 _apply_order=mock.DEFAULT,
             ) as mocks:
+                mocks["_mysql_lock"].side_effect = lambda *args, **kwargs: (
+                    contextlib.nullcontext()
+                )
                 mocks["_fetch_roster_rows"].return_value = FAMILY_ROSTER
                 mocks["_fetch_guildrun_facts"].return_value = facts()
                 mocks["_apply_order"].return_value = 1

@@ -318,9 +318,10 @@ console.log(JSON.stringify({
         self.assertIn(
             'role="status" aria-live="polite" data-slot="clipboard-status"', got["html"]
         )
-        # Sidebar footer, mobile stage strip, mobile topbar = 3 refresh triggers.
-        # Expected value 3: the three places the PR body (Refs #748) lists for the Refresh control; each is a separate mount in app/shell.js.
-        self.assertEqual(got["refreshCount"], 3)
+        # The bar's More menu and the phone header = 2 refresh triggers: the phone
+        # header stays on Now, so the stage strip no longer repeats its controls.
+        # Expected value 2: each is a separate mount in app/shell.js.
+        self.assertEqual(got["refreshCount"], 2)
         self.assertIn(
             'data-action="slash-shortcut" data-slot="slash-toggle"', got["html"]
         )

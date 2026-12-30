@@ -426,6 +426,7 @@ class Choice:
     open: int | None = None
     transport: str = ""
     ride_to: tuple | None = None
+    shelter: bool = False  # only a way off death ground (`shelter`), not to level
 
     @property
     def crosses(self) -> bool:
@@ -651,6 +652,32 @@ def hub_masters(rows) -> dict:
     attack the hub's side; a hub with none is left out, so it is never chosen.
     """
     return _hub_spawns(rows, MASTER_YARDS)
+
+
+def flight_spawns(rows) -> tuple:
+    """(HubMaster, enemy_group) for every readable flight-master spawn.
+
+    The same rows `hub_masters` reads. enemy_group is None when the faction
+    template was not read. Which of them stands at a crossing's landing is
+    decided beside that landing (guildjobs); Ratchet is a landing and not a
+    level hub, so `hub_masters` does not keep its master.
+    """
+    out = []
+    for row in rows or ():
+        try:
+            master = HubMaster(
+                spawn=int(row["guid"]),
+                map_id=int(row["map_id"]),
+                x=float(row["x"]),
+                y=float(row["y"]),
+                name=str(row.get("name") or ""),
+            )
+            raw = row.get("enemy_group")
+            enemy = None if raw is None else int(raw)
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append((master, enemy))
+    return tuple(out)
 
 
 def hub_inns(rows) -> dict:
@@ -931,6 +958,42 @@ def choose(
     return _across(team, level, map_id, zone_id, fitting)
 
 
+def shelter(
+    level, race, map_id, zone_id, x, y, bands, masters, avoid=(), roamers=None
+) -> Choice | None:
+    """The hub a member dying where it stands is walked to for safety, or None.
+
+    FOR A MEMBER WITH NO OTHER WAY OUT: its hearth lands on ground it keeps
+    dying on, and `choose` found no hub whose quests fit it. The walk is not to
+    level, so a hub it has outgrown comes first, as nothing there is a match
+    for it, then the nearest. One whose quests start above its level
+    (`council.NEAR_ENOUGH`) will not do, nor one in `avoid` or with roaming
+    elites near its level. Only on its own map and ground, by the walk alone."""
+    team = side_of(race)
+    if not team or map_id is None or x is None or y is None:
+        return None
+    ground = ground_of(team, map_id, zone_id)
+    avoided = {int(z) for z in avoid or ()}
+    found = []
+    for hub in hubs_from(team, map_id, zone_id):
+        band = (bands or {}).get(hub.zone_id)
+        master = (masters or {}).get(hub.key)
+        if not hub.friendly or master is None or band is None:
+            continue
+        if master.map_id != int(map_id) or _ground(team, hub) != ground:
+            continue
+        if int(band[0]) > int(level) + int(council.NEAR_ENOUGH):
+            continue
+        if hub.zone_id in avoided or roamer_why(level, hub.zone_id, roamers):
+            continue
+        yards = math.hypot(float(x) - master.x, float(y) - master.y)
+        found.append((int(band[1]) >= int(level), yards, hub.key, hub, band, master))
+    if not found:
+        return None
+    hub, band, master = min(found, key=lambda f: f[:3])[3:]
+    return Choice(hub=hub, band=band, master=master, shelter=True)
+
+
 @dataclass(frozen=True)
 class _Fit:
     """A hub that fits, with what it is ranked by."""
@@ -1097,8 +1160,9 @@ def bind_inn(
     (`fits`), where that hub has an inn on the member's map (`hub_inns`). Of
     several such hubs in the zone, the nearest inn.
 
-    With `leaves` (the home is bound in the zone of the member's death loop,
-    #2152) the home need not be outgrown: it is bound where the member dies."""
+    With `leaves` (the home is bound in a zone the member keeps dying in,
+    #2152, #4719) the home need not be outgrown and the zone's band need not
+    fit: any friendly hub's inn is a better home than the one it has."""
     team = side_of(race)
     if not _bind_due(
         team, level, race, map_id, zone_id, home_map, home_zone, bands, leaves
@@ -1111,13 +1175,16 @@ def _bind_due(
     team, level, race, map_id, zone_id, home_map, home_zone, bands, leaves=False
 ) -> bool:
     """Whether a member of `team` is bound where it has outgrown and stands in
-    a zone whose band fits its level; False when anything is unread."""
+    a zone whose band fits its level, or is bound where it keeps dying
+    (`leaves`); False when anything is unread."""
     if not team or map_id is None or not zone_id or home_map is None:
         return False
     side_bands = (bands or {}).get(team, {})
     if not home_zone:
         return False
-    if not leaves and not outgrown(level, race, home_map, home_zone, side_bands):
+    if leaves:
+        return True
+    if not outgrown(level, race, home_map, home_zone, side_bands):
         return False
     return fits(side_bands.get(int(zone_id)), level)
 
@@ -1145,8 +1212,19 @@ def _yards_to(x, y, spawn) -> float:
     return math.hypot(float(x) - spawn.x, float(y) - spawn.y)
 
 
-def bind_said(name, level, inn, hub, home_zone) -> str:
-    """The sentence the pass logs for a walk to bind at a zone's inn."""
+def bind_said(name, level, inn, hub, home_zone, *, leaves=False, across=False) -> str:
+    """The sentence the pass logs for a walk to bind at a zone's inn. `across`:
+    a raid seat's hearthstone is bound off its raid's continent."""
+    if leaves:
+        why = "it keeps dying in %s, where it is bound"
+        if across:
+            why = "its raid is on this continent and its hearthstone is bound in %s"
+        return ("%s sets its hearth at %s in %s: " + why) % (
+            name,
+            inn.name or "the innkeeper",
+            "%s, %s" % (hub.name, hub.zone),
+            levelroute.zone_name(home_zone),
+        )
     return (
         "%s sets its hearth at %s in %s, the zone it levels in at %d: its "
         "hearthstone is bound in %s, which it has outgrown"
@@ -1162,6 +1240,12 @@ def bind_said(name, level, inn, hub, home_zone) -> str:
 
 def said(name, level, why, choice: Choice) -> str:
     """The sentence the pass logs for a level walk."""
+    if choice.shelter:
+        return (
+            "%s walks to the flight master at %s for shelter (no hub fits its "
+            "level %d, and its hearthstone is bound where it keeps dying): %s"
+            % (name, choice.place, int(level), why)
+        )
     return (
         "%s walks to the flight master at %s to level (quests %d to %d fit its "
         "level %d%s): %s"
@@ -1273,6 +1357,7 @@ class World:
              judges every zone by its band alone
     roamers  side -> levelroute.roamers for that side: zone id -> the level of
              the roaming elites around its hub, empty while the spawns are unread
+    flights  (HubMaster, enemy_group) for every flight-master spawn (`flight_spawns`)
     """
 
     bands: dict
@@ -1282,6 +1367,7 @@ class World:
     inns: dict = field(default_factory=dict)
     quests: dict | None = None
     roamers: dict = field(default_factory=dict)
+    flights: tuple = ()
 
 
 def world(
@@ -1313,4 +1399,5 @@ def world(
             team: levelroute.roamers(spawns or (), team)
             for team in (levelroute.HORDE, levelroute.ALLIANCE)
         },
+        flights=flight_spawns(master_rows),
     )

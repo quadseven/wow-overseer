@@ -48,5 +48,9 @@ def no_such_guild(ctx) -> dict:
 
 
 def holes(n: int) -> str:
-    """A run of `n` placeholders for an IN list; every value is still bound."""
-    return ", ".join(["%s"] * n)
+    """A run of `n` placeholders for an IN list; every value is still bound.
+
+    An empty list is NULL, which matches no row: `IN ()` is a syntax error, and
+    a guild with no raid lineup asks about nobody.
+    """
+    return ", ".join(["%s"] * n) or "NULL"

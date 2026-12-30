@@ -134,6 +134,9 @@ class Pass:
         )
         # The sale's retry gate reads this quester's sale walk rows (#1813).
         self.retry_rows = []
+        # The gear the families' bag floor relief lets a full quester sell
+        # (bridge._quester_floor_relief): none unless a test names it.
+        self.relief = lambda _member, _carried: frozenset()
         for method in (
             "_quester_ledger",
             "_quester_start",
@@ -209,6 +212,7 @@ class Pass:
                 _retry_rows=lambda _holder, _source: list(self.retry_rows),
                 _death_avoid_memos=lambda: dict(self.avoid_memos),
                 _quester_freed_quests=lambda: self.freed_markers,
+                _quester_floor_relief=self.relief,
                 _memo_upsert=self._avoid_upsert,
                 _memo_delete=self._avoid_delete,
             ),

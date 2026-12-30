@@ -15,9 +15,12 @@ What these pin:
 import ast
 import contextlib
 import pathlib
+import re
+import sqlite3
 import types
 import unittest
 
+import modsource
 from test_raidrun import BRIDGE, _function
 
 import campaignplan
@@ -27,6 +30,7 @@ import jobs
 import preraid
 import raidrun
 import spirerun
+from guildjobs import Spot
 
 WARRIOR, PALADIN, HUNTER, ROGUE, PRIEST, DK, SHAMAN, MAGE, WARLOCK, DRUID = (
     1, 2, 3, 4, 5, 6, 7, 8, 9, 11,
@@ -58,6 +62,54 @@ def guild(**changes):
 
 def seated(lineup):
     return [m["name"] for g in lineup.groups for m in g["members"]]
+
+
+class WhoCanReachTheDoor(unittest.TestCase):
+    """The five who are not family are picked by where they stand."""
+
+    DOOR = Spot("gameobject", 700, 0, 0.0, 0.0, "Meeting Stone")
+
+    def place(self, name, x=100.0, map_id=0, group=0):
+        return {"name": name, "map_id": map_id, "x": x, "y": 0.0, "group_leader": group}
+
+    def pick(self, places, extra=(), **facts):
+        rows = guild() + [member(n, MAGE, 60) for n in extra]
+        rows = spirerun.with_reach(rows, places, self.DOOR, **facts)
+        return seated(spirerun.lineup(rows, FAMILY))[5:]
+
+    def test_a_free_member_goes_before_a_higher_one_that_cannot_come(self):
+        near = [self.place(n) for n in ("Bb", "Cc", "Dd", "Ee")]
+        for held_back in (
+            self.place("Aa", map_id=1),
+            self.place("Aa", map_id=289, group=7),
+            self.place("Aa", group=7),
+        ):
+            places = [*near, self.place("Zz", 900.0), held_back]
+            self.assertEqual(self.pick(places, ["Zz"]), ["Zz", "Bb", "Cc", "Dd", "Ee"])
+
+    def test_the_nearest_of_one_level_goes_first(self):
+        places = [self.place("Aa", 9000.0), self.place("Yy", 50.0)]
+        places += [self.place("Zz", 60.0)]
+        self.assertEqual(self.pick(places, ["Yy", "Zz"])[:3], ["Yy", "Zz", "Aa"])
+
+    def test_who_walks_to_the_stone_for_this_order_keeps_the_seat(self):
+        places = [self.place(n) for n in ("Aa", "Bb", "Cc", "Dd", "Ee")]
+        places += [self.place("Zz", 5000.0)]
+        self.assertEqual(self.pick(places, ["Zz"], coming={"Zz"})[0], "Zz")
+
+    def test_a_member_on_another_errand_comes_after_the_free_ones(self):
+        places = [self.place(n) for n in ("Aa", "Bb", "Cc", "Dd", "Ee")]
+        self.assertEqual(self.pick(places, busy={"Aa"})[-1], "Aa")
+
+    def test_members_who_cannot_come_still_fill_a_seat_nobody_else_can(self):
+        self.assertEqual(self.pick([self.place("Ee")]), ["Ee", "Aa", "Bb", "Cc", "Dd"])
+
+    def test_a_healer_who_can_come_goes_before_one_who_cannot(self):
+        rows = guild(Shaman={"spec": "Elemental"})
+        rows += [member("Hh", PRIEST, 60, "Holy"), member("Ii", PRIEST, 58, "Holy")]
+        places = [self.place("Hh", map_id=1), self.place("Ii")]
+        ten = spirerun.lineup(spirerun.with_reach(rows, places, self.DOOR), FAMILY)
+        self.assertEqual(seated(ten)[5], "Ii")
 
 
 class TheSeats(unittest.TestCase):
@@ -328,6 +380,77 @@ class TheEnd(unittest.TestCase):
         self.assertIsNone(spirerun.ending([done], True, 99999))
 
 
+class ARaidAtItsDoorIsNotEnded(unittest.TestCase):
+    """The shipped standing read on the module's own timeline rows.
+
+    Expected results are #2571's: a raid whose head is at the door goes on to
+    ENTER, and only a door the head cannot reach ends the order early.
+    """
+
+    MISSED = "ASSEMBLE -> RESTAGE: the head did not reach staging before the wait"
+    RETRY = "RESTAGE -> ASSEMBLE: the head's door walk rested; trying staging again"
+    ARRIVED = (
+        "RESTAGE -> ASSEMBLE: the head reached staging while the raid rested; "
+        "assembling again"
+    )
+
+    def ends(self, *steps):
+        """Whether the pass ends an active order after `steps`, a minute apart."""
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
+        db.create_function("SECONDS_SINCE", 1, lambda at: 3600)
+        db.executescript("""
+CREATE TABLE overseer_dungeon_queue (id INTEGER, family TEXT, started_at TEXT,
+ created_at TEXT);
+CREATE TABLE overseer_dungeon_run_event (id INTEGER PRIMARY KEY, family TEXT,
+ kind TEXT, phase TEXT, detail TEXT, created_at TEXT);
+INSERT INTO overseer_dungeon_queue VALUES
+ (9, 'Ada', '2026-01-05 10:00:00', '2026-01-05 09:00:00');
+""")
+        for minute, detail in enumerate(steps, start=1):
+            phase = detail.split(" -> ")[1].split(":")[0]
+            db.execute(
+                "INSERT INTO overseer_dungeon_run_event "
+                "(family, kind, phase, detail, created_at) VALUES "
+                "('Ada', 'phase', ?, ?, ?)",
+                (phase, detail, "2026-01-05 10:%02d:00" % minute),
+            )
+        sql = re.sub(
+            r"TIMESTAMPDIFF\(SECOND, (q\.\w+), NOW\(\)\)",
+            r"SECONDS_SINCE(\1)",
+            spirerun.STANDING_SQL,
+        )
+        standing = db.execute(sql.replace("%s", "?"), (9,)).fetchone()
+        active = row(9, raidrun.UPPER_SPIRE, "active", 0, spirerun.SOURCE)
+        move = spirerun.ending(
+            [active], bool(standing["cleared"]), standing["age"], standing["restages"]
+        )
+        return move is not None
+
+    def test_two_missed_walks_still_end_the_order(self):
+        self.assertTrue(self.ends(self.MISSED, self.RETRY, self.MISSED))
+
+    def test_a_head_that_arrives_after_its_second_miss_keeps_the_order(self):
+        self.assertFalse(self.ends(self.MISSED, self.RETRY, self.MISSED, self.ARRIVED))
+
+    def test_a_raid_going_in_keeps_the_order(self):
+        going_in = "ASSEMBLE -> ENTER: every raid member in the world is at the door"
+        self.assertFalse(self.ends(self.MISSED, self.RETRY, self.MISSED, going_in))
+
+    def test_misses_after_an_arrival_are_counted_afresh(self):
+        arrived = (self.MISSED, self.RETRY, self.MISSED, self.ARRIVED)
+        self.assertFalse(self.ends(*arrived, self.MISSED))
+        self.assertTrue(self.ends(*arrived, self.MISSED, self.RETRY, self.MISSED))
+
+    def test_the_arrival_words_are_the_modules(self):
+        # The count reads the module's sentence, so a reworded one must fail here.
+        module = modsource.read(modsource.DECISIONS)
+        said = spirerun.HEAD_ARRIVED.removeprefix("RESTAGE -> ASSEMBLE: ")
+        self.assertIn('step.why = "%s' % said, module)
+
+
 class TheVocabulary(unittest.TestCase):
     def test_the_keyword_is_the_modules_and_fits_the_seat_table(self):
         self.assertEqual(jobs.raid_job("ubrs"), "raid:ubrs")
@@ -478,6 +601,48 @@ class AReplacedQueueIsNotAStop(unittest.TestCase):
         self.assertNotIn("%", sql.replace("%s", ""))
 
 
+class ARaidThatNeverWentInTriesAgainSoon(unittest.TestCase):
+    """The day's rest is for a night of wipes; a raid whose head missed the
+    door only walked."""
+
+    def last(self, age, **kw):
+        return spirerun.Last(finished_at=NOW - age, cleared=False, **kw)
+
+    def test_the_next_order_comes_after_the_short_rest(self):
+        rest = spirerun.AFTER_NO_ENTRY_SECONDS
+        self.assertLess(rest, spirerun.AFTER_FAILURE_SECONDS)
+        early = self.last(rest - 60, entered=False)
+        self.assertIsNone(spirerun.order_slot([], early, NOW))
+        over = self.last(rest + 1, entered=False)
+        self.assertIsNotNone(spirerun.order_slot([], over, NOW))
+
+    def test_a_raid_that_went_in_keeps_the_days_rest(self):
+        age = spirerun.AFTER_NO_ENTRY_SECONDS + 1
+        self.assertIsNone(spirerun.order_slot([], self.last(age, entered=True), NOW))
+
+    def test_a_read_without_the_answer_keeps_the_days_rest(self):
+        row_ = {"finished_at": NOW, "cleared": 0, "status": "done"}
+        self.assertTrue(spirerun.last_of(row_).entered)
+        self.assertFalse(spirerun.last_of(dict(row_, entered=0)).entered)
+        self.assertIsNone(spirerun.last_of(None))
+
+    def test_a_persons_stop_is_not_shortened(self):
+        age = spirerun.AFTER_NO_ENTRY_SECONDS + 1
+        stopped = self.last(age, cancelled=True, entered=False)
+        self.assertIsNone(spirerun.order_slot([], stopped, NOW))
+        self.assertIn("cancelled by a person", spirerun.wait_line(stopped, NOW))
+
+    def test_the_wait_line_says_the_raid_never_went_in(self):
+        line = spirerun.wait_line(self.last(3600, entered=False), NOW)
+        self.assertEqual("waits: its last raid never went in, 2 hours left", line)
+
+    def test_the_read_looks_for_an_entry_inside_the_order_alone(self):
+        sql = " ".join(spirerun.LAST_SQL.split())
+        self.assertIn("i.kind = 'phase' AND i.phase = 'ENTER'", sql)
+        self.assertIn("i.created_at >= q.started_at", sql)
+        self.assertIn("i.created_at <= q.finished_at) AS entered", sql)
+
+
 class TheBridgeReadsTheReplace(unittest.TestCase):
     """_spire_family on the live rows: the family at the floor with ten seats,
     and its last Upper Spire entry cancelled 74 hours ago."""
@@ -541,6 +706,15 @@ class TheBridgeReadsTheReplace(unittest.TestCase):
         self.assertTrue(moved)
         self.assertEqual(1, sum(1 for text, _ in sql if text == spirerun.ORDER_SQL))
         self.assertFalse(any("cancelled by a person" in line for line in said))
+
+    def test_a_missed_door_orders_again_within_the_day(self):
+        done = dict(
+            self.last_row(0),
+            status="done",
+            finished_at=NOW - spirerun.AFTER_NO_ENTRY_SECONDS - 60,
+        )
+        self.assertTrue(self.run_pass(dict(done, entered=0))[0])
+        self.assertFalse(self.run_pass(dict(done, entered=1))[0])
 
     def test_a_plain_cancel_still_waits_and_says_so(self):
         moved, sql, said = self.run_pass(self.last_row(0))

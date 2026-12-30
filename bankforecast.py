@@ -68,17 +68,24 @@ PURE MODULE apart from `read`, which runs SELECTs on a cursor it is handed.
 from __future__ import annotations
 
 import math
+import os
 import statistics
 from dataclasses import dataclass, field, replace
 
+import armory
 import bankpolicy
+import boundgear
 import craft
 import craft_rhythm
 import disposition
+import dungeonquests
 import guildbank
 import guildjobs
 import guildshare
 import itemplan
+import lockbox
+import raidsupply
+import raidteams
 
 # How far ahead the bank keeps. Two weeks of measured eating: long enough to
 # ride out a day the crew is away, short enough that a trade the guild has
@@ -100,10 +107,26 @@ EXPIRED_ASK = (3, 4)
 LEVEL_CEILINGS = ((35, 300), (20, 225), (10, 150), (0, 75))
 
 ITEM_CLASS_CONSUMABLE = 0
+ITEM_CLASS_WEAPON = 2
 ITEM_CLASS_GEM = 3
+ITEM_CLASS_ARMOR = 4
 ITEM_CLASS_TRADE_GOODS = 7
 ITEM_CLASS_RECIPE = 9
 POOR = 0
+COMMON = 1
+UNCOMMON = 2
+QUEST_BONDING = 4
+FISHING_POLE_SUBCLASS = 20
+_UNBOUND_GEAR_BONDINGS = frozenset({0, 2, 3})
+_SOULBOUND_FLAG = 0x1
+
+CONSUMABLE_SCROLL = 4
+CONSUMABLE_ENHANCEMENT = 6
+# Crafted Leatherworking skill-up armor kits from craft.py (Light 2304,
+# Heavy 4265, Thick 8173). Restricting subclass 6 to these keeps raid weapon
+# oils and sharpening stones untouched.
+SURPLUS_ARMOR_KITS = frozenset({2304, 4265, 8173})
+RAID_GEAR_ENTRIES = frozenset(g.entry for g in raidsupply.FIRE_GEAR)
 
 JEWELCRAFTING = guildshare.SKILL_LINES["jewelcrafting"]
 
@@ -131,18 +154,28 @@ RAID_ENTRIES = frozenset(bankpolicy.RAID_REAGENTS) | frozenset(
 
 @dataclass(frozen=True)
 class Member:
-    """One guild member: level, skill line id -> value, and whether it is family."""
+    """One guild member: level, skill line id -> value, known recipe spells,
+    and whether it is family."""
 
     name: str
     level: int
     skills: dict = field(default_factory=dict)
     family: bool = False
+    spells: frozenset = frozenset()
+    class_id: int = 0
 
     def skill(self, skill_id) -> int:
         try:
             return int((self.skills or {}).get(int(skill_id), 0) or 0)
         except (TypeError, ValueError):
             return 0
+
+    def knows(self, spell_id) -> bool:
+        try:
+            sid = int(spell_id or 0)
+        except (TypeError, ValueError):
+            return False
+        return sid > 0 and sid in (self.spells or ())
 
 
 @dataclass(frozen=True)
@@ -158,6 +191,15 @@ class Item:
     sell_price: int = 0
     required_skill: int = 0
     required_rank: int = 0
+    spell_id: int = 0
+    required_reputation: int = 0
+    start_quest: int = 0
+    bonding: int = 0
+    lock_id: int = 0
+    allowable_class: int = -1
+    required_level: int = 0
+    fire_res: int = 0
+    inventory_type: int = 0
 
 
 @dataclass(frozen=True)
@@ -168,6 +210,7 @@ class Stack:
     entry: int
     count: int
     tab: int = 0
+    random_property_id: int | None = 0
 
 
 @dataclass
@@ -208,6 +251,9 @@ class Decision:
     worth: int = 0
     item_class: int = -1
     quality: int = 0
+    lock_id: int = 0
+    class_book: bool = False
+    surplus_green_gear: bool = False
 
     @property
     def line(self) -> str:
@@ -395,7 +441,8 @@ def _casts(points: int) -> int:
 
 def _eats(spell: int) -> tuple:
     """(entry, units per cast) for everything one cast of `spell` eats, the
-    rung's own earlier output and what that output was made of included."""
+    rung's own earlier output, what that output was made of and the vendor
+    reagents included."""
     out = [
         (int(r.entry), int(r.per_cast)) for r in craft_rhythm.GATHERED.get(spell, ())
     ]
@@ -407,6 +454,9 @@ def _eats(spell: int) -> tuple:
             (int(r.entry), int(r.per_cast) * int(bolt.per_cast))
             for r in craft_rhythm.GATHERED.get(weave, ())
         ]
+    # The bought half too (a vial, a thread, a flux): a member that sold it
+    # would walk to a vendor and buy it back for the next cast.
+    out += guildjobs.bought_reagents(spell)
     return tuple(out)
 
 
@@ -537,18 +587,58 @@ def _int(value, default=0) -> int:
 # THE VAULT, ITEM BY ITEM
 
 
+def _recipe_protected(item: Item) -> str:
+    """Why a recipe is never marked surplus or vendored, or ''."""
+    if item.quality >= 3:
+        return "quality %d recipe, never sold" % item.quality
+    if item.required_reputation > 0:
+        return "reputation-bound recipe, never sold"
+    if item.start_quest > 0 or item.bonding == QUEST_BONDING:
+        return "quest-bound recipe, never sold"
+    return ""
+
+
 def _recipe_users(item: Item, members) -> tuple:
-    """(names who can learn it now, names whose trade reaches it later)."""
+    """(unlearned members who can learn it now, unlearned members holding the
+    trade at any lower skill)."""
     now, later = [], []
     for m in members:
         value = m.skill(item.required_skill)
-        if value <= 0:
+        if value <= 0 or m.knows(item.spell_id):
             continue
         if value >= item.required_rank:
             now.append(m.name)
-        elif skill_ceiling(item.required_skill, m.level) >= item.required_rank:
+        else:
             later.append(m.name)
     return tuple(sorted(now)), tuple(sorted(later))
+
+
+def _recipe_outside(item: Item, members, carried: dict) -> int:
+    """Same-guild carried copies of `item` not reserved by their holder.
+
+    A guildmate who holds the recipe's trade and has not learned it reserves
+    one carried copy for itself; only copies held by same-guild members who do
+    not reserve them count toward the guild's kept copy.
+    """
+    by_name = {m.name: m for m in members}
+    unreserved = 0
+    for name, bag in (carried or {}).items():
+        member = by_name.get(name)
+        if member is None:
+            continue
+        units = _int((bag or {}).get(item.entry))
+        if units <= 0:
+            continue
+        reserves = (
+            1
+            if (
+                member.skill(item.required_skill) > 0
+                and not member.knows(item.spell_id)
+            )
+            else 0
+        )
+        unreserved += max(0, units - reserves)
+    return unreserved
 
 
 # THE TRADE GOODS guildshare.FEEDS DOES NOT MAP, by item_template.subclass:
@@ -608,25 +698,37 @@ def _judge_ladder(item: Item, held: int, need: Need) -> tuple:
     )
 
 
-def _judge_recipe(item: Item, members) -> tuple:
-    """(kind, target, why) for a recipe: one copy per member who can learn it."""
+def _judge_recipe(item: Item, held: int, members) -> tuple:
+    """(kind, target, why) for a profession recipe.
+
+    Protected recipes (rare/epic, reputation-bound, quest-bound) and recipes
+    somebody can learn right now keep every copy. Otherwise one copy stays
+    while any unlearned guild member holds the trade at any skill, and none
+    when nobody does.
+    """
+    protected = _recipe_protected(item)
+    if protected:
+        return UNJUDGED, held, protected
     now, later = _recipe_users(item, members)
-    users = now + later
-    if not users:
-        return (
-            SURPLUS,
-            0,
-            "nobody in the guild works the trade it teaches to rank %d"
-            % item.required_rank,
-        )
-    named = ", ".join(users[:4]) + (" and more" if len(users) > 4 else "")
     if now:
-        return NOW, len(users), "%d member(s) can learn it: %s" % (len(users), named)
+        named = ", ".join(now[:4]) + (" and more" if len(now) > 4 else "")
+        return (
+            NOW,
+            held,
+            "%d member(s) can learn it now: %s" % (len(now), named),
+        )
+    if later:
+        named = ", ".join(later[:4]) + (" and more" if len(later) > 4 else "")
+        return (
+            LATER,
+            1,
+            "%d member(s) can learn it once their trade reaches %d: %s"
+            % (len(later), item.required_rank, named),
+        )
     return (
-        LATER,
-        len(users),
-        "%d member(s) can learn it once their trade reaches %d: %s"
-        % (len(users), item.required_rank, named),
+        SURPLUS,
+        0,
+        "no unlearned member in the guild works the trade it teaches",
     )
 
 
@@ -670,14 +772,204 @@ def _judge_trade_good(item: Item, held: int, members) -> tuple:
     )
 
 
-def judge(item: Item, held: int, members, need: Need | None) -> tuple:
+def _is_lockbox(item: Item) -> bool:
+    return item.item_class == lockbox.LOCKBOX_CLASS and item.lock_id > 0
+
+
+def _lockbox_pickers(item: Item, members) -> list:
+    """Guild rogues whose Lockpicking skill opens `item`, best first."""
+    needed = lockbox.LOCK_SKILL.get(int(item.lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+    able = [
+        m
+        for m in members or ()
+        if int(m.class_id) == lockbox.ROGUE and m.skill(lockbox.LOCKPICKING) >= needed
+    ]
+    return sorted(
+        able,
+        key=lambda m: (not m.family, -m.skill(lockbox.LOCKPICKING), m.name),
+    )
+
+
+def _judge_lockbox(item: Item, held: int, members) -> tuple:
+    """A vault lockbox goes to an able guild rogue, or is surplus when none exists."""
+    needed = lockbox.LOCK_SKILL.get(int(item.lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+    pickers = _lockbox_pickers(item, members)
+    if pickers:
+        return (
+            NOW,
+            held,
+            "%s can pick lock skill %d" % (pickers[0].name, needed),
+        )
+    return (
+        SURPLUS,
+        0,
+        "no guild rogue can pick lock skill %d" % needed,
+    )
+
+
+def _give_lockboxes(stacks, item: Item, members) -> dict:
+    """guid -> (taker, why) for vault lockboxes an able guild rogue can open."""
+    pickers = _lockbox_pickers(item, members)
+    if not pickers:
+        return {}
+    needed = lockbox.LOCK_SKILL.get(int(item.lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+    taker = pickers[0]
+    why = "%s has Lockpicking %d and %s needs %d" % (
+        taker.name,
+        taker.skill(lockbox.LOCKPICKING),
+        item.name,
+        needed,
+    )
+    return {stack.guid: (taker.name, why) for stack in stacks}
+
+
+def _is_class_book(item: Item) -> bool:
+    """Whether `item` is a class spell book (not a profession recipe or libram)."""
+    return (
+        item.item_class == ITEM_CLASS_RECIPE
+        and item.required_skill == 0
+        and item.subclass == 0
+        and item.allowable_class > 0
+        and item.spell_id > 0
+        and item.entry not in dungeonquests.LIBRAM_ITEMS
+        and item.entry not in raidsupply.DROP_RECIPES
+        and item.start_quest == 0
+        and item.bonding != QUEST_BONDING
+        and item.required_reputation == 0
+    )
+
+
+def _matches_class(class_id: int, allowable_class: int) -> bool:
+    """Whether `class_id` is enabled in `allowable_class` bitmask."""
+    return (
+        class_id > 0
+        and allowable_class > 0
+        and bool(allowable_class & (1 << (class_id - 1)))
+    )
+
+
+def class_book_learners(
+    item: Item, members, raid_seats: frozenset = frozenset()
+) -> tuple:
+    """(unlearned members who can learn `item` now, unlearned below required_level).
+
+    Approved raid seats (`raid_seats`) sort first so raid-buff books go to raid
+    seats before other guildmates (#2261).
+    """
+    now, later = [], []
+    for m in members or ():
+        if not _matches_class(m.class_id, item.allowable_class):
+            continue
+        if m.knows(item.spell_id):
+            continue
+        if m.level >= item.required_level:
+            now.append(m)
+        else:
+            later.append(m)
+    now.sort(key=lambda m: (m.name not in raid_seats, not m.family, -m.level, m.name))
+    later.sort(key=lambda m: (m.name not in raid_seats, -m.level, m.name))
+    return tuple(now), tuple(later)
+
+
+def _judge_class_book(
+    item: Item, held: int, members, raid_seats: frozenset = frozenset()
+) -> tuple:
+    """(kind, target, why) for a class spell book (#2261).
+
+    Keep every copy while any matching-class guildmate still misses the spell
+    (including members too low in level). Once 0 guildmates miss it, keep 1
+    copy per kind and mark excess copies SURPLUS for the vendor.
+    """
+    now, later = class_book_learners(item, members, raid_seats)
+    if now:
+        named = ", ".join(m.name for m in now[:4]) + (
+            " and more" if len(now) > 4 else ""
+        )
+        return (
+            NOW,
+            held,
+            "%d unlearned guild member(s) can learn %s now: %s"
+            % (len(now), item.name, named),
+        )
+    if later:
+        named = ", ".join(m.name for m in later[:4]) + (
+            " and more" if len(later) > 4 else ""
+        )
+        return (
+            LATER,
+            held,
+            "%d unlearned guild member(s) will learn %s at level %d: %s"
+            % (len(later), item.name, item.required_level, named),
+        )
+    return (
+        SURPLUS,
+        1,
+        "every matching guild member already knows %s; 1 copy kept" % item.name,
+    )
+
+
+def _give_class_books(
+    stacks, item: Item, members, raid_seats: frozenset = frozenset()
+) -> dict:
+    """guid -> (taker, why) for vault class books: at most 1 per unlearned member."""
+    now, _later = class_book_learners(item, members, raid_seats)
+    out = {}
+    for stack, taker in zip(stacks, now, strict=False):
+        role = "approved raid seat " if taker.name in raid_seats else ""
+        out[stack.guid] = (
+            taker.name,
+            "%s%s does not know %s yet" % (role, taker.name, item.name),
+        )
+    return out
+
+
+def _is_surplus_consumable(item: Item) -> str:
+    """Reason a vault consumable is surplus vendor goods, or '' to keep it.
+
+    Covers common scrolls (class 0, subclass 4, also in
+    vendorsale.CONSUMABLE_LET_GO) and the crafted Leatherworking skill-up
+    armor kits (class 0, subclass 6, SURPLUS_ARMOR_KITS). Quest items,
+    zero-price items, reputation-gated items, and non-common items stay
+    unjudged.
+    """
+    if (
+        item.item_class != ITEM_CLASS_CONSUMABLE
+        or item.quality != COMMON
+        or item.sell_price <= 0
+        or item.start_quest != 0
+        or item.bonding == QUEST_BONDING
+        or item.required_reputation != 0
+    ):
+        return ""
+    if item.subclass == CONSUMABLE_SCROLL:
+        return "a common scroll; bots do not cast scrolls"
+    if item.subclass == CONSUMABLE_ENHANCEMENT and item.entry in SURPLUS_ARMOR_KITS:
+        return "a common leatherworking skill-up armor kit"
+    return ""
+
+
+def _item_fair_price(item: Item, history, house: int) -> tuple:
+    """Fair price for `item`, skipping auction pricing for vendor consumables."""
+    if _is_surplus_consumable(item):
+        return 0, "vendor consumable"
+    return fair_price(history, item.entry, house)
+
+
+def judge(
+    item: Item,
+    held: int,
+    members,
+    need: Need | None,
+    *,
+    raid_seats: frozenset = frozenset(),
+) -> tuple:
     """(kind, target units, why) for one item the guild holds `held` of.
 
     The target is what the guild keeps; past it a material is surplus. RAID,
     UNJUDGED and a ladder's LATER keep everything, which is a target of
     `held`; a trade good or gem no rung eats keeps its safety stock.
     """
-    if item.entry in RAID_ENTRIES:
+    if item.entry in RAID_ENTRIES or item.entry in raidsupply.DROP_RECIPES:
         return RAID, held, "a Molten Core supply or its reagent, never sold"
     if item.quality <= POOR:
         return JUNK, 0, "grey, and nothing uses it"
@@ -687,8 +979,15 @@ def judge(item: Item, held: int, members, need: Need | None) -> tuple:
         # A rung eats it, and every member has climbed past that rung, or no
         # member climbs a trade whose rungs eat it.
         return SURPLUS, 0, "no member still climbs a rung that eats it"
+    if _is_class_book(item):
+        return _judge_class_book(item, held, members, raid_seats)
     if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
-        return _judge_recipe(item, members)
+        return _judge_recipe(item, held, members)
+    if _is_lockbox(item):
+        return _judge_lockbox(item, held, members)
+    consumable_why = _is_surplus_consumable(item)
+    if consumable_why:
+        return SURPLUS, 0, consumable_why
     if item.item_class == ITEM_CLASS_GEM:
         return _judge_gem(item, held, members)
     if item.item_class == ITEM_CLASS_TRADE_GOODS:
@@ -740,6 +1039,7 @@ def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
             worth=item.sell_price * max(1, stack.count),
             item_class=item.item_class,
             quality=item.quality,
+            class_book=_is_class_book(item),
         )
     return Decision(
         stack,
@@ -784,10 +1084,31 @@ def _kept(keep_stacks, item, kind, why, gives) -> list:
         if stack.guid in gives:
             taker, because = gives[stack.guid]
             out.append(
-                Decision(stack, item.name, GIVE, kind, why, taker=taker, note=because)
+                Decision(
+                    stack,
+                    item.name,
+                    GIVE,
+                    kind,
+                    why,
+                    taker=taker,
+                    note=because,
+                    item_class=item.item_class,
+                    quality=item.quality,
+                    lock_id=item.lock_id,
+                    class_book=_is_class_book(item),
+                )
             )
         else:
-            out.append(Decision(stack, item.name, KEEP, kind, why))
+            out.append(
+                Decision(
+                    stack,
+                    item.name,
+                    KEEP,
+                    kind,
+                    why,
+                    class_book=_is_class_book(item),
+                )
+            )
     return out
 
 
@@ -847,15 +1168,264 @@ def _release(entry, outside, target, need, carried) -> dict:
     return out
 
 
-def _plan_item(acc, item, mine, outside, members, need, history, house, carried):
-    """Judge one item, record its target, and decide each of its vault stacks."""
+def _effective_outside(item: Item, outside: int, members, carried) -> int:
+    """Outside stock counted against vault target (0 for class books so vault keeps 1)."""
+    if _is_class_book(item):
+        return 0
+    if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
+        return _recipe_outside(item, members, carried)
+    return outside
+
+
+def _plan_gives(keep_stacks, item, kind, members, need, carried, given, raid_seats):
+    """guid -> (taker, why) for kept vault stacks handed to a guild member."""
+    if kind != NOW:
+        return {}
+    if _is_lockbox(item):
+        return _give_lockboxes(keep_stacks, item, members)
+    if _is_class_book(item):
+        return _give_class_books(keep_stacks, item, members, raid_seats)
+    if need is not None:
+        return _give(keep_stacks, need, carried, item, given)
+    return {}
+
+
+def _is_uncommon_vault_gear(item: Item) -> bool:
+    """Whether `item` is uncommon unbound non-raid/craft/quest/tool gear (#2261).
+
+    Matches green (quality 2) weapons and armor with a vendor price and an
+    equipment slot, including BoE (bonding 2) and unbound disguise pieces such
+    as Twilight Cultist gear (bonding 0). Never matches rare/epic (quality >= 3),
+    fire-resistance or raid gear, craft ladder entries, quest items, reputation
+    items, profession tools, or fishing poles.
+    """
+    if (
+        item.item_class not in (ITEM_CLASS_WEAPON, ITEM_CLASS_ARMOR)
+        or item.quality != UNCOMMON
+        or item.inventory_type <= 0
+        or item.sell_price <= 0
+        or item.bonding not in _UNBOUND_GEAR_BONDINGS
+        or item.start_quest != 0
+        or item.required_reputation != 0
+        or item.fire_res != 0
+    ):
+        return False
+    if (
+        item.entry in RAID_ENTRIES
+        or item.entry in RAID_GEAR_ENTRIES
+        or item.entry in LADDER_ENTRIES
+        or disposition.tool_trades(item.entry, 0)
+    ):
+        return False
+    return not (
+        item.item_class == ITEM_CLASS_WEAPON and item.subclass == FISHING_POLE_SUBCLASS
+    )
+
+
+def _opt_int(value):
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+_ITEM_BOOK_UNLOADED = object()
+_DEFAULT_ITEM_BOOK = _ITEM_BOOK_UNLOADED
+
+
+def _default_item_book():
+    """Load armory.ItemBook once from the repo/image directory; None on error."""
+    global _DEFAULT_ITEM_BOOK
+    if _DEFAULT_ITEM_BOOK is _ITEM_BOOK_UNLOADED:
+        here = os.path.dirname(os.path.abspath(__file__))
+        try:
+            _DEFAULT_ITEM_BOOK = armory.ItemBook.load(here)
+        except (OSError, ValueError, KeyError):
+            _DEFAULT_ITEM_BOOK = None
+    return _DEFAULT_ITEM_BOOK
+
+
+def _fire_resistance_random_property(
+    random_property_id,
+    book=_ITEM_BOOK_UNLOADED,
+) -> bool:
+    """True when `random_property_id` is held by `boundgear._suffix_hold`
+    (names fire or cannot be named) or is unread (`None`) (#2261)."""
+    pid = _opt_int(random_property_id)
+    if pid is None:
+        return True
+    if pid == 0:
+        return False
+    if book is _ITEM_BOOK_UNLOADED:
+        book = _default_item_book()
+    return bool(boundgear._suffix_hold({"random_property_id": pid}, book))
+
+
+def is_uncommon_surplus_gear_row(row: dict, book=_ITEM_BOOK_UNLOADED) -> bool:
+    """Shared predicate for carried/withdrawn uncommon gear rows (#2261).
+
+    Fails closed when any safety field (`fire_res`, `start_quest`,
+    `required_reputation`, `bonding`, `instance_flags`, `random_property_id`)
+    is missing or unread, or when a non-zero `random_property_id` names Fire
+    Resistance/Protection or cannot be named.
+    """
+    if not isinstance(row, dict):
+        return False
+    flags = _opt_int(row.get("instance_flags"))
+    bonding = _opt_int(row.get("bonding"))
+    fire_res = _opt_int(row.get("fire_res"))
+    start_quest = _opt_int(row.get("start_quest"))
+    required_reputation = _opt_int(row.get("required_reputation"))
+    if None in (flags, bonding, fire_res, start_quest, required_reputation):
+        return False
+    if flags & _SOULBOUND_FLAG or row.get("quest_needed"):
+        return False
+    if _fire_resistance_random_property(row.get("random_property_id"), book=book):
+        return False
+    item = Item(
+        entry=_int(row.get("entry") or row.get("item_entry")),
+        name=str(row.get("name") or ""),
+        item_class=_int(row.get("item_class")),
+        subclass=_int(row.get("subclass")),
+        quality=_int(row.get("quality")),
+        sell_price=_int(row.get("sell_price")),
+        required_reputation=required_reputation,
+        start_quest=start_quest,
+        bonding=bonding,
+        fire_res=fire_res,
+        inventory_type=_int(row.get("inventory_type")),
+    )
+    return _is_uncommon_vault_gear(item)
+
+
+def _plan_vault_green_gear(
+    acc, item: Item, mine, outside: int, gear_upgrades, book=_ITEM_BOOK_UNLOADED
+) -> None:
+    """Plan uncommon vault gear stacks: guildmate upgrade or Fire Resistance
+    random property kept, else vendor (#2261)."""
     vault = sum(s.count for s in mine)
     total = vault + outside
-    kind, target, why = judge(item, total, members, need)
+    upgrade_stacks = [s for s in mine if s.guid in gear_upgrades]
+    fire_res_stacks = [
+        s
+        for s in mine
+        if s.guid not in gear_upgrades
+        and _fire_resistance_random_property(s.random_property_id, book=book)
+    ]
+    surplus_stacks = [
+        s
+        for s in mine
+        if s.guid not in gear_upgrades
+        and not _fire_resistance_random_property(s.random_property_id, book=book)
+    ]
+    target = sum(s.count for s in upgrade_stacks) + sum(
+        s.count for s in fire_res_stacks
+    )
+    if surplus_stacks:
+        acc.over[item.entry] = "the guild holds %d %s against a target of %d" % (
+            total,
+            item.name,
+            target,
+        )
+    if not mine:
+        return
+    decisions = [
+        Decision(
+            s,
+            item.name,
+            KEEP,
+            NOW,
+            "a guildmate would wear it as an upgrade; gear routing withdraws it",
+            item_class=item.item_class,
+            quality=item.quality,
+        )
+        for s in upgrade_stacks
+    ]
+    decisions += [
+        Decision(
+            s,
+            item.name,
+            KEEP,
+            RAID,
+            "fire resistance random property (or unreadable suffix) kept for raid",
+            item_class=item.item_class,
+            quality=item.quality,
+        )
+        for s in fire_res_stacks
+    ]
+    decisions += [
+        Decision(
+            s,
+            item.name,
+            VENDOR,
+            SURPLUS,
+            "uncommon vault gear nobody in the guild wears as an upgrade",
+            note="vendor uncommon gear",
+            worth=item.sell_price * max(1, s.count),
+            item_class=item.item_class,
+            quality=item.quality,
+            surplus_green_gear=True,
+        )
+        for s in surplus_stacks
+    ]
+    keep_only = (upgrade_stacks or fire_res_stacks) and not surplus_stacks
+    kind = (
+        RAID
+        if keep_only and fire_res_stacks and not upgrade_stacks
+        else (NOW if keep_only else SURPLUS)
+    )
+    why = (
+        "fire resistance random property (or unreadable suffix) kept for raid"
+        if kind == RAID
+        else (
+            "a guildmate would wear it as an upgrade; gear routing withdraws it"
+            if kind == NOW
+            else "uncommon vault gear nobody in the guild wears as an upgrade"
+        )
+    )
+    acc.lines.append(
+        Line(
+            item.entry,
+            item.name,
+            vault,
+            len(mine),
+            total,
+            target,
+            kind,
+            why,
+            tuple(sorted(decisions, key=lambda d: d.stack.guid)),
+        )
+    )
+
+
+def _plan_item(
+    acc,
+    item,
+    mine,
+    outside,
+    members,
+    need,
+    history,
+    house,
+    carried,
+    raid_seats,
+    gear_upgrades=None,
+    book=_ITEM_BOOK_UNLOADED,
+):
+    """Judge one item, record its target, and decide each of its vault stacks."""
+    if gear_upgrades is not None and _is_uncommon_vault_gear(item):
+        _plan_vault_green_gear(acc, item, mine, outside, gear_upgrades, book=book)
+        return
+    vault = sum(s.count for s in mine)
+    effective_outside = _effective_outside(item, outside, members, carried)
+    total = vault + effective_outside
+    kind, target, why = judge(item, total, members, need, raid_seats=raid_seats)
     surplus = max(0, total - target)
     if kind == NOW and target > total:
         acc.starved[item.entry] = target - total
-    price, price_why = fair_price(history, item.entry, house)
+    price, price_why = _item_fair_price(item, history, house)
     if surplus and kind in (NOW, LATER, SURPLUS, JUNK):
         acc.over[item.entry] = "the guild holds %d %s against a target of %d" % (
             total,
@@ -864,7 +1434,7 @@ def _plan_item(acc, item, mine, outside, members, need, history, house, carried)
         )
         if price:
             acc.fair[item.entry] = price
-        release = _release(item.entry, outside, target, need, carried)
+        release = _release(item.entry, effective_outside, target, need, carried)
         if release:
             acc.release[item.entry] = release
     if not mine:
@@ -874,11 +1444,11 @@ def _plan_item(acc, item, mine, outside, members, need, history, house, carried)
             )
         return
     decisions, keep_stacks = _vault_decisions(
-        mine, item, kind, target, why, outside, price, price_why
+        mine, item, kind, target, why, effective_outside, price, price_why
     )
-    gives = {}
-    if need is not None and kind == NOW:
-        gives = _give(keep_stacks, need, carried, item, acc.given)
+    gives = _plan_gives(
+        keep_stacks, item, kind, members, need, carried, acc.given, raid_seats
+    )
     decisions += _kept(keep_stacks, item, kind, why, gives)
     acc.lines.append(
         Line(
@@ -906,6 +1476,9 @@ def plan(
     house: int = 0,
     carried=None,
     entries=(),
+    guild: str = "",
+    gear_upgrades=None,
+    book=_ITEM_BOOK_UNLOADED,
 ) -> Forecast:
     """The vault's forecast.
 
@@ -916,6 +1489,9 @@ def plan(
     material no vault holds (a guild with no tab) still gets its target.
     """
     carried = carried or {}
+    raid_seats = (
+        frozenset(s.name for s in raidteams.seats(guild)) if guild else frozenset()
+    )
     need_of = needs(members, casts)
     by_entry: dict = {}
     for stack in stacks:
@@ -935,6 +1511,9 @@ def plan(
             history,
             house,
             carried,
+            raid_seats,
+            gear_upgrades,
+            book=book,
         )
     return Forecast(
         tuple(acc.lines),
@@ -954,7 +1533,12 @@ _TEMPLATE_COLUMNS = (
     "it.entry AS entry, it.name AS name, it.class AS item_class, "
     "it.subclass AS subclass, it.Quality AS quality, it.stackable AS max_stack, "
     "it.SellPrice AS sell_price, it.RequiredSkill AS required_skill, "
-    "it.RequiredSkillRank AS required_rank"
+    "it.RequiredSkillRank AS required_rank, it.spellid_2 AS spell_id, "
+    "it.RequiredReputationFaction AS required_reputation, "
+    "it.startquest AS start_quest, it.bonding AS bonding, "
+    "it.lockid AS lock_id, it.AllowableClass AS allowable_class, "
+    "it.RequiredLevel AS required_level, it.fire_res AS fire_res, "
+    "it.InventoryType AS inventory_type"
 )
 
 # S608: every piece of these strings is a module constant or a run of `%s`
@@ -967,19 +1551,26 @@ GUILD_SQL = (
 
 VAULT_SQL = (
     "SELECT gbi.item_guid AS guid, gbi.TabId AS tab, ii.itemEntry AS item_entry, "  # noqa: S608
-    "ii.count AS count, " + _TEMPLATE_COLUMNS + " FROM guild_bank_item gbi "
+    "ii.count AS count, ii.randomPropertyId AS random_property_id, "
+    + _TEMPLATE_COLUMNS
+    + " FROM guild_bank_item gbi "
     "JOIN item_instance ii ON ii.guid = gbi.item_guid "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
     "WHERE gbi.guildid = %s"
 )
 
 MEMBERS_SQL = (
-    "SELECT c.name AS name, c.level AS level, cs.skill AS skill, cs.value AS value "
+    "SELECT c.name AS name, c.level AS level, c.class AS class_id, "
+    "cs.skill AS skill, cs.value AS value "
     "FROM guild_member gm JOIN characters c ON c.guid = gm.guid "
     "LEFT JOIN character_skills cs ON cs.guid = c.guid AND cs.skill IN ("
     + ", ".join(
         str(s)
-        for s in sorted(set(craft.RECIPES) | set(guildshare.SKILL_LINES.values()))
+        for s in sorted(
+            set(craft.RECIPES)
+            | set(guildshare.SKILL_LINES.values())
+            | {lockbox.LOCKPICKING}
+        )
     )
     + ") WHERE gm.guildid = %s"
 )
@@ -1040,6 +1631,13 @@ TEMPLATES_SQL = (
     + " FROM acore_world.item_template it WHERE it.entry IN (%s)"
 )
 
+SPELLS_SQL = (
+    "SELECT c.name AS name, cs.spell AS spell "
+    "FROM guild_member gm JOIN characters c ON c.guid = gm.guid "
+    "JOIN character_spell cs ON cs.guid = gm.guid "
+    "WHERE gm.guildid = %%s AND cs.spell IN (%s)"
+)
+
 
 def item_from_row(row) -> Item:
     return Item(
@@ -1052,23 +1650,42 @@ def item_from_row(row) -> Item:
         sell_price=_int(row.get("sell_price")),
         required_skill=_int(row.get("required_skill")),
         required_rank=_int(row.get("required_rank")),
+        spell_id=_int(row.get("spell_id")),
+        required_reputation=_int(row.get("required_reputation")),
+        start_quest=_int(row.get("start_quest")),
+        bonding=_int(row.get("bonding")),
+        lock_id=_int(row.get("lock_id")),
+        allowable_class=_int(row.get("allowable_class"), -1),
+        required_level=_int(row.get("required_level")),
+        fire_res=_int(row.get("fire_res")),
+        inventory_type=_int(row.get("inventory_type")),
     )
 
 
-def members_from_rows(rows, family=()) -> tuple:
+def members_from_rows(rows, family=(), spells_by_member=None) -> tuple:
     family = {str(n) for n in family}
+    known = spells_by_member or {}
     levels: dict = {}
     skills: dict = {}
+    classes: dict = {}
     for row in rows:
         name = str(row.get("name") or "")
         if not name:
             continue
         levels[name] = _int(row.get("level"))
+        classes[name] = _int(row.get("class_id"))
         skills.setdefault(name, {})
         if row.get("skill") is not None:
             skills[name][_int(row.get("skill"))] = _int(row.get("value"))
     return tuple(
-        Member(name, levels[name], skills[name], name in family)
+        Member(
+            name,
+            levels[name],
+            skills[name],
+            name in family,
+            frozenset(known.get(name, ())),
+            classes[name],
+        )
         for name in sorted(levels)
     )
 
@@ -1088,7 +1705,9 @@ class Facts:
     # the same model as the vault (vendorsale.py, #771).
     extra: frozenset = frozenset()
 
-    def plan(self, house: int = 0) -> Forecast:
+    def plan(
+        self, house: int = 0, *, gear_upgrades=None, book=_ITEM_BOOK_UNLOADED
+    ) -> Forecast:
         """The forecast over these facts, named for their guild."""
         forecast = plan(
             self.stacks,
@@ -1100,6 +1719,9 @@ class Facts:
             house=house,
             carried=self.carried,
             entries=LADDER_ENTRIES | frozenset(self.extra),
+            guild=self.guild,
+            gear_upgrades=gear_upgrades,
+            book=book,
         )
         return replace(forecast, guild=self.guild)
 
@@ -1118,6 +1740,7 @@ def _read_vault(cur, guild_id) -> tuple:
             _int(r["item_entry"]),
             max(1, _int(r["count"], 1)),
             _int(r.get("tab")),
+            _opt_int(r.get("random_property_id")),
         )
         for r in rows
     )
@@ -1148,6 +1771,26 @@ def _read_held(cur, guild_id, entries) -> tuple:
     return held, carried
 
 
+def _read_spells(cur, guild_id, items: dict) -> dict:
+    """name -> set of known recipe spell ids for `guild_id`."""
+    spells = sorted(
+        {
+            i.spell_id
+            for i in items.values()
+            if i.item_class == ITEM_CLASS_RECIPE and i.spell_id > 0
+        }
+    )
+    if not spells:
+        return {}
+    cur.execute(SPELLS_SQL % _marks(spells), (guild_id, *spells))
+    out: dict = {}
+    for r in cur.fetchall():
+        name = str(r.get("name") or "")
+        if name:
+            out.setdefault(name, set()).add(_int(r.get("spell")))
+    return out
+
+
 def read(cur, names) -> Facts:
     """Every fact `plan` needs for the guild of `names`, over `cur`."""
     names = [str(n) for n in names or () if n]
@@ -1160,11 +1803,13 @@ def read(cur, names) -> Facts:
     guild_id = _int(row["guildid"])
     stacks, items = _read_vault(cur, guild_id)
     cur.execute(MEMBERS_SQL, (guild_id,))
-    members = members_from_rows([dict(r) for r in cur.fetchall()], names)
+    member_rows = [dict(r) for r in cur.fetchall()]
     cur.execute(CARRIED_ENTRIES_SQL, (guild_id,))
     extra = frozenset(_int(r["entry"]) for r in cur.fetchall()) - LADDER_ENTRIES
     entries = sorted(set(items) | LADDER_ENTRIES | extra)
     items.update(_read_templates(cur, [e for e in entries if e not in items]))
+    spells_by_member = _read_spells(cur, guild_id, items)
+    members = members_from_rows(member_rows, names, spells_by_member)
     held, carried = _read_held(cur, guild_id, entries)
     cur.execute(CASTS_SQL, (guild_id, PACE_DAYS, PACE_DAYS))
     casts = tuple(
@@ -1204,15 +1849,27 @@ WITHDRAW_KEEP_FREE = 8
 # How long a withdrawn stack stays the house's: clearance lists it, and the
 # keeper rule never puts it back down, while it is still carried.
 WITHDRAWN_FOR_SALE_HOURS = 48
+LOCKBOX_VISIT_STACKS = 2
+# Raid Supplies tab (guildbank.TABS[2]) holds raid enchants (librams) as well as
+# consumables and fire-resistance gear (#2261). Vault relocations from other tabs
+# leave at least LIBRAM_RAID_TAB_RESERVE free slots for supplies and move a few
+# stacks per visit.
+LIBRAM_RAID_TAB = guildbank.TABS[2].tab_id
+LIBRAM_RAID_TAB_RESERVE = 40
+LIBRAM_RELOCATE_VISIT_STACKS = 4
+
 # The core's rank 0 and the tab right a withdrawal needs (Guild.h).
 GUILD_MASTER_RANK = 0
 GUILD_BANK_RIGHT_VIEW_TAB = 0x01
 
-# The `overseer_command.source` of a withdrawal for the house or a vendor, and
-# of one a member makes to keep for its own craft (the forecast's GIVE). The
-# second is not for sale: `WITHDRAWN_SQL` leaves it out.
+# The `overseer_command.source` of a withdrawal for the house or a vendor, of
+# one a member makes to keep for its own craft (the forecast's GIVE), and of
+# one that relocates a vault stack between guild bank tabs. The last two are
+# not for sale: `WITHDRAWN_SQL` leaves them out.
 WITHDRAW_SOURCE = "guildbank-withdraw"
 GIVE_SOURCE = "guildbank-give"
+BOOK_GIVE_SOURCE = "guildbank-book"
+RELOCATE_SOURCE = "guildbank-relocate"
 
 _WITHDRAW_COMMAND = "bank withdraw-item "
 # The LIKE pattern for those rows in `overseer_command`.
@@ -1228,12 +1885,19 @@ class Withdrawer:
     free_slots: int
     # tab -> withdrawals left today, read from the member's rank.
     allowance: dict = field(default_factory=dict)
+    class_id: int = 0
+    lockpicking: int = 0
 
     def left(self, tab):
         """Withdrawals left today from `tab`; None means no limit."""
         if self.rank == GUILD_MASTER_RANK:
             return None
         return max(0, _int(self.allowance.get(int(tab))))
+
+    def can_pick(self, lock_id: int) -> bool:
+        """Whether this member is a rogue whose Lockpicking opens `lock_id`."""
+        needed = lockbox.LOCK_SKILL.get(int(lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+        return int(self.class_id) == lockbox.ROGUE and int(self.lockpicking) >= needed
 
 
 @dataclass(frozen=True)
@@ -1259,6 +1923,10 @@ class Withdrawal:
     def line(self) -> str:
         if self.source == GIVE_SOURCE:
             what = "to use, the forecast gives it to %s" % self.character
+        elif self.source == BOOK_GIVE_SOURCE:
+            what = "to give to %s" % (self.why or "a guildmate")
+        elif self.source == RELOCATE_SOURCE:
+            what = "to move to Raid Supplies tab %d" % LIBRAM_RAID_TAB
         elif self.price > 0:
             what = "to list at %s each" % money(self.price)
         else:
@@ -1282,11 +1950,15 @@ def withdrawers(rows, free_slots) -> tuple:
     """
     ranks: dict = {}
     allowance: dict = {}
+    classes: dict = {}
+    lockpicking: dict = {}
     for row in rows or ():
         name = str(row.get("name") or "")
         if not name:
             continue
         ranks[name] = _int(row.get("rank_id"), -1)
+        classes[name] = _int(row.get("class_id"))
+        lockpicking[name] = _int(row.get("lockpicking"))
         allowance.setdefault(name, {})
         if row.get("tab") is None:
             continue
@@ -1300,6 +1972,8 @@ def withdrawers(rows, free_slots) -> tuple:
             ranks[name],
             max(0, _int((free_slots or {}).get(name))),
             allowance[name],
+            classes[name],
+            lockpicking[name],
         )
         for name in sorted(ranks)
     )
@@ -1363,18 +2037,28 @@ def room_after(order, planned, visit, keep_free):
 
 
 def _may_vendor(decision) -> bool:
-    """Is a VENDOR decision one the vault may fetch out to be sold (#2602)?
+    """Is a VENDOR decision one the vault may fetch out to be sold (#2602, #2261)?
 
-    Never a recipe (a crafter may yet reach it, and recipes have their own
-    route), never quality 3 or better, and never a stack worth the item plan's
-    confirm value (1 gold) or more: those wait for a person's release.
+    Never a kept/raid/unjudged stack, never a raid drop recipe, never quality 3
+    or better, and never a stack worth the item plan's confirm value (1 gold)
+    or more: those wait for a person's release. Surplus uncommon recipes past
+    the guild's kept copy are allowed here.
     """
     return (
         decision.action == VENDOR
         and decision.kind not in (RAID, UNJUDGED, NOW, LATER)
-        and decision.item_class not in (-1, ITEM_CLASS_RECIPE)
-        and decision.quality < 3
-        and 0 < decision.worth < itemplan.CONFIRM_VALUE
+        and decision.item_class != -1
+        and decision.stack.entry not in raidsupply.DROP_RECIPES
+        and decision.stack.entry not in dungeonquests.LIBRAM_ITEMS
+        and (
+            (decision.class_book and decision.worth > 0)
+            or (
+                decision.surplus_green_gear
+                and decision.quality == UNCOMMON
+                and decision.worth > 0
+            )
+            or (decision.quality < 3 and 0 < decision.worth < itemplan.CONFIRM_VALUE)
+        )
     )
 
 
@@ -1398,6 +2082,35 @@ def clearance_candidates(forecast: Forecast, planned=(), pending=frozenset()) ->
     ]
 
 
+def _take_give(decision, order, by_name, busy_set, lockbox_taken, lockbox_visit, take):
+    """Assign one GIVE decision to an eligible taker."""
+    if decision.item_class == lockbox.LOCKBOX_CLASS and decision.lock_id > 0:
+        pickers = sorted(
+            (
+                w
+                for w in order
+                if w.name not in busy_set
+                and w.can_pick(decision.lock_id)
+                and lockbox_taken.get(w.name, 0) < lockbox_visit
+            ),
+            key=lambda w: (w.name != decision.taker, w.rank, -w.lockpicking, w.name),
+        )
+        for who in pickers:
+            if take(decision, who, GIVE_SOURCE):
+                lockbox_taken[who.name] = lockbox_taken.get(who.name, 0) + 1
+                break
+        return
+    if decision.taker in by_name:
+        take(decision, by_name[decision.taker], GIVE_SOURCE)
+        return
+    if decision.class_book:
+        for who in order:
+            if who.name in busy_set:
+                continue
+            if take(decision, who, BOOK_GIVE_SOURCE, why=decision.taker):
+                break
+
+
 def plan_surplus_withdrawals(
     forecast: Forecast,
     takers,
@@ -1406,6 +2119,8 @@ def plan_surplus_withdrawals(
     pending=frozenset(),
     visit: int = WITHDRAW_VISIT_STACKS,
     keep_free: int = WITHDRAW_KEEP_FREE,
+    busy=frozenset(),
+    lockbox_visit: int = LOCKBOX_VISIT_STACKS,
 ) -> tuple:
     """The vault stacks the forecast vendors or gives, and who takes each.
 
@@ -1415,8 +2130,10 @@ def plan_surplus_withdrawals(
     member the rank order puts first with room, biggest pile first, and sold
     from the bags: `read_withdrawn` marks it surplus, so clearance hands it to
     a short guildmate, lists it or sells it. A GIVE stack is taken by the
-    member the forecast names, and only by it, with `GIVE_SOURCE` so it is
-    never mistaken for stock for sale. A KEEP stack is never taken.
+    member the forecast names with `GIVE_SOURCE`, or for an outside-guildmate
+    class book by a non-busy family taker with `BOOK_GIVE_SOURCE` to mail on;
+    a lockbox GIVE goes to any non-busy able rogue in `takers`, capped at
+    `lockbox_visit` boxes per bank pass. A KEEP stack is never taken.
 
     `planned` are withdrawals already chosen this pass (the house's and the
     crafters'): they count against each member's visit, room and daily
@@ -1425,10 +2142,12 @@ def plan_surplus_withdrawals(
     """
     order = sorted(takers or (), key=lambda w: (w.rank, w.name))
     by_name = {w.name: w for w in order}
+    busy_set = frozenset(busy or ())
     room, used = room_after(order, planned, visit, keep_free)
+    lockbox_taken: dict = {}
     out = []
 
-    def take(decision, who, source, price=0):
+    def take(decision, who, source, price=0, why=None):
         left = who.left(int(decision.stack.tab))
         key = (who.name, int(decision.stack.tab))
         spent = used.get(key, 0)
@@ -1438,18 +2157,25 @@ def plan_surplus_withdrawals(
         used[key] = spent + 1
         out.append(
             Withdrawal(
-                who.name, decision.stack, decision.item, price, source, decision.why
+                who.name,
+                decision.stack,
+                decision.item,
+                price,
+                source,
+                decision.why if why is None else why,
             )
         )
         return True
 
     candidates = clearance_candidates(forecast, planned=planned, pending=pending)
     gives = sorted(
-        (d for d in candidates if d.action == GIVE and d.taker in by_name),
+        (d for d in candidates if d.action == GIVE),
         key=lambda d: (-d.stack.count, d.stack.guid),
     )
     for decision in gives:
-        take(decision, by_name[decision.taker], GIVE_SOURCE)
+        _take_give(
+            decision, order, by_name, busy_set, lockbox_taken, lockbox_visit, take
+        )
     vendors = sorted(
         (d for d in candidates if _may_vendor(d)),
         key=lambda d: (-d.stack.count, d.stack.guid),
@@ -1458,6 +2184,169 @@ def plan_surplus_withdrawals(
         for who in order:
             if take(decision, who, WITHDRAW_SOURCE):
                 break
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class BookGift:
+    """One withdrawn class book ready to hand or mail to an unlearned guildmate."""
+
+    holder: str
+    taker: str
+    item: str
+    entry: int
+    count: int
+    guid: int
+    reason: str
+
+
+def plan_book_gifts(rows, members, *, guild: str = "") -> tuple:
+    """Assign carried withdrawn class books to unlearned guildmates, raid seats first.
+
+    At most one copy of a book per unlearned guildmate (#2261).
+    """
+    raid_seats = (
+        frozenset(s.name for s in raidteams.seats(guild)) if guild else frozenset()
+    )
+    assigned: set = set()
+    out = []
+    for row in sorted(rows or (), key=lambda r: _int(r.get("item_guid"))):
+        item = Item(
+            entry=_int(row.get("entry")),
+            name=str(row.get("name") or ""),
+            item_class=ITEM_CLASS_RECIPE,
+            subclass=0,
+            quality=3,
+            sell_price=0,
+            required_skill=0,
+            spell_id=_int(row.get("spell_id")),
+            allowable_class=_int(row.get("allowable_class"), -1),
+            required_level=_int(row.get("required_level")),
+        )
+        if not _is_class_book(item):
+            continue
+        now, _later = class_book_learners(item, members, raid_seats)
+        for taker in now:
+            key = (taker.name, item.entry)
+            if key in assigned:
+                continue
+            assigned.add(key)
+            role = "approved raid seat " if taker.name in raid_seats else ""
+            out.append(
+                BookGift(
+                    holder=str(row.get("holder") or ""),
+                    taker=taker.name,
+                    item=item.name,
+                    entry=item.entry,
+                    count=max(1, _int(row.get("count"), 1)),
+                    guid=_int(row.get("item_guid")),
+                    reason="%s%s does not know %s yet" % (role, taker.name, item.name),
+                )
+            )
+            break
+    return tuple(out)
+
+
+def _libram_relocation_headroom(
+    tab_free, *, in_flight: int = 0, reserve: int = LIBRAM_RAID_TAB_RESERVE
+) -> int:
+    """How many libram stacks may enter tab 2 without crossing `reserve` free slots."""
+    if not tab_free or LIBRAM_RAID_TAB not in tab_free:
+        return 0
+    free = _int(tab_free.get(LIBRAM_RAID_TAB))
+    return max(0, free - max(0, int(reserve)) - max(0, int(in_flight)))
+
+
+def _libram_relocation_candidates(forecast: Forecast, tab_free, taken) -> list:
+    """Vault librams sitting outside tab 2, fullest source tab first."""
+    return sorted(
+        (
+            d
+            for d in forecast.decisions()
+            if int(d.stack.entry) in dungeonquests.LIBRAM_ITEMS
+            and int(d.stack.tab) != LIBRAM_RAID_TAB
+            and int(d.stack.guid) not in taken
+        ),
+        key=lambda d: (
+            _int((tab_free or {}).get(int(d.stack.tab)), guildbank.TAB_SLOTS),
+            int(d.stack.tab),
+            int(d.stack.guid),
+        ),
+    )
+
+
+def has_libram_relocations(
+    forecast: Forecast,
+    tab_free,
+    *,
+    in_flight: int = 0,
+    reserve: int = LIBRAM_RAID_TAB_RESERVE,
+) -> bool:
+    """Whether any vault libram outside tab 2 can move into tab 2."""
+    if _libram_relocation_headroom(tab_free, in_flight=in_flight, reserve=reserve) <= 0:
+        return False
+    return bool(_libram_relocation_candidates(forecast, tab_free, frozenset()))
+
+
+def plan_libram_relocations(
+    forecast: Forecast,
+    takers,
+    *,
+    tab_free,
+    depositors,
+    planned=(),
+    busy=frozenset(),
+    in_flight: int = 0,
+    visit: int = WITHDRAW_VISIT_STACKS,
+    keep_free: int = WITHDRAW_KEEP_FREE,
+    relocate_visit: int = LIBRAM_RELOCATE_VISIT_STACKS,
+    reserve: int = LIBRAM_RAID_TAB_RESERVE,
+) -> tuple:
+    """Withdraw vault librams from other tabs so the deposit pass files them in tab 2.
+
+    Only runs when the guild owns Raid Supplies tab 2 (`LIBRAM_RAID_TAB` in
+    `tab_free`) and tab 2 has room past `reserve` free slots after counting
+    `in_flight` carried librams. Only non-busy members whose rank can deposit
+    into every purchased tab (`depositors`) take stacks, keeping `keep_free`
+    bag slots and respecting rank daily tab allowances and `relocate_visit`.
+    """
+    headroom = _libram_relocation_headroom(
+        tab_free, in_flight=in_flight, reserve=reserve
+    )
+    cap = min(headroom, max(0, int(relocate_visit)))
+    depositor_set = frozenset(depositors or ())
+    if cap <= 0 or not depositor_set:
+        return ()
+    order = sorted(takers or (), key=lambda w: (w.rank, w.name))
+    busy_set = frozenset(busy or ())
+    room, used = room_after(order, planned, visit, keep_free)
+    taken = {int(w.stack.guid) for w in planned}
+    out = []
+    for decision in _libram_relocation_candidates(forecast, tab_free, taken):
+        if len(out) >= cap:
+            break
+        tab = int(decision.stack.tab)
+        for who in order:
+            if who.name not in depositor_set or who.name in busy_set:
+                continue
+            left = who.left(tab)
+            spent = used.get((who.name, tab), 0)
+            if room[who.name] <= 0 or (left is not None and spent >= left):
+                continue
+            room[who.name] -= 1
+            used[(who.name, tab)] = spent + 1
+            out.append(
+                Withdrawal(
+                    who.name,
+                    decision.stack,
+                    decision.item,
+                    0,
+                    RELOCATE_SOURCE,
+                    "move libram from tab %d to Raid Supplies tab %d"
+                    % (tab, LIBRAM_RAID_TAB),
+                )
+            )
+            break
     return tuple(out)
 
 
@@ -1474,12 +2363,16 @@ def withdrawn_guids(commands) -> frozenset:
 
 
 WITHDRAWERS_SQL = (
-    "SELECT c.name AS name, gm.rank AS rank_id, gbr.TabId AS tab, "
+    "SELECT c.name AS name, gm.rank AS rank_id, c.class AS class_id, "
+    "COALESCE(lp.value, 0) AS lockpicking, gbr.TabId AS tab, "
     "gbr.gbright AS rights, gbr.SlotPerDay AS per_day, "
     "COALESCE(CASE gbr.TabId WHEN 0 THEN w.tab0 WHEN 1 THEN w.tab1 "
     "WHEN 2 THEN w.tab2 WHEN 3 THEN w.tab3 WHEN 4 THEN w.tab4 "
     "WHEN 5 THEN w.tab5 END, 0) AS used "
     "FROM guild_member gm JOIN characters c ON c.guid = gm.guid "
+    "LEFT JOIN character_skills lp ON lp.guid = c.guid AND lp.skill = "
+    + str(int(lockbox.LOCKPICKING))
+    + " "
     "LEFT JOIN guild_bank_right gbr ON gbr.guildid = gm.guildid AND gbr.rid = gm.rank "
     "LEFT JOIN guild_member_withdraw w ON w.guid = gm.guid "
     "WHERE c.name IN (%s)"
@@ -1488,8 +2381,10 @@ WITHDRAWERS_SQL = (
 WITHDRAWN_SQL = (
     "SELECT command FROM overseer_command "  # noqa: S608
     "WHERE kind = 'guild' AND status = 'applied' AND command LIKE %%s "
-    # A stack a crafter took out for its own craft (reagentplan) is not for sale.
-    "AND source NOT IN ('guildbank-craft', 'guildbank-give', 'guildbank-gear') "
+    # A stack a crafter took out for its own craft (reagentplan), a give, gear,
+    # a class book for a guildmate, or a tab-to-tab libram relocation is not for sale.
+    "AND source NOT IN ('guildbank-craft', 'guildbank-give', 'guildbank-gear', "
+    "'guildbank-book', 'guildbank-relocate') "
     "AND target_name IN (%s) AND created_at > NOW() - INTERVAL %%s HOUR"
 )
 
@@ -1510,3 +2405,59 @@ def read_withdrawn(cur, names, hours: int = WITHDRAWN_FOR_SALE_HOURS) -> frozens
         return frozenset()
     cur.execute(WITHDRAWN_SQL % _marks(names), [WITHDRAW_LIKE, *names, int(hours)])
     return withdrawn_guids(r["command"] for r in cur.fetchall())
+
+
+WITHDRAWN_BOOKS_SQL = (
+    "SELECT command FROM overseer_command "  # noqa: S608
+    "WHERE kind = 'guild' AND status = 'applied' AND command LIKE %%s "
+    "AND source = 'guildbank-book' "
+    "AND target_name IN (%s) AND created_at > NOW() - INTERVAL %%s HOUR"
+)
+
+
+def read_withdrawn_books(
+    cur, names, hours: int = WITHDRAWN_FOR_SALE_HOURS
+) -> frozenset:
+    """Guids `names` took out of a vault to give class books to guildmates."""
+    names = [str(n) for n in names or () if n]
+    if not names:
+        return frozenset()
+    cur.execute(
+        WITHDRAWN_BOOKS_SQL % _marks(names), [WITHDRAW_LIKE, *names, int(hours)]
+    )
+    return withdrawn_guids(r["command"] for r in cur.fetchall())
+
+
+def read_guild_book_members(cur, names, spell_ids) -> tuple:
+    """(guild name, Members with `spell_ids` known) for `names`' guild."""
+    names = [str(n) for n in names or () if n]
+    spells = sorted({int(s) for s in spell_ids or () if int(s) > 0})
+    if not names or not spells:
+        return "", ()
+    cur.execute(GUILD_SQL % _marks(names), names)
+    row = cur.fetchone()
+    if not row:
+        return "", ()
+    guild_id = _int(row["guildid"])
+    cur.execute(MEMBERS_SQL, (guild_id,))
+    member_rows = [dict(r) for r in cur.fetchall()]
+    cur.execute(SPELLS_SQL % _marks(spells), (guild_id, *spells))
+    known: dict = {}
+    for r in cur.fetchall():
+        name = str(r.get("name") or "")
+        if name:
+            known.setdefault(name, set()).add(_int(r.get("spell")))
+    return str(row.get("guild") or ""), members_from_rows(member_rows, names, known)
+
+
+def read_carried_librams(cur, names) -> int:
+    """How many libram stacks `names` currently carry in their bags."""
+    names = [str(n) for n in names or () if n]
+    librams = sorted(dungeonquests.LIBRAM_ITEMS)
+    if not names or not librams:
+        return 0
+    sql = dungeonquests.CARRIED_LIBRAMS_SQL.format(
+        holes=_marks(names), librams=_marks(librams)
+    )
+    cur.execute(sql, [*names, *librams])
+    return sum(_int(r.get("cnt")) for r in cur.fetchall())

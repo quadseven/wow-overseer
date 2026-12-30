@@ -186,7 +186,9 @@ class TheGameobjectStartedRune(unittest.TestCase):
         )
         self.assertIsNotNone(step)
         self.assertEqual(step.rows[0].command, "use-gameobject 184503")
-        self.assertEqual(step.walk.command, "walk-to-spawn gameobject:2001 max:5000")
+        self.assertEqual(
+            step.walk.command, "walk-to-spawn gameobject:2001 near:3 max:5000"
+        )
 
 
 if __name__ == "__main__":

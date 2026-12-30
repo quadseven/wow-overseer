@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import contextlib
 import io
 import json
 from unittest import mock
@@ -339,6 +340,11 @@ class TheRecoveryEndpoint(unittest.TestCase):
     def recover(self, body, rows=(), now=1000.0):
         handler = Handler(body)
         with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
             mock.patch.object(map_server, "_fetch_streams", return_value=list(rows)),
             mock.patch.object(map_server, "_request_stream") as req,
             mock.patch.object(map_server.time, "time", return_value=now),
@@ -397,8 +403,15 @@ class TheRecoveryEndpoint(unittest.TestCase):
 
     def test_recover_returns_503_when_stream_table_is_unreachable(self):
         handler = Handler({"recover": True})
-        with mock.patch.object(
-            map_server, "_fetch_streams", side_effect=OSError("down")
+        with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
+            mock.patch.object(
+                map_server, "_fetch_streams", side_effect=OSError("down")
+            ),
         ):
             handler._spectate_post()
         self.assertEqual(handler.sent[-1][0], 503)

@@ -7,6 +7,7 @@ before it must be forgotten rather than served stale for the window; a refusal
 wrote nothing and leaves it.
 """
 
+import contextlib
 import pathlib
 import sys
 import types
@@ -52,6 +53,11 @@ class TheDecreeReadIsShared(unittest.TestCase):
         cache = mock.Mock()
         handler = _Handler({"section": decree.JOB})
         with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
             mock.patch.object(map_server, "SHARED_READS", cache),
             mock.patch.object(map_server, "_note_module_crossing"),
             mock.patch.object(map_server, "_fetch_roster_rows", return_value=[]),

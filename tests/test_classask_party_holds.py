@@ -147,14 +147,15 @@ class TheGuildJobsLeaveAHelpPartyAlone(unittest.TestCase):
 
     def test_a_quest_ask_with_a_yes_holds_its_asker_and_its_helper(self):
         rows = [
+            # An open dungeon ask nobody answered holds nobody (#470): the
+            # guild jobs pass may reach its asker. The dungeon ask a yes
+            # stands on holds its asker and its yes below, as before.
             {"kind": "dungeon", "asker": "Auren", "member": None},
             {"kind": "dungeon", "asker": "Tanky", "member": "Healy"},
             {"kind": "quest", "asker": "Bigzug", "member": "Chill"},
             {"kind": "quest", "asker": "Lonely", "member": None},
         ]
-        self.assertEqual(
-            self.names(rows), {"Auren", "Tanky", "Healy", "Bigzug", "Chill"}
-        )
+        self.assertEqual(self.names(rows), {"Tanky", "Healy", "Bigzug", "Chill"})
 
     def test_a_party_on_the_board_is_held_from_the_jobs_at_once(self):
         run = a_run(meeting=True)
