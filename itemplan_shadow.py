@@ -192,6 +192,9 @@ class Extras:
     # itemplan.Context.loot_route. None means no policy is wired in.
     loot_route: Callable | None = None
     house_closed: bool = False
+    # True/False when a caller (e.g. seatbags) already evaluated whether the
+    # guild bank was read as full before clearing guild_free; None derives it.
+    guild_bank_full: bool | None = None
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -342,9 +345,51 @@ def build_stacks(
     return out
 
 
+def _guild_bank_is_full(guild_free, family: str) -> bool | None:
+    """True when `guild_free` was read and every non-raid tab for `family` is full.
+
+    Returns None when `guild_free` was unread (None) or holds no non-raid tab
+    for `family` (fail closed).
+    """
+    if guild_free is None:
+        return None
+    tabs = [
+        free
+        for (fam, tab), free in guild_free.items()
+        if fam == family and tab != itemplan.GUILD_TAB_RAID
+    ]
+    if not tabs:
+        return None
+    return all(_int(free, 0) <= 0 for free in tabs)
+
+
+def _free_slots_read(free_slots) -> frozenset | None:
+    if free_slots is None:
+        return frozenset()
+    out = set()
+    for name, val in free_slots.items():
+        if val is not None:
+            try:
+                int(val)
+            except (TypeError, ValueError):
+                continue
+            out.add(str(name))
+    return frozenset(out)
+
+
 def _context(
-    extras: Extras, verdicts, verdict_keys: frozenset | None = None
+    extras: Extras,
+    verdicts,
+    verdict_keys: frozenset | None = None,
+    *,
+    family: str = "",
+    free_slots=None,
 ) -> itemplan.Context:
+    guild_full = (
+        extras.guild_bank_full
+        if extras.guild_bank_full is not None
+        else _guild_bank_is_full(extras.guild_free, family)
+    )
     return itemplan.Context(
         open_quest_items=extras.open_quest_items,
         gear_verdict=verdicts or {},
@@ -364,6 +409,10 @@ def _context(
         worn_bags=extras.worn_bags,
         fishers=extras.fishers,
         inbound=extras.inbound or {},
+        bank_read=extras.bank_free is not None,
+        guild_bank_full=guild_full,
+        worn_read=verdicts is not None,
+        free_slots_read=_free_slots_read(free_slots),
     )
 
 
@@ -413,7 +462,7 @@ def banked_plan(
         skills=extras.family_skills,
     )
     verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
-    ctx = _context(extras, verdicts, verdict_keys)
+    ctx = _context(extras, verdicts, verdict_keys, family=family, free_slots=free_slots)
     plan_ = itemplan.plan(stacks, members, ctx)
     return plan_, list(zip(stacks, banked_rows, strict=True))
 
@@ -878,7 +927,7 @@ def shadow(
         skills=extras.family_skills,
     )
     verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
-    ctx = _context(extras, verdicts, verdict_keys)
+    ctx = _context(extras, verdicts, verdict_keys, family=family, free_slots=free_slots)
     plan_ = itemplan.plan(stacks, members, ctx)
     rows_by_key = {s.key: r for s, r in zip(stacks, rows, strict=True)}
     opinions = _opinions(rows, sales, keep_names, bank_keeps, clear)

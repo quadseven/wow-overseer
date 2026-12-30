@@ -526,6 +526,16 @@ class Context:
     # no AUCTION route is emitted, and eligible uncommon/common recipes skip
     # the two-failure auction loop and go straight to SELL_VENDOR.
     house_closed: bool = False
+    # True when personal bank free slots were actually read (not default 28).
+    bank_read: bool = False
+    # True when guild bank setup was read and all non-raid tabs are full;
+    # False when room exists; None when unread (fail closed).
+    guild_bank_full: bool | None = None
+    # True when worn gear / upgrade verdicts were actually read.
+    worn_read: bool = False
+    # Holders whose free carried slot count was actually read; None allows
+    # direct pure tests that construct Member.carried_slots directly.
+    free_slots_read: frozenset | None = None
 
 
 @dataclass(frozen=True)
@@ -803,6 +813,14 @@ class _World:
         self.held = held
         self.darkmoon_counts = darkmoon_counts
         self.darkmoon_aces = darkmoon_aces
+        carried_counts: dict = {}
+        for s in stacks:
+            if s.carried:
+                carried_counts[s.holder] = carried_counts.get(s.holder, 0) + 1
+        self.free_now = {
+            name: m.carried_slots - carried_counts.get(name, 0)
+            for name, m in self.members.items()
+        }
         self.enchanters = self._enchanters()
         self._loot_routes: dict = {}
 
@@ -955,13 +973,13 @@ def _rule_quest(w: _World, s: Stack, me: Member):
         return [
             _opt(KEEP_CARRY, ATTUNEMENT, "attunement item", "R3", carry_forced=True)
         ]
-    if s.item_class != C_QUEST:
-        return None
     known = w.ctx.open_quest_items
     if known is not None and s.entry in known.get(s.holder, frozenset()):
         return [
             _opt(KEEP_CARRY, QUEST, "an open quest needs it", "R3", carry_forced=True)
         ]
+    if s.item_class != C_QUEST:
+        return None
     if known is None:
         return [
             _opt(
@@ -1597,7 +1615,59 @@ def _market_options(w: _World, s: Stack, rule: str) -> list:
     return []
 
 
-def _gear_surplus(w: _World, s: Stack, me: Member, why: str) -> list:
+def _full_banks_gear_stack_eligible(s: Stack) -> bool:
+    """Green gear with a price, or soulbound blue gear with a price; never epics or unread."""
+    if not (s.carried and s.gear and s.loc != WORN and s.sell > 0):
+        return False
+    if s.quality >= 4 or s.bind not in _KNOWN_BINDS or s.soulbound is None:
+        return False
+    return s.quality == 2 or (s.quality == 3 and not s.tradable)
+
+
+def _full_banks_gear_safe_from_quest_and_raid(w: _World, s: Stack, me: Member) -> bool:
+    """Fail closed if a quest or raid fire-resistance rule claims or leaves `s` unread."""
+    if s.item_class == C_QUEST or s.quest_needed is True:
+        return False
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return False
+    fire, fire_known = _raid_fire(w, s)
+    return fire_known and not fire and s.entry not in raid_entries()
+
+
+def _holder_under_floor_with_full_banks(w: _World, me: Member) -> bool:
+    """True only when free slots (< BAG_FLOOR), personal bank, and guild bank are all read full."""
+    if w.ctx.free_slots_read is not None and me.name not in w.ctx.free_slots_read:
+        return False
+    if w.free_now.get(me.name, BAG_FLOOR) >= BAG_FLOOR:
+        return False
+    return (
+        w.ctx.bank_read
+        and me.bank_slots <= BANK_RESERVE
+        and w.ctx.guild_bank_full is True
+    )
+
+
+def _full_banks_gear_vendor_allowed(
+    w: _World, s: Stack, me: Member, *, has_sib_upgrade: bool = False
+) -> bool:
+    """Last-option SELL_VENDOR for surplus gear when both banks are read full (#3731)."""
+    if not _full_banks_gear_stack_eligible(s):
+        return False
+    if not _full_banks_gear_safe_from_quest_and_raid(w, s, me):
+        return False
+    if not w.ctx.worn_read or (s.tradable and has_sib_upgrade):
+        return False
+    if not _holder_under_floor_with_full_banks(w, me):
+        return False
+    return (
+        w.ctx.loot_route is None or w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    )
+
+
+def _gear_surplus(
+    w: _World, s: Stack, me: Member, why: str, *, has_sib_upgrade: bool = False
+) -> list:
     """Gear nobody in the family will wear. Never lose a rare or epic."""
     out = []
     de = _disenchant_option(w, s, me)
@@ -1621,6 +1691,19 @@ def _gear_surplus(w: _World, s: Stack, me: Member, why: str) -> list:
         out.append(_opt(BANK_PERSONAL, GEAR_LATER, "epic gear is never sold", "R8"))
         return out
     out += _vendor_options(s, "R8", why)
+    if _full_banks_gear_vendor_allowed(w, s, me, has_sib_upgrade=has_sib_upgrade):
+        if not any(o.route == BANK_PERSONAL for o in out):
+            out.append(
+                _opt(BANK_PERSONAL, ROOM, "%s: personal bank before sale" % why, "R8")
+            )
+        out.append(
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "%s: bags under floor and personal and guild banks are full" % why,
+                "R8",
+            )
+        )
     if not out:
         out.append(_opt(BANK_PERSONAL, ROOM, "no price and no wearer", "R8"))
         if _destroy_allowed(s, w.ctx):
@@ -1773,7 +1856,7 @@ def _rule_gear(w: _World, s: Stack, me: Member):
         why = "soulbound and outgrown or unwearable by its holder"
     else:
         why = "nobody in the family will wear it"
-    out += _gear_surplus(w, s, me, why)
+    out += _gear_surplus(w, s, me, why, has_sib_upgrade=bool(sibs))
     return out
 
 

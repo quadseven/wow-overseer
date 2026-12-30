@@ -48389,6 +48389,74 @@ def _module_flies_the_eye() -> bool:
     return str((row or {}).get("value") or "") == classquest.FLY_EYE_CAPABILITY
 
 
+def _guild_bank_read_full_for_depositor(holder: str) -> bool:
+    """True when `holder`'s guild bank setup was read and every non-raid tab is full."""
+    guild = _fetch_guild_bank_setup([holder])
+    if not guild:
+        return False
+    depositors, tabs = bank._guild_tabs(guild)
+    non_raid = [
+        (free if holder in depositors else 0)
+        for tab, free in tabs.items()
+        if tab != itemplan.GUILD_TAB_RAID
+    ]
+    return bool(non_raid) and all(free <= 0 for free in non_raid)
+
+
+def _cached_enabled_roster_names(cache) -> set:
+    if cache is not None and "enabled_roster" in cache:
+        return cache["enabled_roster"]
+    roster = set(_fetch_enabled_roster_names())
+    if cache is not None:
+        cache["enabled_roster"] = roster
+    return roster
+
+
+def _holder_full_banks_for_gear(holder: str) -> bool:
+    """Whether `holder` is under BAG_FLOOR free slots with full banks (#3731).
+
+    For a raid seat (outside `overseer_roster`), the guild bank does not count
+    because a seat has no guild deposit route: under BAG_FLOOR plus personal
+    bank read and full is enough. For head family members (`overseer_roster`),
+    both personal bank and guild bank must be read as full. Fails closed.
+    """
+    cache = _plan_cache()
+    if cache is not None and holder in cache.get("full_banks_gear", {}):
+        return cache["full_banks_gear"][holder]
+    try:
+        free_map = _fetch_free_slots([holder])
+        under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+        bank_members = (
+            bank.members_from_rows(_fetch_bank_items([holder]), [holder])
+            if under_floor
+            else ()
+        )
+        personal_full = bool(bank_members) and bank_members[0].bank_free <= itemplan.BANK_RESERVE
+        if not personal_full:
+            result = False
+        elif holder not in _cached_enabled_roster_names(cache):
+            result = True
+        else:
+            result = _guild_bank_read_full_for_depositor(holder)
+    except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+        log.warning("loot policy: could not read bank/bag fullness for %s", holder)
+        return False
+    if cache is not None:
+        cache.setdefault("full_banks_gear", {})[holder] = result
+    return result
+
+
+def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
+    """Full-banks gear vendor exit judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    return _holder_full_banks_for_gear(holder)
+
+
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
@@ -48541,6 +48609,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     green_judge = globals().get("_is_surplus_green_gear")
     starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
+    full_banks_judge = globals().get("_is_full_banks_gear_exit")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -48566,6 +48635,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         grey_starter=starter_judge,
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
+        full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
