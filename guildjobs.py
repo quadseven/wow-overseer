@@ -763,6 +763,9 @@ class Member:
     # member (standstill.walking): its own AI is walking it, and the module
     # refuses a cast then, so no craft step is written (#2401).
     moving: bool = False
+    # True when it moves at a flight's speed right before the plan
+    # (standstill.flying): the module refuses it every walk and crossing (#3731).
+    flying: bool = False
     # Maps the module has refused to cross this member to for good, with its
     # reason (class_walls): classquest then names a MAP blocker, not a CROSS.
     no_crossing: dict = field(default_factory=dict)
@@ -7116,7 +7119,7 @@ def _plan_members(inputs, state):
                 class_eligible.add(m.name)
             if _seat_bag_due(m) and m.name not in state.busy:
                 due = seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
-                if due is not None:
+                if due is not None and not (m.flying and _leaves_the_spot(due)):
                     key = (m.guild, _bag_turn(due))
                     state.due_full_bags.setdefault(key, set()).add(m.name)
     ordered = _class_ordered(
@@ -15913,6 +15916,11 @@ def _is_loop_hearth(step) -> bool:
     )
 
 
+def _leaves_the_spot(step) -> bool:
+    """Whether a step walks or crosses, which the module refuses in flight."""
+    return step is not None and (bool(_step_walks(step)) or _rides_across(step))
+
+
 def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     if not m.online:
         return "%s is offline" % m.name
@@ -15921,6 +15929,8 @@ def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     # stranded knight fights almost without a pause.
     if m.in_combat and not (_is_recall(step) or _is_loop_hearth(step)):
         return "%s is in combat" % m.name
+    if m.flying and _leaves_the_spot(step):
+        return "%s is on a flight path" % m.name
     if m.name in busy:
         return "%s is already on another guild walk" % m.name
     if started.get(m.guild, 0) >= int(per_guild):
