@@ -28399,6 +28399,7 @@ class Bridge(discord.Client):
                 # it) and FAR_WALK_REASKS asks.
                 deadline = time.monotonic() + FAR_WAIT_SECONDS
                 reasks = 0
+                flight_reasks = 0
                 while True:
                     walk_id = walk_id or await asyncio.to_thread(
                         _insert_job_walk, step, step.walk, step.rows, cap)
@@ -28416,6 +28417,21 @@ class Bridge(discord.Client):
                                                 step.holder)
                     if self._job_walk_arrived(step, walk_id, answer):
                         break
+                    if guildroute.refused_in_flight(answer.said) and (
+                        flight_reasks < IN_FLIGHT_REASKS
+                    ):
+                        flight_reasks += 1
+                        log.info(
+                            "guild jobs: %s is in flight (walk row %d); waiting %.0fs "
+                            "for landing before re-asking (%d/%d)",
+                            step.holder, walk_id, IN_FLIGHT_WAIT_SECONDS,
+                            flight_reasks, IN_FLIGHT_REASKS,
+                        )
+                        await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+                        if getattr(self, "_job_steps", None) is not None:
+                            self._job_steps[step.holder] = time.monotonic()
+                        walk_id = 0
+                        continue
                     if not guildroute.refused_far_full(answer.said) or (
                         reasks >= FAR_WALK_REASKS
                     ):
@@ -28637,11 +28653,34 @@ class Bridge(discord.Client):
         the next pass (guildjobs.class_walls, crossing_cooling). One for a
         finished quest is followed ashore (_walk_on_ashore)."""
         rest = jobwalks.rows_after(step, row)
-        row_id = await asyncio.to_thread(_insert_job_walk, step, row, rest, cap)
-        await self._boat_row_written(step.holder)
-        if not row_id:
-            return
-        answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS) or {}
+        flight_reasks = 0
+        while True:
+            row_id = await asyncio.to_thread(_insert_job_walk, step, row, rest, cap)
+            await self._boat_row_written(step.holder)
+            if not row_id:
+                return
+            answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS) or {}
+            detail = answer.get("detail")
+            if (
+                str(answer.get("status") or "") == "error"
+                and guildroute.refused_in_flight(detail)
+                and flight_reasks < IN_FLIGHT_REASKS
+            ):
+                flight_reasks += 1
+                log.info(
+                    "guild jobs: %s is in flight (crossing row %d); waiting %.0fs "
+                    "for landing before re-asking (%d/%d)",
+                    step.holder, row_id, IN_FLIGHT_WAIT_SECONDS,
+                    flight_reasks, IN_FLIGHT_REASKS,
+                )
+                await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+                if getattr(self, "_job_steps", None) is not None:
+                    self._job_steps[step.holder] = time.monotonic()
+                if not await self._claim_boat(step.holder):
+                    log.info("guild jobs: %s", classquest.cross_wait_line(step.holder))
+                    return
+                continue
+            break
         if not classquest.cross_slot_empty(answer.get("status"), answer.get("detail")):
             self._boats_used().add(step.holder)
             if not classquest.is_cross_cap_refusal(answer.get("detail")):
@@ -50300,6 +50339,10 @@ FAR_WAIT_SECONDS = classquest.REALM_FULL_BACKOFF_MINUTES * 60
 FAR_SLOT_POLL_SECONDS = 20.0
 FAR_SLOT_STAGGER_SECONDS = 5.0
 FAR_WALK_REASKS = 3
+# A member on a flight path lands in a few minutes; wait and re-ask inside the
+# step instead of spending the try (#4431).
+IN_FLIGHT_WAIT_SECONDS = 30.0
+IN_FLIGHT_REASKS = 10
 # The walks the pass itself serves first.
 FAR_WALK_KINDS = {classquest.ACTION: 0, guildjobs.ATTUNE_ACTION: 0}
 # The members whose far walk row is being written after a wait

@@ -1194,12 +1194,12 @@ def dead_hearth_row(r) -> bool:
 FULL_REALM = frozenset({classquest.CROSS_AT_ONCE_PREFIX + " (Overseer.Cross.AtOnce)"})
 
 # The module's refusal when the realm runs as many far walks as it allows
-# (classquest.REALM_FULL_REASON). A far walk the realm refuses waits out the
-# wall in its own step (Bridge._wait_far_turn) and on the planner's clock
-# (job_walk_backoff) between passes, so the gate must not read five of them
-# as a step to give up on for hours (#4431) — the crossings' own full-realm
-# refusal is left out of the gate the same way (FULL_REALM, #4400).
-WALK_WALL_PASSING = frozenset({classquest.REALM_FULL_REASON})
+# (classquest.REALM_FULL_REASON), or when the member is on a flight path
+# (guildroute.WALK_IN_FLIGHT_REASON). Both wait out the passing state in the
+# step instead of letting the retry gate give up on the step for hours (#4431).
+WALK_WALL_PASSING = frozenset(
+    {classquest.REALM_FULL_REASON, guildroute.WALK_IN_FLIGHT_REASON}
+)
 
 
 def retry_passing(source) -> frozenset:
@@ -1211,10 +1211,10 @@ def retry_passing(source) -> frozenset:
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
     if action_of(source) in CROSS_ACTIONS:
-        # A full realm is no failure of the member's crossing (#4400): five
-        # refusals at the ceiling held a finished quest for three hours.
+        # A full realm (#4400) or an in-flight character (#4431) is no failure
+        # of the member's crossing; the step waits for landing and
         # crossing_cooling still spaces the asks.
-        return FULL_REALM
+        return FULL_REALM | frozenset({guildroute.CROSS_IN_FLIGHT_REASON})
     if action_of(source) == hunterpet.ACTION + "-walk":
         # A tame walk refused for the hunter's own state asks again on the
         # short clock (_step_row_wait), so the gate must not give it up (#3499).
