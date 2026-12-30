@@ -28,7 +28,6 @@ MAX_ORDER_CHARS = 300
 MAX_EXTRA_MEMBERS = 5
 DEFAULT_FIVE_MAN_SEATS = 5
 TABLE = "overseer_ordered_run"
-SOURCE_PREFIX = "web:talk"
 
 STATES = ("accepted", "grouping", "traveling", "inside", "finished", "failed")
 
@@ -185,7 +184,7 @@ class TalkOrder:
     party: tuple[str, ...]
     extra_members: tuple[str, ...]
     text: str
-    source: str = SOURCE_PREFIX
+    source: str = campaignqueue.TALK_SOURCE
 
 
 def seat_cap(keyword: str) -> int:

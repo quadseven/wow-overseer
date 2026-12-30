@@ -62,6 +62,9 @@ QUEUED_CEILING_SECONDS = 3 * 86400
 PLANNED_SOURCES = frozenset(
     {campaignplan.SOURCE, campaignplan.SOURCE_JEV, campaignplan.SOURCE_STEPDOWN}
 )
+# The orders this module ends: its own, and one typed in the talk box, which asks
+# for one run now and leaves nobody to end it (#4623).
+ENDED_SOURCES = frozenset({SOURCE, campaignqueue.TALK_SOURCE})
 
 # The two tables differ in collation: the event table is utf8mb4_unicode_ci and
 # the queue utf8mb4_0900_ai_ci, so the join names one or MySQL refuses it (1267).
@@ -404,18 +407,21 @@ def withdrawal(rows: list, short: str, queued_age_seconds: float) -> int | None:
 
 
 def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
-    """The campaignqueue.Move that ends this module's standing entry, or None.
+    """The campaignqueue.Move that ends a standing ENDED_SOURCES entry, or None.
 
     It ends on a clear, at the night's ceiling, or once the head has failed
-    the door walk RESTAGES_TO_END times. An operator's own order is left to
-    the operator. The next pass starts the family's next entry, because the
-    head row has moved on. Ended without a clear, the next order waits out
-    AFTER_FAILURE_SECONDS.
+    the door walk RESTAGES_TO_END times. An operator's standing order, from
+    the queue card or chat, is left to the operator. The next pass starts the
+    family's next entry, because the head row has moved on. Ended without a
+    clear, the overseer's next order waits out AFTER_FAILURE_SECONDS.
     """
     if not rows or str(rows[0].get("keyword")) != KEYWORD:
         return None
     head = rows[0]
-    if head.get("status") != campaignqueue.ACTIVE or head.get("source") != SOURCE:
+    if (
+        head.get("status") != campaignqueue.ACTIVE
+        or head.get("source") not in ENDED_SOURCES
+    ):
         return None
     if cleared:
         why = "cleared"

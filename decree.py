@@ -1753,6 +1753,7 @@ def _plan_talk(request: dict, roster_rows: list, talk_facts: dict) -> Order:
         entries=(entry,),
         clear=False,
         says=says,
+        source=campaignqueue.TALK_SOURCE,
     )
     talk = talkorder.TalkOrder(
         family=parsed.family,
