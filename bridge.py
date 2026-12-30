@@ -34285,7 +34285,8 @@ class Bridge(discord.Client):
             recipes=facts.get("recipes"), door_runs=door_runs,
             releasable_tanks=releasable_tanks,
             fire_asks_today=facts.get("fire_asks_today"),
-            fire_askers_today=facts.get("fire_askers_today", frozenset()))
+            fire_askers_today=facts.get("fire_askers_today", frozenset()),
+            wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()))
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -42708,12 +42709,14 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      "proposed: %s", len(queued), ", ".join(sorted(queued)))
         benched = benched | queued
         cur.execute(
-            "SELECT members, outcome, why, bosses_done "
+            "SELECT keyword, members, outcome, why, bosses_done "
             "FROM overseer_guild_run WHERE state = 'ended' "
             "AND ended_at > NOW() - INTERVAL %s HOUR",
-            (guildrun.FAMILY_SEAT_BENCH_HOURS,),
+            (max(guildrun.FAMILY_SEAT_BENCH_HOURS, guildrun.WIPE_STEP_DOWN_DOOR_HOURS),),
         )
-        family_benched = guildrun.family_seat_benched(list(cur.fetchall()))
+        recent_ended = list(cur.fetchall())
+        family_benched = guildrun.family_seat_benched(recent_ended)
+        wipe_barred_doors = guildrun.wipe_step_down_doors(recent_ended)
         recipes = _guild_raid_recipes(cur, guilds)
         seat_rows = _raid_seated_names(cur)
         live_seated, released_orders = guildrun.live_raid_seats(seat_rows)
@@ -42747,6 +42750,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
             "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "queued_seats": queued, "family_benched": family_benched,
+            "wipe_barred_doors": wipe_barred_doors,
             "in_flight_by_guild": by_guild, "active_runs": active_runs, "history": history,
             "finder_floors": floors, "boss_levels": boss_levels, "recipes": recipes,
             "bag_room": bag_room}
@@ -43279,8 +43283,16 @@ def _run_wipe_int(value) -> int | None:
     return None
 
 
+_FIVE_MAN_GUILD_DOORS = (
+    guildrun.GUILD_DOORS["Alliance"] | guildrun.GUILD_DOORS["Horde"]
+)
+
+
 def _run_wipe_context(runs: list[dict]) -> dict:
-    """Index only runs with a confirmed inside observation and entry age."""
+    """Index only five-man guild runs with a confirmed inside observation.
+
+    Raids and head-family campaign runs are outside this rule (#2422).
+    """
     run_of: dict = {}
     run_map: dict = {}
     levels: dict = {}
@@ -43289,6 +43301,8 @@ def _run_wipe_context(runs: list[dict]) -> dict:
     run_member_names: dict = {}
     for row in runs:
         keyword = str(row.get("keyword") or "")
+        if keyword not in _FIVE_MAN_GUILD_DOORS:
+            continue
         door = campaignplan.BY_KEYWORD.get(keyword)
         result = guildrun._result_of(row)
         expected_map = _run_wipe_int(door.map_id) if door else None
@@ -43364,7 +43378,8 @@ def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
         holes = ",".join(["%s"] * len(batch))
         cur.execute(
             "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
-            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, id FROM overseer_death "
+            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
+            "UNIX_TIMESTAMP(created_at) AS at, id FROM overseer_death "
             "WHERE character_name IN ({holes}) "
             "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
             (*batch, deathloop.SLOW_READ_SECONDS),
@@ -43401,17 +43416,17 @@ def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]
 
 
 def _run_wipe_step_downs(death_rows: list[dict], context: dict) -> dict:
-    """Find looping members whose tagged run and instance map both match."""
-    loops = deathloop.loops(
-        _run_wipe_scoped_deaths(death_rows, context), context["levels"], slow=True
-    )
+    """Find live guild runs that crossed two wipe waves or the loop threshold."""
+    scoped = _run_wipe_scoped_deaths(death_rows, context)
+    wave_downs = deathloop.run_wipe_wave_step_downs(scoped, context["run_of"])
+    loops = deathloop.loops(scoped, context["levels"], slow=True)
     tagged = deathloop.tag_runs(loops, context["run_of"])
     in_map = {
         name: loop
         for name, loop in (tagged or {}).items()
         if loop.run and loop.map_id == context["run_map"].get(loop.run, -1)
     }
-    return deathloop.run_step_downs(in_map)
+    return {**deathloop.run_step_downs(in_map), **wave_downs}
 
 
 def _run_wipe_persist(cur, step_downs: dict, context: dict) -> tuple[int, list[str]]:
