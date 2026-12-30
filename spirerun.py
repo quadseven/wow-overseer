@@ -24,6 +24,7 @@ talks to MySQL. bridge.py runs the statements named here.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import campaignplan
@@ -268,7 +269,8 @@ def _class(member: dict) -> int:
 
 
 def _pool(rows: list, family: list) -> list:
-    """The guild's natural members at the floor, highest level first."""
+    """The guild's natural members at the floor: who can reach the door first
+    (`with_reach`), then the highest level, then the nearest."""
     fits = [
         m
         for m in rows
@@ -276,7 +278,50 @@ def _pool(rows: list, family: list) -> list:
         and _level(m) >= FLOOR
         and _class(m) != DEATH_KNIGHT
     ]
-    return sorted(fits, key=lambda m: (-_level(m), str(m.get("name"))))
+
+    def key(member: dict) -> tuple:
+        rank, yards = member.get("reach") or (0, 0.0)
+        return rank, -_level(member), yards, str(member.get("name"))
+
+    return sorted(fits, key=key)
+
+
+# How well a member can get to the door, best first. The raid needs all ten, so
+# a member inside another run is a seat that stays empty.
+COMING, FREE_THERE, BUSY_THERE, OVERSEAS, IN_A_RUN, UNSEEN = range(6)
+_CONTINENTS = frozenset({0, 1, 530, 571})
+
+
+def _reach(place: dict | None, door, coming, busy) -> tuple:
+    """(rank, yards to the door's stone) of one member's snapshot row."""
+    if place is None or place.get("map_id") is None:
+        return UNSEEN, math.inf
+    name, map_id = str(place["name"]), int(place["map_id"])
+    if map_id not in _CONTINENTS or int(place.get("group_leader") or 0):
+        return IN_A_RUN, math.inf
+    if map_id != int(door.map_id):
+        return OVERSEAS, math.inf
+    yards = math.hypot(
+        float(place.get("x") or 0) - float(door.x),
+        float(place.get("y") or 0) - float(door.y),
+    )
+    if name in coming:
+        return COMING, yards
+    return (BUSY_THERE if name in busy else FREE_THERE), yards
+
+
+def with_reach(members: list, places: list, door, coming=(), busy=()) -> list:
+    """The members, each with `reach`, which `_pool` picks by.
+
+    `places` are the fresh snapshot rows, `door` the meeting stone beside the
+    raid's door, `coming` who already walks to that stone for this order or
+    stands there, `busy` who another errand holds.
+    """
+    at = {str(row["name"]): row for row in places}
+    return [
+        dict(m, reach=_reach(at.get(str(m.get("name"))), door, coming, busy))
+        for m in members
+    ]
 
 
 def _fill_role(placed: list, pool: list, seat: str, wanted: int) -> str:
