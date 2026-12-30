@@ -34,7 +34,7 @@ def unlanded_errand():
     stall bound never trips, and the aim is lost twice to the lease handover
     (12:55 and 13:02 'the column was free')."""
     state = te.start(0.0, AUCTIONEER, te.BAG_PRESSURE_WHY)
-    state = te.aimed(state)
+    state = te.aimed(state, 0.0)
     yards = 900.0
     line = ""
     for tick in range(1, 200):
