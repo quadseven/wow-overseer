@@ -52120,7 +52120,7 @@ def _job_walk_facts(name: str, walk_id: int) -> tuple:
 # reservations keep.py's (`_KEEP`).
 _JOB_MEMBERS_SQL = (
     "SELECT g.name AS guild_name, c.guid, c.name, c.class AS class_id, c.race, "
-    "c.level, c.money, (s.name IS NOT NULL) AS online, "
+    "c.level, c.money, c.totalHonorPoints AS honor, (s.name IS NOT NULL) AS online, "
     # The snapshot's map while it is fresh: characters.map only moves at
     # logout, so a bot that has not relogged since it was moved still reads
     # its old continent here and every walk off it is planned from a place
@@ -53462,7 +53462,8 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             y=_row_float(r, "pos_y"),
             z=_row_float(r, "pos_z"),
             zone_id=_row_int(r, "zone_id"),
-            money=int(r.get("money") or 0), skills=skills.get(guid, {}),
+            money=int(r.get("money") or 0), honor=int(r.get("honor") or 0),
+            skills=skills.get(guid, {}),
             skills_read=True,
             known=frozenset(known.get(guid, ())), carried=carried.get(guid, ()),
             eligible=name in eligible, quest_log=quest_log.get(guid, {}),
