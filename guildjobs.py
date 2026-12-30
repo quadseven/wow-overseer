@@ -11462,6 +11462,9 @@ def _landing_rows(m, move, book, recent, cap) -> tuple:
     if quest is None:
         return ()
     kind, spawns, use = classquest.next_work(quest, m)
+    onward = classquest.boat_on_landing(book, m, move)
+    if onward >= 0:
+        return _boat_rows(m, replace(move, kind=kind), book, onward)
     if kind == classquest.HUNT:
         return ()
     if kind != classquest.TURN_IN and move.kind != classquest.ISLE_ORB:
@@ -11481,6 +11484,24 @@ def _landing_rows(m, move, book, recent, cap) -> tuple:
     need = class_room_needed(m, ashore, book)
     room = m.free_slots is None or int(m.free_slots) >= need
     return (walk, row) if room else (walk,)
+
+
+def _boat_rows(m, move, book, onward: int) -> tuple:
+    """The second crossing of a quest that lies on the isles, asked for once on
+    the dock where the first one lands. Without it the member waited there for
+    the next pass and was on the same ship back before that. None when its bags
+    have no room for the work beyond the sea."""
+    room = m.free_slots is None or int(m.free_slots) >= class_room_needed(m, move, book)
+    if not room:
+        return ()
+    return (
+        guildcorps.Row(
+            "job",
+            classquest.cross_command(onward),
+            "",
+            source_for(classquest.CROSS_ACTION, m.name),
+        ),
+    )
 
 
 def _quest_rows(m, move, spot, cap) -> tuple:
@@ -11539,6 +11560,9 @@ def _use_rows(m, move, cap) -> tuple:
 def landing_step(step, rows):
     """The step of a member that came ashore, or took its quest: `rows` are what
     its crossing's or its take's step left, the walk first."""
+    if classquest.is_cross_row(rows[0].command):
+        # A second boat (_boat_rows) is a crossing row and no walk.
+        return replace(step, walk=None, rows=tuple(rows), goal="")
     return replace(step, walk=rows[0], rows=tuple(rows[1:]), goal="")
 
 

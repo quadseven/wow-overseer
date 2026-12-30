@@ -3361,6 +3361,16 @@ def _isle_boat_leg(book: Book, member, blocked: Move) -> Move:
     )
 
 
+def boat_on_landing(book: Book, member, move) -> int:
+    """The map of the second crossing after `move`, the leg _isle_boat_leg made,
+    or -1. cross_map answers it from the dock, as it will for the next pass."""
+    quest = book.quests.get(int(move.quest)) if book is not None else None
+    if quest is None or move.kind != CROSS or int(move.to_map) != _isle_boat(member):
+        return -1
+    ends = quest.enders if _status(member, quest.id) else quest.starters
+    return cross_map(replace(member, map_id=int(move.to_map)), ends)
+
+
 def next_work(quest: Quest, member) -> tuple:
     """(kind, spawns, use): the step the quest wants of the member now and where
     it is: the take at its givers, the hand-in at its enders, the use at its
