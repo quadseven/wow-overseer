@@ -69,6 +69,12 @@ class TheBackOffIsBoundedAndPinned(unittest.TestCase):
             guildrun.HEARTH_BACKOFF_SECONDS, jev_movement.HEARTH_COOLDOWN_SECONDS
         )
 
+    def test_a_stone_counts_as_cooling_for_its_own_time_and_one_minute(self):
+        # The stone of 3.3.5a cools for thirty minutes.
+        own = 30 * 60
+        self.assertGreater(jev_movement.HEARTH_COOLDOWN_SECONDS, own)
+        self.assertLessEqual(jev_movement.HEARTH_COOLDOWN_SECONDS, own + 120)
+
     def test_the_refusal_words_are_the_modules(self):
         self.assertEqual(guildrun.HEARTH_COOLDOWN_WORDS, COOLDOWN)
         self.assertIn('refuse("%s")' % guildrun.HEARTH_COOLDOWN_WORDS, MODULE)

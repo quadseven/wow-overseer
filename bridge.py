@@ -10103,7 +10103,7 @@ def _train_hearth_reads(names: list) -> tuple:
 
 
 def _movement_reads(names: list) -> dict:
-    """Hearthstone points and who hearthed in the last hour. Reads only."""
+    """Hearthstone points and whose stone is still cooling. Reads only."""
     out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}}
     if not names:
         return out
@@ -22873,7 +22873,7 @@ class Bridge(discord.Client):
                 skipped.append((member.name, "its last row was refused, backing off"))
                 continue
             if member.name in reads["hearthed"]:
-                skipped.append((member.name, "hearthed within the last hour"))
+                skipped.append((member.name, "its hearthstone is still cooling"))
                 continue
             if member.name in inside:
                 place = homes.get(member.name)
@@ -30307,15 +30307,33 @@ class Bridge(discord.Client):
         # A BIND HUB THE HEAD'S STONE REACHES IS NOT A LONG WALK (#2329): the
         # family casts there together, so the aim stays on the hub.
         reads = await asyncio.to_thread(_movement_reads, list(names))
+        # A SCATTERED FAMILY GATHERS AT THE INN IT SHARES (#2117), when every
+        # stone casts now: no counter near the leader serves a member across
+        # the sea. No bank or auction aim is asked for on the way; from home
+        # the errand goes on as a gathered family's does. Looked up: the
+        # adapter tests load this method in isolation.
+        kept_of = globals().get("_hearth_hub_kept", lambda *a: False)
+        apart = townerrand.gathers_at_home(
+            why, home, names,
+            {n: townerrand.errand_standing(at, guildjobs.entrances())
+             for n, at in positions.items()}, leader)
+        gathers = bool(
+            apart and not townerrand._was_released(home, released, now)
+            and await asyncio.to_thread(
+                kept_of, home, leader, list(names), positions, reads))
+        if gathers:
+            hub = dict(home)
+            log.info("town errand: %s%s, and %s cannot walk back to %s; the "
+                     "family gathers at the inn it shares", why, label,
+                     ", ".join(apart), leader)
         route = ""
-        hearth_reaches, bags = False, free_slots
+        hearth_reaches, bags = gathers, free_slots
         if townerrand.room_errand(why) and standing and stops_of:
             # THE CAST IS READ, NOT INFERRED (#2333): the head holds a stone
             # that is off cooldown and is alive, and no member is left with
             # the long walk. Looked up like the stops above; without the
             # reader no hub is kept, as before #2329.
-            kept_of = globals().get("_hearth_hub_kept", lambda *a: False)
-            hearth_reaches = await asyncio.to_thread(
+            hearth_reaches = gathers or await asyncio.to_thread(
                 kept_of, hub, leader, list(names), positions, reads)
             stops = townerrand.vendor_stops(
                 await asyncio.to_thread(stops_of, leader, standing),
@@ -30362,7 +30380,8 @@ class Bridge(discord.Client):
             route, route_line = "", ""
             bankers_of = globals().get("_fetch_errand_banker_stops")
             bank_reads = globals().get("_bank_first_reads")
-            if bankers_of and bank_reads and townerrand.room_errand(why):
+            if (not gathers and bankers_of and bank_reads
+                    and townerrand.room_errand(why)):
                 # ONLY THE MEMBERS WITH THE LEADER CHOOSE THE COUNTER: a
                 # follower thousands of yards off cannot reach it, and its
                 # stacks kept the family on a vendor aim that sold nothing.
@@ -30427,7 +30446,7 @@ class Bridge(discord.Client):
             # bank route was chosen, with the same death and town slot guards.
             auction_stops_of = globals().get("_auction_stops_for_errand")
             auction_reads = globals().get("_auction_first_reads")
-            if (not route and auction_stops_of and auction_reads
+            if (not route and not gathers and auction_stops_of and auction_reads
                     and townerrand.room_errand(why)):
                 with_me = townerrand.with_leader(
                     names, positions, leader, everyone=bool(hearth_reaches))
@@ -30457,7 +30476,7 @@ class Bridge(discord.Client):
                              route_line_a)
                     if route:
                         hub = spot_a
-            chosen = hub if route else townerrand.choose_aim(
+            chosen = hub if route or gathers else townerrand.choose_aim(
                 hub, stops, standing, why, released, now, deaths=deaths,
                 hearth_reaches=hearth_reaches, walled=walled)
             if chosen != hub:
@@ -41190,7 +41209,7 @@ async def _heads_go_home_first(watch, left, live, maps, dungeon_maps, now,
             sorted(homes), positions, reads["binds"], reads["hearthed"], facts):
         why = (
             "its last row was refused, backing off" if head.name in held
-            else "hearthed within the last hour"
+            else "its hearthstone is still cooling"
             if head.name in reads["hearthed"]
             else strandhearth.why_not_inside(head, homes[head.name]))
         if why:

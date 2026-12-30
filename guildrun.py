@@ -126,10 +126,10 @@ SOURCE = "overseer:guildrun"
 
 # THE STONE ON COOLDOWN IS NOT ASKED AGAIN AT ONCE (#2183). The module refuses
 # a hearth with these words when the stone is still cooling; the refusal carries
-# no end time, and the once-an-hour spacing counts only hearths that went
+# no end time, and the spacing by the stone's cooldown counts only hearths that went
 # through, so a stranded member was asked again every cycle. A refusal for the
 # cooldown holds the member for this long, which stays well inside the stone's
-# own hour (jev_movement.HEARTH_COOLDOWN_SECONDS), so a stone that becomes ready
+# own time (jev_movement.HEARTH_COOLDOWN_SECONDS), so a stone that becomes ready
 # is not left unused for long. Any other answer is asked again at once.
 HEARTH_COOLDOWN_WORDS = "hearthstone is on cooldown"
 HEARTH_BACKOFF_SECONDS = 900

@@ -137,7 +137,7 @@ class ThePass(unittest.TestCase):
             ("stone_on_cooldown", {"cooldowns": {LEADER: 900.0}}),
             ("dead", {"alive": {LEADER: False}}),
             ("backing off", {"held": (LEADER,)}),
-            ("within the last hour", {"hearthed": (LEADER,)}),
+            ("still cooling", {"hearthed": (LEADER,)}),
         ):
             with self.subTest(why=why), self.assertLogs(bridge.log, "INFO") as logs:
                 sent, _r, waiting = self.run_passes([0.0, sh.INSIDE_SECONDS], **over)

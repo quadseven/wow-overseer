@@ -927,6 +927,44 @@ def out_of_reach(names, positions: dict, leader: str, brought=()) -> list:
     return sorted(n for n in names if n not in reach and positions.get(n))
 
 
+# Past this a member is not walked back to its leader: the module's catch-up
+# goes on foot no farther (CATCH_UP_FOOT_LIMIT_YARDS).
+SCATTERED_YARDS = 1500.0
+
+
+def gathers_at_home(why: str, home: dict, names, positions: dict, leader: str) -> tuple:
+    """The members a bag-room errand can only reach by going home, sorted.
+
+    A FAMILY SPREAD OVER TWO CONTINENTS HAS ONE PLACE IN COMMON (#2117). A
+    bag-room errand stays on the leader's continent (`choose_hub`), which is
+    right for a family that stands together. With members across the sea no
+    counter near the leader serves them, so the errand was refused each time it
+    was asked and the bags stayed full until the family had walked and sailed
+    together again. The inn they share is one cast away for each of them.
+
+    Empty unless this is the bag-room errand, `home` is the leader's own
+    hearthstone point, and somebody stands on another map than the leader or
+    past SCATTERED_YARDS of it. The caller still asks whether every stone casts.
+    """
+    at = (positions or {}).get(leader)
+    if why != BAG_PRESSURE_WHY or not at or not (home or {}).get("bind"):
+        return ()
+    here = {
+        "map_id": at.get("map_id"),
+        "x": at.get("pos_x"),
+        "y": at.get("pos_y"),
+    }
+    return tuple(
+        sorted(
+            n
+            for n in names
+            if n != leader
+            and positions.get(n)
+            and not in_range(here, positions[n], SCATTERED_YARDS)
+        )
+    )
+
+
 def floor_out_of_reach(
     why: str, floor, positions: dict, leader: str, brought=()
 ) -> list:

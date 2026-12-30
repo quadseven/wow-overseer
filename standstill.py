@@ -387,7 +387,7 @@ def start_land_why_not(bot, bind, bind_zone, hearthed, held) -> str:
     """Why `bot` is not hearthed, or "" when its stone may be used. `bind` is
     its situation.Point, `bind_zone` the zone the stone lands in."""
     if bot.name in hearthed:
-        return "hearthed within the last hour"
+        return "its hearthstone is still cooling"
     if bot.name in held:
         return "its last hearth was refused, backing off"
     if bind is None:
