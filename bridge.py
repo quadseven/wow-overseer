@@ -26475,6 +26475,7 @@ class Bridge(discord.Client):
             paid,
             roster,
             raid_seats=facts.get("raid_seats"),
+            purchased_tabs=facts.get("purchased_tabs"),
         )
         self._fund_wants[master] = plan.withdraw
         _log_capped("guild fund", plan.notes)
@@ -26482,38 +26483,162 @@ class Bridge(discord.Client):
         log.info("%s%s", guildfund.pass_line(facts.get("guild"), facts["bank"], carried,
                                              plan, book.refunded), _family_label(cohort))
         positions = (await asyncio.to_thread(_fetch_positions, [master])
-                     if plan.letters else {})
+                     if plan.letters or plan.buy_tab is not None else {})
         if master not in positions:
             return
+        withdrew = False
+        bought_tab = False
+        posted = False
         if plan.withdraw and not facts.get("withdraw_open"):
-            await self._fund_withdraw(master, plan, positions)
+            withdrew = await self._fund_withdraw(master, plan, positions)
+        if plan.buy_tab is not None and not facts.get("tab_open"):
+            if withdrew or carried >= plan.tab_copper:
+                bought_tab = await self._fund_buy_tab(master, plan, positions)
         if carried:
-            await self._fund_post(master, plan, carried, positions)
+            posted = await self._fund_post(master, plan, carried, positions)
+        await self._fund_walk_master(
+            master,
+            names,
+            plan,
+            carried,
+            bool(facts.get("withdraw_open")),
+            positions,
+            cohort,
+            withdrew=withdrew or bought_tab,
+            posted=posted,
+            tab_open=bool(facts.get("tab_open")),
+        )
 
-    async def _fund_withdraw(self, master: str, plan, positions: dict) -> None:
+    async def _fund_withdraw(self, master: str, plan, positions: dict) -> bool:
         """The master's withdrawal, written only where it stands at a vault:
         `bank withdraw` answers 'no guild bank in reach' anywhere else."""
         spawn = await asyncio.to_thread(_nearest_vault, master)
         if not travel.spawn_in_reach(spawn, positions.get(master), TOWN_COUNTER_YARDS):
-            return
+            return False
         row = await asyncio.to_thread(
             _insert_guild, master, guildfund.withdraw_command(plan.withdraw),
             guildfund.WITHDRAW_SOURCE)
-        log.info("%s the guild master %s withdraws %s at the vault for %d "
-                 "letter(s) (row %d)", guildfund.LOG_PREFIX, master,
-                 guildfund.gold(plan.withdraw), len(plan.letters), row)
+        what = (
+            "tab %d" % plan.buy_tab
+            if plan.buy_tab is not None
+            else "%d letter(s)" % len(plan.letters)
+        )
+        log.info("%s the guild master %s withdraws %s at the vault for %s "
+                 "(row %d)", guildfund.LOG_PREFIX, master,
+                 guildfund.gold(plan.withdraw), what, row)
+        return True
 
-    async def _fund_post(self, master: str, plan, carried: int, positions: dict) -> None:
+    async def _fund_buy_tab(self, master: str, plan, positions: dict) -> bool:
+        """Buy the planned guild bank tab on the same vault visit."""
+        spawn = await asyncio.to_thread(_nearest_vault, master)
+        if not travel.spawn_in_reach(spawn, positions.get(master), TOWN_COUNTER_YARDS):
+            return False
+        row = await asyncio.to_thread(
+            _insert_guild, master, guildfund.buy_tab_command(plan.buy_tab),
+            guildfund.TAB_SOURCE)
+        log.info("%s the guild master %s buys tab %d at the vault for %s "
+                 "(row %d)", guildfund.LOG_PREFIX, master, plan.buy_tab,
+                 guildfund.gold(plan.tab_copper), row)
+        return True
+
+    async def _fund_post(self, master: str, plan, carried: int, positions: dict) -> bool:
         """The fund's letters the master can pay for, written only where it
         stands at a mailbox; one log line each."""
         if master not in await asyncio.to_thread(_holders_at_mailbox, [master], positions):
             log.info("%s %s carries %s of the guild's gold to post and is not at a "
                      "mailbox yet", guildfund.LOG_PREFIX, master, guildfund.gold(carried))
-            return
+            return False
         for letter in guildfund.postable(plan, carried):
             row = await asyncio.to_thread(_insert_fund_letter_row, letter)
             if row:
                 log.info("%s (letter row %d)", letter.said, row)
+        return True
+
+    async def _fund_walk_master(
+        self,
+        master: str,
+        names: list,
+        plan,
+        carried: int,
+        withdraw_open: bool,
+        positions: dict,
+        cohort=None,
+        *,
+        withdrew: bool = False,
+        posted: bool = False,
+        tab_open: bool = False,
+    ) -> None:
+        """Walk the master to an own-side mailbox or vault when fund gold waits (#2622).
+
+        Uses townslot.GUILD_FUND_CLAIMANT (own low rung, not in STOP_CLAIMANTS),
+        so it never pulls the master out of a dungeon/raid run, campaign, or
+        higher-rung town pass, and never aims at a town of the other side."""
+        if await self._mid_run(names):
+            return
+        alone = getattr(self, "_town_pass_alone", None)
+        traveller = master if (alone and await alone(names, cohort)) else None
+        slot = self._cohort_town_slot(_cohort_key(cohort))
+        where = positions.get(master)
+        map_id = where.get("map_id") if where else None
+        if carried and guildfund.postable(plan, carried) and not posted:
+            spent_now = time.monotonic()
+            spawn = await asyncio.to_thread(
+                _nearest_mailbox,
+                master,
+                lambda row: slot.spent(
+                    townslot.GUILD_FUND_CLAIMANT,
+                    travel.mailbox_aim(row, row.get("map_id")).aim,
+                    spent_now,
+                ),
+            )
+            post = travel.mailbox_aim(spawn, map_id)
+            if not post.aim:
+                log.info("%s %s cannot be walked to a mailbox - %s",
+                         guildfund.LOG_PREFIX, master, post.refused)
+                return
+            aimed = await self._claim_town_slot(
+                townslot.GUILD_FUND_CLAIMANT,
+                master,
+                post.aim,
+                urgent=False,
+                cohort=_cohort_key(cohort),
+                distance=_spawn_yards(spawn),
+                traveller=traveller,
+            )
+            if aimed:
+                log.info("%s %s walks to mailbox (%s) to post %s%s",
+                         guildfund.LOG_PREFIX, master, post.aim,
+                         guildfund.gold(carried), _family_label(cohort))
+            return
+        needs_vault = (
+            (plan.withdraw and not withdraw_open)
+            or (plan.buy_tab is not None and not tab_open)
+        )
+        if needs_vault and not withdrew:
+            spawn = await asyncio.to_thread(_nearest_vault, master)
+            vault = travel.vault_aim(spawn, map_id)
+            if not vault.aim:
+                log.info("%s %s cannot be walked to a vault - %s",
+                         guildfund.LOG_PREFIX, master, vault.refused)
+                return
+            aimed = await self._claim_town_slot(
+                townslot.GUILD_FUND_CLAIMANT,
+                master,
+                vault.aim,
+                urgent=False,
+                cohort=_cohort_key(cohort),
+                distance=_spawn_yards(spawn),
+                traveller=traveller,
+            )
+            if aimed:
+                what = (
+                    "buy tab %d (%s)" % (plan.buy_tab, guildfund.gold(plan.tab_copper))
+                    if plan.buy_tab is not None
+                    else "withdraw %s" % guildfund.gold(plan.withdraw)
+                )
+                log.info("%s %s walks to vault (%s) to %s%s",
+                         guildfund.LOG_PREFIX, master, vault.aim,
+                         what, _family_label(cohort))
 
     async def _guild_corps_once(self, cohort=None) -> None:
         """One pass of the guild crafting corps (#256): bags crafted, not only bought.
@@ -49192,6 +49317,13 @@ def _fetch_fund_facts(names: list) -> dict:
     with _connect() as conn, conn.cursor() as cur:
         bank = _corps_read(cur, "guild bank money",
                            "SELECT BankMoney FROM guild WHERE name = %s", (guild,))
+        tabs = _corps_read(
+            cur,
+            "guild bank tabs",
+            "SELECT COUNT(*) AS n FROM guild_bank_tab t "
+            "JOIN guild g ON g.guildid = t.guildid WHERE g.name = %s",
+            (guild,),
+        )
         ledger = _corps_read(cur, "guild fund rows", _GUILD_FUND_ROWS_SQL,
                              (guildfund.SOURCE + ":%",))
         dues = _corps_read(cur, "dues letters", _DUES_LETTERS_SQL,
@@ -49207,10 +49339,12 @@ def _fetch_fund_facts(names: list) -> dict:
         ),
         "raid_seats": seat_names,
         "bank": int(bank[0]["BankMoney"] or 0) if bank else 0,
+        "purchased_tabs": int(tabs[0]["n"]) if tabs else None,
         "ledger": ledger,
         "dues": dues,
         "renames": {str(r["was"]): str(r["now"]) for r in renames if r.get("was")},
         "withdraw_open": guildfund.withdraw_open(ledger),
+        "tab_open": guildfund.tab_open(ledger),
     }
 
 

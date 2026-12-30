@@ -48,6 +48,7 @@ from dataclasses import dataclass
 LOG_PREFIX = "guild fund:"
 SOURCE = "guildfund"
 WITHDRAW_SOURCE = SOURCE + ":withdraw"
+TAB_SOURCE = SOURCE + ":buy-tab"
 REFUND = "refund"
 TRAIN = "train"
 REAGENT = "reagent"
@@ -63,6 +64,10 @@ COPPER_PER_GOLD = 10_000
 # Guild bank floor: above this reserve, approved raid seats are funded first
 # at RAID_SEAT_DAILY_COPPER from DAILY_SHARE of the surplus (#2622).
 BANK_RESERVE_COPPER = 100 * COPPER_PER_GOLD
+# Tab 2 ("Raid Supplies", 500g in guildbank.TABS) is funded first for a guild
+# with an approved raid roster while the bank keeps BANK_RESERVE_COPPER (#2622).
+RAID_SUPPLIES_TAB = 2
+RAID_SUPPLIES_TAB_COST = 500 * COPPER_PER_GOLD
 # What one approved raid seat may be given in a day for cast spells + reagents.
 RAID_SEAT_DAILY_COPPER = 100 * COPPER_PER_GOLD
 # What one non-raid member may be given for training in a day: ten gold, the
@@ -241,6 +246,21 @@ def _withdrawn(row) -> int:
     return _int(words[2]) if words[:2] == ["bank", "withdraw"] else 0
 
 
+def _tab_spent(row) -> int:
+    """Copper an applied `bank buy-tab` row of the fund spent; else 0."""
+    if str(row.get("status")) != "applied":
+        return 0
+    words = str(row.get("command") or "").split()
+    if (
+        len(words) == 3
+        and words[:2] == ["bank", "buy-tab"]
+        and words[2].startswith("tab:")
+    ):
+        if _int(words[2].split(":", 1)[1], -1) == RAID_SUPPLIES_TAB:
+            return RAID_SUPPLIES_TAB_COST
+    return 0
+
+
 def _gold_left(row, copper) -> bool:
     """Whether a refused letter's own result shows `copper` leaving the purse.
 
@@ -292,6 +312,9 @@ def ledger(rows, master) -> Ledger:
         if str(row.get("source") or "") == WITHDRAW_SOURCE:
             withdrawn += _withdrawn(row)
             continue
+        if str(row.get("source") or "") == TAB_SOURCE:
+            posted += _tab_spent(row)
+            continue
         letter = _letter_kind(row)
         if letter is None:
             continue
@@ -342,10 +365,12 @@ class Plan:
     withdraw: int = 0
     notes: tuple = ()
     shortfall: int = 0
+    buy_tab: int | None = None
+    tab_copper: int = 0
 
     @property
     def total(self) -> int:
-        return sum(x.copper for x in self.letters)
+        return sum(x.copper for x in self.letters) + self.tab_copper
 
 
 def daily_budget(bank) -> int:
@@ -524,21 +549,37 @@ def plan(
     paid,
     roster=frozenset(),
     raid_seats=frozenset(),
+    purchased_tabs: int | None = None,
 ) -> Plan:
-    """The refunds first, then approved raid seats (cast spells, then reagents)
-    above BANK_RESERVE_COPPER, then other members' training, inside the bank.
+    """Raid Supplies tab 2 first (for raid guilds above reserve), then refunds,
+    then approved raid seats (cast spells, then reagents) above
+    BANK_RESERVE_COPPER, then other members' training, inside the bank.
 
     `members` are Member rows of the master's guild; `bank` the guild bank's
     money; `book` the master's Ledger; `paid` dues_paid's map. `roster` names
     the family, whose own passes fund it. `raid_seats` names the guild's
-    approved raid seats (raidteams.seat_names). The master's carried fund gold
-    counts as money the bank already gave.
+    approved raid seats (raidteams.seat_names). `purchased_tabs` is the guild's
+    current purchased tab count; when it equals RAID_SUPPLIES_TAB (2) for a
+    guild with a raid roster and bank + carried keeps BANK_RESERVE_COPPER after
+    paying RAID_SUPPLIES_TAB_COST, the tab is funded before any letter.
     """
     roster = {str(n) for n in roster or ()}
     raid_set = {str(n) for n in raid_seats or ()}
+    bank_copper = max(0, _int(bank))
+    available = bank_copper + book.carried
+    buy_tab: int | None = None
+    tab_copper = 0
+    if (
+        raid_set
+        and purchased_tabs == RAID_SUPPLIES_TAB
+        and available >= RAID_SUPPLIES_TAB_COST + BANK_RESERVE_COPPER
+    ):
+        buy_tab = RAID_SUPPLIES_TAB
+        tab_copper = RAID_SUPPLIES_TAB_COST
+        available -= tab_copper
     pool = [m for m in members or () if m.name != master and m.name not in roster]
     refunds, notes, purse, refund_shortfall = _refunds(
-        master, pool, book, paid, max(0, _int(bank)) + book.carried
+        master, pool, book, paid, available
     )
     refunded_names = {x.member for x in refunds}
     raid_train, raid_reagent = [], []
@@ -573,18 +614,26 @@ def plan(
         master, other_pool, book, refunded_names, budget
     )
     letters = refunds + raid_train + raid_reagent + training
-    total = sum(x.copper for x in letters)
-    withdraw = min(max(0, total - book.carried), max(0, _int(bank)))
+    total = tab_copper + sum(x.copper for x in letters)
+    withdraw = min(max(0, total - book.carried), bank_copper)
     if withdraw < MIN_WITHDRAW_COPPER:
         withdraw = 0
     shortfall = refund_shortfall + raid_shortfall + train_shortfall
-    return Plan(tuple(letters), withdraw, tuple(notes + raid_notes + more), shortfall)
+    return Plan(
+        tuple(letters),
+        withdraw,
+        tuple(notes + raid_notes + more),
+        shortfall,
+        buy_tab=buy_tab,
+        tab_copper=tab_copper,
+    )
 
 
 def postable(plan_, carried, limit=LETTERS_PER_PASS) -> tuple:
-    """The letters the master can post now from the fund gold it carries,
-    refunds first, in the plan's order."""
-    out, left = [], max(0, _int(carried))
+    """The letters the master can post now from the fund gold it carries
+    above any reserved tab price, refunds first, in the plan's order."""
+    tab_reserve = _int(getattr(plan_, "tab_copper", 0))
+    out, left = [], max(0, _int(carried) - tab_reserve)
     for letter in plan_.letters:
         if len(out) >= limit:
             break
@@ -604,10 +653,15 @@ def pass_line(guild, bank, carried, plan_, refunded) -> str:
     )
     reagents = kinds.count(REAGENT)
     reagent_part = ", %d reagent letter(s)" % reagents if reagents else ""
+    tab_part = (
+        "; tab %d (%s) first" % (plan_.buy_tab, gold(plan_.tab_copper))
+        if getattr(plan_, "buy_tab", None) is not None
+        else ""
+    )
     return (
         "%s %s: the bank holds %s, the master carries %s of it; %d refund(s) and "
         "%d training letter(s)%s planned for %s, %s to withdraw; %d member(s) "
-        "refunded so far%s"
+        "refunded so far%s%s"
         % (
             LOG_PREFIX,
             guild or "?",
@@ -619,6 +673,7 @@ def pass_line(guild, bank, carried, plan_, refunded) -> str:
             gold(plan_.total),
             gold(plan_.withdraw),
             len(refunded),
+            tab_part,
             short,
         )
     )
@@ -664,9 +719,23 @@ def withdraw_open(rows) -> bool:
     )
 
 
+def tab_open(rows) -> bool:
+    """Whether a fund tab purchase is still waiting for the world's answer."""
+    return any(
+        str(r.get("source")) == TAB_SOURCE
+        and str(r.get("status")) in ("pending", "claimed", "verifying")
+        for r in rows or ()
+    )
+
+
 def withdraw_command(copper) -> str:
     """The master's guild bank withdrawal, the module's kind='guild' verb."""
     return "bank withdraw %d" % int(copper)
+
+
+def buy_tab_command(tab_id: int) -> str:
+    """The master's guild bank tab purchase, the module's kind='guild' verb."""
+    return "bank buy-tab tab:%d" % int(tab_id)
 
 
 def hold_back(rows, carried_by_master) -> list:
