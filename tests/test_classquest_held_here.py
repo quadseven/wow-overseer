@@ -137,11 +137,14 @@ def _walk_refusal(name, spawn, reason, age=10, *, permanent=True):
 
 
 class HeldHerePermanentAndHeldOffTests(unittest.TestCase):
-    def test_held_off_quest_does_not_block_later_cross_continent_quest(self):
+    def test_released_quest_does_not_block_later_cross_continent_quest(self):
         book = _book()
         m = _warlock()
         move, _blocked = classquest.next_move(
-            book, m, avoid={}, held_off=frozenset({Q_HEARTS})
+            book,
+            m,
+            avoid={Q_HEARTS: ((EASTERN, 500.0, 500.0),)},
+            released=frozenset({Q_HEARTS}),
         )
         self.assertIsNotNone(move)
         self.assertEqual(move.kind, classquest.CROSS)
@@ -160,8 +163,9 @@ class HeldHerePermanentAndHeldOffTests(unittest.TestCase):
             ),
         )
         avoid, off = guildjobs.class_avoid(m, book, recent)
-        self.assertIn(Q_HEARTS, off)
-        move, _blocked = classquest.next_move(book, m, avoid, off)
+        released = guildjobs.permanent_refused_quests(m, book, recent)
+        self.assertIn(Q_HEARTS, released)
+        move, _blocked = classquest.next_move(book, m, avoid, off, released=released)
         self.assertIsNotNone(move)
         self.assertEqual(move.kind, classquest.CROSS)
         self.assertEqual(move.quest, Q_CABAL)
@@ -180,8 +184,9 @@ class HeldHerePermanentAndHeldOffTests(unittest.TestCase):
             ),
         )
         avoid, off = guildjobs.class_avoid(m, book, recent)
-        self.assertNotIn(Q_HEARTS, off)
-        move, blocked = classquest.next_move(book, m, avoid, off)
+        released = guildjobs.permanent_refused_quests(m, book, recent)
+        self.assertNotIn(Q_HEARTS, released)
+        move, blocked = classquest.next_move(book, m, avoid, off, released=released)
         self.assertIsNone(move)
         self.assertTrue(any("does not cross" in b for b in blocked))
 
@@ -197,8 +202,9 @@ class HeldHerePermanentAndHeldOffTests(unittest.TestCase):
             ),
         )
         avoid, off = guildjobs.class_avoid(m, book, recent)
-        self.assertNotIn(Q_HEARTS, off)
-        move, _blocked = classquest.next_move(book, m, avoid, off)
+        released = guildjobs.permanent_refused_quests(m, book, recent)
+        self.assertNotIn(Q_HEARTS, released)
+        move, _blocked = classquest.next_move(book, m, avoid, off, released=released)
         self.assertIsNotNone(move)
         self.assertEqual(move.kind, classquest.HUNT)
         self.assertEqual(move.quest, Q_HEARTS)

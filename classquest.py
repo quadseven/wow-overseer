@@ -3253,7 +3253,14 @@ def handins(book: Book, member) -> list:
     return sorted(out, key=lambda m: m.kind != TURN_IN)
 
 
-def next_move(book: Book, member, avoid=None, held_off=frozenset()):
+def next_move(
+    book: Book,
+    member,
+    avoid=None,
+    held_off=frozenset(),
+    *,
+    released=frozenset(),
+):
     """(the move to make or None, [blocker sentences]) for one member.
 
     The first move that is not blocked wins; every blocked one is named, so a
@@ -3273,7 +3280,7 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
             move = _isle_route(book, member, move)
         if move.kind == BLOCKED:
             blocked.append(blocked_sentence(member, move))
-            if held is None and _held_here(book, member, move, held_off):
+            if held is None and _held_here(book, member, move, released):
                 held = move
             continue
         if move.kind in (CROSS, ISLE_ORB) and held is not None:
@@ -3430,14 +3437,14 @@ def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
 # reward. Moves on the same continent still go.
 
 
-def _held_here(book: Book, member, move: Move, held_off=frozenset()) -> bool:
+def _held_here(book: Book, member, move: Move, released=frozenset()) -> bool:
     """True when a BLOCKED move is a HOLDING one, its quest is in the member's
-    log, it is not held off (or permanently refused), and its work (the
-    objective, or a use's targets) lies on the member's map."""
+    log, it is not permanently refused on this map (`released`), and its work
+    (the objective, or a use's targets) lies on the member's map."""
     if (
         move.blocker not in HOLDING
         or not _status(member, move.quest)
-        or int(move.quest) in (held_off or ())
+        or int(move.quest) in (released or ())
     ):
         return False
     quest = book.quests.get(int(move.quest))

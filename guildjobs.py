@@ -2665,7 +2665,8 @@ def works_class_quest(m, classes, recent, now=0.0, hunts=None) -> bool:
         return False
     m = with_walls(with_recent_takes(m, recent), recent)
     avoid, off = class_avoid(m, classes, recent, hunts, now)
-    move, _blocked = classquest.next_move(classes, m, avoid, off)
+    released = permanent_refused_quests(m, classes, recent)
+    move, _blocked = classquest.next_move(classes, m, avoid, off, released=released)
     if move is None:
         return False
     if move.kind in (classquest.CROSS, classquest.ISLE_ORB):
@@ -11601,18 +11602,10 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
         if marks and book
         else {}
     )
-    perm_marked = (
-        classquest.marked_places(
-            book, {g: age for g, age in marks.items() if g in permanent}
-        )
-        if marks and permanent and book
-        else {}
-    )
     merged = dict(avoid)
     _leave_resting(m, book, resting_entries(m.name, recent, book), merged)
     if not marked:
         return merged, off
-    perm_quests = set()
     for quest, spots in marked.items():
         places = tuple(p[:3] for p in spots)
         left = tuple(dict.fromkeys(tuple(merged.get(quest, ())) + places))
@@ -11620,13 +11613,40 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
             left = classquest.roll_oldest(
                 m, book.quests[quest], left, rollable.get(quest, ())
             )
-            perm_places = tuple(p[:3] for p in perm_marked.get(quest, ()))
-            if perm_places and classquest.all_tried(m, book.quests[quest], perm_places):
-                perm_quests.add(quest)
         merged[quest] = left
-    if perm_quests:
-        off = frozenset(off) | frozenset(perm_quests)
     return merged, off
+
+
+def permanent_refused_quests(m, book, recent) -> frozenset:
+    """Quest ids whose every remaining objective spawn on `m`'s current map has
+    a permanent spawn refusal (e.g. crossing the other side's ground), so
+    `classquest._held_here` does not block a later cross-continent quest."""
+    if book is None or not recent:
+        return frozenset()
+    marks, permanent = _refused_spawn_marks(m.name, recent)
+    if not marks or not permanent:
+        return frozenset()
+    killed = reached_hunt_entries(
+        m.name,
+        recent,
+        max(classquest.SPAWN_REFUSED_MINUTES, retrygate.PERMANENT_MINUTES),
+    )
+    entries = classquest.spawn_entries(book)
+    perm_marks = {
+        g: age
+        for g, age in marks.items()
+        if g in permanent
+        and not (entries.get(g) in killed and killed[entries[g]] <= age)
+    }
+    if not perm_marks:
+        return frozenset()
+    perm_marked = classquest.marked_places(book, perm_marks)
+    return frozenset(
+        quest
+        for quest, spots in perm_marked.items()
+        if quest in book.quests
+        and classquest.all_tried(m, book.quests[quest], tuple(p[:3] for p in spots))
+    )
 
 
 def _leave_resting(m, book, resting, merged) -> None:
@@ -11682,8 +11702,9 @@ def class_asking(m, book, hunts=None, now=0.0, recent=(), asks=()) -> tuple:
     if not _class_readable(m, book):
         return [], []
     avoid, off = class_avoid(m, book, recent, hunts, now)
+    released = permanent_refused_quests(m, book, recent)
     m = with_walls(m, recent)
-    move, _blocked = classquest.next_move(book, m, avoid, off)
+    move, _blocked = classquest.next_move(book, m, avoid, off, released=released)
     if move is not None:
         return [], []
     helps, yields = [], []
@@ -12841,7 +12862,8 @@ def _class_move(m, book, recent, hunts, now):
     show the pack is reachable (class_avoid)."""
     m = with_walls(m, recent)
     avoid, off = class_avoid(m, book, recent, hunts, now)
-    move, blocked = classquest.next_move(book, m, avoid, off)
+    released = permanent_refused_quests(m, book, recent)
+    move, blocked = classquest.next_move(book, m, avoid, off, released=released)
     # Choose the banker before the distance, danger and walk gates judge the route.
     if move and move.kind == classquest.TURN_IN and m.quest_withdrawals.get(move.quest):
         said = "%s visits the bank for %s" % (m.name, move.why)
