@@ -12,7 +12,7 @@ import raidnext
 from test_familyseat import GRUG_IDLE, ZUG_RUNNING, roster
 from test_guildsocial_bridge import bridge
 
-HOLD = raidnext.HOLD_SECONDS
+HOLD = 90 * 60  # the promise in seconds, not read from raidnext
 OAKS = roster(("Oak", "Oak", "quest"), ("Ash", "Oak", "quest"), ("Elm", "Oak", "quest"))
 
 
