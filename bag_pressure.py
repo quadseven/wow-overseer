@@ -1115,6 +1115,22 @@ def town_first_trip_worth(
 RAID_HEAD_FLOOR_COOLDOWN_SECONDS = 7200.0
 
 
+def _present_level_cap_heads(
+    free_slots: dict[str, int],
+    head_set: set[str],
+    levels: dict[str, int],
+) -> dict[str, int]:
+    """Return present raid heads when every one is read at `LEVEL_CAP`, else {}."""
+    present = {name: free for name, free in free_slots.items() if name in head_set}
+    if not present:
+        return {}
+    for name in present:
+        lvl = levels.get(name)
+        if not isinstance(lvl, int) or lvl < LEVEL_CAP:
+            return {}
+    return present
+
+
 def raid_head_floor_trip_worth(
     free_slots: dict[str, int],
     sellable: dict[str, int] | None,
@@ -1133,15 +1149,9 @@ def raid_head_floor_trip_worth(
     head_set = {str(h) for h in (heads or ()) if h}
     if not head_set or not free_slots or sellable is None or floor <= 0 or not levels:
         return False
-    present_heads = {
-        name: free for name, free in free_slots.items() if name in head_set
-    }
+    present_heads = _present_level_cap_heads(free_slots, head_set, levels)
     if not present_heads:
         return False
-    for name in present_heads:
-        lvl = levels.get(name)
-        if not isinstance(lvl, int) or lvl < LEVEL_CAP:
-            return False
     cd = cooldown_until or {}
     eligible = {
         name: free

@@ -367,7 +367,8 @@ class ThePassAimsOnceAndReleasesLast(unittest.TestCase):
             body.index("_settle_vendor_errand"), body.index("self._mid_run(")
         )
         self.assertLess(
-            body.index("_settle_vendor_errand"), body.index("if not candidates:")
+            body.index("_settle_vendor_errand"),
+            body.index("if not candidates and not route_sales:"),
         )
 
     def test_ending_an_old_errand_does_not_depend_on_starting_a_new_one(self):

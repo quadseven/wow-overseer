@@ -21880,11 +21880,7 @@ class Bridge(discord.Client):
         # AND NO TRIP SELLS FOR IT, so its count is none, not unread (#4485):
         # an unread member keeps the family held for a vendor it never reaches.
         globals().get("_note_vendor_sellable", lambda *a: None)(left_behind, {})
-        member_levels = {
-            str(r["name"]): int(r["level"])
-            for r in worn
-            if r.get("name") and r.get("level") is not None
-        }
+        member_levels = globals().get("_levels_from_worn", lambda _w: {})(worn)
         mode = await self._vendor_pass_mode(
             trip_names, trip_free, trip_sellable, in_run,
             held_seller_for_leader=bool(held_seller_for_leader),
@@ -21962,11 +21958,9 @@ class Bridge(discord.Client):
         # a bank; a sale here would race them to the counter.
         candidates = _without_bank_keeps(
             candidates, bank_keeps, "economy")
-        if floor_sales:
-            seen_guids = {c.item_guid for c in candidates}
-            candidates = tuple(candidates) + tuple(
-                c for c in floor_sales if c.item_guid not in seen_guids
-            )
+        candidates = globals().get(
+            "_merge_floor_sales", lambda c, _f: c
+        )(candidates, floor_sales)
         if not candidates and not route_sales:
             globals().get("_update_raid_head_floor_cooldown", lambda *a, **k: None)(
                 free_slots, still_walking=False
@@ -22108,11 +22102,8 @@ class Bridge(discord.Client):
         )
         globals().get("_note_vendor_wait_progress", lambda *_a: None)(
             names, inserted)
-        globals().get("_update_raid_head_floor_cooldown", lambda *a, **k: None)(
-            free_slots,
-            still_walking=bool(
-                aimed or step == bag_pressure.VENDOR_ERRAND_HOLD
-            ),
+        globals().get("_finish_raid_head_floor_trip", lambda *_a: None)(
+            free_slots, aimed, step
         )
         _report_vendor_claim(slot, aimed, inserted)
         return inserted
@@ -49097,6 +49088,33 @@ def _update_raid_head_floor_cooldown(
     _RAID_HEAD_FLOOR_COOLDOWN.update(updated)
 
 
+def _merge_floor_sales(candidates, floor_sales) -> tuple:
+    """Append `floor_sales` not already in `candidates` by item guid."""
+    if not floor_sales:
+        return candidates
+    seen_guids = {c.item_guid for c in candidates}
+    return tuple(candidates) + tuple(
+        c for c in floor_sales if c.item_guid not in seen_guids
+    )
+
+
+def _levels_from_worn(worn) -> dict[str, int]:
+    """Extract {name: level} from worn-gear rows for raid-head level checks."""
+    return {
+        str(r["name"]): int(r["level"])
+        for r in (worn or ())
+        if r.get("name") and r.get("level") is not None
+    }
+
+
+def _finish_raid_head_floor_trip(free_slots: dict, aimed: bool, step) -> None:
+    """Update raid-head cooldown from vendor-pass completion state (#3731)."""
+    _update_raid_head_floor_cooldown(
+        free_slots,
+        still_walking=bool(aimed or step == bag_pressure.VENDOR_ERRAND_HOLD),
+    )
+
+
 def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
     """Non-rogue raid-seat or no-rogue head-family lockbox vendor exit judge
     for `lootpolicy.decide` (#3731)."""
@@ -49110,12 +49128,13 @@ def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
     if holder_class is None or holder_class == lockbox.ROGUE:
         return False
     cache = _plan_cache()
-    is_raid_seat = (
-        holder in _ALL_SEAT_NAMES
-        and holder not in _cached_enabled_roster_names(cache)
-    )
-    if not is_raid_seat and holder not in _NO_ROGUE_HEAD_NAMES:
-        return False
+    # A no-rogue head family (on overseer_roster) sells lockboxes under
+    # BAG_FLOOR; every other holder must be a raid seat outside overseer_roster.
+    if holder not in _NO_ROGUE_HEAD_NAMES:
+        if holder not in _ALL_SEAT_NAMES:
+            return False
+        if holder in _cached_enabled_roster_names(cache):
+            return False
     if cache is not None and holder in cache.get("seat_lockbox_under_floor", {}):
         return cache["seat_lockbox_under_floor"][holder]
     try:

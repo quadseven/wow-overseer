@@ -175,7 +175,7 @@ class RaidHeadFloorTripWorthTest(unittest.TestCase):
         self.assertEqual(
             cd, {"Bramble": 1000.0 + bag_pressure.RAID_HEAD_FLOOR_COOLDOWN_SECONDS}
         )
-        self.assertEqual(bag_pressure.RAID_HEAD_FLOOR_COOLDOWN_SECONDS, 7200.0)
+        self.assertEqual(bag_pressure.RAID_HEAD_FLOOR_COOLDOWN_SECONDS, 2 * 60 * 60)
         cleared = bag_pressure.raid_head_floor_cooldown_update(
             cd, {"Bramble": 8}, set(), now=2000.0
         )
