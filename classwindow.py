@@ -71,6 +71,9 @@ LEAVE_FACT, LEAVE_VALUE = "crossing_leave", "leave"
 # the asks around them. Its leave has this much to spare over the errand.
 CASTS_SECONDS = 2 * 60
 LEAVE_SPARE_SECONDS = 5 * 60
+# A cast that did not start holds the next teleport this long, not for ever:
+# nothing else may make the member cast.
+FAILED_CAST_SECONDS = 2 * 60 * 60
 
 # A standing town errand lets a follower go when its bags have this much room:
 # the errand is there for bag room, and the member needs none.
@@ -224,6 +227,14 @@ def errand_leave_minutes(errand: float) -> int:
 def leave_minutes(window) -> int:
     """The leave a crossing in this window asks for: never past its end."""
     return max(1, min(LEAVE_MAX_MINUTES, int(window.left // 60)))
+
+
+def cast_failed(row) -> bool:
+    """Whether a member's newest finished cast (status and age in seconds) left
+    it standing, lately enough to hold its teleport."""
+    if not row or row.get("status") != "unchanged":
+        return False
+    return int(row.get("age") or 0) < FAILED_CAST_SECONDS
 
 
 def leave_supported(build_value) -> bool:

@@ -247,9 +247,16 @@ class TheLastCast(unittest.TestCase):
             return bridge._casts_failed([seat(), other])
 
     def test_only_a_cast_that_left_it_standing_holds_it(self):
-        self.assertEqual(self.failed({"status": "unchanged"}), {"Mosshoof"})
-        self.assertEqual(self.failed({"status": "applied"}), set())
+        failed = {"status": "unchanged", "age": 60}
+        self.assertEqual(self.failed(failed), {"Mosshoof"})
+        self.assertEqual(self.failed({"status": "applied", "age": 60}), set())
         self.assertEqual(self.failed(None), set())
+
+    def test_a_failed_cast_holds_it_for_two_hours_and_no_longer(self):
+        for age, held in ((7199, {"Mosshoof"}), (7200, set()), (86400, set())):
+            with self.subTest(age=age):
+                row = {"status": "unchanged", "age": age}
+                self.assertEqual(self.failed(row), held)
 
     def test_an_unread_cast_holds_it(self):
         with self.assertLogs("wow-overseer", "ERROR"):

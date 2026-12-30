@@ -54290,8 +54290,8 @@ def _crossing_leave_supported() -> bool:
 # A member's newest finished cast or hearth. `unchanged` is one that left the
 # character where it was.
 _NEWEST_CAST_SQL = (
-    "SELECT status FROM overseer_command WHERE target_name = %s "
-    "AND kind IN ('hearth', 'cast') "
+    "SELECT status, TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age "
+    "FROM overseer_command WHERE target_name = %s AND kind IN ('hearth', 'cast') "
     "AND status NOT IN ('pending', 'claimed', 'verifying') ORDER BY id DESC LIMIT 1")
 
 
@@ -54307,7 +54307,7 @@ def _casts_failed(members) -> set:
         with _connect() as conn, conn.cursor() as cur:
             for name in druids:
                 cur.execute(_NEWEST_CAST_SQL, (name,))
-                if (cur.fetchone() or {}).get("status") == "unchanged":
+                if classwindow.cast_failed(cur.fetchone()):
                     failed.add(name)
     except Exception:
         log.exception("class window: the newest casts could not be read; no druid "

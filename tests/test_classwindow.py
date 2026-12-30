@@ -337,6 +337,20 @@ class TheBridgeReadsTheWindows(BridgeTest):
             [("Dwarf", None), ("Boss", RUN_WINDOW)],
         )
 
+    def reaches(self, leave, failed):
+        near = member(name="Dwarf", free_slots=8, follows=True, **FAR)
+        with (
+            mock.patch.object(bridge, "_crossing_leave_supported", return_value=leave),
+            mock.patch.object(bridge, "_casts_failed", return_value=failed) as casts,
+        ):
+            (dwarf,), _holds = self.state(near)
+        return dwarf.crossing_leave, dwarf.cast_failed, casts.call_count
+
+    def test_the_leave_and_a_failed_cast_reach_the_member(self):
+        self.assertEqual(self.reaches(True, {"Dwarf"}), (True, True, 1))
+        self.assertEqual(self.reaches(True, set()), (True, False, 1))
+        self.assertEqual(self.reaches(False, {"Dwarf"}), (False, False, 0))
+
     def test_a_follower_with_room_is_planned_although_the_errand_stands(self):
         idle, holds = self.state(member(free_slots=8, follows=True, **FAR))
         self.assertEqual([m.name for m in idle], ["Dwarf"])
