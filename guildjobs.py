@@ -491,6 +491,13 @@ SEAT_LOOP_FREE = 10
 # sale stacks for a seat to count as due for bag-step reservation (#1813).
 SEAT_BAG_FLOOR = 8
 SEAT_DUE_MIN_SALES = 3
+# FULL BAGS BEFORE THE CLASS QUEST (#3731): a seat under this many free slots
+# makes one sale trip ahead of its class quest (seat_sale_before_quest), then
+# the quest is first again for this many minutes. Refusals that pass (a flight,
+# a fight) are no trip, but hold the quest back for no longer than the last.
+SEAT_SALE_FIRST_FREE = 3
+SEAT_SALE_FIRST_EVERY = 120
+SEAT_SALE_FIRST_REFUSED_FOR = 30
 # THE BAG LOOP HAS ITS OWN ALLOWANCE PER GUILD PER PASS (#2611), for the reason
 # gear and the rank walks have. It counted against STEPS_PER_GUILD, the 4 steps a
 # guild's post, sales, fields and doors share, and members with a class quest are
@@ -5974,6 +5981,47 @@ def _seat_sell_step(m, kept, cap, recent=()):
     return _sale_vendor_fallback(m, SEAT_SELL_ACTION, step, recent, cap)
 
 
+def _sale_first_spent(name, recent) -> bool:
+    """Whether the seat had its trip ahead of the class quest already: a sale
+    or sale walk of the last SEAT_SALE_FIRST_EVERY minutes that was no passing
+    refusal, or passing refusals for SEAT_SALE_FIRST_REFUSED_FOR minutes."""
+    return any(
+        r.name == name
+        and r.action == SEAT_SELL_ACTION
+        and int(r.age_minutes) < SEAT_SALE_FIRST_EVERY
+        and (
+            r.status != "error"
+            or (r.refusal or r.reason) not in PASSING_SALE_REASONS
+            or int(r.age_minutes) >= SEAT_SALE_FIRST_REFUSED_FOR
+        )
+        for r in recent or ()
+    )
+
+
+def seat_sale_before_quest(m, classes, kept, recent, cap):
+    """The one sale trip a raid seat with full bags makes ahead of its class
+    quest (#3731), or None.
+
+    The class quest is the first rung, so a seat that owes one never reached
+    its bag steps and stayed full. The trip needs SEAT_DUE_MIN_SALES stacks a
+    vendor takes, is not asked of a seat called to its raid or with a walk or
+    cast under way, and then leaves the quest first (_sale_first_spent)."""
+    if m.role != RAIDER or m.raid_called or not _seat_ready(m):
+        return None
+    if int(m.free_slots) >= SEAT_SALE_FIRST_FREE:
+        return None
+    if _walk_in_flight(m.name, recent) or _sale_first_spent(m.name, recent):
+        return None
+    if _sale_cooling(m, SEAT_SELL_ACTION, recent):
+        return None
+    step = _seat_sell_step(m, kept, cap, recent)
+    if step is None or step.action != SEAT_SELL_ACTION:
+        return None
+    if len(step.rows) < SEAT_DUE_MIN_SALES or bridge_hold(m, step, recent) is not None:
+        return None
+    return step if works_class_quest(m, classes, recent) else None
+
+
 def _seat_bank_step(m, cap):
     """The plan's deposits for a seat short of room: a walk to the banker the
     seat read nearest it, then one `deposit guid:` row per stack."""
@@ -7319,6 +7367,27 @@ def _plan_roamer_out(member, inputs, state) -> bool:
     return True
 
 
+def _sale_first(member, inputs, state):
+    """seat_sale_before_quest's step while the guild has a turn for it this
+    pass, else None: a seat without a turn goes on with its class quest."""
+    step = seat_sale_before_quest(
+        member, inputs.classes, inputs.kept, inputs.recent, inputs.cap
+    )
+    if step is None:
+        return None
+    started, allowance = _allowance(
+        step, state.counters, inputs.per_guild, inputs.loops
+    )
+    limit = _seat_bag_limit(member, step, allowance, state)
+    loop = _offer_for(inputs.loops, member.name)
+    held = (
+        _step_refusal(member, state.busy, started, limit, step)
+        or state.boats.slots.held_line(member.name, retrygate.first_command(step))
+        or job_walk_held(member, step, inputs.recent, loop)
+    )
+    return None if held else step
+
+
 def _roster_member_step(member, inputs, state, class_waits=False):
     """_member_step for one member of the pass, on what its guild still has.
     `class_waits` leaves out the class quest rung (below_class_instead)."""
@@ -7364,6 +7433,7 @@ def _roster_member_step(member, inputs, state, class_waits=False):
         class_reagents=_offer_for(inputs.class_reagents, member.name),
         spell_reagents=inputs.spell_reagents,
         class_waits=class_waits,
+        sale_first=None if class_waits else _sale_first(member, inputs, state),
     )
 
 
@@ -9194,6 +9264,7 @@ def _quest_first(
     avoid_zones=(),
     class_waits=False,
     campaign="",
+    sale_first=None,
 ):
     """(the member's step as _member_step returns it, or None; the quest
     note): the rungs ahead of upkeep. A stalled class step's level walk, then
@@ -9203,7 +9274,10 @@ def _quest_first(
     inputs ride on so the class step holds out of the loop's ground the way
     the level walk beside it already does. A seat whose class work cannot
     start may level before the pet or hearth. `class_waits` leaves the class
-    quest out (_member_step)."""
+    quest out (_member_step). A `sale_first` (seat_sale_before_quest) is
+    returned ahead of them all."""
+    if sale_first is not None:
+        return (sale_first, sale_first.said, "", ""), ""
     first = stalled_level_first(m, leveling, recent, cap, level_room)
     if first is not None:
         return (*first, ""), ""
@@ -9598,9 +9672,11 @@ def _member_step(
     class_reagents=None,
     spell_reagents=None,
     class_waits=False,
+    sale_first=None,
 ):
     """A death loop's way out of its zone first (death_loop_first, #1464),
-    then a class quest, then a hunter's first pet, then a hearth out of a
+    then the one sale trip of a raid seat with full bags (`sale_first`,
+    seat_sale_before_quest, #3731), then a class quest, then a hunter's first pet, then a hearth out of a
     spot it cannot leave, then the boat off the isle for a member that has
     outgrown it (isle_crossing_first, #2047), then room in the bags for an upgrade the world
     cannot put on without it (_room_first, #1088), then an owned or paid bag
@@ -9680,6 +9756,7 @@ def _member_step(
         avoid_zones=avoided_zones,
         class_waits=class_waits,
         campaign=campaign,
+        sale_first=sale_first,
     )
     if found is not None:
         return found
