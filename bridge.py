@@ -4911,6 +4911,43 @@ def _read_moving(members, walking) -> list:
     return [dataclasses.replace(m, moving=str(m.name) in walking) for m in members]
 
 
+# Between the two readings that tell a flight by its speed.
+FLIGHT_READ_SECONDS = 6.0
+
+
+def _fetch_spots(names) -> dict:
+    """name -> (map, x, y, seconds) for each of `names` in the world now."""
+    if not names:
+        return {}
+    marks = ", ".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT name, map_id, pos_x, pos_y, UNIX_TIMESTAMP(updated_at) AS at "
+            "FROM overseer_snapshot WHERE name IN (" + marks + ")",  # noqa: S608
+            list(names),
+        )
+        return {
+            str(r["name"]): (
+                int(r["map_id"]), float(r["pos_x"]), float(r["pos_y"]), float(r["at"]))
+            for r in cur.fetchall()
+        }
+
+
+async def _read_flying(members) -> list:
+    """The members with `flying` set for those on a flight path (#3731), from
+    two readings. A failed read marks nobody: the module still refuses."""
+    names = [str(m.name) for m in members if m.online]
+    try:
+        before = await asyncio.to_thread(_fetch_spots, names)
+        await asyncio.sleep(FLIGHT_READ_SECONDS)
+        after = await asyncio.to_thread(_fetch_spots, names)
+    except pymysql.err.MySQLError:
+        log.exception("guild jobs: who is on a flight path could not be read")
+        return list(members)
+    flying = standstill.flying(before, after)
+    return [dataclasses.replace(m, flying=str(m.name) in flying) for m in members]
+
+
 def _flag_death_loop_holds(members, facts) -> None:
     """Write and drop the death loop flags for one guild jobs pass (deathhold.plan)."""
     memos = _death_hold_memos()
@@ -28557,6 +28594,8 @@ class Bridge(discord.Client):
         )
         blackrock_idle = guildjobs.blackrock_idle_minutes(
             self._blackrock_idle_since, blackrock_now)
+        # Last before the plan: the reads above take minutes, a flight as long.
+        members = await _read_flying(members)
         plan_started = time.perf_counter()
         plan = guildjobs.plan(
             members, sale_ok=sale_ok,
