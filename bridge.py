@@ -153,6 +153,7 @@ import gearscore
 import holdings
 import hunterpet
 import interview
+import itemplan_data
 import itemplan_reads
 import itemplan_shadow
 import itemplan
@@ -6843,6 +6844,10 @@ def _insert_raid_jobs(names: list, mode: str, source: str) -> int:
 _RAID_STONE_WAIT: dict = {}
 # family -> the names that walk to the stone or stand there for its raid.
 _RAID_STONE_HELD: dict = {}
+# Families whose raid order is actively gathering for the meeting stone (#2571).
+_RAID_STONE_GATHERING: set = set()
+# Far walk slots kept free for raid-stone clickers while any raid gathers (#2571).
+RAID_STONE_FAR_WALK_RESERVE = 2
 # "names" -> everybody another errand holds, as the loop last read it.
 _RAID_STONE_BUSY: dict = {}
 # A wait nobody looked at for this long belongs to an order that is gone.
@@ -6869,6 +6874,21 @@ def _raid_stone(cur, keyword: str):
                                      (MEETING_STONE_GO_TYPE,)))
     return guildjobs.stone_for(keyword, guildjobs.entrances(),
                                guildjobs.spots_from_rows(_JOB_STONES))
+
+
+def _raid_stone_now(keyword: str):
+    """The meeting stone beside `keyword`'s door, or None when unread."""
+    if _JOB_STONES:
+        return guildjobs.stone_for(
+            keyword, guildjobs.entrances(), guildjobs.spots_from_rows(_JOB_STONES)
+        )
+    if not hasattr(pymysql, "connect"):
+        return None
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            return _raid_stone(cur, keyword)
+    except pymysql.err.MySQLError:
+        return None
 
 
 def _raid_door(inside_map: int):
@@ -7122,6 +7142,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         )
         backed_leave = _muster_leave_backed_off_names(cur, seat_names)
         head, followers = _fetch_raid_family(family)
+        stone_stander = stonegather.enabled() and _fetch_module_stone_stander()
         decision = raidmuster.evaluate(
             campaignqueue._family(family),
             keyword,
@@ -7132,6 +7153,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
             backed_off_leave=backed_leave,
             head=head,
             family_members=followers,
+            stone_stander=stone_stander,
         )
     except Exception:
         log.exception(
@@ -7192,23 +7214,45 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                  campaignqueue._family(family), step.why)
         _RAID_STONE_WAIT.pop(family, None)
         _RAID_STONE_HELD[family] = set(step.names)
+        _RAID_STONE_GATHERING.add(family)
         return ""
     for name in step.walkers:
         _insert_corps_row(name, guildcorps.Row(
             "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
     _RAID_STONE_HELD[family] = set(step.names)
+    _RAID_STONE_GATHERING.add(family)
     return campaignqueue.StoneWait(step.why)
+
+
+def _raid_stone_far_reserve() -> int:
+    """Far walk slots kept free for raid-stone clickers while any raid
+    gathers (#2571); 0 once every gathering order has finished or ended."""
+    return (
+        RAID_STONE_FAR_WALK_RESERVE
+        if (_RAID_STONE_HELD or _RAID_STONE_GATHERING)
+        else 0
+    )
+
+
+def _far_walks_ceiling() -> int:
+    """Effective far walk ceiling for non-raid-stone walks (#2571)."""
+    return max(0, FAR_WALKS_AT_ONCE - _raid_stone_far_reserve())
 
 
 def _raid_stone_forget(under_way) -> None:
     """Drop who is held for an order that is gone: its family is not in
     `under_way`, and no pass has asked for its pair lately."""
+    active = set(under_way)
     now = time.monotonic()
-    for family in set(_RAID_STONE_HELD) - set(under_way):
+    for family in set(_RAID_STONE_HELD) - active:
         looked = _RAID_STONE_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > _RAID_STONE_STALE_SECONDS:
             _RAID_STONE_HELD.pop(family, None)
-    for family in set(_RAID_MUSTER_HELD) - set(under_way):
+    for family in set(_RAID_STONE_GATHERING) - active:
+        looked = _RAID_STONE_WAIT.get(family, (0.0, -math.inf))[1]
+        if now - looked > _RAID_STONE_STALE_SECONDS:
+            _RAID_STONE_GATHERING.discard(family)
+    for family in set(_RAID_MUSTER_HELD) - active:
         looked = _RAID_MUSTER_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > raidmuster.STALE_SECONDS:
             _RAID_MUSTER_HELD.pop(family, None)
@@ -10755,8 +10799,14 @@ def _train_hearth_reads(names: list) -> tuple:
 
 
 def _movement_reads(names: list) -> dict:
-    """Hearthstone points and whose stone is still cooling. Reads only."""
-    out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}}
+    """Hearthstone points, standing aims, combat state and whose stone is still cooling. Reads only."""
+    out = {
+        "binds": {},
+        "hearthed": frozenset(),
+        "bind_zones": {},
+        "aims": {},
+        "in_combat": frozenset(),
+    }
     if not names:
         return out
     marks = ", ".join(["%s"] * len(names))
@@ -10774,6 +10824,23 @@ def _movement_reads(names: list) -> dict:
         rows = _situation_try(cur, "hearths", _MOVEMENT_HEARTHED % marks,
                               tuple(names))
         out["hearthed"] = frozenset(str(r["target_name"]) for r in rows or ())
+        rows = _situation_try(
+            cur,
+            "travel aims",
+            "SELECT name, travel_npc FROM overseer_roster WHERE name IN (%s)" % marks,  # noqa: S608 - placeholders from a COUNT, values still bound
+            tuple(names),
+        )
+        out["aims"] = {
+            str(r["name"]): str(r.get("travel_npc") or "") for r in rows or ()
+        }
+        rows = _situation_try(
+            cur,
+            "combat state",
+            "SELECT name FROM overseer_snapshot WHERE in_combat <> 0 AND name IN (%s) "  # noqa: S608 - placeholders from a COUNT, values still bound
+            "AND updated_at > NOW() - INTERVAL 60 SECOND" % marks,
+            tuple(names),
+        )
+        out["in_combat"] = frozenset(str(r["name"]) for r in rows or ())
     return out
 
 
@@ -17891,6 +17958,8 @@ class Bridge(discord.Client):
         moved = False
         for order in orders:
             book = books.setdefault(order[1], {"seats": {}, "released": False})
+            if not book["released"]:
+                _RAID_STONE_GATHERING.add(order[0])
             moved = await self._raid_stone_step(
                 order, book, allow_family=allow_family) or moved
         return moved
@@ -17989,6 +18058,7 @@ class Bridge(discord.Client):
         if book["released"]:
             return
         book["released"] = True
+        _RAID_STONE_GATHERING.discard(family)
         pair = sorted(_RAID_STONE_HELD.pop(family, ()))
         for name in pair:
             await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
@@ -23693,8 +23763,12 @@ class Bridge(discord.Client):
         that saves it the sea or a long walk, its family's head first
         (raidhearth). The stone is the member's own item; nothing is granted."""
         raids = await asyncio.to_thread(_fetch_gathering_raids)
+        stuck_books = self.__dict__.setdefault("_raid_stuck_hearth", {})
+        for gone in set(stuck_books) - set(raids):
+            del stuck_books[gone]
         doors = await asyncio.to_thread(guildjobs.entrances) if raids else {}
         sent = 0
+        now = time.monotonic()
         for (family, keyword), seats in sorted(raids.items()):
             door = doors.get(str(raidrun.MAPS.get(keyword)))
             if not door:
@@ -23708,14 +23782,43 @@ class Bridge(discord.Client):
                 _hearth_backed_off_names, names, raidhearth.SOURCE,
                 guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
             head, followers = await asyncio.to_thread(_fetch_raid_family, family)
-            go, held = raidhearth.plan(
-                hearthcast.members(names, positions, reads["binds"],
-                                   reads["hearthed"], facts),
-                door, head, followers, backed_off)
-            for name in go:
+            in_combat = reads.get("in_combat") or frozenset()
+            if in_combat:
+                positions = {
+                    n: ({**row, "in_combat": 1} if n in in_combat else row)
+                    for n, row in positions.items()
+                }
+            members = hearthcast.members(
+                names, positions, reads["binds"], reads["hearthed"], facts)
+            go, held = raidhearth.plan(members, door, head, followers, backed_off)
+            stuck_state = stuck_books.setdefault(
+                (family, keyword), raidhearth.StuckOrderState())
+            stuck_state.hearthed.update(go)
+            stone = await asyncio.to_thread(_raid_stone_now, keyword)
+            stuck_go, stuck_notices = raidhearth.plan_stuck(
+                stuck_state,
+                members,
+                door,
+                head,
+                followers,
+                aims=reads.get("aims"),
+                backed_off=backed_off,
+                now=now,
+                stone=stone,
+                stone_held=_RAID_STONE_HELD.get(family, ()),
+            )
+            all_go = list(dict.fromkeys((*go, *stuck_go)))
+            for name in all_go:
                 await asyncio.to_thread(_insert_hearth, name, raidhearth.SOURCE)
-            sent += len(go)
-            log.info("%s", raidhearth.summary_line(family, keyword, go, held))
+            sent += len(all_go)
+            for name, why in stuck_notices:
+                log.info(
+                    "raid hearth: %s (%s) stuck on door walk, %s - leaving it",
+                    name,
+                    keyword,
+                    hearthcast.SAID.get(why, why),
+                )
+            log.info("%s", raidhearth.summary_line(family, keyword, all_go, held))
         return sent
 
     async def _hearth_stranded_followers(self) -> int:
@@ -28093,6 +28196,41 @@ class Bridge(discord.Client):
             _drop_class_plan(self, cohort)
             return
         await self._start_guild_job_pass(cohort, facts, members)
+        try:
+            await self._open_seat_rogue_lockboxes(members)
+        except Exception:
+            log.exception("lockbox: seat rogue open pass failed; retrying next cycle")
+
+    async def _open_seat_rogue_lockboxes(self, members) -> None:
+        """Online, alive, out-of-combat rogue raid seats open their own lockboxes (#3731).
+
+        Never hands or mails lockboxes between seats (`lockbox.self_plan`).
+        """
+        rogues = sorted(
+            m.name
+            for m in members
+            if seatbags.is_seat(m)
+            and m.online
+            and m.alive
+            and not m.in_combat
+            and int(m.class_id or 0) == lockbox.ROGUE
+        )
+        if not rogues:
+            return
+        boxes = lockbox.boxes_from_rows(
+            await asyncio.to_thread(_fetch_lockboxes, rogues)
+        )
+        if not boxes:
+            return
+        free_slots = {
+            m.name: int(m.free_slots or 0) for m in members if m.name in rogues
+        }
+        pickers = await asyncio.to_thread(_fetch_lock_pickers, rogues, free_slots)
+        locks = lockbox.self_plan(boxes, pickers)
+        if not (locks.unlock or locks.open):
+            return
+        seen = await asyncio.to_thread(_recent_lockbox_keys, LOCKBOX_RETRY_MINUTES)
+        await self._pick_lockboxes(locks, seen)
 
     async def _hold_called_raid_seats(self) -> None:
         """Put the seats a raid has called into the register every guild walk
@@ -28431,7 +28569,7 @@ class Bridge(discord.Client):
             ashore_since=getattr(self, "_class_ashore_since", None),
             # The class quest walks the realm has room for (guildroute).
             far_slots=guildroute.far_slots_free(
-                facts.get("far_open"), FAR_WALKS_AT_ONCE),
+                facts.get("far_open"), _far_walks_ceiling()),
             cross_slots=cross_slots.free, cross_held=cross_slots.held,
             # How long each member has stood on one spot (stood_still_step).
             still=standstill.all_minutes(self._guild_still, time.monotonic()),
@@ -34309,7 +34447,8 @@ class Bridge(discord.Client):
             recipes=facts.get("recipes"), door_runs=door_runs,
             releasable_tanks=releasable_tanks,
             fire_asks_today=facts.get("fire_asks_today"),
-            fire_askers_today=facts.get("fire_askers_today", frozenset()))
+            fire_askers_today=facts.get("fire_askers_today", frozenset()),
+            wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()))
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -36491,10 +36630,11 @@ class Bridge(discord.Client):
         owning: set = set()
         in_town: set = set()
         for key, rows in pending.items():
-            name, active = await self._staging_campaign(rows, fams.get(key))
+            fam = fams.get(key)
+            name, active = await self._staging_campaign(rows, fam)
             slot = self._town_slot if key == own else self._cohort_town_slot(key)
             if not active:
-                if await self._held_in_town(slot, fams.get(key)):
+                if await self._held_in_town(slot, fam):
                     in_town.add(id(slot))
                 continue
             owning.add(id(slot))
@@ -36505,6 +36645,31 @@ class Bridge(discord.Client):
                          campaignqueue._family(key), name, active)
             slot.yield_to_campaign(owns)
             await self._hand_back_for_campaign(slot, name)
+            # A STANDING RAID ORDER RELEASES LEFT-OVER ECONOMY AIMS ON EVERY
+            # FAMILY MEMBER (#2571). `_hand_back_for_campaign` only looks at
+            # the leader; a non-leader still carrying `'banker'` from an
+            # earlier town errand kept the module from writing the raid door's
+            # aim onto it. Looked up: isolated tests load this method alone.
+            if fam and jobs.is_raid_job(active.split(",", 1)[0]):
+                economy_keywords = globals().get(
+                    "ECONOMY_ERRANDS",
+                    ("vendor", "banker", "repair", "guild banker", "auctioneer"),
+                )
+                alone = globals().get("_ALONE_AIMS", {})
+                for member in fam.get("names") or ():
+                    column = await asyncio.to_thread(_current_travel_npc, member)
+                    if not column:
+                        continue
+                    if (column in economy_keywords or column.isdigit()
+                            or alone.get(member) == column):
+                        released = await asyncio.to_thread(
+                            _release_trade_errand, member, column)
+                        if released and alone.get(member) == column:
+                            alone.pop(member, None)
+                        log.warning(
+                            "town slot: handed %s's %r back so the raid %s "
+                            "can gather (released=%s)",
+                            member, column, active, released)
         for slot in dict.fromkeys((self._town_slot, *self._claims.all_slots())):
             if id(slot) not in owning and slot.campaign:
                 log.info("town slot: the campaign no longer owns %s - town "
@@ -42732,12 +42897,14 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      "proposed: %s", len(queued), ", ".join(sorted(queued)))
         benched = benched | queued
         cur.execute(
-            "SELECT members, outcome, why, bosses_done "
+            "SELECT keyword, members, outcome, why, bosses_done "
             "FROM overseer_guild_run WHERE state = 'ended' "
             "AND ended_at > NOW() - INTERVAL %s HOUR",
-            (guildrun.FAMILY_SEAT_BENCH_HOURS,),
+            (max(guildrun.FAMILY_SEAT_BENCH_HOURS, guildrun.WIPE_STEP_DOWN_DOOR_HOURS),),
         )
-        family_benched = guildrun.family_seat_benched(list(cur.fetchall()))
+        recent_ended = list(cur.fetchall())
+        family_benched = guildrun.family_seat_benched(recent_ended)
+        wipe_barred_doors = guildrun.wipe_step_down_doors(recent_ended)
         recipes = _guild_raid_recipes(cur, guilds)
         seat_rows = _raid_seated_names(cur)
         live_seated, released_orders = guildrun.live_raid_seats(seat_rows)
@@ -42771,6 +42938,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
             "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "queued_seats": queued, "family_benched": family_benched,
+            "wipe_barred_doors": wipe_barred_doors,
             "in_flight_by_guild": by_guild, "active_runs": active_runs, "history": history,
             "finder_floors": floors, "boss_levels": boss_levels, "recipes": recipes,
             "bag_room": bag_room}
@@ -43230,8 +43398,8 @@ def _follow_guild_runs() -> int:
             if seen["state"] == guildrun.INSIDE:
                 cur.execute(
                     "UPDATE overseer_guild_run SET state = 'inside', "
-                    "last_boss_at = CASE WHEN keyword = 'blackfathom' "
-                    "AND %s > bosses_done THEN NOW() ELSE last_boss_at END, deaths = %s, "
+                    "last_boss_at = CASE WHEN %s > bosses_done "
+                    "THEN NOW() ELSE last_boss_at END, deaths = %s, "
                     "seconds_inside = %s, bosses_done = %s, bosses_total = %s, "
                     "why = %s WHERE id = %s",
                     (seen["bosses_done"], seen["deaths"], seen["seconds_inside"], seen["bosses_done"],
@@ -43281,7 +43449,8 @@ def _run_wipe_read_runs(cur) -> list[dict]:
             "SELECT r.id, r.keyword, r.members, r.created_at, c.status, c.detail, "
             "c.result, c.updated_at, TIMESTAMPDIFF(SECOND, r.created_at, NOW()) "
             "AS created_age, TIMESTAMPDIFF(SECOND, c.updated_at, NOW()) "
-            "AS command_age FROM overseer_guild_run r "
+            "AS command_age, TIMESTAMPDIFF(SECOND, r.last_boss_at, NOW()) "
+            "AS last_boss_age FROM overseer_guild_run r "
             "LEFT JOIN overseer_command c ON c.id = r.command_id "
             "WHERE r.state = 'inside'"
         )
@@ -43303,16 +43472,27 @@ def _run_wipe_int(value) -> int | None:
     return None
 
 
+_FIVE_MAN_GUILD_DOORS = (
+    guildrun.GUILD_DOORS["Alliance"] | guildrun.GUILD_DOORS["Horde"]
+)
+
+
 def _run_wipe_context(runs: list[dict]) -> dict:
-    """Index only runs with a confirmed inside observation and entry age."""
+    """Index only five-man guild runs with a confirmed inside observation.
+
+    Raids and head-family campaign runs are outside this rule (#2422).
+    """
     run_of: dict = {}
     run_map: dict = {}
     levels: dict = {}
     all_names: list[str] = []
     run_started_age: dict = {}
+    run_last_boss_age: dict = {}
     run_member_names: dict = {}
     for row in runs:
         keyword = str(row.get("keyword") or "")
+        if keyword not in _FIVE_MAN_GUILD_DOORS:
+            continue
         door = campaignplan.BY_KEYWORD.get(keyword)
         result = guildrun._result_of(row)
         expected_map = _run_wipe_int(door.map_id) if door else None
@@ -43337,7 +43517,11 @@ def _run_wipe_context(runs: list[dict]) -> dict:
         run_map[run_id] = observed_map
         # The command age measures from its observation. Add the positive
         # inside duration to recover the run's entry age at the DB's NOW.
-        run_started_age[run_id] = command_age + seconds_inside
+        started_age = command_age + seconds_inside
+        run_started_age[run_id] = started_age
+        last_boss_age = _run_wipe_int(row.get("last_boss_age"))
+        if last_boss_age is not None and 0 <= last_boss_age < started_age:
+            run_last_boss_age[run_id] = last_boss_age
         names: list[str] = []
         for member in guildrun._member_list(row.get("members") or ""):
             name = str(member["name"])
@@ -43352,6 +43536,7 @@ def _run_wipe_context(runs: list[dict]) -> dict:
         "levels": levels,
         "all_names": all_names,
         "run_started_age": run_started_age,
+        "run_last_boss_age": run_last_boss_age,
         "run_member_names": run_member_names,
     }
 
@@ -43388,7 +43573,8 @@ def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
         holes = ",".join(["%s"] * len(batch))
         cur.execute(
             "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
-            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, id FROM overseer_death "
+            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
+            "UNIX_TIMESTAMP(created_at) AS at, id FROM overseer_death "
             "WHERE character_name IN ({holes}) "
             "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
             (*batch, deathloop.SLOW_READ_SECONDS),
@@ -43425,17 +43611,21 @@ def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]
 
 
 def _run_wipe_step_downs(death_rows: list[dict], context: dict) -> dict:
-    """Find looping members whose tagged run and instance map both match."""
-    loops = deathloop.loops(
-        _run_wipe_scoped_deaths(death_rows, context), context["levels"], slow=True
+    """Find live guild runs that crossed two wipe waves, lone-member deaths,
+    or the loop threshold."""
+    scoped = _run_wipe_scoped_deaths(death_rows, context)
+    wave_downs = deathloop.run_wipe_wave_step_downs(scoped, context["run_of"])
+    lone_downs = deathloop.run_lone_member_step_downs(
+        scoped, context["run_of"], since_age=context.get("run_last_boss_age")
     )
+    loops = deathloop.loops(scoped, context["levels"], slow=True)
     tagged = deathloop.tag_runs(loops, context["run_of"])
     in_map = {
         name: loop
         for name, loop in (tagged or {}).items()
         if loop.run and loop.map_id == context["run_map"].get(loop.run, -1)
     }
-    return deathloop.run_step_downs(in_map)
+    return {**lone_downs, **deathloop.run_step_downs(in_map), **wave_downs}
 
 
 def _run_wipe_persist(cur, step_downs: dict, context: dict) -> tuple[int, list[str]]:
@@ -48224,6 +48414,7 @@ _EPIC_FACTS_SQL = (
     "it.RequiredSkill AS required_skill, it.spellid_2 AS spell_id, "
     "it.RequiredSkillRank AS required_skill_rank, "
     "it.startquest AS start_quest, "
+    "it.lockid AS lock_id, ii.count AS count, "
     "it.RequiredReputationFaction AS required_reputation, "
     # What the policy cannot judge about a bound piece (boundgear.py, #1592).
     "it.fire_res AS fire_res, it.itemset AS itemset, "
@@ -48781,6 +48972,122 @@ def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
     return _holder_full_banks_for_gear(holder)
 
 
+def _guild_open_crafts_for(holder: str) -> frozenset | None:
+    """Item entries named by any open craft of `holder`'s guild, or None on read error."""
+    cache = _plan_cache()
+    if cache is not None and holder in cache.get("guild_open_crafts", {}):
+        return cache["guild_open_crafts"][holder]
+    roster = _guild_recipe_trades(holder)
+    if not roster:
+        return None
+    guild_roster = tuple(
+        (m.name, itemplan.TRADE_OF_SKILL[line], int(val), bool(m.online))
+        for m in roster
+        for line, val in (m.skills or {}).items()
+        if line in itemplan.TRADE_OF_SKILL and line != itemplan.FISHING and int(val or 0) > 0
+    )
+    crafts = itemplan.guild_open_craft_entries((), guild_roster)
+    if cache is not None:
+        cache.setdefault("guild_open_crafts", {})[holder] = crafts
+    return crafts
+
+
+def _guild_id_for_holder(holder: str, cache) -> int | None:
+    """Guild id for `holder` (cached per plan), or None if absent/unread."""
+    if cache is not None and holder in cache.get("member_guild", {}):
+        return cache["member_guild"][holder]
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(itemplan_data.MEMBER_GUILDS_SQL % "%s", [holder])
+        mg = itemplan_data.member_guilds([dict(r) for r in cur.fetchall()])
+    guild_id = mg.get(holder)
+    if cache is not None and guild_id is not None:
+        cache.setdefault("member_guild", {})[holder] = guild_id
+    return guild_id
+
+
+def _guild_entry_total_for(holder: str, entry: int) -> int | None:
+    """Total units of `entry` across `holder`'s guild bags, personal banks, and guild bank."""
+    cache = _plan_cache()
+    try:
+        guild_id = _guild_id_for_holder(holder, cache)
+        if guild_id is None:
+            return None
+        key = (guild_id, int(entry))
+        if cache is not None and key in cache.get("guild_entry_totals", {}):
+            return cache["guild_entry_totals"][key]
+        with _connect() as conn, conn.cursor() as cur:
+            sql = itemplan_data.GUILD_ENTRY_TOTALS_SQL % ("%s", "%s", "%s", "%s")
+            cur.execute(sql, [guild_id, int(entry), guild_id, int(entry)])
+            totals = itemplan_data.guild_entry_totals([dict(r) for r in cur.fetchall()])
+            total = totals.get(key)
+    except (pymysql.err.MySQLError, OSError):
+        log.warning("loot policy: guild entry total unreadable for %s entry %s", holder, entry)
+        return None
+    if cache is not None and total is not None:
+        cache.setdefault("guild_entry_totals", {})[key] = total
+    return total
+
+
+def _is_guild_reserve_surplus(holder: str, row: dict) -> bool:
+    """Gem/essence guild-reserve surplus judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    entry = lootpolicy._int(row.get("entry") or row.get("item_entry")) or 0
+    reserve = lootpolicy.guild_reserve_for_entry(
+        lootpolicy._int(row.get("item_class")), entry
+    )
+    if reserve <= 0 or entry in itemplan.FIRE_PLAN_ENTRIES or entry in itemplan.raid_entries():
+        return False
+    crafts = _guild_open_crafts_for(holder)
+    if crafts is None or entry in crafts:
+        return False
+    total = _guild_entry_total_for(holder, entry)
+    if total is None:
+        return False
+    stack_count = lootpolicy._int(row.get("count"))
+    if stack_count is None or stack_count <= 0:
+        return False
+    return total - stack_count >= reserve
+
+
+_ALL_SEAT_NAMES = frozenset().union(
+    *(seatbags.seat_names(g) for g in raidteams.GROUPS)
+)
+
+
+def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
+    """Non-rogue raid-seat lockbox vendor exit judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    holder_class = lootpolicy._int(row.get("holder_class"))
+    if holder_class is None or holder_class == lockbox.ROGUE:
+        return False
+    if holder not in _ALL_SEAT_NAMES:
+        return False
+    cache = _plan_cache()
+    if holder in _cached_enabled_roster_names(cache):
+        return False
+    if cache is not None and holder in cache.get("seat_lockbox_under_floor", {}):
+        return cache["seat_lockbox_under_floor"][holder]
+    try:
+        free_map = _fetch_free_slots([holder])
+        under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+    except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+        log.warning("loot policy: could not read free slots for seat lockbox %s", holder)
+        return False
+    if cache is not None:
+        cache.setdefault("seat_lockbox_under_floor", {})[holder] = under_floor
+    return under_floor
+
+
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
@@ -48934,6 +49241,8 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
     full_banks_judge = globals().get("_is_full_banks_gear_exit")
+    reserve_judge = globals().get("_is_guild_reserve_surplus")
+    lockbox_judge = globals().get("_is_seat_lockbox_sell")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -48960,6 +49269,8 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
         full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
+        guild_reserve_surplus=(lambda item: reserve_judge(holder, item)) if reserve_judge else None,
+        seat_lockbox_sell=(lambda item: lockbox_judge(holder, item)) if lockbox_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -53058,7 +53369,7 @@ async def _far_slots_now() -> int | None:
     job pass plans for minutes, and another planner's walk can take the slot
     meanwhile (_cross_slots_now's shape)."""
     rows = await asyncio.to_thread(_far_walks_open_now)
-    return guildroute.far_slots_free(rows, FAR_WALKS_AT_ONCE)
+    return guildroute.far_slots_free(rows, _far_walks_ceiling())
 
 
 def _is_crossing(step) -> bool:

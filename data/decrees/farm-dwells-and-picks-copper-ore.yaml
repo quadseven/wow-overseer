@@ -3,17 +3,17 @@
 # step and its bags stay empty of ore. The Zug family starts beside Gazlowe in the Barrens, where
 # mining veins are in reach of a lean walk, and is grouped around Zug so the followers walk with the
 # leader (a solo headless bot has no master). The act waits for the cast to be online, because a job
-# row for a character who is not online is refused. Four backpack slots are freed for every member so
-# a pick has somewhere to land (the family carries full backpacks).
-# Scope: the dwell step must be logged by the bridge and a Copper Ore must be held at the end with none
-# at the start. A skill-up alone is not asserted: a copper vein gives one only some picks, and the ore
-# in the bags is the pick itself. Nothing is granted but position and free slots.
-# Fresh id (issue 2482): `eph due` keys results by decree id, and one decided batch under an id is
-# terminal, so that id never comes due again. The old id farm-dwells-at-a-node-before-hopping is
-# decided; pull 3602, which keeps the node-dwell clock across a bridge restart, and pull 3606, which
-# buys the Mining Pick a farm:mining family mines with, both landed after it, and the live box needs
-# both, so this act runs under a fresh id against the current images. The criterion is the ticket's
-# live box word for word, so a proven run ticks it.
+# row for a character who is not online is refused. Every member starts with a Mining Pick and twelve
+# backpack slots freed for it and the ore: the family carries full backpacks, and a farm order sends a
+# family with 3 or fewer free slots to town before any walk (GATHER_MIN_FREE_SLOTS in gatheraim.py), so
+# the four slots the earlier runs freed were gone after one purchase or one looted stack.
+# Scope: the bridge must log a dwell of 60 seconds or more (a line that only begins a dwell does not
+# count) and a hop to another vein, and a Copper Ore must be held at the end with none at the start. A
+# skill-up alone is not asserted: a copper vein gives one only some picks, and the ore in the bags is
+# the pick itself. Nothing is granted but position, free slots and the tool.
+# Runs: 5a17fb logged a dwell twice at 0 seconds, 509bd7 logged none; neither picked ore. Pull 4033, which
+# keeps the clock while two veins are in reach, merged after both. The criterion is the ticket's live box
+# word for word, so a proven run ticks it.
 # Fix: wow-overseer pull 2483.
 decree: v1
 id: farm-dwells-and-picks-copper-ore
@@ -27,8 +27,8 @@ runs: {control: 3, treatment: 3}
 duration: 1h
 cast:
   - who: family:zug
-    set: {alive: true, free_backpack_slots: 4, at: {creature: "Gazlowe"}}
-    ceiling: "nothing granted but position and free backpack slots"
+    set: {alive: true, free_backpack_slots: 12, items: [{name: "Mining Pick", count: 1}], at: {creature: "Gazlowe"}}
+    ceiling: "position, free backpack slots and one Mining Pick each, the tool the farm order needs"
 arrange:
   - group: {members: family:zug, leader: Zug}
 act:
@@ -65,7 +65,10 @@ observe:
     expect: {scalar: ">= 1"}
   - name: the-bridge-logged-a-dwell-at-a-node
     role: check
-    log: {pattern: "farm: .* wait: dwelling at a mining skill spawn for [0-9]+ of 120 seconds", expect: {at_least: 1}}
+    log: {pattern: "farm: .* wait: dwelling at a mining skill spawn for ([6-9][0-9]|1[01][0-9]) of 120 seconds", expect: {at_least: 1}}
+  - name: the-family-hopped-after-the-dwell
+    role: check
+    log: {pattern: "farm: .* hop: hopping [0-9]+ yards to the next mining skill spawn", expect: {at_least: 1}}
   - name: copper-ore-was-picked
     role: check
     when: end

@@ -180,7 +180,13 @@ def plan_for(
     # A raid seat has no guild-bank deposit route, so the guild bank does not
     # count against its full-banks surplus gear exit (#3731): under BAG_FLOOR
     # with personal bank read and full is enough.
-    extras = replace(extras, guild_free={}, guild_crafters=(), guild_bank_full=True)
+    extras = replace(
+        extras,
+        guild_free={},
+        guild_crafters=(),
+        guild_bank_full=True,
+        seat_mode=True,
+    )
     report = itemplan_shadow.shadow(
         names,
         family,

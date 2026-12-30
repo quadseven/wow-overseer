@@ -698,7 +698,8 @@ class RunWipeEvidenceValidation(unittest.TestCase):
                     ) as select_loops,
                 ):
                     changed, ended = bridge._run_wipe_pass()
-                self.assertEqual((changed, ended), (0, []))
+                # 4 valid deaths remain per member, crossing LONE_MEMBER_WIPE_DEATHS (#2422).
+                self.assertEqual((changed, ended), (1, ["Brann", "Clunk"]))
                 selected_deaths = select_loops.call_args.args[0]
                 self.assertEqual(len(selected_deaths), 8)
                 if bad_field == "age":

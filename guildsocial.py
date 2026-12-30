@@ -1745,6 +1745,9 @@ class _Board:
     # for one of these doors came to nothing within
     # ASK_REPEAT_COOLDOWN_MINUTES, so the member is not offered it again yet.
     recent_doors: set = field(default_factory=set)
+    # (member, door keyword) pairs barred for 6h after a run-wipe step-down
+    # (#2422): none of those members asks, answers, or forms that same wing.
+    wipe_barred_doors: frozenset = field(default_factory=frozenset)
     # Daily fire-gear ask caps (#4750): per-guild count and per-seat set in 24h.
     fire_asks_today: collections.Counter = field(default_factory=collections.Counter)
     fire_askers_today: set = field(default_factory=set)
@@ -1868,10 +1871,21 @@ def _form(board: _Board, still: list, can_form: bool) -> tuple:
     form, filled = None, []
     free = board.free
     for ask in still:
+        if (ask.asker, ask.target) in board.wipe_barred_doors:
+            continue
         door = board.doors[ask.target]
         holders = _fragment_holders(board, door)
         faction = board.factions.get(ask.guild, "")
-        seated = seat(ask, board.current(ask), free, door, faction, holders)
+        eligible = (
+            {
+                n: m
+                for n, m in free.items()
+                if (n, ask.target) not in board.wipe_barred_doors
+            }
+            if board.wipe_barred_doors
+            else free
+        )
+        seated = seat(ask, board.current(ask), eligible, door, faction, holders)
         if seated is None:
             continue
         if not can_form or form is not None:
@@ -1963,6 +1977,8 @@ def _candidates(board: _Board, ask: Ask, open_seats: list, spoken: set) -> list:
     options = []
     for name, mate in board.free_mates.items():
         if mate.member.guild != ask.guild or name in spoken or name in before:
+            continue
+        if (name, ask.target) in board.wipe_barred_doors:
             continue
         stance, value, need = stance_of(
             mate, door, asker_level, faction, board.needs.get(name, [])
@@ -2814,6 +2830,7 @@ def plan_pass(
     releasable_tanks=frozenset(),
     fire_asks_today=None,
     fire_askers_today=frozenset(),
+    wipe_barred_doors=frozenset(),
 ) -> Pass:
     """One pass of the social layer.
 
@@ -2857,7 +2874,8 @@ def plan_pass(
     expire, cancel, withdraw, still = _close(board, live)
     # The bars read the asks as this pass leaves them, not as they were read.
     asks = _as_closed(asks, expire, cancel)
-    board.recent_doors = _recent_doors(asks, now)
+    board.wipe_barred_doors = frozenset(wipe_barred_doors or ())
+    board.recent_doors = _recent_doors(asks, now) | set(board.wipe_barred_doors)
     board.said = guildsaid.lately(answers, now)
     board.gone = set(withdraw)
     board.door_runs = dict(door_runs or {})

@@ -93,6 +93,7 @@ class Decision:
     hearths: tuple = ()
     leave_runs: tuple = ()
     here: tuple = ()
+    by_stone: tuple = ()
     on_the_way: tuple = ()
     waits_portal: tuple = ()
     in_a_run: tuple = ()
@@ -202,13 +203,14 @@ def _format_log(
     have: tuple[int, int, int],
     want: tuple[int, int, int],
     here: tuple,
+    by_stone: tuple,
     on_the_way: tuple,
     waits_portal: tuple,
     in_a_run: tuple,
     blocked: tuple,
 ) -> str:
-    """One log line per pass naming here, on the way, waits for a portal,
-    in a run, and blocked."""
+    """One log line per pass naming here, by stone, on the way, waits for a
+    portal, in a run, and blocked."""
     state = "ready" if ready else "waiting"
     mins = max(0, int(elapsed // 60))
     blk = ", ".join(f"{n} ({r})" for n, r in blocked) or "none"
@@ -216,11 +218,30 @@ def _format_log(
         f"raid muster: {family} {keyword} ({mins}m): {state} "
         f"({have[0]}/{want[0]} seats, T {have[1]}/{want[1]}, H {have[2]}/{want[2]}); "
         f"here ({len(here)}): {', '.join(here) or 'none'}; "
+        f"by stone ({len(by_stone)}): {', '.join(by_stone) or 'none'}; "
         f"on the way ({len(on_the_way)}): {', '.join(on_the_way) or 'none'}; "
         f"waits for a portal ({len(waits_portal)}): {', '.join(waits_portal) or 'none'}; "
         f"in a run ({len(in_a_run)}): {', '.join(in_a_run) or 'none'}; "
         f"blocked ({len(blocked)}): {blk}"
     )
+
+
+def _stone_reachable(seats, here_seats, door_map: int, stone_stander: bool) -> list:
+    """Alive open-world seats on other continents reachable by meeting stone
+    once the module carries stone_stander='stone' and >=2 alive seats stand on
+    door_map to click the stone (#4874)."""
+    if not stone_stander or len(here_seats) < 2:
+        return []
+    return [
+        s
+        for s in seats
+        if s.online
+        and s.alive
+        and not s.in_run
+        and s.map_id is not None
+        and int(s.map_id) in OPEN_MAPS
+        and int(s.map_id) != door_map
+    ]
 
 
 def _partition_seats(seats, door_map: int) -> tuple:
@@ -286,22 +307,25 @@ def evaluate(
     backed_off_leave=(),
     head: str = "",
     family_members=(),
+    stone_stander: bool = False,
 ) -> Decision:
     """Judge whether a queued Molten Core order may start FORM now (#4874)."""
     if keyword not in KEYWORDS or not door:
         return Decision(ready=True, why="")
     seats = tuple(seats or ())
     held = tuple(s.name for s in seats)
+    door_map = _door_map(door)
     here_seats, on_the_way_t, waits_portal_t, in_a_run, blocked_t = _partition_seats(
-        seats, _door_map(door)
+        seats, door_map
     )
+    by_stone_seats = _stone_reachable(seats, here_seats, door_map, stone_stander)
     here_names = tuple(s.name for s in here_seats)
+    by_stone_names = tuple(s.name for s in by_stone_seats)
     in_run_names = tuple(s.name for s in in_a_run)
-    have = _counts(here_seats)
-    want = LATE_QUORUM if elapsed >= QUORUM_FALLBACK_SECONDS else EARLY_QUORUM
-    ready = _meets(have, EARLY_QUORUM) or (
-        elapsed >= QUORUM_FALLBACK_SECONDS and _meets(have, LATE_QUORUM)
-    )
+    have = _counts((*here_seats, *by_stone_seats))
+    late_ok = elapsed >= QUORUM_FALLBACK_SECONDS or not in_a_run
+    want = LATE_QUORUM if late_ok else EARLY_QUORUM
+    ready = _meets(have, EARLY_QUORUM) or (late_ok and _meets(have, LATE_QUORUM))
     log_line = _format_log(
         family,
         keyword,
@@ -310,6 +334,7 @@ def evaluate(
         have,
         want,
         here_names,
+        by_stone_names,
         on_the_way_t,
         waits_portal_t,
         in_run_names,
@@ -321,6 +346,7 @@ def evaluate(
             why="",
             held=held,
             here=here_names,
+            by_stone=by_stone_names,
             on_the_way=on_the_way_t,
             waits_portal=waits_portal_t,
             in_a_run=in_run_names,
@@ -338,8 +364,9 @@ def evaluate(
         family_members,
     )
     why = (
-        f"muster holds {keyword}: {have[0]}/{want[0]} on continent "
-        f"(T {have[1]}/{want[1]}, H {have[2]}/{want[2]}), "
+        f"muster holds {keyword}: {have[0]}/{want[0]} ready "
+        f"({len(here_names)} on continent, {len(by_stone_names)} by stone; "
+        f"T {have[1]}/{want[1]}, H {have[2]}/{want[2]}), "
         f"{len(on_the_way_t)} on the way, {len(waits_portal_t)} waits for a portal, "
         f"{len(in_run_names)} in a run, {len(blocked_t)} blocked"
     )
@@ -350,6 +377,7 @@ def evaluate(
         hearths=hearths,
         leave_runs=leave_runs,
         here=here_names,
+        by_stone=by_stone_names,
         on_the_way=on_the_way_t,
         waits_portal=waits_portal_t,
         in_a_run=in_run_names,

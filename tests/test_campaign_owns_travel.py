@@ -1423,5 +1423,69 @@ class TheRaidersBehindTheHeadKeepTheirDoorAim(unittest.TestCase):
         self.assertEqual([], reads)
 
 
+class ARaidOrderReleasesLeftOverMemberEconomyAims(unittest.TestCase):
+    """#2571: a standing raid order releases left-over economy aims on every
+    family member so the module can write the raid door's aim onto them."""
+
+    DOOR = "at:0:-7521.4,-1227.6,287.2"
+    MAIL = "at:0:-6687.0,-2187.0,244.0"
+
+    def _run_raid(self, columns, *, alone=None, keyword="ubrs", job="raid:ubrs"):
+        world = FakeWorld(column=columns.get("Zug", ""), job=job)
+        world.column.update(columns)
+        if alone:
+            world.alone_aims.update(alone)
+        clock = Clock()
+        log = _Log()
+        me = _bridge_self(world, clock, log)
+        pending = {"Zug": [dict(keyword=keyword, runs_wanted=1, status="active", id=1)]}
+        asyncio.run(me._campaign_owns_travel(pending, world.fams()))
+        return world
+
+    def test_left_over_banker_on_non_leader_is_released_while_door_and_trainer_stay(
+        self,
+    ):
+        world = self._run_raid(
+            {
+                "Zug": self.DOOR,
+                "Zork": "banker",
+                "Oz": self.DOOR,
+                "Uzza": "profession trainer",
+                "Zrog": "",
+            }
+        )
+        self.assertEqual("", world.column["Zork"])
+        self.assertEqual(self.DOOR, world.column["Zug"])
+        self.assertEqual(self.DOOR, world.column["Oz"])
+        self.assertEqual("profession trainer", world.column["Uzza"])
+        self.assertIn(("Zork", "banker"), world.releases)
+
+    def test_all_economy_keywords_named_vendor_and_alone_mailbox_are_released(self):
+        for aim in ("vendor", "banker", "repair", "auctioneer", "5594"):
+            with self.subTest(aim=aim):
+                world = self._run_raid({"Zug": self.DOOR, "Zork": aim})
+                self.assertEqual("", world.column["Zork"])
+                self.assertIn(("Zork", aim), world.releases)
+        world = self._run_raid(
+            {"Zug": self.DOOR, "Zork": self.MAIL},
+            alone={"Zork": self.MAIL},
+        )
+        self.assertEqual("", world.column["Zork"])
+        self.assertNotIn("Zork", world.alone_aims)
+
+    def test_leader_orphaned_banker_is_also_released_immediately_for_raid(self):
+        world = self._run_raid({"Zug": "banker", "Zork": self.DOOR})
+        self.assertEqual("", world.column["Zug"])
+        self.assertEqual(self.DOOR, world.column["Zork"])
+
+    def test_dungeon_campaign_does_not_release_non_leader_column_here(self):
+        world = self._run_raid(
+            {"Zug": "", "Zork": "banker"},
+            keyword="ragefire",
+            job="dungeon:ragefire",
+        )
+        self.assertEqual("banker", world.column["Zork"])
+
+
 if __name__ == "__main__":
     unittest.main()
