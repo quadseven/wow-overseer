@@ -68,9 +68,11 @@ PURE MODULE apart from `read`, which runs SELECTs on a cursor it is handed.
 from __future__ import annotations
 
 import math
+import os
 import statistics
 from dataclasses import dataclass, field, replace
 
+import armory
 import bankpolicy
 import craft
 import craft_rhythm
@@ -207,6 +209,7 @@ class Stack:
     entry: int
     count: int
     tab: int = 0
+    random_property_id: int | None = 0
 
 
 @dataclass
@@ -1227,11 +1230,56 @@ def _opt_int(value):
         return None
 
 
-def is_uncommon_surplus_gear_row(row: dict) -> bool:
+_ITEM_BOOK_UNLOADED = object()
+_DEFAULT_ITEM_BOOK = _ITEM_BOOK_UNLOADED
+
+
+def _default_item_book():
+    """Load armory.ItemBook once from the repo/image directory; None on error."""
+    global _DEFAULT_ITEM_BOOK
+    if _DEFAULT_ITEM_BOOK is _ITEM_BOOK_UNLOADED:
+        here = os.path.dirname(os.path.abspath(__file__))
+        try:
+            _DEFAULT_ITEM_BOOK = armory.ItemBook.load(here)
+        except (OSError, ValueError, KeyError):
+            _DEFAULT_ITEM_BOOK = None
+    return _DEFAULT_ITEM_BOOK
+
+
+def _fire_resistance_random_property(
+    random_property_id,
+    book=_ITEM_BOOK_UNLOADED,
+) -> bool:
+    """True when `random_property_id` names Fire Resistance/Protection or
+    cannot be named (fail closed, #2261).
+
+    Uses `armory._random_property` against `item_instance.randomPropertyId`.
+    `0` has no random ending (False). `None` (unread) or any non-zero id whose
+    item book or entry is absent cannot be named and fails closed (True -> KEEP).
+    """
+    pid = _opt_int(random_property_id)
+    if pid is None:
+        return True
+    if pid == 0:
+        return False
+    if book is _ITEM_BOOK_UNLOADED:
+        book = _default_item_book()
+    if book is None:
+        return True
+    suffix, _ = armory._random_property({"random_property_id": pid}, book)
+    if not suffix:
+        return True
+    low = suffix.lower()
+    return "fire resistance" in low or "fire protection" in low
+
+
+def is_uncommon_surplus_gear_row(row: dict, book=_ITEM_BOOK_UNLOADED) -> bool:
     """Shared predicate for carried/withdrawn uncommon gear rows (#2261).
 
     Fails closed when any safety field (`fire_res`, `start_quest`,
-    `required_reputation`, `bonding`, `instance_flags`) is missing or unread.
+    `required_reputation`, `bonding`, `instance_flags`, `random_property_id`)
+    is missing or unread, or when a non-zero `random_property_id` names Fire
+    Resistance/Protection or cannot be named.
     """
     if not isinstance(row, dict):
         return False
@@ -1243,6 +1291,8 @@ def is_uncommon_surplus_gear_row(row: dict) -> bool:
     if None in (flags, bonding, fire_res, start_quest, required_reputation):
         return False
     if flags & _SOULBOUND_FLAG or row.get("quest_needed"):
+        return False
+    if _fire_resistance_random_property(row.get("random_property_id"), book=book):
         return False
     item = Item(
         entry=_int(row.get("entry") or row.get("item_entry")),
@@ -1260,13 +1310,29 @@ def is_uncommon_surplus_gear_row(row: dict) -> bool:
     return _is_uncommon_vault_gear(item)
 
 
-def _plan_vault_green_gear(acc, item: Item, mine, outside: int, gear_upgrades) -> None:
-    """Plan uncommon vault gear stacks: guildmate upgrade first, else vendor (#2261)."""
+def _plan_vault_green_gear(
+    acc, item: Item, mine, outside: int, gear_upgrades, book=_ITEM_BOOK_UNLOADED
+) -> None:
+    """Plan uncommon vault gear stacks: guildmate upgrade or Fire Resistance
+    random property kept, else vendor (#2261)."""
     vault = sum(s.count for s in mine)
     total = vault + outside
-    keep_stacks = [s for s in mine if s.guid in gear_upgrades]
-    surplus_stacks = [s for s in mine if s.guid not in gear_upgrades]
-    target = sum(s.count for s in keep_stacks)
+    upgrade_stacks = [s for s in mine if s.guid in gear_upgrades]
+    fire_res_stacks = [
+        s
+        for s in mine
+        if s.guid not in gear_upgrades
+        and _fire_resistance_random_property(s.random_property_id, book=book)
+    ]
+    surplus_stacks = [
+        s
+        for s in mine
+        if s.guid not in gear_upgrades
+        and not _fire_resistance_random_property(s.random_property_id, book=book)
+    ]
+    target = sum(s.count for s in upgrade_stacks) + sum(
+        s.count for s in fire_res_stacks
+    )
     if surplus_stacks:
         acc.over[item.entry] = "the guild holds %d %s against a target of %d" % (
             total,
@@ -1285,7 +1351,19 @@ def _plan_vault_green_gear(acc, item: Item, mine, outside: int, gear_upgrades) -
             item_class=item.item_class,
             quality=item.quality,
         )
-        for s in keep_stacks
+        for s in upgrade_stacks
+    ]
+    decisions += [
+        Decision(
+            s,
+            item.name,
+            KEEP,
+            RAID,
+            "fire resistance random property (or unreadable suffix) kept for raid",
+            item_class=item.item_class,
+            quality=item.quality,
+        )
+        for s in fire_res_stacks
     ]
     decisions += [
         Decision(
@@ -1302,11 +1380,20 @@ def _plan_vault_green_gear(acc, item: Item, mine, outside: int, gear_upgrades) -
         )
         for s in surplus_stacks
     ]
-    kind = NOW if keep_stacks and not surplus_stacks else SURPLUS
+    keep_only = (upgrade_stacks or fire_res_stacks) and not surplus_stacks
+    kind = (
+        RAID
+        if keep_only and fire_res_stacks and not upgrade_stacks
+        else (NOW if keep_only else SURPLUS)
+    )
     why = (
-        "a guildmate would wear it as an upgrade; gear routing withdraws it"
-        if kind == NOW
-        else "uncommon vault gear nobody in the guild wears as an upgrade"
+        "fire resistance random property (or unreadable suffix) kept for raid"
+        if kind == RAID
+        else (
+            "a guildmate would wear it as an upgrade; gear routing withdraws it"
+            if kind == NOW
+            else "uncommon vault gear nobody in the guild wears as an upgrade"
+        )
     )
     acc.lines.append(
         Line(
@@ -1335,10 +1422,11 @@ def _plan_item(
     carried,
     raid_seats,
     gear_upgrades=None,
+    book=_ITEM_BOOK_UNLOADED,
 ):
     """Judge one item, record its target, and decide each of its vault stacks."""
     if gear_upgrades is not None and _is_uncommon_vault_gear(item):
-        _plan_vault_green_gear(acc, item, mine, outside, gear_upgrades)
+        _plan_vault_green_gear(acc, item, mine, outside, gear_upgrades, book=book)
         return
     vault = sum(s.count for s in mine)
     effective_outside = _effective_outside(item, outside, members, carried)
@@ -1400,6 +1488,7 @@ def plan(
     entries=(),
     guild: str = "",
     gear_upgrades=None,
+    book=_ITEM_BOOK_UNLOADED,
 ) -> Forecast:
     """The vault's forecast.
 
@@ -1434,6 +1523,7 @@ def plan(
             carried,
             raid_seats,
             gear_upgrades,
+            book=book,
         )
     return Forecast(
         tuple(acc.lines),
@@ -1471,7 +1561,9 @@ GUILD_SQL = (
 
 VAULT_SQL = (
     "SELECT gbi.item_guid AS guid, gbi.TabId AS tab, ii.itemEntry AS item_entry, "  # noqa: S608
-    "ii.count AS count, " + _TEMPLATE_COLUMNS + " FROM guild_bank_item gbi "
+    "ii.count AS count, ii.randomPropertyId AS random_property_id, "
+    + _TEMPLATE_COLUMNS
+    + " FROM guild_bank_item gbi "
     "JOIN item_instance ii ON ii.guid = gbi.item_guid "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
     "WHERE gbi.guildid = %s"
@@ -1623,7 +1715,9 @@ class Facts:
     # the same model as the vault (vendorsale.py, #771).
     extra: frozenset = frozenset()
 
-    def plan(self, house: int = 0, *, gear_upgrades=None) -> Forecast:
+    def plan(
+        self, house: int = 0, *, gear_upgrades=None, book=_ITEM_BOOK_UNLOADED
+    ) -> Forecast:
         """The forecast over these facts, named for their guild."""
         forecast = plan(
             self.stacks,
@@ -1637,6 +1731,7 @@ class Facts:
             entries=LADDER_ENTRIES | frozenset(self.extra),
             guild=self.guild,
             gear_upgrades=gear_upgrades,
+            book=book,
         )
         return replace(forecast, guild=self.guild)
 
@@ -1655,6 +1750,7 @@ def _read_vault(cur, guild_id) -> tuple:
             _int(r["item_entry"]),
             max(1, _int(r["count"], 1)),
             _int(r.get("tab")),
+            _opt_int(r.get("random_property_id")),
         )
         for r in rows
     )
