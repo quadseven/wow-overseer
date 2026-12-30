@@ -179,6 +179,21 @@ giver, both local takes and travel wait until the newest such refusal is at
 least classquest.giver_wait minutes old. These refusals do not count toward
 FAILS_BEFORE_BROKEN. Other givers keep the usual refusal count.
 
+A TAKE REFUSED AT A DEAD GIVER IS A WAIT, NOT A BROKEN QUEST (#4627). When
+the take's own result says it found no living giver at all (its `giver` field
+is 0) and the walk that brought the quester to the giver had arrived inside
+the take's reach, the giver's spawn in the world is dead, and the world
+brings it back after spawntimesecs. That ask is a dead window for every
+giver with a spawn in the world, however soon it comes back or how many
+spawns it has: the take waits that respawn (`classquest.giver_dead_wait`),
+the ask never counts toward FAILS_BEFORE_BROKEN, and after
+DEAD_GIVER_ASKS_PER_DAY of such asks in the rows' day window the quest rests
+for the rest of the day with a plain reason (`giver_rests`) instead of being
+asked again every pass. A refusal whose result says the giver was alive but
+out of reach, a refusal without an arrived walk behind it, and a refusal of
+any other kind still count. A giver with no spawn in the world at all is not
+a dead window but a fact (`_giver_failure` says so, GIVER_MISSING).
+
 PURE MODULE: rows in, moves and verdicts out. No MySQL; the clock is passed in.
 """
 
@@ -432,6 +447,19 @@ GONE = "no such spawn in the world"
 COMPLETE_HAND_IN = "it is complete; hand it in"
 # A take or a hand-in the world refused this many times in a day is broken.
 FAILS_BEFORE_BROKEN = 3
+# A take refused at a dead giver is asked again after the spawn's respawn
+# (classquest.giver_dead_wait, #4627) and its asks never break the quest; this
+# many such asks in the rows' day window rest the quest for the rest of the
+# day all the same. Chosen from the ticket's rows: the fullest honest day on
+# the dev realm was 4 asks (one quester's giver kept dying under it), so 6
+# leaves every observed window open while a spawn that never comes back stops
+# costing an ask a pass after about an hour of them.
+DEAD_GIVER_ASKS_PER_DAY = 6
+# A dead-giver ask is one the quester made from inside the take's reach, so
+# the walk that brought it there must have arrived this many minutes before
+# the ask: the pass walks, then asks (a cycle is 900 s, so the pair is minutes
+# apart). A walk older than the window is not the walk the ask followed.
+GIVER_ASK_WALK_MINUTES = 30
 # A HUNT THAT NEVER KILLS IS LEFT (#2188). The spawn a quester hunts is the
 # nearest one it has not left, so a creature that cannot be killed (144 pulls
 # and no kill; no living one within reach) stayed the nearest and the same
@@ -1450,6 +1478,18 @@ class Attempt:
     hunt_end: str = ""
     live_quest_status: int = 0
     row_id: int = 0
+    # The living giver a refused take's own result named ("giver":N, the
+    # nearest creature of the giver's entry, 0 when it found none at all),
+    # -1 when the row's result says nothing about a giver (another verb, or
+    # the read's head cut the field off). The ask a dead-giver hold is read
+    # from (#4627).
+    giver: int = -1
+    # Whether a walk row's own result says it arrived ("outcome":"arrived"),
+    # and the yards from its goal it ended at ("yards_now"), -1.0 when the
+    # result names no yards: an arrival without yards is trusted, as a quest
+    # row's walk is (guildjobs.quest_walk_short).
+    arrived: bool = False
+    walk_yards: float = -1.0
 
     @property
     def use_entry(self) -> int:
@@ -1469,7 +1509,8 @@ class Attempt:
 def attempts(rows) -> tuple:
     """Attempt rows from the command log's rows of this pass's source (id,
     target_name, command, source, status, result, age), with the module's
-    reason and the spawn a walk named read as guildjobs reads them."""
+    reason and the spawn a walk named read as guildjobs reads them, and a
+    take's `giver` field and a walk's arrival read from the result's head."""
     out = []
     for row in rows or ():
         if guildjobs.action_of(row.get("source")) not in (ACTION, WALK_ACTION):
@@ -1479,6 +1520,7 @@ def attempts(rows) -> tuple:
         spawn, kind = _spawn_named(row.get("command"), recent)
         reason = (recent.reason or recent.refusal) if recent else ""
         status = str(row.get("status") or "")
+        result = str(row.get("result") or "")
         out.append(
             Attempt(
                 name=str(row.get("target_name") or ""),
@@ -1488,14 +1530,46 @@ def attempts(rows) -> tuple:
                 spawn=spawn,
                 spawn_kind=kind,
                 age_minutes=_int(row.get("age"), 10**6),
-                retryable='"retryable":false' not in str(row.get("result") or ""),
+                retryable='"retryable":false' not in result,
                 hunt_entry=classhunt.entry_of(row.get("command")),
                 hunt_end=_hunt_end(row),
                 live_quest_status=_live_take_status(row, status, reason),
                 row_id=_int(row.get("id")),
+                **_take_giver(result),
+                **_walk_arrival(result),
             )
         )
     return tuple(out)
+
+
+def _take_giver(result) -> dict:
+    """The `giver` field of a refused take's result ({"outcome":"refused",
+    "reason":"...","giver":N,...}), read from the text so a read cut short
+    before the field's end still gives it, as a refusal's reason is. A result
+    that is not a refused take, or one whose head ends before the field,
+    reads -1: no ask, and nothing about a giver, is known."""
+    if '"outcome":"refused"' not in result:
+        return {}
+    found = re.search(r'"giver":(-?\d+)(?=[,}])', result)
+    if not found:
+        return {}
+    return {"giver": int(found.group(1))}
+
+
+def _walk_arrival(result) -> dict:
+    """A walk row's own end from its result's head: whether it says the walk
+    arrived ("outcome":"arrived") and, when it names yards from its goal
+    ("yards_now"), how many. An arrival without yards is trusted, as a quest
+    row's walk is (guildjobs.quest_walk_short)."""
+    if '"outcome":"arrived"' not in result:
+        return {}
+    found = re.search(r'"yards_now":(-?[\d.]+)', result)
+    if not found:
+        return {"arrived": True}
+    try:
+        return {"arrived": True, "walk_yards": float(found.group(1))}
+    except ValueError:
+        return {"arrived": True}
 
 
 def _live_take_status(row, status, reason) -> int:
@@ -1843,12 +1917,96 @@ def giver_refusals(name, tried) -> dict:
     return out
 
 
+def _dead_walk_ages(name, tried) -> dict:
+    """spawn guid -> the ages in minutes of this quester's arrived walks to a
+    creature spawn that stood inside the take's reach
+    (guildjobs.QUEST_ROW_REACH_YARDS): the walks a dead-giver ask may pair
+    with (giver_dead_asks). An arrival that says no yards is trusted."""
+    walks: dict = {}
+    for a in tried or ():
+        if a.name != name or not a.arrived or not a.spawn:
+            continue
+        if not a.command.startswith("walk-to-spawn creature:"):
+            continue
+        if a.walk_yards >= 0 and a.walk_yards > guildjobs.QUEST_ROW_REACH_YARDS:
+            continue
+        walks.setdefault(a.spawn, []).append(a.age_minutes)
+    return walks
+
+
+def _starter_guids(starts: dict, qid: int, quest) -> frozenset:
+    """The quest's starter spawn guids, looked up once per quest and kept in
+    `starts` (giver_dead_asks)."""
+    guids = starts.get(qid)
+    if guids is None:
+        guids = starts[qid] = frozenset(s.guid for s in quest.starters)
+    return guids
+
+
+def giver_dead_asks(name, tried, cat: Catalogue) -> dict:
+    """quest id -> (dead-giver asks, the newest ask's age in minutes), for this
+    quester's takes the world refused with GIVER_REACH_REFUSAL while the take's
+    own result found no living giver of the entry at all (its `giver` field is
+    0) and the walk that brought the quester to the giver had arrived inside
+    the take's reach (guildjobs.QUEST_ROW_REACH_YARDS, an arrival that says no
+    yards trusted) within GIVER_ASK_WALK_MINUTES of the ask, for a quest whose
+    giver has a spawn in the world (its starters).
+
+    Such an ask is the giver's spawn being dead: the world brings it back after
+    spawntimesecs (classquest.giver_dead_wait), so the ask is a wait, never a
+    fact about the quest (#4627). The walk pairing keeps an ask made from
+    somewhere else out of the count: standing too far from a living giver is
+    still a fact about the ask, and its refusals count. A quest whose giver
+    has no spawn in the world at all is the other fact (GIVER_MISSING) and no
+    ask of it is a dead window."""
+    out: dict = {}
+    starts: dict = {}
+    walks = _dead_walk_ages(name, tried)
+    for a in tried or ():
+        if a.name != name or not a.failed or a.reason != GIVER_REACH_REFUSAL:
+            continue
+        found = _CHAIN_ROW.match(a.command)
+        if not found or found.group(1) != "take":
+            continue
+        if a.giver != 0:
+            continue
+        qid = int(found.group(2))
+        quest = cat.quest(qid)
+        if quest is None:
+            continue
+        guids = _starter_guids(starts, qid, quest)
+        if not guids:
+            continue
+        age = a.age_minutes
+        if not any(
+            age <= walk_age <= age + GIVER_ASK_WALK_MINUTES
+            for guid in guids
+            for walk_age in walks.get(guid, ())
+        ):
+            continue
+        count, newest = out.get(qid, (0, None))
+        out[qid] = (count + 1, age if newest is None else min(newest, age))
+    return out
+
+
+def giver_rests(name, tried, cat: Catalogue) -> frozenset:
+    """The quests whose dead-giver asks (giver_dead_asks) reached
+    DEAD_GIVER_ASKS_PER_DAY inside the rows' day window: the quest rests for
+    the rest of the day with a plain reason instead of being asked again
+    every pass (#4627). A rest is never a broken verdict - the ask it bounds
+    is the giver's spawn being dead, not a fact about the quest - and it
+    lifts by itself when the asks roll out of the day window."""
+    return frozenset(
+        qid
+        for qid, (asks, _newest) in giver_dead_asks(name, tried, cat).items()
+        if asks >= DEAD_GIVER_ASKS_PER_DAY
+    )
+
+
 def take_held(name, tried, cat: Catalogue) -> frozenset:
-    """The quest ids whose take this quester leaves for now: the world refused
-    a take of it with GIVER_REACH_REFUSAL, every start of the quest is one of
-    SLOW_SPAWNS or fewer creature spawns whose own respawn time rounds up to
-    the wait floor (classquest.giver_wait), and its newest refusal is newer
-    than that wait in minutes.
+    """The quest ids whose take this quester leaves for now, so the world can
+    bring the giver back: a take refused with GIVER_REACH_REFUSAL holds the
+    take until its newest refusal is at least the giver's respawn wait old.
 
     The walk that brings a quester to a giver counts it arrived within
     the module's arrival radius, and the take asks only a living creature of
@@ -1856,20 +2014,32 @@ def take_held(name, tried, cat: Catalogue) -> frozenset:
     back refused every pass through that window. Tatternack Steelforge, the one
     giver and taker of quest 893 Weapons of Choice, waits 275 seconds, and
     three refusals inside one window marked the quest broken ("the quest giver
-    would not give it: no giver of that quest in reach"). The take is asked
-    again once the newest refusal is at least the respawn wait old, and such
-    refusals of a slow giver are no longer counted toward the broken verdict
-    (`_giver_failure`). A giver the world brings back sooner, or one of many
-    spawns, keeps the old path: its refusals count, and three of them break the
-    quest."""
+    would not give it: no giver of that quest in reach"). For a slow giver the
+    wait is classquest.giver_wait (#3906) and its reach refusals are no longer
+    counted toward the broken verdict (`_giver_failure`). For any other giver
+    with a spawn in the world the ask the take's own result found nothing
+    alive at (its `giver` field 0, behind an arrived walk) waits the same way
+    (classquest.giver_dead_wait, #4627), and that ask is no longer counted
+    either (`giver_dead_asks`). A take the result refused while a living giver
+    stood out of reach still counts, and so does a refusal of another kind."""
     givers = giver_refusals(name, tried)
-    if not givers:
+    dead = giver_dead_asks(name, tried, cat)
+    if not givers and not dead:
         return frozenset()
     out = set()
-    for qid, (_count, newest) in givers.items():
+    for qid in set(givers) | set(dead):
         quest = cat.quest(qid)
-        wait = classquest.giver_wait(quest) if quest is not None else 0
-        if wait and newest < wait:
+        if quest is None:
+            continue
+        slow = classquest.giver_wait(quest)
+        if slow:
+            newest = givers.get(qid, (0, None))[1]
+            if newest is not None and newest < slow:
+                out.add(qid)
+            continue
+        newest = dead.get(qid, (0, None))[1]
+        wait = classquest.giver_dead_wait(quest)
+        if wait and newest is not None and newest < wait:
             out.add(qid)
     return frozenset(out)
 
@@ -2859,7 +3029,9 @@ def _trigger_only(quest, facts) -> bool:
     return _trigger_quest(quest, facts) and not facts.trigger_spots
 
 
-def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=None):
+def _giver_failure(
+    cat: Catalogue, member, qid, gone, refused, giver_refused=None, dead=None
+):
     """A ledger reason for skipping a quest in reach, or "" to leave it unrecorded.
 
     A giver on another map or a quest started by an object or item may be
@@ -2881,16 +3053,27 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=Non
         # Only the reach refusal waits for a possible respawn (#3906).
         # Other refusals at the same quest still count.
         count = max(0, count - giver_refused.get(qid, (0, None))[0])
+    elif dead:
+        # A reach refusal the take's own result answered with no living giver
+        # at all, behind an arrived walk, waits for the respawn too (#4627):
+        # the ask found the spawn dead, and the world brings it back. Other
+        # refusals at the same quest still count.
+        count = max(0, count - dead.get(qid, (0, None))[0])
+    if (
+        not any(kind != "creature" for kind, _entry in quest.other_starts)
+        and facts.giver_named
+        and not [s for s in quest.starters if s.guid not in gone]
+        and not facts.summoned_starters
+    ):
+        # A giver with no spawn in the world is a fact about the quest, said
+        # plainly, ahead of any verdict a day's refusals at its stand would
+        # write (#4627). A quest an object or item also starts is left to the
+        # paths below: its starts are not the creature's spawns alone.
+        return GIVER_MISSING
     if count >= FAILS_BEFORE_BROKEN:
         return questledger.format_reason(questledger.BrokenKind.REFUSED_TAKE, words)
     if any(kind != "creature" for kind, _entry in quest.other_starts):
         return ""
-    if (
-        facts.giver_named
-        and not [s for s in quest.starters if s.guid not in gone]
-        and not facts.summoned_starters
-    ):
-        return GIVER_MISSING
     return ""
 
 
@@ -3137,9 +3320,12 @@ def next_move(
             if qid in cat.facts and int(cat.facts[qid].zone) in avoid
         }
     # A take just refused for bag room waits on the sale (#1992). A take
-    # refused at a slow-respawn giver waits for the respawn (#3906).
+    # refused at a slow-respawn giver waits for the respawn (#3906); one
+    # refused at a dead giver waits it too (#4627), and a quest whose dead
+    # asks filled the day rests until they roll out of the window.
     giver_waits = take_held(member.name, tried, cat)
-    take_skip = skip | bag_room_refused(member.name, tried) | giver_waits
+    rests = giver_rests(member.name, tried, cat)
+    take_skip = skip | bag_room_refused(member.name, tried) | giver_waits | rests
     # 2. A complete quest, the nearest turn-in NPC first. One only the ledger
     # holds broken is still handed in; one whose turn-in NPC this pass found
     # missing is left, and so is one whose hand-in the world keeps refusing,
@@ -3222,9 +3408,10 @@ def next_move(
             never_held,
         )
     # Travel can issue a take directly, so it must respect the giver wait
-    # even when the quester has left the giver's zone (#4260).
+    # even when the quester has left the giver's zone (#4260), and a quest
+    # resting its dead-giver asks the same (#4627).
     unsailed = failed_crossings(member.name, crossings, no_boat, waits)
-    move, why = _travel(cat, member, skip | giver_waits, left, unsailed, avoid)
+    move, why = _travel(cat, member, skip | giver_waits | rests, left, unsailed, avoid)
     if move is None and crossing_wait:
         why = crossing_wait
     elif move is None and giver_waits:
@@ -3232,6 +3419,14 @@ def next_move(
             if open_to(cat, member, qid, skip) and cat.facts[qid].zone not in avoid:
                 why = (
                     f"{member.name} waits to retry quest {qid} ({GIVER_REACH_REFUSAL})"
+                )
+                break
+    elif move is None and rests:
+        for qid in sorted(rests):
+            if open_to(cat, member, qid, skip) and cat.facts[qid].zone not in avoid:
+                why = (
+                    f"{member.name} leaves quest {qid} to rest for the day: "
+                    f"its giver was dead at its last {DEAD_GIVER_ASKS_PER_DAY} asks"
                 )
                 break
     return move, why, never_held
@@ -3364,10 +3559,11 @@ def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
     gone = gone_spawns(member.name, tried)
     refused = refusals(member.name, tried)
     giver_refused = giver_refusals(member.name, tried)
+    dead = giver_dead_asks(member.name, tried, cat)
     never_held = []
     takes = []
     for qid in in_reach(cat, member, member.zone, skip):
-        why = _giver_failure(cat, member, qid, gone, refused, giver_refused)
+        why = _giver_failure(cat, member, qid, gone, refused, giver_refused, dead)
         if why:
             never_held.append(Broken(member.name, qid, cat.quest(qid).title, why))
             skip.add(qid)

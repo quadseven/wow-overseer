@@ -2706,6 +2706,24 @@ def giver_wait(quest) -> int:
     return min(RESPAWN_CAP_MINUTES, soonest)
 
 
+def giver_dead_wait(quest) -> int:
+    """Minutes to wait before a take refused at a dead giver is asked again:
+    its givers' soonest starter respawn, rounded up, at most RESPAWN_CAP_MINUTES
+    (questers.take_held, #4627). Unlike giver_wait it has no wait floor and no
+    cap on the spawn count: the ask found every spawn of the giver dead, and a
+    world that brings any of them back spawntimesecs after it died is worth
+    waiting for however soon that is - a pass is longer than most respawns
+    anyway. 0 when the quest has no creature starter spawn with a respawn time
+    read: there is nothing to wait out, so the ask is retried next pass and
+    questers.DEAD_GIVER_ASKS_PER_DAY bounds the day."""
+    if not quest.starters:
+        return 0
+    times = [int(s.respawn) for s in quest.starters]
+    if not times or min(times) <= 0:
+        return 0
+    return min(RESPAWN_CAP_MINUTES, -(-min(times) // 60))
+
+
 def spawn_entries(book: Book) -> dict:
     """See _spawn_entries; computed once per book, not once per member."""
     return _per_book("spawn_entries", book, _spawn_entries)
