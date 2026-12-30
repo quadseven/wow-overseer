@@ -210,9 +210,9 @@ class AHeldRung(unittest.TestCase):
         self.assertEqual(plan([sells()]).bag_holds, ())
 
     def test_it_takes_none_of_the_guilds_bag_steps(self):
-        # The held seat is planned first; the guild has one bag step.
+        # The held seat is planned first; the guild has one sale turn.
         other = replace(sells(), name="Zzog", level=59)
-        with mock.patch.object(guildjobs, "SEAT_BAG_STEPS_PER_GUILD", 1):
+        with mock.patch.object(guildjobs, "SEAT_SELL_STEPS_PER_GUILD", 1):
             free = plan([sells(), other])
             held = plan([sells(), other], recent=recent(NO_SALE))
         self.assertEqual(action_of(free), guildjobs.SEAT_SELL_ACTION)

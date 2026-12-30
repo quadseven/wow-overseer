@@ -217,10 +217,8 @@ class TheStepASeatTakes(unittest.TestCase):
         self.assertEqual(len(step.rows), guildjobs.SEAT_BANK_VISIT)
 
 
-class TheAllowanceOfItsOwn(unittest.TestCase):
-    """The bag loop shared STEPS_PER_GUILD with every other job of the guild, and
-    a refused seat writes no row, so it was refused again each pass: Eyeliner 48
-    times in 23 hours of 2026-12-21 and 22, with no step at all (#2611)."""
+class BagTurns:
+    """Seats that each have one kind of bag step due."""
 
     PLANS = (
         (guildjobs.SEAT_DESTROY_ACTION, dict(plan_destroy=(carried(1),))),
@@ -231,14 +229,22 @@ class TheAllowanceOfItsOwn(unittest.TestCase):
         ),
     )
 
-    def seats(self, count, guild="Cave"):
+    def trips(self, count, guild="Cave"):
+        """Seats with a destroy or a deposit, and no sale."""
+        plans = (self.PLANS[0][1], self.PLANS[2][1])
         return [
-            replace(seat(**self.PLANS[i % 3][1]), name="%s%d" % (guild, i), guild=guild)
+            replace(seat(**plans[i % 2]), name="%s%d" % (guild, i), guild=guild)
             for i in range(count)
         ]
 
     def bag_steps(self, result):
         return [s for s in result.steps if s.action in guildjobs.SEAT_BAG_ACTIONS]
+
+
+class TheAllowanceOfItsOwn(BagTurns, unittest.TestCase):
+    """The bag loop shared STEPS_PER_GUILD with every other job of the guild, and
+    a refused seat writes no row, so it was refused again each pass: Eyeliner 48
+    times in 23 hours of 2026-12-21 and 22, with no step at all (#2611)."""
 
     def test_each_bag_step_starts_with_the_shared_steps_used(self):
         for action, planned in self.PLANS:
@@ -248,23 +254,88 @@ class TheAllowanceOfItsOwn(unittest.TestCase):
 
     def test_a_guild_starts_no_more_than_the_allowance(self):
         limit = guildjobs.SEAT_BAG_STEPS_PER_GUILD
-        result = plan(self.seats(limit + 3))
+        result = plan(self.trips(limit + 3))
         self.assertEqual(len(self.bag_steps(result)), limit)
         waits = "waits: %d guild job steps per guild per pass" % limit
         self.assertTrue(any(waits in n for n in result.notes), result.notes)
 
     def test_each_guild_has_its_own(self):
         limit = guildjobs.SEAT_BAG_STEPS_PER_GUILD
-        both = self.seats(limit + 1) + self.seats(limit + 1, "Bonkers")
+        both = self.trips(limit + 1) + self.trips(limit + 1, "Bonkers")
         self.assertEqual(len(self.bag_steps(plan(both))), 2 * limit)
 
     def test_the_bag_loop_uses_none_of_the_shared_steps(self):
         counters = guildjobs._plan_counters()
         for action, planned in self.PLANS:
+            sale = action == guildjobs.SEAT_SELL_ACTION
             step = only_step(plan([seat(**planned)]), SEAT)
             started, allowed = guildjobs._allowance(step, counters, 4)
-            self.assertIs(started, counters["seatbag"], action)
-            self.assertEqual(allowed, guildjobs.SEAT_BAG_STEPS_PER_GUILD)
+            self.assertIs(started, counters["seatsell" if sale else "seatbag"], action)
+            self.assertEqual(
+                allowed,
+                guildjobs.SEAT_SELL_STEPS_PER_GUILD
+                if sale
+                else guildjobs.SEAT_BAG_STEPS_PER_GUILD,
+            )
+
+
+class TheSalesHaveTurnsOfTheirOwn(BagTurns, unittest.TestCase):
+    """A sale shared its turns with deposits and destroys, so seats with full bags
+    and a planned sale were left without one (#3731)."""
+
+    def sellers(self, count, guild="Cave", **over):
+        planned = dict(self.PLANS[1][1], **over)
+        return [
+            replace(seat(**planned), name="%sSell%d" % (guild, i), guild=guild)
+            for i in range(count)
+        ]
+
+    def sales(self, result):
+        return [s for s in result.steps if s.action == guildjobs.SEAT_SELL_ACTION]
+
+    def test_a_guild_starts_no_more_sales_than_their_allowance(self):
+        limit = guildjobs.SEAT_SELL_STEPS_PER_GUILD
+        self.assertGreater(limit, guildjobs.SEAT_BAG_STEPS_PER_GUILD)
+        result = plan(self.sellers(limit + 3))
+        self.assertEqual(len(self.sales(result)), limit)
+
+    def test_trips_and_sales_take_no_turn_from_each_other(self):
+        trips = guildjobs.SEAT_BAG_STEPS_PER_GUILD
+        sales = guildjobs.SEAT_SELL_STEPS_PER_GUILD
+        for members in (
+            self.trips(trips + 2) + self.sellers(sales + 2),
+            self.sellers(sales + 2) + self.trips(trips + 2),
+        ):
+            result = plan(members)
+            self.assertEqual(len(self.sales(result)), sales)
+            self.assertEqual(len(self.bag_steps(result)), sales + trips)
+
+    def test_full_seats_with_a_sale_keep_no_turn_from_a_deposit(self):
+        # Nine free slots: due for nothing, so it yields to full bags, but only
+        # to those that wait for the same kind of turn.
+        full = self.sellers(guildjobs.SEAT_BAG_STEPS_PER_GUILD + 2, free_slots=0)
+        roomy = replace(self.trips(2)[1], name="Aaroom", free_slots=9)
+        self.assertEqual(
+            only_step(plan([roomy, *full]), "Aaroom").action,
+            guildjobs.SEAT_BANK_ACTION,
+        )
+
+    def test_the_seats_left_without_a_turn_are_counted_and_named(self):
+        limit = guildjobs.SEAT_SELL_STEPS_PER_GUILD
+        result = plan(self.sellers(limit + 2))
+        started = {s.holder for s in self.sales(result)}
+        waiting = sorted({"CaveSell%d" % i for i in range(limit + 2)} - started)
+        self.assertEqual(
+            result.bag_waits,
+            ("Cave: 2 seat(s) wait for a bag turn: %s" % ", ".join(waiting),),
+        )
+
+    def test_with_turns_left_nobody_is_named_as_waiting(self):
+        self.assertEqual(plan(self.sellers(2)).bag_waits, ())
+
+    def test_a_seat_in_a_fight_does_not_wait_for_a_turn(self):
+        result = plan(self.sellers(2, in_combat=True))
+        self.assertEqual(result.bag_waits, ())
 
 
 class TheBankerNearestASeat(unittest.TestCase):

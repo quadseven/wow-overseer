@@ -501,6 +501,9 @@ SEAT_DUE_MIN_SALES = 3
 # SEAT_BANK_VISIT rows and one walk.
 SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_ACTION})
 SEAT_BAG_STEPS_PER_GUILD = 6
+# A SEAT'S SALE HAS TURNS OF ITS OWN (#3731): sharing the 6 above with deposits
+# and destroys left seats with full bags and a planned sale without a turn.
+SEAT_SELL_STEPS_PER_GUILD = 20
 # Honor-bought raid combat potions (18839 / 18841, #2425): at most 6 buyers per
 # guild per pass, only in the faction's honor-vendor capital city.
 HONOR_POTION_ACTION = "honor-potion"
@@ -982,6 +985,9 @@ class JobsPlan:
     # (seat, source, retrygate.Hold) per bag step the retry gate holds
     # (seat_bag_holds); the bridge logs each once.
     bag_holds: tuple = ()
+    # One line per guild that names the seats whose bag step got no turn this
+    # pass (_bag_waits). Its own field for the same reason as loop_lines.
+    bag_waits: tuple = ()
     # name -> plain reason an owed class quest was not offered this pass.
     class_holds: dict = field(default_factory=dict)
     # guild -> {"focus", "members", "craft", "farm", "gathering"} (GUILD_FOCUS)
@@ -6959,7 +6965,10 @@ class _PlannerState:
     class_instead: list = field(default_factory=list)
     standing: list = field(default_factory=list)  # (member, step, held class step)
     left_out: set = field(default_factory=set)  # names (_own_error_only)
-    due_full_bags: dict = field(default_factory=dict)  # guild -> names
+    # (guild, _bag_turn) -> names
+    due_full_bags: dict = field(default_factory=dict)
+    # name -> guild of a seat whose bag step got no turn
+    no_bag_turn: dict = field(default_factory=dict)
 
 
 # ONE MEMBER'S ERROR IS ITS OWN (#4469). An AttributeError in one member's class
@@ -7031,6 +7040,7 @@ def _plan_counters():
             "flightpoint",
             "standing",
             "seatbag",
+            "seatsell",
             "honorpotion",
         )
     }
@@ -7076,13 +7086,11 @@ def _plan_members(inputs, state):
         with _own_error_only(m.name, inputs, state):
             if _class_eligible(m, inputs):
                 class_eligible.add(m.name)
-            if (
-                _seat_bag_due(m)
-                and m.name not in state.busy
-                and seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
-                is not None
-            ):
-                state.due_full_bags.setdefault(m.guild, set()).add(m.name)
+            if _seat_bag_due(m) and m.name not in state.busy:
+                due = seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
+                if due is not None:
+                    key = (m.guild, _bag_turn(due))
+                    state.due_full_bags.setdefault(key, set()).add(m.name)
     ordered = _class_ordered(
         [m for m in planning_members if m.name not in state.left_out],
         inputs.classes,
@@ -7519,8 +7527,28 @@ def _member_room_offer(member, inputs, state):
     return _member_value(inputs.equip_room, member.name)
 
 
+def _bag_turn(step) -> str:
+    """The counter a seat's bag step takes its turn from: a sale has its own."""
+    return "seatsell" if step.action == SEAT_SELL_ACTION else "seatbag"
+
+
+def _bag_waits(state) -> tuple:
+    """One line per guild naming the seats left without a bag turn. A seat given
+    another step in its place does not wait."""
+    started = {step.holder for step in state.steps}
+    waiting: dict[str, list] = {}
+    for name, guild in sorted(state.no_bag_turn.items()):
+        if name not in started:
+            waiting.setdefault(guild, []).append(name)
+    return tuple(
+        "%s: %d seat(s) wait for a bag turn: %s" % (guild, len(names), ", ".join(names))
+        for guild, names in sorted(waiting.items())
+    )
+
+
 def _seat_bag_limit(member, step, allowance, state):
-    """Keep bag turns for unplanned raid seats whose bags have no free slot.
+    """Keep bag turns for unplanned raid seats whose bags have no free slot and
+    whose step takes the same kind of turn (_bag_turn).
 
     _plan_members reads the due, retry-gate-eligible bag rungs without
     choosing a job or taking a travel slot. A seat with a plan line has already had its turn.
@@ -7532,9 +7560,8 @@ def _seat_bag_limit(member, step, allowance, state):
         return allowance
     if _seat_bag_due(member):
         return allowance
-    waiting = state.due_full_bags.get(member.guild, set()).difference(
-        state.lines, state.busy, state.left_out
-    )
+    due = state.due_full_bags.get((member.guild, _bag_turn(step)), set())
+    waiting = due.difference(state.lines, state.busy, state.left_out)
     return max(0, allowance - len(waiting))
 
 
@@ -7573,6 +7600,12 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
             state.class_holds[member.name] = _class_hold_reason(member.name, why)
         _release_slots(member.name, state.far, inputs.hunts)
         spent = bool(no_boat) or started.get(member.guild, 0) >= int(admission_limit)
+        if (
+            spent
+            and step.action in SEAT_BAG_ACTIONS
+            and not _step_refusal(member, state.busy, {}, 1, step)
+        ):
+            state.no_bag_turn[member.name] = member.guild
         step = _step_instead(
             member, step, started, admission_limit, spent, inputs, state
         )
@@ -7701,6 +7734,7 @@ def _finish_plan(inputs, state):
         notes=tuple(state.notes),
         gear_holds=tuple(state.gear_holds),
         bag_holds=tuple(bag_holds),
+        bag_waits=_bag_waits(state),
         class_holds=state.class_holds,
         focus=state.tally,
         helps=tuple(state.helps),
@@ -8629,7 +8663,8 @@ def _allowance(step, counters, per_guild, looping=None):
     guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone, and
     ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing),
     FLIGHTPOINT_STEPS_PER_GUILD for the walks to Thorium Point, and
-    SEAT_BAG_STEPS_PER_GUILD for a raid seat's bag loop. A hearth or
+    SEAT_SELL_STEPS_PER_GUILD for a raid seat's sale, and
+    SEAT_BAG_STEPS_PER_GUILD for the rest of its bag loop. A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
     loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's. A crossing
     given one of the realm's counted slots is started against none (_Boats)."""
@@ -8644,8 +8679,10 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["attune"], ATTUNE_STEPS_PER_GUILD
     if step.action == FLIGHTPOINT_ACTION and not _rides_across(step):
         return counters["flightpoint"], FLIGHTPOINT_STEPS_PER_GUILD
+    if step.action == SEAT_SELL_ACTION:
+        return counters[_bag_turn(step)], SEAT_SELL_STEPS_PER_GUILD
     if step.action in SEAT_BAG_ACTIONS:
-        return counters["seatbag"], SEAT_BAG_STEPS_PER_GUILD
+        return counters[_bag_turn(step)], SEAT_BAG_STEPS_PER_GUILD
     if step.action == HONOR_POTION_ACTION:
         return counters["honorpotion"], HONOR_POTION_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:

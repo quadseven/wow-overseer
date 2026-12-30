@@ -28216,6 +28216,9 @@ class Bridge(discord.Client):
         # said here, once (#2611).
         for holder, source, hold in plan.bag_holds:
             _say_retry_hold(self, "guild jobs", holder, source, hold)
+        # The seats left without a bag turn are named, uncapped (#3731).
+        for line in plan.bag_waits:
+            log.info("guild jobs: %s", line)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
             log.info("guild jobs: %s", line)
