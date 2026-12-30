@@ -4040,6 +4040,91 @@ _BAG_HOLD_SAID: dict[tuple, float] = {}
 # own trip decision used, so the dungeon quest hold waits on a vendor trip
 # only when that trip would make room.
 _VENDOR_SELLABLE: dict[str, int] = {}
+# Bounded vendor/bank-wait campaign withhold state per family key (#1983).
+_VENDOR_WAIT_WITHHOLD: dict[tuple, bag_pressure.VendorWaitWithhold] = {}
+_BANK_PLANNED_MOVES: dict[tuple, int] = {}
+_BANK_WAIT_SINCE: dict[tuple, float] = {}
+
+
+def _note_bank_planned_moves(
+    names, deposits: int, now: float | None = None,
+) -> None:
+    """Record how many stacks the bank plan deposits for `names` (#1983)."""
+    key = tuple(sorted(str(n) for n in (names or ())))
+    if not key:
+        return
+    count = max(0, int(deposits or 0))
+    _BANK_PLANNED_MOVES[key] = count
+    ts = time.monotonic() if now is None else float(now)
+    if count >= bag_pressure.VENDOR_WAIT_BANK_MIN_STACKS:
+        _BANK_WAIT_SINCE.setdefault(key, ts)
+    else:
+        _BANK_WAIT_SINCE.pop(key, None)
+
+
+def _bank_wait_seconds(names, now: float | None = None) -> tuple[int, int]:
+    """(planned bank deposits, seconds waited at or above the bank bar)."""
+    key = tuple(sorted(str(n) for n in (names or ())))
+    if not key:
+        return 0, 0
+    moves = int(_BANK_PLANNED_MOVES.get(key, 0))
+    since = _BANK_WAIT_SINCE.get(key)
+    if since is None or moves < bag_pressure.VENDOR_WAIT_BANK_MIN_STACKS:
+        return moves, 0
+    ts = time.monotonic() if now is None else float(now)
+    return moves, int(max(0.0, ts - since))
+
+
+def _note_vendor_wait_progress(names, count: int = 1) -> None:
+    """Mark the family's active vendor/bank-wait withhold as having progressed."""
+    if int(count or 0) <= 0:
+        return
+    key = tuple(sorted(str(n) for n in (names or ())))
+    if not key or key not in _VENDOR_WAIT_WITHHOLD:
+        return
+    updated = bag_pressure.vendor_wait_mark_progress(_VENDOR_WAIT_WITHHOLD[key])
+    if updated is not None:
+        _VENDOR_WAIT_WITHHOLD[key] = updated
+
+
+def _note_bank_wait_progress(names, moves) -> None:
+    """Mark vendor/bank-wait progress when at least one bank deposit landed."""
+    deposits = sum(
+        1 for m in (moves or ()) if getattr(m, "verb", "") == bank.DEPOSIT
+    )
+    _note_vendor_wait_progress(names, deposits)
+
+
+def _note_vendor_wait_empty_trip(
+    names, now: float | None = None, kind: str = "vendor",
+) -> None:
+    """Restart the 2h clock after a trip ends having sold/banked nothing (#1983)."""
+    key = tuple(sorted(str(n) for n in (names or ())))
+    if not key or key not in _VENDOR_WAIT_WITHHOLD:
+        return
+    if kind == "vendor" and _BANK_PLANNED_MOVES.get(key, 0) >= bag_pressure.VENDOR_WAIT_BANK_MIN_STACKS:
+        return
+    if kind == "bank" and any(
+        int(_VENDOR_SELLABLE.get(n, 0) or 0) > 0 for n in key
+    ):
+        return
+    ts = time.monotonic() if now is None else float(now)
+    updated = bag_pressure.vendor_wait_after_empty_trip(
+        _VENDOR_WAIT_WITHHOLD[key], ts)
+    if updated is not None:
+        _VENDOR_WAIT_WITHHOLD[key] = updated
+        if updated.cooldown_until > ts and key in _BANK_WAIT_SINCE:
+            _BANK_WAIT_SINCE[key] = ts
+
+
+def _vendor_wait_withhold_active(names, now: float | None = None) -> bool:
+    """Whether `names` is currently inside a bounded vendor/bank-wait withhold."""
+    key = tuple(sorted(str(n) for n in (names or ())))
+    state = _VENDOR_WAIT_WITHHOLD.get(key)
+    if state is None or state.since <= 0.0:
+        return False
+    ts = time.monotonic() if now is None else float(now)
+    return ts - state.since < bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS
 # The counts above in the memo store, so a restart does not leave every member
 # unread until its family's next vendor pass ends (#4485): that pass waits for
 # the families before it, and a stuck hold keeps a member nobody has counted.
@@ -20135,6 +20220,9 @@ class Bridge(discord.Client):
                 leader, decision, stall, bag_wait_seconds, free_slots,
             )
             if recovered:
+                globals().get(
+                    "_note_vendor_wait_empty_trip", lambda *_a, **_k: None
+                )(names, kind="vendor")
                 return recovered
         step = bag_pressure.vendor_errand_step(
             at_counter,
@@ -20180,6 +20268,9 @@ class Bridge(discord.Client):
                 _release_trade_errand, leader, "vendor",
             )
             if released:
+                globals().get(
+                    "_note_vendor_wait_empty_trip", lambda *_a, **_k: None
+                )(names, kind="vendor")
                 log.info(
                     "economy: leader=%s handed back the vendor errand so the "
                     "family can walk again", leader,
@@ -20456,7 +20547,8 @@ class Bridge(discord.Client):
 
     async def _vendor_pass_mode(self, names: list, free_slots: dict,
                                 sellable_counts: dict, in_run: bool,
-                                held_seller_for_leader: bool = False) -> str:
+                                held_seller_for_leader: bool = False,
+                                campaign_owns: bool = False) -> str:
         """Whether `_vendor_once` travels, sells where it stands, or stops (#225).
 
         Selling alone may not clear the withhold line when a bag would. The
@@ -20469,13 +20561,17 @@ class Bridge(discord.Client):
         note_sellable = globals().get("_note_vendor_sellable")
         if note_sellable is not None:
             note_sellable(names, sellable_counts)
-        if held_seller_for_leader:
+        if held_seller_for_leader or campaign_owns:
+            why = {
+                True: "a sellable family member is held for the leader to fetch",
+                False: "the family's campaign owns the traveller",
+            }[bool(held_seller_for_leader)]
             log.info(
-                "economy: no vendor trip while a sellable family member is "
-                "held for the leader to fetch; only members already at a "
-                "counter may sell"
+                "economy: no vendor trip while %s; only members already at a "
+                "counter may sell", why,
             )
-            return bag_pressure.VENDOR_MODE_COUNTER
+            return bag_pressure.vendor_pass_mode(
+                False, False, bool(in_run and not held_seller_for_leader))
         trip_worth = bag_pressure.family_town_run_needed(
             free_slots, sellable=sellable_counts)
         # THE ROOM THE TRIP MAKES IS THE FAMILY'S (#1204). One walk to a
@@ -20978,6 +21074,7 @@ class Bridge(discord.Client):
         mode = await self._vendor_pass_mode(
             trip_names, trip_free, trip_sellable, in_run,
             held_seller_for_leader=bool(held_seller_for_leader),
+            campaign_owns=bool(slot.campaign),
         )
         step = bag_pressure.aim_step_in_mode(step, mode)
         if mode == bag_pressure.VENDOR_MODE_NONE:
@@ -21180,6 +21277,8 @@ class Bridge(discord.Client):
             route_sales=route_sales,
             leaving=bag_pressure.leader_leaving(current_aim, aimed),
         )
+        globals().get("_note_vendor_wait_progress", lambda *_a: None)(
+            names, inserted)
         _report_vendor_claim(slot, aimed, inserted)
         return inserted
 
@@ -23647,6 +23746,9 @@ class Bridge(discord.Client):
                 _release_trade_errand, leader, "banker",
             )
             if released:
+                globals().get(
+                    "_note_vendor_wait_empty_trip", lambda *_a, **_k: None
+                )(names, kind="bank")
                 self._log_bank_aim_released(leader, family_stall)
             else:
                 # Not a failure. The column belongs to somebody else now, and
@@ -23833,6 +23935,7 @@ class Bridge(discord.Client):
                 continue
             if await asyncio.to_thread(_insert_bank, move, command):
                 fresh.append(move)
+        globals().get("_note_bank_wait_progress", lambda *_a: None)(names, fresh)
         if walking:
             # LOGGED: a pass that writes nothing and a broken one look
             # identical otherwise (tracker-a369cc8a, restated for the rows).
@@ -34948,7 +35051,21 @@ class Bridge(discord.Client):
         if not names or not leader:
             return False
         if not await asyncio.to_thread(_town_first_hold, names):
-            return False
+            wait_active = globals().get("_vendor_wait_withhold_active")
+            if wait_active is None or not wait_active(names, time.monotonic()):
+                return False
+            if not slot.town_first:
+                log.info("town slot: %s's campaign waits in town for a "
+                         "vendor or bank trip - the learn trips wait for "
+                         "the town trip", leader)
+            slot.hold_for_town("vendor or bank wait trip")
+            column = await asyncio.to_thread(_current_travel_npc, leader)
+            if (column == learnaim.TRAINER_ROLE
+                    and await asyncio.to_thread(_release_learn_aim, leader)):
+                log.warning("town slot: handed %s's trainer walk back so the "
+                            "campaign's town trip can take the column; the "
+                            "learn waits for it", leader)
+            return True
         free = await asyncio.to_thread(_fetch_free_slots, names)
         # THE QUEUE'S OWN CLOCK, so the hold ends when the campaign does:
         # past the resume ceiling `_town_first` sends the run in whoever is
@@ -34973,6 +35090,54 @@ class Bridge(discord.Client):
                         "campaign's town trip can take the column; the learn "
                         "waits for it", leader)
         return True
+
+    async def _vendor_wait_withholds(self, names: list, leader: str) -> bool:
+        """Whether a sustained vendor/bank wait yields the campaign (#1983)."""
+        store = globals().get("_VENDOR_WAIT_WITHHOLD")
+        if store is None:
+            return False
+        now = time.monotonic()
+        key = tuple(sorted(str(n) for n in names))
+        sellable = {
+            n: globals().get("_VENDOR_SELLABLE", {}).get(n, 0) for n in names
+        }
+        bank_fn = globals().get("_bank_wait_seconds")
+        bank_moves, bank_wait = bank_fn(names, now) if bank_fn else (0, 0)
+        fetch_wait = globals().get("_fetch_vendor_wait_seconds")
+        vendor_wait = (
+            await asyncio.to_thread(fetch_wait, names) if fetch_wait else 0
+        )
+        wait_seconds = max(int(vendor_wait or 0), int(bank_wait or 0))
+        mid_run = getattr(self, "_mid_run", None)
+        in_run = bool(await mid_run(names)) if mid_run is not None else False
+        phase = await asyncio.to_thread(_staging_phase, leader)
+        fetch_called = globals().get("_fetch_called_raid_seats")
+        called = (
+            await asyncio.to_thread(fetch_called)
+            if fetch_called is not None else frozenset()
+        )
+        family_farming = globals().get("_family_farming")
+        farming = bool(
+            family_farming and await asyncio.to_thread(family_farming, names)
+        )
+        withholds, state = bag_pressure.vendor_wait_withhold_step(
+            store.get(key),
+            wait_seconds=wait_seconds,
+            sellable_counts=sellable,
+            in_run=in_run,
+            now=now,
+            farming=farming,
+            raid_called=bool(set(names).intersection(called)),
+            staging=bool(phase),
+            bank_moves=bank_moves,
+        )
+        if state is None:
+            store.pop(key, None)
+        else:
+            store[key] = state
+            if state.cooldown_until > now and key in globals().get("_BANK_WAIT_SINCE", {}):
+                globals()["_BANK_WAIT_SINCE"][key] = now
+        return withholds
 
     async def _staging_campaign(self, rows: list, fam: dict | None) -> tuple:
         """(leader, dungeon job) when this family's campaign owns its leader.
@@ -35008,6 +35173,10 @@ class Bridge(discord.Client):
         free, _stuck = await asyncio.to_thread(
             _campaign_bags, names, free, lambda _free: _bag_hold_last_stuck(names))
         withheld = jev_activity.withheld(True, free)
+        if not withheld:
+            wait_withhold = getattr(self, "_vendor_wait_withholds", None)
+            if wait_withhold is not None and await wait_withhold(names, name):
+                return "", ""
         phase = await asyncio.to_thread(_staging_phase, name) if withheld else ""
         if not townslot.campaign_owns_traveller(active, job, withheld, bool(phase)):
             return "", ""
@@ -52952,7 +53121,13 @@ def _plan_bank(names: list) -> "bank.Plan":
         )
         # WHAT THE ITEM PLAN BANKS IS BANKED (#2136): its GUILD_BANK and
         # BANK_PERSONAL routes had no executor, so full bags stayed full.
-        return itemplan_route.merge(plan, routed)
+        merged = itemplan_route.merge(plan, routed)
+        deposits = (
+            sum(1 for m in merged.moves if getattr(m, "verb", "") == bank.DEPOSIT)
+            + len(merged.guild)
+        )
+        globals().get("_note_bank_planned_moves", lambda *_a: None)(names, deposits)
+        return merged
 
 
 # THE GUILD'S BANK FORECAST, READ ONCE PER GUILD BANK CYCLE PER FAMILY
