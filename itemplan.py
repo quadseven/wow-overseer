@@ -1656,6 +1656,8 @@ def _full_banks_gear_vendor_allowed(
         return False
     if not _full_banks_gear_safe_from_quest_and_raid(w, s, me):
         return False
+    if s.req_level > me.level and wearable(s, me):
+        return False
     if not w.ctx.worn_read or (s.tradable and has_sib_upgrade):
         return False
     if not _holder_under_floor_with_full_banks(w, me):

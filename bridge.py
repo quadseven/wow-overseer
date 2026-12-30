@@ -46164,10 +46164,12 @@ def _fetch_seat_auctioneers(map_ids) -> tuple:
 def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
     """The item plan shadow's inputs, read with the passes' own reads (#1973).
 
-    A roster member's equips are the module's gear drive's, so the plan's
-    gear verdict for one is the drive's rule (#2381): a piece the drive
-    declines is not carried for ever as an upgrade. A failed read leaves the
-    item-level verdict, as before."""
+    For every member equipscore can judge, the plan's gear verdict matches
+    what the equip pass (`_scored_equips`) would order, by item guid (#2381,
+    #3731): a declined piece falls on to the plan's next rules, while item
+    level stays the judge only for members equipscore cannot judge. A failed
+    read marks `drive_unread=True` so carried gear is kept.
+    """
     extras = itemplan_reads.read(
         names, family, rows, gear_rows, worn_rows, connect=_connect,
         bank_rows=_fetch_bank_items, guild_setup=_fetch_guild_bank_setup,
@@ -46183,22 +46185,38 @@ def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
         extras, loot_route=_loot_route, house_closed=house_closed,
         inbound=reagentplan.inbound_slots(_craft_plans_of(names)))
     try:
-        roster = set(_fetch_enabled_roster_names())
-        drive = _drive_verdicts([n for n in names if n in roster])
+        drive = _drive_verdicts(names, planned=True)
     except (OSError, pymysql.err.MySQLError) as exc:
         log.warning("itemplan: could not read the gear drive's verdicts: %s", exc)
-        return extras
-    return dataclasses.replace(extras, drive_verdict=drive)
+        unread = dict(extras.unread)
+        unread[itemplan_shadow.WORN_GEAR] = (
+            "equip verdicts read failed: %s" % type(exc).__name__
+        )
+        return dataclasses.replace(extras, drive_unread=True, unread=unread)
+    return dataclasses.replace(extras, drive_verdict=drive, drive_by_guid=True)
 
 
-def _drive_verdicts(names) -> dict:
-    """{member: {entry: verdict}} by the module's gear drive rule (#2381) for
-    the named roster members, read with the equip pass's own reads."""
+def _drive_verdicts(names, *, planned: bool = False) -> dict:
+    """{member: {entry or guid: verdict}} by the equip judge (#2381, #3731).
+
+    `planned=False` (default) returns entry-keyed drive verdicts for
+    `_equip_upgrades`. `planned=True` returns guid-keyed verdicts matching
+    `_scored_equips` (plus `waiting_on_skill`) for `_itemplan_reads`.
+    """
     names = list(names)
     if not names:
         return {}
-    return equipscore.drive_verdicts(
-        _fetch_wearers(names), _fetch_scored_gear(names), names, _jev_item_book())
+    wearers = _fetch_wearers(names)
+    gear_rows = _fetch_scored_gear(names)
+    book = _jev_item_book()
+    if planned:
+        return equipscore.plan_verdicts(
+            wearers, gear_rows, names,
+            keep_names=OWNER_KEEPS,
+            tanks=_fetch_shield_tanks(names),
+            book=book,
+        )
+    return equipscore.drive_verdicts(wearers, gear_rows, names, book)
 
 
 def _sale_guid(sale):

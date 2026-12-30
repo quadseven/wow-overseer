@@ -159,9 +159,11 @@ class Extras:
 
     open_quest_items: Mapping[str, frozenset] | None = None
     gear_verdict: Mapping[tuple, str] | None = None
-    # {member: {entry: verdict}} by the module's gear drive rule, for the
-    # roster members whose equips the drive makes (#2381).
+    # {member: {entry or guid: verdict}} by the equip judge (#2381, #3731).
     drive_verdict: Mapping[str, Mapping[int, str]] | None = None
+    drive_by_guid: bool = False
+    # True when the equip verdict read failed: fail closed and keep gear (#3731).
+    drive_unread: bool = False
     worn: Mapping[str, dict] | None = None
     market: Mapping[int, tuple] | None = None
     # History failed, or the whole price read did. Live listings still stand
@@ -411,7 +413,7 @@ def _context(
         inbound=extras.inbound or {},
         bank_read=extras.bank_free is not None,
         guild_bank_full=guild_full,
-        worn_read=verdicts is not None,
+        worn_read=verdicts is not None and not extras.drive_unread,
         free_slots_read=_free_slots_read(free_slots),
     )
 
@@ -768,11 +770,18 @@ def _verdicts_and_keys(extras: Extras, stacks, characters):
     worn gear and templates. `(None, None)` when they cannot be known."""
     if extras.gear_verdict is not None:
         return extras.gear_verdict, None
+    if extras.drive_unread:
+        # A failed equip verdict read keeps every carried gear stack (#3731).
+        kept = [s for s in stacks if s.carried and s.gear]
+        return (
+            {(s.holder, s.entry): "wear" for s in kept},
+            frozenset(s.key for s in kept),
+        )
     if extras.worn is None or extras.templates is None:
         return None, None
     bag = itemplan_data.verdict_rows(stacks, extras.templates, characters)
     return itemplan_data.upgrade_verdict_selection(
-        extras.worn, bag, extras.drive_verdict
+        extras.worn, bag, extras.drive_verdict, by_guid=extras.drive_by_guid
     )
 
 
@@ -788,7 +797,7 @@ def _missing(extras: Extras, verdicts=None) -> tuple:
     """What the plan ran without, in words, with the reason a read failed."""
     absent = {
         QUEST_LOG: extras.open_quest_items is None,
-        WORN_GEAR: verdicts is None,
+        WORN_GEAR: verdicts is None or extras.drive_unread,
         AUCTION_PRICES: not extras.market,
         GUILD_ROSTER: extras.guild_crafters is None,
         GUILD_ROOM: extras.guild_free is None,

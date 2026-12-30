@@ -427,7 +427,7 @@ def _full_banks_gear_safe(row: dict, quality: int) -> bool:
     fire_res = _int(row.get("fire_res"))
     if fire_res is None or fire_res > 0:
         return False
-    return not (is_bound(row) and _holder_grows_into(row))
+    return not _holder_grows_into(row)
 
 
 def _full_banks_gear_exit(
