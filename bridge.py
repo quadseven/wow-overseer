@@ -45029,6 +45029,32 @@ def _vault_room_note(names: list, forecast, takers, placed, pending,
     _note_vault_room_ask(names, master.name, wanted)
 
 
+_IN_INSTANCE_SQL = (
+    "SELECT name, map_id FROM overseer_snapshot "
+    "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
+)
+
+
+def _in_instance_names(cur, names: list) -> frozenset:
+    """Members in `names` whose live snapshot is inside an instance map."""
+    if not names:
+        return frozenset()
+    sql = _IN_INSTANCE_SQL % ",".join(["%s"] * len(names))
+    try:
+        cur.execute(sql, names)
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return frozenset()
+        raise
+    return frozenset(
+        str(r["name"])
+        for r in cur.fetchall()
+        if r.get("name")
+        and r.get("map_id") is not None
+        and int(r["map_id"]) not in _OUTDOOR_CONTINENT_MAPS
+    )
+
+
 def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     """bankforecast.plan_withdrawals over the guild's live facts; blocking.
 
@@ -45056,6 +45082,10 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
         free = _fetch_free_slots(names)
         with _connect() as conn, conn.cursor() as cur:
             takers = bankforecast.read_withdrawers(cur, names, free)
+            busy = (
+                guildrun.called_raid_seats(_raid_seated_names(cur))
+                | _in_instance_names(cur, names)
+            )
     except pymysql.err.MySQLError:
         log.exception("guild bank: the withdraw rights could not be read; no "
                       "vault stack is taken out this pass")
@@ -45082,7 +45112,7 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
         placed += bankforecast.plan_withdrawals(
             forecast, takers, pending=pending, planned=placed)
     surplus = bankforecast.plan_surplus_withdrawals(
-        forecast, takers, planned=placed, pending=pending)
+        forecast, takers, planned=placed, pending=pending, busy=busy)
     # THE STALL SAYS ITS NAME (#3634): nothing taken out while the vault
     # wants stacks out is the room note's, not a silent pass.
     _vault_room_note(names, forecast, takers, placed, pending, len(surplus))
@@ -52918,6 +52948,12 @@ def _plan_bank(names: list) -> "bank.Plan":
             gift_books=gift_books,
             # WHAT THE ITEM PLAN LEAVES IN A BANK IS NOT FETCHED BACK OUT.
             plan_stays=_bank_plan_stays(names, rows),
+            # AN ABLE ROGUE KEEPS A LOCKBOX IT CAN PICK IN ITS BAGS (#2261).
+            lockpickers={
+                p.name: p.lockpicking
+                for p in _fetch_lock_pickers(names, {})
+                if p.class_id == lockbox.ROGUE
+            },
         )
         # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
         # the resume floor puts its trade goods down, and nothing is fetched back
