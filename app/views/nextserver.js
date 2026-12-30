@@ -1,22 +1,28 @@
 // The Server preview: one v3 verdict read, beside the current Server page.
 //
-// The server decides the verdict, the tier order and which sections are
-// abnormal. This view draws that answer and nothing else: a null says not
+// Drawn in the approved Stitch layout: framed panels, mono figures, and the
+// recent changes sorted by whether they are live or still waiting for a
+// restart. The server decides the verdict, the tier order and which sections
+// are abnormal. This view draws that answer and nothing else: a null says not
 // measured, never zero or green, a stale eye is labeled stale, and what is
 // live and upstream stay collapsed unless the server expanded them. The
 // shared read cache owns visible-only polling, saved copies and last-good
 // answers, so a failed refresh never blanks the screen.
 
-import { html, raw, isHttps, notMeasured, pageHead, pendingRead, readState, sectionHead, state } from "../ui.js";
+import { html, raw, isHttps, kpi, notMeasured, pageHead, pendingRead, readState, state } from "../ui.js";
 import { clock, since, toSeconds } from "../models/time.js";
 
 const READ = "/api/v3/server";
 const TONES = ["ok", "warn", "bad", "unknown", "neutral"];
 const STATES = { ON: "on", PARTIAL: "partial", OFF: "off", UNKNOWN: "not measured" };
+const SOURCE_NAMES = { eye: "the state of the world", whats_live: "what is live", upstream: "upstream versions" };
+const LIVE_STATES = ["deployed", "live-proven"];
+const SHOWN_CHANGES = 8;
 const present = (v) => v !== null && v !== undefined && v !== "";
 const record = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const rows = (v) => (Array.isArray(v) ? v.filter(record) : null);
 const tone = (v) => (TONES.includes(v) ? v : "unknown");
+const sentence = (v) => { const t = String(v || "").trim().toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
 const num = (v) => (present(v) ? String(v) : notMeasured());
 
 // A null or non object row cannot be drawn, but it is named as missing,
@@ -31,16 +37,32 @@ function checked(at, now) {
   return present(at) ? "checked " + since(at, now) : html`checked ${notMeasured()}`;
 }
 
+function panel(title, figure, body, cls) {
+  return html`<section class="ns-panel ${cls}"><div class="ns-head"><h2>${title}</h2>${figure ? html`<span class="ns-num">${figure}</span>` : ""}</div>${body}</section>`;
+}
+
 function verdict(v, staleCopy) {
   const label = v && String(v.label || "").trim() ? v.label : "";
   const tiers = v && present(v.tiers_on) && present(v.tiers_total)
     ? v.tiers_on + " of " + v.tiers_total + " tiers on"
     : html`Tiers ${notMeasured()}`;
   const shown = label ? tone(v.tone) : "unknown";
-  return html`<div class="ns-verdict" data-tone="${staleCopy && shown === "ok" ? "unknown" : shown}">
-    <strong>${label || "Realm not measured"}</strong>
-    <span>${tiers}${v && v.stale ? "; stale eye" : ""}</span>
+  return html`<div class="kpi ns-verdict" data-tone="${staleCopy && shown === "ok" ? "unknown" : shown}">
+    <span class="v">${label || "Realm not measured"}</span>
+    <span class="k">${tiers}${v && v.stale ? "; stale eye" : ""}</span>
   </div>`;
+}
+
+// The figures the page opens with: the verdict, when the world started, and
+// the strip as the server sent it.
+function figures(data, now, staleCopy) {
+  const eye = record(data.eye) ? data.eye : {};
+  const live = record(data.whats_live) ? data.whats_live : {};
+  const started = record(live.realm) ? live.realm.started_at : null;
+  return html`<div class="ns-kpis">${verdict(data.verdict, staleCopy)}
+    ${kpi("World started", present(started) ? since(started, now) : notMeasured())}
+    ${(rows(eye.strip) || []).map((r) => kpi(sentence(r.label), present(r.value) ? r.value : notMeasured()))}</div>
+    ${missingNote("strip", eye.strip)}`;
 }
 
 function tierTone(row, stale) {
@@ -54,7 +76,7 @@ function tier(row, stale) {
   const word = Object.prototype.hasOwnProperty.call(STATES, row.state) ? STATES[row.state] : "not measured";
   const detail = [row.value, row.switch].filter(present);
   return html`<details class="ns-row"${row.expanded ? raw(" open") : ""}>
-    <summary><span class="ns-name">${row.tier || "Unnamed tier"}</span>
+    <summary><span class="ns-name">${sentence(row.tier) || "Unnamed tier"}</span>
       <span class="ns-state" data-tone="${tierTone(row, stale)}">${word}</span></summary>
     <p>${row.headline || notMeasured("Headline not measured")}</p>
     ${detail.length ? html`<p class="ns-meta">${detail.join("; ")}</p>` : ""}
@@ -63,39 +85,72 @@ function tier(row, stale) {
 
 function eyeBody(eye, now, staleCopy) {
   if (!record(eye)) {
-    return html`<p class="ns-note">Eye ${notMeasured()}. No tier is called healthy.</p>`;
+    return html`<p class="ns-note">The state of the world is ${notMeasured()}. No tier is called healthy.</p>`;
   }
   const tiers = rows(eye.tiers);
-  const strip = rows(eye.strip) || [];
-  return html`<p class="ns-meta">Eye ${checked(eye.checked_at, now)}${eye.stale ? "; stale, so this is not a live verdict" : ""}.</p>
-    ${strip.length ? html`<ul class="ns-strip">${strip.map((r) => html`<li><span>${r.label || ""}</span> <strong>${present(r.value) ? r.value : notMeasured()}</strong></li>`)}</ul>` : ""}
-    ${missingNote("strip", eye.strip)}
+  return html`<p class="ns-meta">World ${checked(eye.checked_at, now)}${eye.stale ? "; stale, so this is not a live verdict" : ""}.</p>
     ${tiers && tiers.length ? html`<div class="ns-list">${tiers.map((r) => tier(r, eye.stale || staleCopy))}</div>` : html`<p class="ns-note">Tiers ${notMeasured()}.</p>`}
     ${missingNote("tier", eye.tiers)}`;
 }
 
+// A commit style prefix and a trailing ticket number are for the repository,
+// not for the reader of this page.
+function changeTitle(row) {
+  const title = String(row.title || "").replace(/^[a-z]+(\([^)]*\))?!?:\s*/, "").replace(/\s*\([^()]*#\d+[^()]*\)\s*$/, "").trim();
+  return title ? title.charAt(0).toUpperCase() + title.slice(1) : "Untitled change";
+}
+
 function pull(row, now) {
-  const title = row.title || "Untitled change";
+  const title = changeTitle(row);
   const head = isHttps(row.url)
     ? html`<a class="ns-link" href="${row.url}" target="_blank" rel="noopener">${title}</a>`
-    : title;
-  return html`<li class="ns-item"><div>${head}</div>
-    <p class="ns-meta">${row.component || "component not measured"}; ${present(row.number) ? "#" + row.number : notMeasured()}; ${row.state || notMeasured()}; ${present(row.merged_at) ? "merged " + since(row.merged_at, now) : html`merged ${notMeasured()}`}</p></li>`;
+    : html`<span class="ns-link">${title}</span>`;
+  return html`<li class="ns-item">${head}
+    <span class="ns-meta">${row.component || "component not measured"}; ${present(row.number) ? "#" + row.number : notMeasured()}; ${present(row.merged_at) ? "merged " + since(row.merged_at, now) : html`merged ${notMeasured()}`}</span></li>`;
+}
+
+// Which group a change belongs to. A merged module change runs only after
+// the world restarts; every other merged change goes out with the site.
+function group(row) {
+  if (LIVE_STATES.includes(row.state)) return "live";
+  if (row.state !== "merged") return "unknown";
+  return row.component === "module" ? "restart" : "update";
+}
+const GROUPS = [
+  ["restart", "Waiting for the next world restart"],
+  ["update", "Waiting for the next site update"],
+  ["unknown", "Not measured whether live"],
+  ["live", "Live now"],
+];
+
+function changesBody(live, now) {
+  if (!record(live)) return html`<p class="ns-note">Recent changes ${notMeasured()}.</p>`;
+  const prs = rows(live.prs);
+  const missing = missingNote("recent change", live.prs);
+  if (!prs || (!prs.length && dropped(live.prs))) return html`<p class="ns-note">Recent changes ${notMeasured()}.</p>${missing}`;
+  if (!prs.length) return html`<p class="ns-note">No recent changes in this read.</p>`;
+  const list = (part) => html`<ul class="ns-items">${part.map((r) => pull(r, now))}</ul>`;
+  return html`<p class="ns-meta">${present(live.window_hours) ? "Last " + live.window_hours + " hours, " : ""}${checked(live.prs_checked_at, now)}.</p>
+    ${GROUPS.map(([key, title]) => {
+    const part = prs.filter((r) => group(r) === key);
+    if (!part.length) return "";
+    const rest = part.slice(SHOWN_CHANGES);
+    return html`<div class="ns-group" data-group="${key}"><h3>${title} <span class="ns-num">${part.length}</span></h3>
+      ${list(part.slice(0, SHOWN_CHANGES))}
+      ${rest.length ? html`<details class="ns-more"><summary>Show ${rest.length} more</summary>${list(rest)}</details>` : ""}</div>`;
+  })}${missing}`;
 }
 
 function liveBody(live, now) {
   if (!record(live)) return html`<p class="ns-note">What is live ${notMeasured()}.</p>`;
   const bridge = live.bridge || {};
   const realm = live.realm || {};
-  const prs = rows(live.prs);
   const missing = (Array.isArray(live.unmeasured) ? live.unmeasured : []).filter(Boolean);
-  return html`<p class="ns-meta">${checked(live.checked_at, now)}.</p>
-    <p>Site and bridge ${present(bridge.short) ? bridge.short : notMeasured()}; deployed ${present(bridge.deployed_at) ? since(bridge.deployed_at, now) : notMeasured()}; ship ${present(bridge.ship_pr) ? "#" + bridge.ship_pr : notMeasured()}.</p>
-    <p>Worldserver ${present(realm.state) ? realm.state : notMeasured()}; roll ${present(realm.roll) ? realm.roll : notMeasured()}; module ${present(realm.module_short) ? realm.module_short : notMeasured()}; started ${present(realm.started_at) ? since(realm.started_at, now) : notMeasured()}.</p>
-    ${missing.length ? html`<p class="ns-note">Not measured: ${missing.join(", ")}.</p>` : ""}
-    <p class="ns-meta">Recent changes ${present(live.prs_state) ? live.prs_state : notMeasured()}; ${checked(live.prs_checked_at, now)}${present(live.window_hours) ? "; last " + live.window_hours + " hours" : ""}.</p>
-    ${prs ? (prs.length ? html`<ul class="ns-items">${prs.map((r) => pull(r, now))}</ul>` : dropped(live.prs) ? html`<p class="ns-note">Recent changes ${notMeasured()}.</p>` : html`<p class="ns-note">No recent changes in this read.</p>`) : html`<p class="ns-note">Recent changes ${notMeasured()}.</p>`}
-    ${missingNote("recent change", live.prs)}`;
+  return html`<p class="ns-meta">Versions ${checked(live.checked_at, now)}.</p>
+    <p>Site and bridge: version ${present(bridge.short) ? bridge.short : notMeasured()}, went live ${present(bridge.deployed_at) ? since(bridge.deployed_at, now) : notMeasured()}, newest change ${present(bridge.ship_pr) ? "#" + bridge.ship_pr : notMeasured()}.</p>
+    <p>Game server: ${present(realm.state) ? String(realm.state).toLowerCase() : notMeasured()}, started ${present(realm.started_at) ? since(realm.started_at, now) : notMeasured()}, module ${present(realm.module_short) ? realm.module_short : notMeasured()}.</p>
+    ${present(realm.roll) ? html`<p class="ns-meta">Installed: ${realm.roll}.</p>` : ""}
+    ${missing.length ? html`<p class="ns-note">Not measured: ${missing.map((m) => (m === "prs" ? "whether every recent change is live" : m)).join(", ")}.</p>` : ""}`;
 }
 
 function upstreamRow(row, now) {
@@ -141,12 +196,17 @@ function staleNotice(read, payload) {
   return html`<p class="ns-notice"><strong>Saved copy.</strong> ${age} Reading the world for fresh data.</p>`;
 }
 
+function count(live) {
+  const prs = record(live) ? rows(live.prs) : null;
+  return prs && prs.length ? prs.length + (prs.length === 1 ? " change" : " changes") : "";
+}
+
 function notices(read, payload) {
   const out = [staleNotice(read, payload)];
   if (payload.partial) {
     const down = Object.entries(payload.sources || {})
       .filter(([, s]) => ["failed", "partial"].includes((s || {}).state))
-      .map(([name]) => name);
+      .map(([name]) => SOURCE_NAMES[name] || name);
     out.push(html`<p class="ns-notice"><strong>Some data is missing.</strong> ${down.length ? "Did not fully answer: " + down.join(", ") + "." : ""}</p>`);
   }
   return out;
@@ -214,12 +274,15 @@ export default {
     const now = !staleCopy && present(payload.generated_at) ? payload.generated_at : undefined;
     const data = payload.data;
     return html`<div class="nextserver">${headFor(read, payload, staleCopy)}${notices(read, payload)}
-      ${verdict(data.verdict, staleCopy)}
-      <section class="section">${sectionHead("01", "Tiers, abnormal first")}${eyeBody(data.eye, now, staleCopy)}</section>
-      <section class="section">${sectionHead("02", "Depth")}
-        ${fold("What is live", data.whats_live, liveBody(data.whats_live, now))}
-        ${fold("Upstream", data.upstream, upstreamBody(data.upstream, now))}
-      </section>
+      ${figures(data, now, staleCopy)}
+      <div class="ns-cols">
+        ${panel("The world, layer by layer", "", eyeBody(data.eye, now, staleCopy), "ns-tiers")}
+        ${panel("What changed", count(data.whats_live), changesBody(data.whats_live, now), "ns-changes")}
+        <div class="ns-depth">
+          ${fold("What is live", data.whats_live, liveBody(data.whats_live, now))}
+          ${fold("Upstream versions", data.upstream, upstreamBody(data.upstream, now))}
+        </div>
+      </div>
     </div>`;
   },
 };

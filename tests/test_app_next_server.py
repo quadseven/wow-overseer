@@ -243,7 +243,7 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         payload["data"]["upstream"] = None
         out = render(payload=payload, saved=True)["markup"]
         self.assertIn("Some data is missing", out)
-        self.assertIn("eye, upstream", out)
+        self.assertIn("the state of the world, upstream versions", out)
         self.assertIn("Saved copy", out)
         self.assertIn("No tier is called healthy", out)
         self.assertIn("Upstream", out)
@@ -257,7 +257,7 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         payload["data"]["verdict"]["tone"] = "ok"
         payload["data"]["eye"]["tiers"][0]["state"] = "ON"
         fresh = render(payload=payload)["markup"]
-        self.assertIn("Eye checked 5s ago", fresh)
+        self.assertIn("World checked 5s ago", fresh)
         self.assertIn('data-tone="ok"', fresh)
         cases = [
             ({"saved": True}, "Saved copy."),
@@ -268,7 +268,7 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
             out = render(payload=payload, **over)["markup"]
             self.assertIn(word, out)
             self.assertIn("Server data generated 2h ago.", out)
-            self.assertIn("Eye checked 2h ago", out)
+            self.assertIn("World checked 2h ago", out)
             self.assertNotIn("checked 5s ago", out)
             self.assertNotIn('data-tone="ok"', out)
         failed = render(payload=payload, failures=1, error="down")["markup"]
@@ -277,6 +277,52 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         out = render(payload=payload, saved=True)["markup"]
         self.assertIn("Server data age", out)
         self.assertNotIn("data generated", out)
+
+    def test_changes_are_sorted_by_whether_they_are_live(self):
+        def change(number, component, state, title="Mend it"):
+            return {
+                "component": component,
+                "number": number,
+                "title": title,
+                "state": state,
+                "merged_at": AT - 60,
+                "url": "https://example.com/pull/%d" % number,
+            }
+
+        payload = envelope()
+        payload["data"]["whats_live"]["prs"] = [
+            change(1, "bridge", "deployed", "feat(site): draw the map (#12)"),
+            change(2, "module", "merged"),
+            change(3, "bridge", "merged"),
+            change(4, "bridge", "unknown"),
+            change(5, "bridge", "live-proven"),
+        ]
+        out = render(payload=payload)["markup"]
+        groups = {
+            key: [int(n) for n in re.findall(r"example\.com/pull/(\d+)", body)]
+            for key, body in re.findall(
+                r'data-group="(\w+)">(.*?)(?=data-group=|<div class="ns-depth">)',
+                out,
+                re.S,
+            )
+        }
+        self.assertEqual(
+            groups, {"restart": [2], "update": [3], "unknown": [4], "live": [1, 5]}
+        )
+        self.assertIn(">Draw the map</a>", out)
+        self.assertIn("5 changes", out)
+
+    def test_a_long_group_keeps_the_rest_one_tap_away(self):
+        payload = envelope()
+        first = payload["data"]["whats_live"]["prs"][0]
+        payload["data"]["whats_live"]["prs"] = [
+            dict(first, number=n, state="deployed") for n in range(1, 12)
+        ]
+        out = render(payload=payload)["markup"]
+        shown, hidden = out.split('<details class="ns-more">')
+        self.assertEqual(shown.count("; #"), 8)
+        self.assertIn("Show 3 more", hidden)
+        self.assertIn("; #11;", hidden)
 
     def test_a_malformed_section_is_open_like_a_null_section(self):
         nulls = envelope()
