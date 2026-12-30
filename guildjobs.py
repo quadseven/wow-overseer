@@ -3911,6 +3911,20 @@ def rotate_reads(names, offset, limit):
     return chosen, (start + limit) % len(names)
 
 
+def rotation_start(now, limit, cycle_seconds) -> int:
+    """Where a read rotation starts when the process holds no place for it.
+
+    The place lives in memory and the bridge restarts with every deploy, after
+    a few passes. Started at the front each time, the rotation never reached
+    the members at the end of the list (test_supply_rotation_start). The clock
+    moves one window a cycle, so a restart goes on about where the last
+    process was.
+    """
+    if cycle_seconds <= 0:
+        return 0
+    return int(now // cycle_seconds) * limit
+
+
 def supply_reads(names, looped, offset, limit):
     """(the food vendor reads this pass, the offset for the next pass): the
     members in a death loop (`looped`) first, then rotate_reads over the rest
