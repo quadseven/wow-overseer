@@ -321,7 +321,7 @@ QUESTS_SQL = (
     "JOIN acore_world.quest_template q ON q.ID = s.quest "
     "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE s.status = 3 AND c.name IN ({holes}) AND (q.QuestSortID IN ({zones}) "
-    "OR q.ID IN (%s))" % ", ".join(str(q) for q in ATTUNEMENT_QUESTS)
+    "OR q.ID IN (%s))" % ", ".join(str(q) for q in ATTUNEMENT_QUESTS)  # noqa: S608 - ATTUNEMENT_QUESTS is a tuple of integer constants
 )
 # The bosses of each door's map, and their loot (map_server's dungeon plan
 # reads, narrowed to green and better). The world does not change under a

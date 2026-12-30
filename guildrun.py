@@ -2229,21 +2229,25 @@ def _bad_record_rates(went: list) -> dict:
     return out
 
 
+def _record_start(starts: dict, row: dict, fallback) -> None:
+    """Record the newest start timestamp for one guild-run row."""
+    guild = str(row.get("guild") or "")
+    keyword = str(row.get("keyword") or "")
+    started = row.get("created_at") or fallback
+    if not guild or not keyword or started is None:
+        return
+    key = (guild, keyword)
+    if key not in starts or started > starts[key]:
+        starts[key] = started
+
+
 def _latest_starts(went: list, active, now) -> dict:
     """(guild, keyword) -> newest start time across entered and active runs."""
     starts: dict = {}
     for row in went:
-        key = (str(row.get("guild") or ""), str(row.get("keyword") or ""))
-        started = row.get("created_at") or row.get("ended_at")
-        if key[0] and key[1] and started is not None:
-            if key not in starts or started > starts[key]:
-                starts[key] = started
+        _record_start(starts, row, row.get("ended_at"))
     for row in active or ():
-        key = (str(row.get("guild") or ""), str(row.get("keyword") or ""))
-        started = row.get("created_at") or now
-        if key[0] and key[1] and started is not None:
-            if key not in starts or started > starts[key]:
-                starts[key] = started
+        _record_start(starts, row, now)
     return starts
 
 
