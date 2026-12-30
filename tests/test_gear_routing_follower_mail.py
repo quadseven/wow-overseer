@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+import math
 from pathlib import Path
 import types
 import unittest
@@ -62,6 +64,19 @@ class _FakeConn:
         return self._cur
 
 
+def _snap(name, map_id=0, x=-6653.9, y=-2174.3, in_combat=0, health=1000):
+    return {
+        "name": name,
+        "map_id": map_id,
+        "zone_id": 3,
+        "pos_x": x,
+        "pos_y": y,
+        "pos_z": 240.0,
+        "in_combat": in_combat,
+        "health": health,
+    }
+
+
 class FollowerLeaderWalkTests(unittest.TestCase):
     def _env(self, states, busy_rows=None, roster_rows=None):
         if roster_rows is None:
@@ -77,9 +92,12 @@ class FollowerLeaderWalkTests(unittest.TestCase):
         calls.append(states)
         conn = _FakeConn(calls)
         return {
+            "math": math,
             "guildroute": guildroute,
             "raidteams": raidteams,
             "townslot": townslot,
+            "FOLLOWER_BESIDE_LEADER_YARDS": 100.0,
+            "NOT_BESIDE_LEADER": "not beside its leader",
             "pymysql": types.SimpleNamespace(
                 err=types.SimpleNamespace(MySQLError=RuntimeError)
             ),
@@ -99,47 +117,110 @@ class FollowerLeaderWalkTests(unittest.TestCase):
             },
         }
 
-    def test_idle_family_leader_walks_for_follower_upgrades(self):
-        # Source: #3745 -- idle leader walks for a follower's waiting upgrade mail.
+    def test_default_via_leader_false_preserves_main_contract_for_other_callers(self):
+        # Source: #3745 -- without via_leader=True, a follower stays NOT_LEADING
+        # and the primary family's own leader stays outside leader_of (as on main).
+        states = [_snap("FollowerB"), _snap("LeaderA")]
+        ns = _load_bridge_funcs(
+            "_busy_family_leaders",
+            "_holder_beside_leader",
+            "_route_walkers",
+            env=self._env(states),
+        )
+        walkers = ns["_route_walkers"](
+            ["FollowerB", "LeaderA"], ["LeaderA", "FollowerA"]
+        )
+        self.assertEqual("FollowerB", walkers["FollowerB"].name)
+        self.assertEqual(guildroute.NOT_LEADING, walkers["FollowerB"].unwalkable)
+        self.assertEqual("LeaderA", walkers["LeaderA"].name)
+        self.assertEqual(guildroute.NOT_LEADING, walkers["LeaderA"].unwalkable)
+
+    def test_idle_family_leader_walks_for_follower_standing_beside_it(self):
+        # Source: #3745 -- idle leader walks for a follower that is alive, out of
+        # combat, on the same map, and within 100 yards of its leader.
         states = [
-            {
-                "name": "LeaderB",
-                "map_id": 0,
-                "zone_id": 3,
-                "pos_x": -6653.9,
-                "pos_y": -2174.3,
-                "pos_z": 240.0,
-                "in_combat": 0,
-            }
+            _snap("LeaderB", map_id=0, x=-6653.9, y=-2174.3),
+            _snap("FollowerB", map_id=0, x=-6640.0, y=-2170.0),
         ]
         busy_rows = [{"name": "LeaderB", "job": "quest", "travel_npc": ""}]
         ns = _load_bridge_funcs(
             "_busy_family_leaders",
+            "_holder_beside_leader",
             "_route_walkers",
             env=self._env(states, busy_rows=busy_rows),
         )
-        walkers = ns["_route_walkers"](["FollowerB"], ["LeaderA", "FollowerA"])
+        walkers = ns["_route_walkers"](
+            ["FollowerB"], ["LeaderA", "FollowerA"], via_leader=True
+        )
         w = walkers["FollowerB"]
         self.assertEqual("LeaderB", w.name)
         self.assertEqual("", w.unwalkable)
         self.assertEqual("FamB", w.cohort)
         self.assertFalse(w.by_row)
 
+    def test_follower_not_beside_leader_refuses_with_not_beside_reason(self):
+        # Source: #3745 -- far away on same map, different map, dead, or in combat
+        # must not spend a leader walk; plan_mail_runs logs "is not beside its leader".
+        cases = [
+            (
+                "far_same_map",
+                _snap("LeaderB", map_id=0, x=1929.0, y=-2660.0),
+                _snap("FollowerB", map_id=0, x=-6819.0, y=-2200.0),
+            ),
+            (
+                "different_map",
+                _snap("LeaderB", map_id=1, x=-6653.9, y=-2174.3),
+                _snap("FollowerB", map_id=0, x=-6653.9, y=-2174.3),
+            ),
+            (
+                "dead_holder",
+                _snap("LeaderB", map_id=0, x=-6653.9, y=-2174.3),
+                _snap("FollowerB", map_id=0, x=-6653.9, y=-2174.3, health=0),
+            ),
+            (
+                "combat_holder",
+                _snap("LeaderB", map_id=0, x=-6653.9, y=-2174.3),
+                _snap("FollowerB", map_id=0, x=-6653.9, y=-2174.3, in_combat=1),
+            ),
+        ]
+        route = types.SimpleNamespace(
+            holder="FollowerB",
+            taker="Wearer1",
+            name="Green Mantle",
+            guid=1234,
+            gain=42,
+            family=True,
+            alternates=(),
+        )
+        for label, leader_snap, holder_snap in cases:
+            with self.subTest(label):
+                busy_rows = [{"name": "LeaderB", "job": "quest", "travel_npc": ""}]
+                ns = _load_bridge_funcs(
+                    "_busy_family_leaders",
+                    "_holder_beside_leader",
+                    "_route_walkers",
+                    env=self._env([leader_snap, holder_snap], busy_rows=busy_rows),
+                )
+                walkers = ns["_route_walkers"](
+                    ["FollowerB"], ["LeaderA", "FollowerA"], via_leader=True
+                )
+                w = walkers["FollowerB"]
+                self.assertEqual("FollowerB", w.name)
+                self.assertEqual("not beside its leader", w.unwalkable)
+                plan = guildroute.plan_mail_runs(
+                    [route], walkers, {}, 0, family_only=False
+                )
+                self.assertEqual((), plan.runs)
+                self.assertTrue(
+                    any("FollowerB is not beside its leader" in n for n in plan.notes),
+                    plan.notes,
+                )
+
     def test_busy_leader_on_town_errand_dungeon_or_raid_does_not_walk_for_follower(
         self,
     ):
         # Source: #3745 -- leader owned by town errand, dungeon, raid, or busy_leaders stays hands-off.
-        states = [
-            {
-                "name": "FollowerB",
-                "map_id": 0,
-                "zone_id": 3,
-                "pos_x": -6653.9,
-                "pos_y": -2174.3,
-                "pos_z": 240.0,
-                "in_combat": 0,
-            }
-        ]
+        states = [_snap("FollowerB")]
         for job, travel_npc in (
             ("quest", "vendor"),
             ("dungeon:dm", ""),
@@ -148,6 +229,7 @@ class FollowerLeaderWalkTests(unittest.TestCase):
         ):
             ns = _load_bridge_funcs(
                 "_busy_family_leaders",
+                "_holder_beside_leader",
                 "_route_walkers",
                 env=self._env(
                     states,
@@ -156,31 +238,27 @@ class FollowerLeaderWalkTests(unittest.TestCase):
                     ],
                 ),
             )
-            walkers = ns["_route_walkers"](["FollowerB"], ["LeaderA", "FollowerA"])
+            walkers = ns["_route_walkers"](
+                ["FollowerB"], ["LeaderA", "FollowerA"], via_leader=True
+            )
             w = walkers["FollowerB"]
             self.assertEqual("FollowerB", w.name)
             self.assertEqual(guildroute.NOT_LEADING, w.unwalkable)
 
     def test_busy_leaders_from_town_slot_blocks_follower_walk(self):
-        states = [
-            {
-                "name": "FollowerB",
-                "map_id": 0,
-                "zone_id": 3,
-                "pos_x": -6653.9,
-                "pos_y": -2174.3,
-                "pos_z": 240.0,
-                "in_combat": 0,
-            }
-        ]
+        states = [_snap("FollowerB")]
         busy_rows = [{"name": "LeaderB", "job": "quest", "travel_npc": ""}]
         ns = _load_bridge_funcs(
             "_busy_family_leaders",
+            "_holder_beside_leader",
             "_route_walkers",
             env=self._env(states, busy_rows=busy_rows),
         )
         walkers = ns["_route_walkers"](
-            ["FollowerB"], ["LeaderA", "FollowerA"], busy_leaders=frozenset({"LeaderB"})
+            ["FollowerB"],
+            ["LeaderA", "FollowerA"],
+            busy_leaders=frozenset({"LeaderB"}),
+            via_leader=True,
         )
         self.assertEqual(guildroute.NOT_LEADING, walkers["FollowerB"].unwalkable)
 
@@ -193,8 +271,6 @@ class FollowerLeaderWalkTests(unittest.TestCase):
     def test_gear_routing_once_prioritizes_family_members_before_mailbox_cap(self):
         # Source: #3745 -- a family member past index 20 in report.routes is still
         # passed to _holders_at_mailbox ahead of the GUILD_ROUTE_MAILBOX_CHECKS cap.
-        import asyncio
-
         checked = []
 
         async def _to_thread(fn, *a, **k):
@@ -265,6 +341,62 @@ class FollowerLeaderWalkTests(unittest.TestCase):
         asyncio.run(ns["_gear_routing_once"](me, fetch=False))
         self.assertEqual(20, len(checked))
         self.assertIn("FollowerB", checked)
+
+    def test_walk_route_holders_prioritizes_all_roster_cohorts_before_cap(self):
+        # Source: #3745 -- a second-cohort follower (not in primary family `own`)
+        # past index 20 in waiting routes still reaches _route_walkers with via_leader=True.
+        seen_call = {}
+
+        async def _to_thread(fn, *a, **k):
+            return fn(*a, **k)
+
+        def _fake_route_walkers(holders, family_names, row_walks, escort, **kw):
+            seen_call["holders"] = list(holders)
+            seen_call["family_names"] = list(family_names)
+            seen_call["via_leader"] = kw.get("via_leader")
+            return {}
+
+        waiting = [
+            types.SimpleNamespace(holder="Outsider%02d" % i) for i in range(25)
+        ] + [types.SimpleNamespace(holder="FollowerB")]
+        ns = _load_bridge_funcs(
+            "_walk_route_holders",
+            env={
+                "asyncio": types.SimpleNamespace(to_thread=_to_thread),
+                "time": types.SimpleNamespace(monotonic=lambda: 100.0),
+                "guildroute": types.SimpleNamespace(
+                    MAIL_RUNS_PER_DAY=10,
+                    DAY_SECONDS=86400,
+                    live_runs=lambda runs, _now: dict(runs),
+                    runs_today=lambda _starts, _now, posted: posted,
+                    plan_mail_runs=lambda *a, **k: types.SimpleNamespace(
+                        runs=(), notes=()
+                    ),
+                ),
+                "GUILD_ROUTE_MAILBOX_CHECKS": 20,
+                "_route_walkers": _fake_route_walkers,
+                "_route_letters_today": lambda: 0,
+                "_route_walks_today": lambda: 0,
+                "_log_capped": lambda *a, **k: None,
+            },
+        )
+        me = types.SimpleNamespace(
+            _guild_mail_runs={},
+            _guild_mail_run_starts=[],
+            _mail_walk_unsupported_until=0.0,
+        )
+        asyncio.run(
+            ns["_walk_route_holders"](
+                me,
+                waiting,
+                ["LeaderA", "FollowerA"],
+                priority_names=["LeaderA", "FollowerA", "LeaderB", "FollowerB"],
+                via_leader=True,
+            )
+        )
+        self.assertEqual(20, len(seen_call["holders"]))
+        self.assertIn("FollowerB", seen_call["holders"])
+        self.assertTrue(seen_call["via_leader"])
 
 
 if __name__ == "__main__":
