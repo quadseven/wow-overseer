@@ -7921,6 +7921,28 @@ def _fetch_module_crossing() -> str:
     return str((row or {}).get("value") or "")
 
 
+# WHETHER THE MODULE KEEPS NON-HEAD FAMILY SEATS AT THE MEETING STONE (#2571).
+# Its build report carries `stone_stander = stone` when it does; no row or no
+# overseer_build table fails closed to today's behaviour.
+_MODULE_STONE_STANDER_SQL = (
+    "SELECT value FROM overseer_build WHERE name = 'stone_stander'"
+)
+
+
+def _fetch_module_stone_stander() -> bool:
+    """Whether the module's build report declares `stone_stander = stone`."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_MODULE_STONE_STANDER_SQL)
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return False
+        log.warning("raid stone: reading overseer_build stone_stander failed: %s", exc)
+        return False
+    return stonegather.family_clickers_supported((row or {}).get("value"))
+
+
 # The family column arrives with tracker-f8b83909's SQL; a roster without it
 # is one family, keyed ''. A roster without the campaign columns cannot run a
 # queue at all, and reads as nobody.
@@ -17685,13 +17707,18 @@ class Bridge(discord.Client):
         books = self.__dict__.setdefault("_raid_stone_asked", {})
         for gone in set(books) - {order[1] for order in orders}:
             del books[gone]
+        if not orders:
+            return False
+        allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
         moved = False
         for order in orders:
             book = books.setdefault(order[1], {"seats": {}, "released": False})
-            moved = await self._raid_stone_step(order, book) or moved
+            moved = await self._raid_stone_step(
+                order, book, allow_family=allow_family) or moved
         return moved
 
-    async def _raid_stone_step(self, order, book: dict) -> bool:
+    async def _raid_stone_step(self, order, book: dict, *,
+                               allow_family: bool | None = None) -> bool:
         """Summon one seat for one order, or let its pair go. True for a summon."""
         family, _queue_id, seats, stone, inside = order
         now = time.monotonic()
@@ -17700,10 +17727,16 @@ class Bridge(discord.Client):
         if stonegather.gathered(seats, stone, inside, asked):
             await self._raid_stone_release(family, stone, book)
             return False
-        step = stonegather.summon(seats, stone, inside, asked)
+        if allow_family is None:
+            allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
+        step = stonegather.summon(
+            seats, stone, inside, asked, allow_family=allow_family)
         if step is None:
-            if not book["released"] and len(stonegather.clickers(seats, stone)) < 2:
-                await self._raid_stone_regather(family, seats, stone, book)
+            if (not book["released"]
+                    and len(stonegather.clickers(
+                        seats, stone, allow_family=allow_family)) < 2):
+                await self._raid_stone_regather(
+                    family, seats, stone, book, allow_family=allow_family)
             return False
         answer = await self._raid_stone_summon(step)
         said = answer.get("detail") or answer.get("status") or "no answer"
@@ -17717,7 +17750,8 @@ class Bridge(discord.Client):
         return True
 
     async def _raid_stone_regather(self, family: str, seats, stone,
-                                   book: dict) -> None:
+                                   book: dict, *,
+                                   allow_family: bool = False) -> None:
         """Send up to two raid seats to the stone when an active raid has no pair."""
         walks = await asyncio.to_thread(_raid_stone_active_walks)
         pending = book.setdefault("walk_pending", set())
@@ -17729,7 +17763,8 @@ class Bridge(discord.Client):
             pending.discard(name)
             if walk is None or not walk.no_try:
                 tries[name] = tries.get(name, 0) + 1
-        step = stonegather.regather(seats, stone, walks, tries)
+        step = stonegather.regather(
+            seats, stone, walks, tries, allow_family=allow_family)
         for name in step.walkers:
             row_id = await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
                 "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
