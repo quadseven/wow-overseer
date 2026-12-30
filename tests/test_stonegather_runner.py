@@ -65,6 +65,7 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_raid_stone", lambda cur, keyword: STONE),
             mock.patch.object(bridge, "_errand_names", return_value=set()),
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
+            mock.patch.object(bridge, "_raid_stone_active_walks", return_value={}),
             mock.patch.dict(bridge._RAID_STONE_BUSY, clear=True),
             mock.patch.dict(bridge._RAID_STONE_WAIT, clear=True),
             mock.patch.dict(bridge._RAID_STONE_HELD, clear=True),
@@ -211,6 +212,7 @@ class TheGuildIsPickedByWhoCanCome(_World):
 class _Bridge:
     _raid_stone_once = bridge.Bridge._raid_stone_once
     _raid_stone_step = bridge.Bridge._raid_stone_step
+    _raid_stone_regather = bridge.Bridge._raid_stone_regather
     _raid_stone_summon = bridge.Bridge._raid_stone_summon
     _raid_stone_release = bridge.Bridge._raid_stone_release
     _raid_stone_hold = bridge.Bridge._raid_stone_hold
@@ -364,6 +366,60 @@ class TheRaidIsSummoned(_World):
         bridge._RAID_STONE_WAIT["Zed"] = (now, now)
         self.assertFalse(self.once(order=False))
         self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
+
+    def test_an_active_raid_without_two_at_the_stone_sends_a_new_pair(self):
+        # Ticket #2571: order started with nobody at the stone while seats are far.
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 900.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 800.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+            "Lil": stonegather.Seat("Lil", "healer", 1, group=9),
+        }
+        bridge._RAID_STONE_HELD.clear()
+        self.assertFalse(self.once())
+        walk = "walk-to-spawn gameobject:700 max:20000 stay:2400"
+        self.assertEqual(self.rows, [("Bo", "job", walk, ""), ("Ana", "job", walk, "")])
+        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Ana", "Bo"})
+        self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
+
+    def test_one_at_the_stone_asks_for_one_more_and_does_not_repeat_walk(self):
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 102.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 800.0, 200.0, group=9),
+            "Cy": stonegather.Seat("Cy", "dps", 0, 900.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+        }
+        bridge._RAID_STONE_HELD["Zed"] = {"Ana"}
+        self.assertFalse(self.once())
+        walk = "walk-to-spawn gameobject:700 max:20000 stay:2400"
+        self.assertEqual(self.rows, [("Bo", "job", walk, "")])
+        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Ana", "Bo"})
+        self.rows.clear()
+        walks = {"Bo": stonegather.Walk(60.0, True)}
+        with mock.patch.object(bridge, "_raid_stone_active_walks", return_value=walks):
+            self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Ana", "Bo"})
+
+    def test_another_groups_member_is_not_pulled_to_the_stone(self):
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 102.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 200.0, 200.0, group=4),
+            "Cy": stonegather.Seat("Cy", "dps", 0, 900.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+        }
+        self.assertFalse(self.once())
+        self.assertEqual([row[0] for row in self.rows], ["Cy"])
+
+    def test_a_released_order_does_not_regather(self):
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 800.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+        }
+        self.this._raid_stone_asked = {7: {"seats": {}, "released": True}}
+        bridge._RAID_STONE_HELD.clear()
+        self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
 
 
 class TheOrdersUnderWay(_World):

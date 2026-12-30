@@ -170,10 +170,22 @@ def clickers(seats, stone) -> tuple:
     return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
 
 
-def _may_walk(seat: Seat, stone, walks: dict) -> bool:
+def raid_group(seats) -> int:
+    """The active raid's group id, or 0 before the raid has formed."""
+    for seat in seats:
+        if seat.head and seat.group:
+            return seat.group
+    for seat in seats:
+        if seat.family and seat.group:
+            return seat.group
+    return 0
+
+
+def _may_walk(seat: Seat, stone, walks: dict, raid: int = 0) -> bool:
     walk = walks.get(seat.name)
     rested = walk is None or (not walk.open and walk.age >= WALK_REST_SECONDS)
-    free = not (seat.head or seat.family or seat.busy or seat.group)
+    other_group = bool(seat.group) and seat.group != raid
+    free = not (seat.head or seat.family or seat.busy or other_group)
     return (
         free
         and seat.alive
@@ -184,13 +196,18 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
 
 
 def pair(
-    seats, stone, walks: dict, waited: float, limit: float = PAIR_WAIT_SECONDS
+    seats,
+    stone,
+    walks: dict,
+    waited: float,
+    limit: float = PAIR_WAIT_SECONDS,
+    raid: int = 0,
 ) -> Pair:
     """Whether two seats stand at the stone, or who walks there next.
 
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
     `waited` is how long the order has waited for the pair, `limit` the longest
-    it does (pair_wait).
+    it does (pair_wait); `raid` is the active raid's group id (0 before start).
     """
     there = clickers(seats, stone)
     if len(there) >= 2:
@@ -209,7 +226,7 @@ def pair(
     ]
     want = 2 - len(there) - len(coming)
     near = sorted(
-        (s for s in seats if s.name not in there and _may_walk(s, stone, walks)),
+        (s for s in seats if s.name not in there and _may_walk(s, stone, walks, raid)),
         key=lambda s: (yards(s, stone), s.name),
     )
     walkers = tuple(s.name for s in near[: max(0, want)])

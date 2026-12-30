@@ -6850,6 +6850,12 @@ def _raid_stone_walks(cur) -> dict:
     return walks
 
 
+def _raid_stone_active_walks() -> dict:
+    """name -> stonegather.Walk, read for an active raid that needs a pair."""
+    with _connect() as conn, conn.cursor() as cur:
+        return _raid_stone_walks(cur)
+
+
 def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                      seats: list) -> str:
     """Why a raid order waits for two at the stone, "" when it may start.
@@ -17285,6 +17291,8 @@ class Bridge(discord.Client):
             return False
         step = stonegather.summon(seats, stone, inside, asked)
         if step is None:
+            if not book["released"] and len(stonegather.clickers(seats, stone)) < 2:
+                await self._raid_stone_regather(family, seats, stone)
             return False
         answer = await self._raid_stone_summon(step)
         said = answer.get("detail") or answer.get("status") or "no answer"
@@ -17296,6 +17304,20 @@ class Bridge(discord.Client):
                  campaignqueue._family(family), step.clicker, step.helper, step.who,
                  said)
         return True
+
+    async def _raid_stone_regather(self, family: str, seats, stone) -> None:
+        """Send up to two seats to the stone when an active raid has no pair."""
+        walks = await asyncio.to_thread(_raid_stone_active_walks)
+        step = stonegather.pair(
+            seats, stone, walks, 0.0, raid=stonegather.raid_group(seats))
+        for name in step.walkers:
+            await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
+                "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
+        _RAID_STONE_HELD[family] = set(step.names)
+        self._raid_stone_hold()
+        if step.walkers:
+            log.info("raid stone: %s: %s",
+                     campaignqueue._family(family), step.why)
 
     async def _raid_stone_summon(self, step) -> dict:
         """Write one summon at the stone and wait for its answer."""

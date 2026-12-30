@@ -83,6 +83,25 @@ class ThePair(unittest.TestCase):
         step = self.step([*seats, seat("Ana", 3)])
         self.assertEqual((step.ready, step.clickers), (False, ("Ana",)))
 
+    def test_an_active_raid_may_walk_its_own_members_and_not_another_group(self):
+        # Ticket #2571: once the raid forms (group=9), its own non-family seats
+        # may still walk to the stone while seats in another group (group=4) may not.
+        head = seat("Zed", 5000, head=True, family=True, group=9)
+        kin = seat("Yan", 50, family=True, group=9)
+        own = seat("Ana", 800, group=9)
+        ungrouped = seat("Bo", 900, group=0)
+        other = seat("Cy", 100, group=4)
+        seats = (head, kin, own, ungrouped, other)
+        self.assertEqual(stonegather.raid_group(seats), 9)
+        self.assertEqual(stonegather.raid_group((kin, own)), 9)
+        self.assertEqual(stonegather.raid_group((own, ungrouped)), 0)
+        step = stonegather.pair(seats, STONE, {}, 0.0, raid=9)
+        self.assertFalse(step.ready)
+        self.assertEqual(step.walkers, ("Ana", "Bo"))
+        # Before the raid starts (raid=0), a grouped seat is still skipped.
+        before = stonegather.pair(seats, STONE, {}, 0.0)
+        self.assertEqual(before.walkers, ("Bo",))
+
 
 class TheSummon(unittest.TestCase):
     PAIR = (seat("Ana", 2, role="dps"), seat("Bo", 6, role="dps"))
