@@ -976,6 +976,22 @@ def _enchant_fire_res(
     return total
 
 
+_DEFAULT_BOOK: ItemBook | None = None
+_DEFAULT_BOOK_LOADED = False
+
+
+def default_item_book() -> ItemBook | None:
+    """ItemBook loaded once from the module directory, or None if unavailable."""
+    global _DEFAULT_BOOK, _DEFAULT_BOOK_LOADED
+    if not _DEFAULT_BOOK_LOADED:
+        _DEFAULT_BOOK_LOADED = True
+        try:
+            _DEFAULT_BOOK = ItemBook.load(os.path.dirname(os.path.abspath(__file__)))
+        except (OSError, ValueError, KeyError):
+            _DEFAULT_BOOK = None
+    return _DEFAULT_BOOK
+
+
 def fire_resistance(row: dict | None, book: ItemBook | None = None) -> int:
     """Total fire resistance of an item row: template fire_res plus any
     permanent enchant or random property/suffix ('of Fire Resistance') bonus."""
