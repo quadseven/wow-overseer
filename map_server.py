@@ -6388,6 +6388,7 @@ def _apply_talk_order(cur, talk) -> int:
             talkorder.TABLE,
             exc.args[0],
         )
+        talk.unrecorded.append(exc.args[0])
         return 0
     return cur.rowcount or 1
 
@@ -7896,8 +7897,12 @@ class Handler(BaseHTTPRequestHandler):
                     "party": list(talk_order.party),
                     "extra_members": list(talk_order.extra_members),
                     "text": talk_order.text,
-                    "state": "accepted",
+                    "state": "unrecorded" if talk_order.unrecorded else "accepted",
                 }
+                if talk_order.unrecorded:
+                    # NOT ANSWERED AS ACCEPTED (#4623): with no record the page
+                    # cannot follow the run, and no finding is made of it.
+                    result["note"] = "%s %s" % (result["note"], talkorder.UNRECORDED)
             self._send(200, "application/json", json.dumps(result).encode())
         except LockNotAcquiredError:
             log.warning("decree order refused: lock %r busy", _DECREE_DB_LOCK)
