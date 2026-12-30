@@ -30241,11 +30241,14 @@ class Bridge(discord.Client):
         positions = await asyncio.to_thread(_fetch_positions, takers)
         walking = []
         at_a_box = False
+        on_errand = globals().get("_on_town_errand")
         for name in takers:
             where = positions.get(name)
             spawn = await asyncio.to_thread(_nearest_mailbox, name)
             if travel.spawn_in_reach(spawn, where, TOWN_COUNTER_YARDS):
                 at_a_box = True
+                continue
+            if on_errand is not None and on_errand(name):
                 continue
             post = travel.mailbox_aim(
                 spawn, where.get("map_id") if where else None)
@@ -30584,8 +30587,9 @@ class Bridge(discord.Client):
         await self._town_errand_release_trainer(state, leader, in_run, label)
         positions = await self._settled_positions(names)
         hub = state.hub
+        state = townerrand.rejoined_at_hub(state, hub, positions)
         state = await self._town_errand_regroup(state, names, positions, now,
-                                                label)
+                                                label, leader)
         bag_pressure_needed = False
         bag_room_made = False
         if state.why == townerrand.BAG_PRESSURE_WHY:
@@ -30607,18 +30611,24 @@ class Bridge(discord.Client):
                     await self._aim_stranded_bag_pressure_members(
                         names, leader, positions, free_slots, in_run,
                     )
-        leader_at_hub = townerrand.in_range(
-            hub, positions.get(leader), townerrand.HUB_YARDS)
-        if (state.phase == townerrand.GO and not leader_at_hub and not in_run):
+        column_of = globals().get("_current_travel_npc")
+        standing_aim = (await asyncio.to_thread(column_of, leader)
+                        if column_of is not None else "")
+        leader_at_hub = townerrand.leader_stands_at_hub(
+            hub, positions.get(leader), standing_aim, _hub_aim(hub))
+        if (state.phase == townerrand.GO and not leader_at_hub and not in_run
+                and townerrand.can_watch_arrival(
+                    state, standing_aim, _hub_aim(hub))):
             # THE ARRIVAL IS SEEN, NOT SAMPLED (wow-dev 2026-11-17): see
             # `_town_errand_watch_arrival`.
             # Looked up: the adapter tests stub the family.
             watch = getattr(self, "_town_errand_watch_arrival", None)
             if watch is not None:
                 leader_at_hub = await watch(hub, leader)
-        gathered = all(
+        attending = townerrand.active_members(names, state.left_out)
+        gathered = bool(attending) and all(
             townerrand.in_range(hub, positions.get(n), townerrand.GATHER_YARDS)
-            for n in names)
+            for n in attending)
         step_done = False
         aim_lost = False
         if state.phase == townerrand.STEPS:
@@ -31327,6 +31337,24 @@ class Bridge(discord.Client):
                      "leave the family behind; not going", why, label, leader)
             return await missed(townerrand.State(ended=now, why=why))
         await asyncio.to_thread(_town_errand_jobs, names)
+        # AN OLDER AIM OF ANOTHER WRITER DOES NOT OUTLIVE THE ERRAND'S START
+        # (#3616): clear any stale economy aim differing from this hub before
+        # hearthing so the family lands ready for this errand's target.
+        clear_old = globals().get("_clear_older_errand_aims")
+        if clear_old is not None:
+            await asyncio.to_thread(clear_old, names, _hub_aim(hub))
+        # A MEMBER THAT CANNOT HEARTH (refused in combat or three casts that
+        # never started) IS LEFT OUT RATHER THAN HOLDING THE FAMILY (#3616).
+        unable_of = globals().get("_hearth_unable_names")
+        followers = [n for n in far if n != leader]
+        unable = (await asyncio.to_thread(unable_of, followers, 300.0)
+                  if unable_of and followers else {})
+        left_out = frozenset(unable)
+        if unable:
+            for who, reason in sorted(unable.items()):
+                log.info("town errand: leaving %s out%s (%s); the rest of "
+                         "the family goes on", who, label, reason)
+            far = [n for n in far if n not in unable]
         # A STONE THAT WAS REFUSED FOR ITS COOLDOWN IS NOT ASKED AGAIN AT ONCE:
         # it casts nothing, so it is no hearth in flight either. Looked up: the
         # adapter tests load this door in isolation.
@@ -31343,18 +31371,36 @@ class Bridge(discord.Client):
         _TOWN_ERRAND_BOUGHT.pop(tuple(sorted(names)), None)
         # Looked up: the adapter tests load this method in isolation.
         globals().get("_note_errand_set_off", lambda *a: None)(names, why, now)
-        began = townerrand.start(now, hub, why, hearthed=bool(far))
+        began = townerrand.start(now, hub, why, hearthed=(leader in far))
+        if far and leader not in far:
+            began = townerrand.hearthing(began, now, leader_cast=False)
+        if left_out:
+            began = townerrand.leave_out(began, left_out)
         return dataclasses.replace(began, route=route) if route else began
 
-    async def _town_errand_regroup(self, state, names, positions, now, label):
+    async def _town_errand_regroup(self, state, names, positions, now, label,
+                                   leader=""):
         """Hearth home any member still further than a walk from a home hub,
         while the family walks or gathers and outside a cast window."""
         if (state.phase not in (townerrand.GO, townerrand.GATHER)
-                or not townerrand.aim_now(state, now)):
+                or not townerrand.regroup_now(state, now)):
             return state
-        reads = await asyncio.to_thread(_movement_reads, list(names))
-        far = townerrand.to_hearth(state.hub, positions, names, reads["hearthed"],
-                                   reads["binds"])
+        candidates = townerrand.active_members(names, state.left_out)
+        reads = await asyncio.to_thread(_movement_reads, list(candidates))
+        far = townerrand.to_hearth(state.hub, positions, candidates,
+                                   reads["hearthed"], reads["binds"])
+        unable_of = globals().get("_hearth_unable_names")
+        followers = [n for n in far if n != leader]
+        if unable_of and followers:
+            combat_window = max(120.0, (now - state.started) + 60.0)
+            unable = await asyncio.to_thread(
+                unable_of, followers, combat_window)
+            if unable:
+                for who, reason in sorted(unable.items()):
+                    log.info("town errand: leaving %s out%s (%s); the rest "
+                             "of the family goes on", who, label, reason)
+                state = townerrand.leave_out(state, unable)
+                far = [n for n in far if n not in unable]
         backed = globals().get("_hearth_backed_off_names")
         # A member the module just refused as moving is walking with the family
         # and is left alone a few minutes rather than asked every pass (#2895).
@@ -31364,11 +31410,15 @@ class Bridge(discord.Client):
         far = [n for n in far if n not in held]
         if not far:
             return state
+        clear_old = globals().get("_clear_older_errand_aims")
+        if clear_old is not None:
+            await asyncio.to_thread(clear_old, far, _hub_aim(state.hub))
         for name in far:
             await asyncio.to_thread(_insert_hearth, name, TOWN_ERRAND_SOURCE)
         log.info("town errand: %s still far from home%s; hearth(s) there now",
                  ", ".join(far), label)
-        return townerrand.hearthing(state, now)
+        return townerrand.hearthing(
+            state, now, leader_cast=(not leader or leader in far))
 
     async def _town_errand_portal(self, state, names, leader, positions,
                                   label) -> dict:
@@ -42157,6 +42207,40 @@ def _hearth_backed_off_names(names, source: str, moving_seconds: int = 0) -> set
         log.warning("hearth back-off: the newest hearth rows could not be read "
                     "(%s); nobody is held back", exc.args[:1])
         return set()
+
+
+def _hearth_unable_names(names, combat_window: float | None = None) -> dict:
+    """Members of `names` that cannot hearth to a town errand right now (#3616):
+    refused 'in combat' inside `combat_window`, or whose hearth cast never
+    started HEARTH_NO_CAST_LIMIT times within HEARTH_UNABLE_WINDOW_SECONDS.
+    ADVISORY: an unreadable table leaves nobody out."""
+    names = list(names or ())
+    if not names:
+        return {}
+    marks = ",".join(["%s"] * len(names))
+    window = int(townerrand.HEARTH_UNABLE_WINDOW_SECONDS)
+    sql = (
+        "SELECT target_name AS name, status, detail, "  # noqa: S608 - count of bound placeholders
+        "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, id "
+        "FROM overseer_command WHERE kind = 'hearth' "
+        "AND created_at > NOW() - INTERVAL %s SECOND "
+        "AND target_name IN (" + marks + ") ORDER BY id DESC"
+    )
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, (window, *names))
+            rows = list(cur.fetchall())
+    except (pymysql.err.MySQLError, OSError) as exc:
+        log.warning("hearth unable: recent hearth rows could not be read "
+                    "(%s); nobody is left out", exc.args[:1])
+        return {}
+    return townerrand.hearth_unable(
+        rows,
+        combat_window=(
+            townerrand.HEARTH_UNABLE_WINDOW_SECONDS
+            if combat_window is None else float(combat_window)
+        ),
+    )
 
 
 def _hearth_stranded_guild_members() -> int:
@@ -55661,6 +55745,11 @@ def _town_errand_active(names) -> bool:
     return bool(state and state.active)
 
 
+def _on_town_errand(name: str) -> bool:
+    """Whether `name` belongs to a family whose town errand is active (#3616)."""
+    return any(name in key and state.active for key, state in _TOWN_ERRANDS.items())
+
+
 # leader -> jev_family_intent.PickMemory of the bridge's own errand pick (#2122).
 _ERRAND_PICKS: dict = {}
 
@@ -56116,6 +56205,24 @@ def _hand_back_member_aims(names, leaders, for_run: bool = False) -> list:
             cleared.append(name)
             log.info("%s: %s's own aim %r is handed back",
                      "run start" if for_run else "town errand", name, aim)
+    return cleared
+
+
+def _clear_older_errand_aims(names, hub_aim: str) -> list:
+    """Hand back any older economy aim differing from `hub_aim` on `names`
+    when a town errand starts or hearths its people (#3616)."""
+    cleared = []
+    for name in sorted(set(names or ())):
+        aim = _current_travel_npc(name)
+        if not aim or aim == hub_aim or not _is_economy_aim(aim):
+            continue
+        if _release_trade_errand(name, aim):
+            alone = globals().get("_ALONE_AIMS")
+            if alone is not None and alone.get(name) == aim:
+                alone.pop(name, None)
+            cleared.append((name, aim))
+            log.info("town errand: handed %s's older aim %r back for the "
+                     "errand to %s", name, aim, hub_aim or "the hub")
     return cleared
 
 
