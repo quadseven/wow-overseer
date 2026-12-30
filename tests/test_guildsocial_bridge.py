@@ -213,6 +213,22 @@ class TheBridgePass(unittest.TestCase):
         self.assertIsNotNone(this._guild_run_formed_at)
         self.assertEqual(this._guild_social_names, {"Auren"})
 
+    def test_the_hold_read_is_told_who_is_in_a_death_loop(self):
+        told = []
+
+        def spoken(looping=()):
+            told.append(set(looping))
+            return set()
+
+        read = dict(facts(), death_loops={"Idle": mock.Mock(place="Silithus")})
+        self.run_once(
+            _Self(),
+            _fetch_guild_social_facts=lambda bounds: read,
+            _guild_social_names=spoken,
+        )
+        self.run_once(_Self(), _guild_social_names=spoken)
+        self.assertEqual(told, [{"Idle"}, set()])
+
     def test_a_yes_on_a_guild_job_is_not_seated(self):
         this = _Self()
         this._job_steps = {"Zappy": 1.0}

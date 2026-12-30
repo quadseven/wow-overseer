@@ -335,6 +335,12 @@ def roster_rules():
 
 
 class TheRosterAndStuckReads(unittest.TestCase):
+    def test_the_roster_names_the_guilds_that_raid(self):
+        ctx, _log = ctx_for(roster_rules(), server())
+        code, payload = members.roster({}, ctx)
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["raid_guilds"], ["Cave", "Bonkers"])
+
     def test_the_roster_names_everyone_with_family_life_and_step(self):
         ctx, _log = ctx_for(roster_rules(), server())
         code, payload = members.roster({}, ctx)

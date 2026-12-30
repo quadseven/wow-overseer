@@ -84,6 +84,15 @@ BANK = (
     "WHERE " + GUILDS + " AND " + GEAR_KINDS
 )
 
+# The fire resistance gear in the members' own banks (firegift.py), in the shape
+# of GEAR. Nothing here can be handed over before the bank pass takes it out.
+BANKED_FIRE = GEAR.replace(
+    "((ci.bag = 0 AND ci.slot < 19) OR (ci.bag = 0 AND ci.slot BETWEEN 19 AND 38) ",
+    "((ci.bag = 0 AND ci.slot BETWEEN 39 AND 66) ",
+).replace("bag.slot BETWEEN 19 AND 22", "bag.slot BETWEEN 67 AND 73") + (
+    " AND (it.fire_res > 0 OR ii.randomPropertyId <> 0)"
+)
+
 # The owner's never-dispose marks, from the same environment variable the
 # bridge's OWNER_KEEPS reads (bridge.py): one hand brake, two readers, and
 # a marked piece is never routed even in a dry run.
@@ -92,6 +101,15 @@ KEEPS = tuple(
     for part in os.environ.get("OWNER_KEEPS", "").split(",")
     if part.strip()
 )
+
+
+def banked_fire(rd, names) -> list:
+    """BANKED_FIRE's rows for the guilds `names` belong to."""
+    return rd.rows(
+        BANKED_FIRE.format(holes=", ".join(["%s"] * len(names))),  # noqa: S608 - holes is a generated placeholder list; names are bound
+        tuple(names),
+        what="routing banked fire gear",
+    )
 
 
 def read(rd, names) -> tuple:

@@ -124,7 +124,7 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             _tidy_routes=lambda names: routes.get("tidy", {}),
             _withdrawn_for_sale_routes=lambda names: routes.get("sale", {}),
             # The forecast allots nobody here, so no stack is for the market.
-            _banked_surplus_routes=lambda names: {},
+            _banked_surplus_leaves=lambda names: {},
             _bank_policy=lambda names: policy,
             _bank_spare=lambda names: frozenset(),
             _bank_dropped_second_sets=lambda names: frozenset(),
@@ -132,9 +132,15 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             _campaign_waiting=lambda names: False,
             # The item plan is not consulted: every executor is off here (#2604).
             _bank_plan_leaves=lambda names: ({}, False, {}),
+            _bank_plan_stays=lambda names, rows=(): frozenset(),
             # The item plan's bank routes are not consulted here (#2136).
             itemplan_route=itemplan_route,
             _itemplan_bank_routes=lambda names: itemplan_route.Routed(),
+            # No raid seat is to get a piece here (#4768).
+            _fire_gift_routes=lambda names: {},
+            _without_fire_gifts=lambda routed, names: routed,
+            # No rogue lockpicker read in this synthetic namespace (#2261).
+            _fetch_lock_pickers=lambda names, free=None: (),
             # No craft errand is short of a banked reagent here (#774).
             reagentplan=reagentplan,
             _craft_plans_of=lambda names: [],

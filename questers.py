@@ -51,7 +51,9 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      scripted-event verdict the ledger holds for such a quest is lifted
      (`lifted_scripted_events`);
   3. take a quest in reach while the log has a free slot (questlog.LOG_SLOTS),
-     the nearest quest giver first;
+     the nearest quest giver first; a no-objectives verdict the ledger holds
+     for a quest whose rows now name a creature, item, or object is lifted
+     (`lifted_no_objectives`, #4626);
   4. work a quest it holds: open the nearest chest that holds an item it still
      lacks (`chest_spots`, the module's `use-gameobject` row), or walk to the
      nearest objective spawn fewer than
@@ -156,9 +158,9 @@ A quester at SELL_FLOOR free general bag slots or fewer walks to any vendor
 that buys (`walk-to-vendor any`) and sells what it has no use for, the guild
 members' own sale (guildjobs.vendor_stacks, vendorsale.py): grey, junk,
 outgrown gear and gear that is no upgrade over what it wears, and trade goods
-no quest of the catalogue asks for (a quester has no guild bank to keep them
-for). Kept: every item a catalogue quest needs, hands over or uses, quest
-items, an upgrade, a piece judged while its worn gear is unread, and a stack
+no quest of its own asks for (a quester has no guild bank to keep them for).
+Kept: every item a quest in its log, or one it may still take, needs, hands
+over or uses (`_sale_quest_entries`), quest items, an upgrade, a piece judged while its worn gear is unread, and a stack
 reserved in overseer_keep (keep.py; unread reservations sell nothing). The
 sale is asked at most once in SELL_COOLDOWN_MINUTES, and before the move.
 
@@ -177,6 +179,21 @@ giver, both local takes and travel wait until the newest such refusal is at
 least classquest.giver_wait minutes old. These refusals do not count toward
 FAILS_BEFORE_BROKEN. Other givers keep the usual refusal count.
 
+A TAKE REFUSED AT A DEAD GIVER IS A WAIT, NOT A BROKEN QUEST (#4627). When
+the take's own result says it found no living giver at all (its `giver` field
+is 0) and the walk that brought the quester to the giver had arrived inside
+the take's reach, the giver's spawn in the world is dead, and the world
+brings it back after spawntimesecs. That ask is a dead window for every
+giver with a spawn in the world, however soon it comes back or how many
+spawns it has: the take waits that respawn (`classquest.giver_dead_wait`),
+the ask never counts toward FAILS_BEFORE_BROKEN, and after
+DEAD_GIVER_ASKS_PER_DAY of such asks in the rows' day window the quest rests
+for the rest of the day with a plain reason (`giver_rests`) instead of being
+asked again every pass. A refusal whose result says the giver was alive but
+out of reach, a refusal without an arrived walk behind it, and a refusal of
+any other kind still count. A giver with no spawn in the world at all is not
+a dead window but a fact (`_giver_failure` says so, GIVER_MISSING).
+
 PURE MODULE: rows in, moves and verdicts out. No MySQL; the clock is passed in.
 """
 
@@ -191,6 +208,7 @@ import classhunt
 import classic
 import bag_pressure
 import classquest
+import questworld
 import guildcorps
 import guildjobs
 import guildlevel
@@ -429,6 +447,19 @@ GONE = "no such spawn in the world"
 COMPLETE_HAND_IN = "it is complete; hand it in"
 # A take or a hand-in the world refused this many times in a day is broken.
 FAILS_BEFORE_BROKEN = 3
+# A take refused at a dead giver is asked again after the spawn's respawn
+# (classquest.giver_dead_wait, #4627) and its asks never break the quest; this
+# many such asks in the rows' day window rest the quest for the rest of the
+# day all the same. Chosen from the ticket's rows: the fullest honest day on
+# the dev realm was 4 asks (one quester's giver kept dying under it), so 6
+# leaves every observed window open while a spawn that never comes back stops
+# costing an ask a pass after about an hour of them.
+DEAD_GIVER_ASKS_PER_DAY = 6
+# A dead-giver ask is one the quester made from inside the take's reach, so
+# the walk that brought it there must have arrived this many minutes before
+# the ask: the pass walks, then asks (a cycle is 900 s, so the pair is minutes
+# apart). A walk older than the window is not the walk the ask followed.
+GIVER_ASK_WALK_MINUTES = 30
 # A HUNT THAT NEVER KILLS IS LEFT (#2188). The spawn a quester hunts is the
 # nearest one it has not left, so a creature that cannot be killed (144 pulls
 # and no kill; no living one within reach) stayed the nearest and the same
@@ -487,132 +518,21 @@ EXPLORE_MARGIN = 2 * EXPLORE_NEAR
 # The spawns nearest a trigger's centre that a quest keeps (`trigger_spots`).
 TRIGGER_SPOTS_KEPT = 5
 
-# The area triggers of exploration quests and the creature spawns inside them
-# (#4388). One row per trigger and spawn: a sphere trigger that is no teleport,
-# and a creature spawn on its map at least EXPLORE_MARGIN yards inside its
-# radius. `{quests}` is the quest ids, integers only, filled by the bridge.
-TRIGGER_SPOTS_SQL = (
-    # S608 is a false alarm here: only EXPLORE_MARGIN, an int constant, and
-    # the bridge's integer quest ids are formatted in; no text reaches it.
-    "SELECT r.quest AS quest, a.entry AS `trigger`, a.x AS tx, a.y AS ty, "  # noqa: S608
-    "a.z AS tz, a.radius AS radius, c.guid AS guid, c.id AS entry, "
-    "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name "
-    "FROM acore_world.areatrigger_involvedrelation r "
-    "JOIN acore_world.areatrigger a ON a.entry = r.id "
-    "JOIN acore_world.creature c ON c.map = a.map "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "WHERE r.quest IN ({quests}) AND a.radius > 0 "
-    "AND r.id NOT IN (SELECT id FROM acore_world.areatrigger_teleport) "
-    "AND SQRT(POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2)) <= a.radius - %d"
-    % EXPLORE_MARGIN
-)
-
 _FAILED = ("error", "failed", "refused", "expired")
 UNCHANGED = "unchanged"
 _WENT = ("applied", "delivered")
 _CHAIN_ROW = re.compile(r"^(take|turnin|abandon) quest:(\d+)")
 
-_NPCS = "".join(
-    "q.RequiredNpcOrGo%d AS npc%d, q.RequiredNpcOrGoCount%d AS npc_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 5)
-)
-_ITEMS = "".join(
-    "q.RequiredItemId%d AS item%d, q.RequiredItemCount%d AS item_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 7)
-)
-_PROVIDED = "q.StartItem AS provided0, " + "".join(
-    "q.ItemDrop%d AS source%d, " % (i, i) for i in range(1, 5)
-)
-# The items a quest's reward hands over (RewardItem1-4): a required item of
-# another quest one of them hands over has a source (Quest.rewarded_by, #3469).
-_REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
 _ITEM_OBJECTIVES = "".join(
     "q.RequiredItemId%d AS item%d, s.itemcount%d, " % (i, i, i) for i in range(1, 7)
 )
 
-# A FOLLOW ESCORT (#3955). Some quests flagged as an exploration or event
-# (SpecialFlags 2) with no area trigger are escorts a lone quester drives: the
-# giver's smart script, on the take of the quest (event 19, SMART_EVENT_ACCEPTED_QUEST),
-# follows the taker (action 29, SMART_ACTION_FOLLOW) until it stands by a
-# creature of the end entry (action_param3), and then credits the quest as an
-# event (action_param4 the quest, action_param5 1). Mist (creature 3568) gives
-# Mist (quest 938) and follows the taker to Sentinel Arynia Cloudsbreak
-# (creature 3519), who is the quest's ender, inside its 540 seconds. The
-# quester walks to the ender and the follower comes along (`_escort`). One
-# uncorrelated set of the quests whose giver's script does that and whose end
-# entry is a creature that ends the quest; a constant string, no outside value.
-FOLLOW_ESCORTS_SQL = (
-    "SELECT s.event_param1 FROM acore_world.smart_scripts s "
-    "JOIN acore_world.creature_queststarter g "
-    "ON g.id = s.entryorguid AND g.quest = s.event_param1 "
-    "JOIN acore_world.creature_questender e "
-    "ON e.id = s.action_param3 AND e.quest = s.event_param1 "
-    "WHERE s.source_type = 0 AND s.event_type = 19 AND s.action_type = 29 "
-    "AND s.action_param4 = s.event_param1 AND s.action_param5 = 1"
+# Canonical acore_world text lives in questworld (#3768). These names are that text.
+FOLLOW_ESCORTS_SQL = questworld.FOLLOW_ESCORTS_SQL
+QUESTS_SQL, TRIGGER_SPOTS_SQL = questworld.bind_quester_range(
+    classic.MAX_LEVEL, OUT_OF_REACH_INFO, EXPLORE_MARGIN
 )
-
-# Every quest with a zone, of the classic level range, that a five may reach.
-# The world's quests, the same columns classquest.QUESTS_SQL reads and the
-# quest's own level, zone and type. Built from this module's integer constants
-# only, no outside value (S608 does not apply; ruff reports it on the first
-# string, so the noqa sits there).
-QUESTS_SQL = (
-    "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
-    "q.QuestSortID AS zone, q.QuestLevel AS level, q.QuestInfoID AS info, "
-    "q.MinLevel AS min_level, COALESCE(a.MaxLevel, 0) AS max_level, "
-    "COALESCE(a.SpecialFlags, 0) AS special, "
-    "q.ID IN (SELECT quest FROM acore_world.areatrigger_involvedrelation) AS area_trigger, "
-    "q.ID IN (" + FOLLOW_ESCORTS_SQL + ") AS follow_escort, "
-    "q.AllowableRaces AS races, "
-    "COALESCE(a.AllowableClasses, 0) AS classes, "
-    "COALESCE(a.PrevQuestID, 0) AS prev_signed, "
-    "COALESCE(a.PrevQuestID, 0) AS prev, "
-    "COALESCE(a.ExclusiveGroup, 0) AS exclusive, q.RewardSpell AS reward, "
-    "q.RewardDisplaySpell AS display, q.SuggestedGroupNum AS grp, "
-    "q.RewardNextQuest AS chain_next, "
-    "COALESCE(a.BreadcrumbForQuestId, 0) AS crumb_for, "
-    "COALESCE(a.RequiredMinRepFaction, 0) AS min_rep_faction, "
-    "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
-    "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
-    "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
-    "q.RequiredFactionId1 AS completion_faction_id1, "
-    "q.RequiredFactionValue1 AS completion_faction_value1, "
-    "q.RequiredFactionId2 AS completion_faction_id2, "
-    "q.RequiredFactionValue2 AS completion_faction_value2, "
-    "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
-    "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
-    + _NPCS
-    + _ITEMS
-    + _PROVIDED
-    + _REWARD_ITEMS
-    + "0 AS pad FROM acore_world.quest_template q "
-    "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
-    "WHERE q.QuestSortID > 0 AND q.MinLevel <= "
-    + str(classic.MAX_LEVEL)
-    + " AND q.QuestLevel <= "
-    + str(classic.MAX_LEVEL)
-    + " AND q.QuestInfoID NOT IN ("
-    + ", ".join(str(i) for i in sorted(OUT_OF_REACH_INFO))
-    + ") AND q.LogTitle NOT LIKE '<%%' AND q.LogTitle NOT LIKE 'NOT A QUEST%%'"
-)
-
-# The quest relations the world builds at load (ObjectMgr::LoadQuests) that a
-# quest's own row does not carry, over every quest and not only the ones a
-# quester may take: a quest whose NextQuestID names X is a quest before X, a
-# quest whose RewardNextQuest names X is X's previous quest in the chain, a
-# breadcrumb names its target, and a negative exclusive group is every-of-all
-# (#1732). One constant string, no outside value.
-LINKS_SQL = (
-    "SELECT a.ID AS id, a.NextQuestID AS next, a.BreadcrumbForQuestId AS crumb_for, "
-    "a.ExclusiveGroup AS exclusive, 0 AS chain_next "
-    "FROM acore_world.quest_template_addon a "
-    "WHERE a.NextQuestID <> 0 OR a.BreadcrumbForQuestId <> 0 OR a.ExclusiveGroup < 0 "
-    "UNION ALL "
-    "SELECT q.ID, 0, 0, 0, q.RewardNextQuest FROM acore_world.quest_template q "
-    "WHERE q.RewardNextQuest <> 0"
-)
+LINKS_SQL = questworld.LINKS_SQL
 
 # Each quester's standing with each faction it has met, for a quest's
 # reputation gate (#1732).
@@ -623,58 +543,9 @@ REPUTATION_SQL = (
 # The skill gates the world enforces when accepting a quest.
 SKILLS_SQL = "SELECT guid, skill, value FROM character_skills WHERE guid IN ({guids})"
 
-# What starts each quest besides a spawned creature (classquest.STARTERS_SQL),
-# and every creature named as a giver whether it is spawned or not, so a giver
-# that is named and not in the world is told from a quest nothing gives. Two
-# constant strings joined; `{quests}` is filled with integer ids only
-# (bridge._quester_catalogue), so S608 does not apply.
-STARTERS_SQL = (
-    classquest.STARTERS_SQL + " UNION ALL "  # noqa: S608
-    "SELECT s.quest, 'creature', s.id FROM acore_world.creature_queststarter s "
-    "WHERE s.quest IN ({quests})"
-)
-
-# A negative spawntimesecs is loaded by the core as "not spawned by default"
-# (GameObject::LoadFromDB, m_spawnedByDefault = false): the object is in the
-# world only after a script respawns it. Bitter Rivals (310) is handed in at
-# such a barrel, which Jarven Thunderbrew's script respawns after quest 308 is
-# finished, so a walk to its spawn arrives at nothing. `spawn_time` carries it.
-#
-# Everything named to hand each quest in to: a creature or a gameobject. A
-# gameobject comes with each of its spawns (guid 0 when it has none), since
-# classquest.GIVERS_SQL reads creature spawns only: a quest whose only ender is
-# a gameobject had nowhere to walk to and sat complete in the log (#1594).
-ENDERS_SQL = (
-    "SELECT e.quest AS quest, 'creature' AS kind, e.id AS entry, 0 AS guid, "
-    "0 AS map_id, 0 AS x, 0 AS y, '' AS name, 0 AS spawn_time "
-    "FROM acore_world.creature_questender e WHERE e.quest IN ({quests}) "
-    "UNION ALL "
-    "SELECT e.quest, 'gameobject', e.id, COALESCE(o.guid, 0), COALESCE(o.map, 0), "
-    "COALESCE(o.position_x, 0), COALESCE(o.position_y, 0), COALESCE(gt.name, ''), "
-    "COALESCE(o.spawntimesecs, 0) "
-    "FROM acore_world.gameobject_questender e "
-    "LEFT JOIN acore_world.gameobject o ON o.id = e.id "
-    "LEFT JOIN acore_world.gameobject_template gt ON gt.entry = e.id "
-    "WHERE e.quest IN ({quests})"
-)
-
-# A QUEST NPC A GAMEOBJECT SUMMONS (#3611). Some givers and enders have no
-# creature spawn by design: using a placed gameobject summons them. Sha'ni
-# Proudtusk (9136) takes 3821 and gives 3822, and only appears when Sha'ni
-# Proudtusk's Remains (gameobject 160445, spawn 4523) is used: its smart script
-# summons her on gossip hello (event 64, action 12) for 60 seconds. Each row is
-# one spawn of a gameobject whose gossip hello summons one of the creature
-# entries `{entries}` (integer ids only, filled by the bridge).
-SUMMONED_NPCS_SQL = (
-    "SELECT s.action_param1 AS creature, o.guid AS guid, o.id AS entry, "  # noqa: S608
-    "o.map AS map_id, o.position_x AS x, o.position_y AS y, gt.name AS name, "
-    "o.spawntimesecs AS spawn_time "
-    "FROM acore_world.smart_scripts s "
-    "JOIN acore_world.gameobject o ON o.id = s.entryorguid "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = o.id "
-    "WHERE s.source_type = 1 AND s.event_type = 64 AND s.action_type = 12 "
-    "AND s.action_param1 IN ({entries})"
-)
+STARTERS_SQL = questworld.QUESTER_STARTERS_SQL
+ENDERS_SQL = questworld.ENDERS_SQL
+SUMMONED_NPCS_SQL = questworld.SUMMONED_NPCS_SQL
 
 # The questers: where each stands (the snapshot, fresh within two minutes),
 # its quest log with each quest's counters summed, and what it was rewarded.
@@ -784,6 +655,113 @@ def lifted_scripted_events(cat: Catalogue, name, reasons) -> frozenset:
         and int(q) in cat.facts
         and not cat.facts[int(q)].scripted_event
         and questledger.classify_reason(reason) == questledger.BrokenKind.SCRIPTED_EVENT
+    )
+
+
+# The unsourced verdicts a ledger row holds a quest broken for: today's kinds
+# (questledger.BrokenKind, #3767).
+UNSOURCED_HOLD_KINDS = frozenset(
+    {
+        questledger.BrokenKind.STALLED_UNSOURCED,
+        questledger.BrokenKind.STALLED_UNSOURCED_ITEM,
+        questledger.BrokenKind.UNSOURCED_ITEM,
+    }
+)
+# The verdict's older sentence, which named no spawned creature where today's
+# names no huntable source; the ledger still holds rows of that wording.
+UNSOURCED_STALL_OLD = (
+    questledger.STALLED + ", and no spawned creature is or drops what it asks for"
+)
+
+
+def _unsourced_hold(reason) -> bool:
+    """True for a ledger reason that holds a quest broken because the world
+    rows supplied nothing it asks for: an unsourced verdict, or the verdict's
+    older sentence (#4624)."""
+    return (
+        questledger.classify_reason(reason) in UNSOURCED_HOLD_KINDS
+        or str(reason) == UNSOURCED_STALL_OLD
+    )
+
+
+def lifted_unsourced(cat: Catalogue, name, reasons) -> frozenset:
+    """The quests the ledger holds broken for this quester because no source
+    in the world rows supplied what they ask for that the catalogue's world
+    rows now supply: a chest that stands, a creature that spawns, the take's
+    own hand (#4624), or another quest's reward (#3469). The verdict was a
+    reading of the world rows, so the quest is taken again; `reasons` is the
+    ledger reason map keyed by (name, quest)."""
+    return frozenset(
+        int(q)
+        for (who, q), reason in (reasons or {}).items()
+        if who == name
+        and int(q) in cat.facts
+        and _unsourced_hold(reason)
+        and _sourced_now(cat.quest(int(q)))
+    )
+
+
+def _reward_covers(quest) -> bool:
+    """True when every item with no drop, chest or hand-over is one another
+    quest's reward hands over (Quest.rewarded_by), and every kill has a field
+    spawn or is summoned by a use (a use covers only the creature entries it
+    summons). The unsourced verdict then names a world the rows do not."""
+    rewarded = {item for item, _src in quest.rewarded_by}
+    gaps = classquest.unsourced_items(quest)
+    if not gaps or any(item not in rewarded for item, _count in gaps):
+        return False
+    spawned = {s.entry for s in quest.fields}
+    spawned.update(e for u in quest.uses for e in u.summons)
+    return all(entry in spawned for entry, _count in quest.kills)
+
+
+def _sourced_now(quest) -> bool:
+    """True when nothing the quest requires lacks a source a quester can work:
+    the book finds nothing unmet (classquest.unmet), except an item another
+    quest's reward hands over (`_reward_covers`), and the take's own gate
+    (`open_to`) no longer refuses it for want of a creature or item-producing use."""
+    unmet = classquest.unmet(quest) and not _reward_covers(quest)
+    return not unmet and not (
+        (quest.kills or quest.items) and not quest.fields and not _spawned_use(quest)
+    )
+
+
+# The no-objectives verdict's older sentence. Today's wording is NO_OBJECTIVES.
+# The ledger still holds rows of the older one (#4626).
+NO_OBJECTIVES_OLD = "the world defines no required objectives to complete"
+
+
+def _no_objectives_hold(reason) -> bool:
+    """True for a ledger reason that holds a quest broken because the world
+    rows named no required creature, item, or object: today's verdict, or the
+    verdict's older sentence (#4626)."""
+    return (
+        questledger.classify_reason(reason) == questledger.BrokenKind.NO_OBJECTIVES
+        or str(reason) == NO_OBJECTIVES_OLD
+    )
+
+
+def _objective_now(quest) -> bool:
+    """True when the catalogue's quest names a required creature, item, or
+    object a quester can work."""
+    return bool(quest and (quest.kills or quest.items or quest.objects))
+
+
+def lifted_no_objectives(cat: Catalogue, name, reasons) -> frozenset:
+    """The quests the ledger holds broken for this quester as having no
+    required objective (questledger.BrokenKind.NO_OBJECTIVES, or that
+    verdict's older sentence) whose catalogue rows now name a creature, item,
+    or object (#4626). The verdict was a reading of the world rows, so the
+    quest is taken again. A scripted event that still names none of those
+    stays held. `reasons` is the ledger reason map keyed by (name, quest)."""
+    return frozenset(
+        int(q)
+        for (who, q), reason in (reasons or {}).items()
+        if who == name
+        and int(q) in cat.facts
+        and not cat.facts[int(q)].scripted_event
+        and _no_objectives_hold(reason)
+        and _objective_now(cat.quest(int(q)))
     )
 
 
@@ -1516,6 +1494,18 @@ class Attempt:
     hunt_end: str = ""
     live_quest_status: int = 0
     row_id: int = 0
+    # The living giver a refused take's own result named ("giver":N, the
+    # nearest creature of the giver's entry, 0 when it found none at all),
+    # -1 when the row's result says nothing about a giver (another verb, or
+    # the read's head cut the field off). The ask a dead-giver hold is read
+    # from (#4627).
+    giver: int = -1
+    # Whether a walk row's own result says it arrived ("outcome":"arrived"),
+    # and the yards from its goal it ended at ("yards_now"), -1.0 when the
+    # result names no yards: an arrival without yards is trusted, as a quest
+    # row's walk is (guildjobs.quest_walk_short).
+    arrived: bool = False
+    walk_yards: float = -1.0
 
     @property
     def use_entry(self) -> int:
@@ -1535,7 +1525,8 @@ class Attempt:
 def attempts(rows) -> tuple:
     """Attempt rows from the command log's rows of this pass's source (id,
     target_name, command, source, status, result, age), with the module's
-    reason and the spawn a walk named read as guildjobs reads them."""
+    reason and the spawn a walk named read as guildjobs reads them, and a
+    take's `giver` field and a walk's arrival read from the result's head."""
     out = []
     for row in rows or ():
         if guildjobs.action_of(row.get("source")) not in (ACTION, WALK_ACTION):
@@ -1545,6 +1536,7 @@ def attempts(rows) -> tuple:
         spawn, kind = _spawn_named(row.get("command"), recent)
         reason = (recent.reason or recent.refusal) if recent else ""
         status = str(row.get("status") or "")
+        result = str(row.get("result") or "")
         out.append(
             Attempt(
                 name=str(row.get("target_name") or ""),
@@ -1554,14 +1546,46 @@ def attempts(rows) -> tuple:
                 spawn=spawn,
                 spawn_kind=kind,
                 age_minutes=_int(row.get("age"), 10**6),
-                retryable='"retryable":false' not in str(row.get("result") or ""),
+                retryable='"retryable":false' not in result,
                 hunt_entry=classhunt.entry_of(row.get("command")),
                 hunt_end=_hunt_end(row),
                 live_quest_status=_live_take_status(row, status, reason),
                 row_id=_int(row.get("id")),
+                **_take_giver(result),
+                **_walk_arrival(result),
             )
         )
     return tuple(out)
+
+
+def _take_giver(result) -> dict:
+    """The `giver` field of a refused take's result ({"outcome":"refused",
+    "reason":"...","giver":N,...}), read from the text so a read cut short
+    before the field's end still gives it, as a refusal's reason is. A result
+    that is not a refused take, or one whose head ends before the field,
+    reads -1: no ask, and nothing about a giver, is known."""
+    if '"outcome":"refused"' not in result:
+        return {}
+    found = re.search(r'"giver":(-?\d+)(?=[,}])', result)
+    if not found:
+        return {}
+    return {"giver": int(found.group(1))}
+
+
+def _walk_arrival(result) -> dict:
+    """A walk row's own end from its result's head: whether it says the walk
+    arrived ("outcome":"arrived") and, when it names yards from its goal
+    ("yards_now"), how many. An arrival without yards is trusted, as a quest
+    row's walk is (guildjobs.quest_walk_short)."""
+    if '"outcome":"arrived"' not in result:
+        return {}
+    found = re.search(r'"yards_now":(-?[\d.]+)', result)
+    if not found:
+        return {"arrived": True}
+    try:
+        return {"arrived": True, "walk_yards": float(found.group(1))}
+    except ValueError:
+        return {"arrived": True}
 
 
 def _live_take_status(row, status, reason) -> int:
@@ -1909,12 +1933,96 @@ def giver_refusals(name, tried) -> dict:
     return out
 
 
+def _dead_walk_ages(name, tried) -> dict:
+    """spawn guid -> the ages in minutes of this quester's arrived walks to a
+    creature spawn that stood inside the take's reach
+    (guildjobs.QUEST_ROW_REACH_YARDS): the walks a dead-giver ask may pair
+    with (giver_dead_asks). An arrival that says no yards is trusted."""
+    walks: dict = {}
+    for a in tried or ():
+        if a.name != name or not a.arrived or not a.spawn:
+            continue
+        if not a.command.startswith("walk-to-spawn creature:"):
+            continue
+        if a.walk_yards >= 0 and a.walk_yards > guildjobs.QUEST_ROW_REACH_YARDS:
+            continue
+        walks.setdefault(a.spawn, []).append(a.age_minutes)
+    return walks
+
+
+def _starter_guids(starts: dict, qid: int, quest) -> frozenset:
+    """The quest's starter spawn guids, looked up once per quest and kept in
+    `starts` (giver_dead_asks)."""
+    guids = starts.get(qid)
+    if guids is None:
+        guids = starts[qid] = frozenset(s.guid for s in quest.starters)
+    return guids
+
+
+def giver_dead_asks(name, tried, cat: Catalogue) -> dict:
+    """quest id -> (dead-giver asks, the newest ask's age in minutes), for this
+    quester's takes the world refused with GIVER_REACH_REFUSAL while the take's
+    own result found no living giver of the entry at all (its `giver` field is
+    0) and the walk that brought the quester to the giver had arrived inside
+    the take's reach (guildjobs.QUEST_ROW_REACH_YARDS, an arrival that says no
+    yards trusted) within GIVER_ASK_WALK_MINUTES of the ask, for a quest whose
+    giver has a spawn in the world (its starters).
+
+    Such an ask is the giver's spawn being dead: the world brings it back after
+    spawntimesecs (classquest.giver_dead_wait), so the ask is a wait, never a
+    fact about the quest (#4627). The walk pairing keeps an ask made from
+    somewhere else out of the count: standing too far from a living giver is
+    still a fact about the ask, and its refusals count. A quest whose giver
+    has no spawn in the world at all is the other fact (GIVER_MISSING) and no
+    ask of it is a dead window."""
+    out: dict = {}
+    starts: dict = {}
+    walks = _dead_walk_ages(name, tried)
+    for a in tried or ():
+        if a.name != name or not a.failed or a.reason != GIVER_REACH_REFUSAL:
+            continue
+        found = _CHAIN_ROW.match(a.command)
+        if not found or found.group(1) != "take":
+            continue
+        if a.giver != 0:
+            continue
+        qid = int(found.group(2))
+        quest = cat.quest(qid)
+        if quest is None:
+            continue
+        guids = _starter_guids(starts, qid, quest)
+        if not guids:
+            continue
+        age = a.age_minutes
+        if not any(
+            age <= walk_age <= age + GIVER_ASK_WALK_MINUTES
+            for guid in guids
+            for walk_age in walks.get(guid, ())
+        ):
+            continue
+        count, newest = out.get(qid, (0, None))
+        out[qid] = (count + 1, age if newest is None else min(newest, age))
+    return out
+
+
+def giver_rests(name, tried, cat: Catalogue) -> frozenset:
+    """The quests whose dead-giver asks (giver_dead_asks) reached
+    DEAD_GIVER_ASKS_PER_DAY inside the rows' day window: the quest rests for
+    the rest of the day with a plain reason instead of being asked again
+    every pass (#4627). A rest is never a broken verdict - the ask it bounds
+    is the giver's spawn being dead, not a fact about the quest - and it
+    lifts by itself when the asks roll out of the day window."""
+    return frozenset(
+        qid
+        for qid, (asks, _newest) in giver_dead_asks(name, tried, cat).items()
+        if asks >= DEAD_GIVER_ASKS_PER_DAY
+    )
+
+
 def take_held(name, tried, cat: Catalogue) -> frozenset:
-    """The quest ids whose take this quester leaves for now: the world refused
-    a take of it with GIVER_REACH_REFUSAL, every start of the quest is one of
-    SLOW_SPAWNS or fewer creature spawns whose own respawn time rounds up to
-    the wait floor (classquest.giver_wait), and its newest refusal is newer
-    than that wait in minutes.
+    """The quest ids whose take this quester leaves for now, so the world can
+    bring the giver back: a take refused with GIVER_REACH_REFUSAL holds the
+    take until its newest refusal is at least the giver's respawn wait old.
 
     The walk that brings a quester to a giver counts it arrived within
     the module's arrival radius, and the take asks only a living creature of
@@ -1922,20 +2030,32 @@ def take_held(name, tried, cat: Catalogue) -> frozenset:
     back refused every pass through that window. Tatternack Steelforge, the one
     giver and taker of quest 893 Weapons of Choice, waits 275 seconds, and
     three refusals inside one window marked the quest broken ("the quest giver
-    would not give it: no giver of that quest in reach"). The take is asked
-    again once the newest refusal is at least the respawn wait old, and such
-    refusals of a slow giver are no longer counted toward the broken verdict
-    (`_giver_failure`). A giver the world brings back sooner, or one of many
-    spawns, keeps the old path: its refusals count, and three of them break the
-    quest."""
+    would not give it: no giver of that quest in reach"). For a slow giver the
+    wait is classquest.giver_wait (#3906) and its reach refusals are no longer
+    counted toward the broken verdict (`_giver_failure`). For any other giver
+    with a spawn in the world the ask the take's own result found nothing
+    alive at (its `giver` field 0, behind an arrived walk) waits the same way
+    (classquest.giver_dead_wait, #4627), and that ask is no longer counted
+    either (`giver_dead_asks`). A take the result refused while a living giver
+    stood out of reach still counts, and so does a refusal of another kind."""
     givers = giver_refusals(name, tried)
-    if not givers:
+    dead = giver_dead_asks(name, tried, cat)
+    if not givers and not dead:
         return frozenset()
     out = set()
-    for qid, (_count, newest) in givers.items():
+    for qid in set(givers) | set(dead):
         quest = cat.quest(qid)
-        wait = classquest.giver_wait(quest) if quest is not None else 0
-        if wait and newest < wait:
+        if quest is None:
+            continue
+        slow = classquest.giver_wait(quest)
+        if slow:
+            newest = givers.get(qid, (0, None))[1]
+            if newest is not None and newest < slow:
+                out.add(qid)
+            continue
+        newest = dead.get(qid, (0, None))[1]
+        wait = classquest.giver_dead_wait(quest)
+        if wait and newest is not None and newest < wait:
             out.add(qid)
     return frozenset(out)
 
@@ -2156,10 +2276,22 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
     )
 
 
-def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
+def open_to(
+    cat: Catalogue,
+    member,
+    quest_id,
+    broken=frozenset(),
+    *,
+    ignore_reward=False,
+    ignore_worth=False,
+) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
     quest before it, its exclusive group, required skill, the reward a required
-    item comes from (`_reward_unearned`), and not done, held or broken."""
+    item comes from (`_reward_unearned`), and not done, held or broken.
+
+    `ignore_reward` skips only the reward wait, so a caller can see that the
+    wait is the one gate still shut. `ignore_worth` skips only the grey-quest
+    line, for a quest whose reward is the item that wait needs."""
     qid = int(quest_id)
     quest, facts = cat.quest(qid), cat.facts.get(qid)
     if quest is None or facts is None:
@@ -2176,7 +2308,11 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.level > int(member.level) + levelroute.ABOVE:
         return False
-    if under_worth(member, facts) and not classquest.elite_only(quest):
+    if (
+        not ignore_worth
+        and under_worth(member, facts)
+        and not classquest.elite_only(quest)
+    ):
         return False
     if quest.needs:
         if not any(all(p in member.quests_done for p in way) for way in quest.needs):
@@ -2198,9 +2334,11 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
-    if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
+    if (quest.kills or quest.items) and not quest.fields and not _spawned_use(quest):
         return False
-    if _reward_unearned(member, quest) or _group_only(member, quest):
+    if _group_only(member, quest):
+        return False
+    if not ignore_reward and _reward_unearned(member, quest):
         return False
     return not _exclusive_closed(cat, member, quest)
 
@@ -2440,6 +2578,18 @@ def _chested(quest) -> bool:
     """True when a spawned chest holds an item the quest asks for."""
     return any(
         u.verb == classquest.USE_OBJECT and u.item and u.spots for u in quest.uses
+    )
+
+
+def _spawned_use(quest) -> bool:
+    """True when a spawned use makes or supplies an item a quester can work."""
+    return any(
+        use.spots
+        and (
+            use.verb == classquest.USE_HERE
+            or (use.verb == classquest.USE_OBJECT and use.item)
+        )
+        for use in quest.uses
     )
 
 
@@ -2859,10 +3009,10 @@ def _broken_reason(
         return AREA_TRIGGER if _trigger_quest(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
-    # A chest that holds the item is a source: its quest is worked, not unsourced.
+    # A creature or item-producing use is a source: its quest is worked, not unsourced.
     # A vendor-only item is unsourced whatever the quest's other objectives are.
     unsourced = bool(vendor_item) or (
-        (quest.kills or quest.items) and not quest.fields and not _chested(quest)
+        (quest.kills or quest.items) and not quest.fields and not _spawned_use(quest)
     )
     if vendor_item:
         return questledger.format_reason(
@@ -2925,7 +3075,9 @@ def _trigger_only(quest, facts) -> bool:
     return _trigger_quest(quest, facts) and not facts.trigger_spots
 
 
-def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=None):
+def _giver_failure(
+    cat: Catalogue, member, qid, gone, refused, giver_refused=None, dead=None
+):
     """A ledger reason for skipping a quest in reach, or "" to leave it unrecorded.
 
     A giver on another map or a quest started by an object or item may be
@@ -2947,16 +3099,27 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=Non
         # Only the reach refusal waits for a possible respawn (#3906).
         # Other refusals at the same quest still count.
         count = max(0, count - giver_refused.get(qid, (0, None))[0])
+    elif dead:
+        # A reach refusal the take's own result answered with no living giver
+        # at all, behind an arrived walk, waits for the respawn too (#4627):
+        # the ask found the spawn dead, and the world brings it back. Other
+        # refusals at the same quest still count.
+        count = max(0, count - dead.get(qid, (0, None))[0])
+    if (
+        not any(kind != "creature" for kind, _entry in quest.other_starts)
+        and facts.giver_named
+        and not [s for s in quest.starters if s.guid not in gone]
+        and not facts.summoned_starters
+    ):
+        # A giver with no spawn in the world is a fact about the quest, said
+        # plainly, ahead of any verdict a day's refusals at its stand would
+        # write (#4627). A quest an object or item also starts is left to the
+        # paths below: its starts are not the creature's spawns alone.
+        return GIVER_MISSING
     if count >= FAILS_BEFORE_BROKEN:
         return questledger.format_reason(questledger.BrokenKind.REFUSED_TAKE, words)
     if any(kind != "creature" for kind, _entry in quest.other_starts):
         return ""
-    if (
-        facts.giver_named
-        and not [s for s in quest.starters if s.guid not in gone]
-        and not facts.summoned_starters
-    ):
-        return GIVER_MISSING
     return ""
 
 
@@ -3203,9 +3366,12 @@ def next_move(
             if qid in cat.facts and int(cat.facts[qid].zone) in avoid
         }
     # A take just refused for bag room waits on the sale (#1992). A take
-    # refused at a slow-respawn giver waits for the respawn (#3906).
+    # refused at a slow-respawn giver waits for the respawn (#3906); one
+    # refused at a dead giver waits it too (#4627), and a quest whose dead
+    # asks filled the day rests until they roll out of the window.
     giver_waits = take_held(member.name, tried, cat)
-    take_skip = skip | bag_room_refused(member.name, tried) | giver_waits
+    rests = giver_rests(member.name, tried, cat)
+    take_skip = skip | bag_room_refused(member.name, tried) | giver_waits | rests
     # 2. A complete quest, the nearest turn-in NPC first. One only the ledger
     # holds broken is still handed in; one whose turn-in NPC this pass found
     # missing is left, and so is one whose hand-in the world keeps refusing,
@@ -3250,6 +3416,17 @@ def next_move(
     else:
         takes, never_held = _takes(cat, member, take_skip, left, tried)
     skip |= {b.quest for b in never_held}
+    # A due hunt, a full log, or an avoided zone is not a take. Leaving the
+    # source rows off `takes` keeps the later "log is full" line for a real
+    # take that had to wait.
+    if (
+        due == 0
+        and len(member.quest_log) < LOG_SLOTS
+        and not (avoid and int(member.zone) in avoid)
+    ):
+        takes = list(takes) + _reward_source_takes(
+            cat, member, skip, {qid for _yards, qid, _quest, _spot in takes}
+        )
     if takes and len(member.quest_log) < LOG_SLOTS and due == 0:
         _d, _q, quest, spot = min(takes, key=_by_yards)
         said = "%s walks to %s and takes %s" % (
@@ -3288,9 +3465,10 @@ def next_move(
             never_held,
         )
     # Travel can issue a take directly, so it must respect the giver wait
-    # even when the quester has left the giver's zone (#4260).
+    # even when the quester has left the giver's zone (#4260), and a quest
+    # resting its dead-giver asks the same (#4627).
     unsailed = failed_crossings(member.name, crossings, no_boat, waits)
-    move, why = _travel(cat, member, skip | giver_waits, left, unsailed, avoid)
+    move, why = _travel(cat, member, skip | giver_waits | rests, left, unsailed, avoid)
     if move is None and crossing_wait:
         why = crossing_wait
     elif move is None and giver_waits:
@@ -3298,6 +3476,14 @@ def next_move(
             if open_to(cat, member, qid, skip) and cat.facts[qid].zone not in avoid:
                 why = (
                     f"{member.name} waits to retry quest {qid} ({GIVER_REACH_REFUSAL})"
+                )
+                break
+    elif move is None and rests:
+        for qid in sorted(rests):
+            if open_to(cat, member, qid, skip) and cat.facts[qid].zone not in avoid:
+                why = (
+                    f"{member.name} leaves quest {qid} to rest for the day: "
+                    f"its giver was dead at its last {DEAD_GIVER_ASKS_PER_DAY} asks"
                 )
                 break
     return move, why, never_held
@@ -3423,6 +3609,66 @@ def _explore(cat: Catalogue, member, skip, left):
     return _move(EXPLORE, member, quest, spot, said)
 
 
+def _quests_waiting_on_a_reward(cat: Catalogue, member, skip) -> list:
+    """Quests of this zone whose only closed gate is an unearned reward."""
+    waiting = []
+    for qid, facts in cat.facts.items():
+        if facts.zone != int(member.zone) or qid in skip:
+            continue
+        quest = cat.quest(qid)
+        if quest is None or not _reward_unearned(member, quest):
+            continue
+        if open_to(cat, member, qid, skip, ignore_reward=True):
+            waiting.append(quest)
+    return waiting
+
+
+def _unearned_sources(quest, member, seen, skip) -> list:
+    """Source quests that still owe `quest` an item, skipping ones already
+    chosen or already rewarded."""
+    done = set(member.quests_done)
+    wanted = []
+    for item, src in quest.rewarded_by:
+        if src in seen or src in skip or src in wanted:
+            continue
+        sources = {s for it, s in quest.rewarded_by if it == item}
+        if sources & done:
+            continue
+        wanted.append(src)
+    return wanted
+
+
+def _source_take(cat: Catalogue, member, src, skip):
+    """One take row for `src`, or None when it cannot be taken now. The grey
+    line is skipped: the item has no other source."""
+    if src in member.quest_log or src in member.quests_done:
+        return None
+    src_quest = cat.quest(src)
+    if src_quest is None or not open_to(cat, member, src, skip, ignore_worth=True):
+        return None
+    spot = _nearest(member, friendly_starters(cat, member, src_quest))
+    if spot is None:
+        return None
+    return (_yards(member, spot), src, src_quest, spot)
+
+
+def _reward_source_takes(cat: Catalogue, member, skip, already) -> list:
+    """Take rows for a quest that hands over an item a quest of this zone still
+    needs (Quest.rewarded_by). The source may sit in another zone, and it stays
+    worth doing past the grey line: nothing else hands the item over, so the
+    zone's quest waits until it is rewarded."""
+    out = []
+    seen = set(already)
+    for quest in _quests_waiting_on_a_reward(cat, member, skip):
+        for src in _unearned_sources(quest, member, seen, skip):
+            row = _source_take(cat, member, src, skip)
+            if row is None:
+                continue
+            out.append(row)
+            seen.add(src)
+    return out
+
+
 def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
     """(the (yards, quest id, quest, giver) of each quest in reach in the
     quester's zone with a giver it can walk to, Broken rows for those whose
@@ -3430,10 +3676,11 @@ def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
     gone = gone_spawns(member.name, tried)
     refused = refusals(member.name, tried)
     giver_refused = giver_refusals(member.name, tried)
+    dead = giver_dead_asks(member.name, tried, cat)
     never_held = []
     takes = []
     for qid in in_reach(cat, member, member.zone, skip):
-        why = _giver_failure(cat, member, qid, gone, refused, giver_refused)
+        why = _giver_failure(cat, member, qid, gone, refused, giver_refused, dead)
         if why:
             never_held.append(Broken(member.name, qid, cat.quest(qid).title, why))
             skip.add(qid)
@@ -3814,7 +4061,7 @@ def _seller(member, carried, worn) -> guildjobs.Member:
     )
 
 
-def _selling_lately(name, recent) -> bool:
+def selling_lately(name, recent) -> bool:
     """A sale row of this quester's younger than SELL_COOLDOWN_MINUTES."""
     return any(
         r.name == name
@@ -3841,8 +4088,48 @@ def policy_may_sell(stack) -> bool:
     return int(stack.quality) <= lootpolicy.COMMON
 
 
+def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
+    """Every item entry a sale leaves in the bags for a quest: one a catalogue
+    quest in the quester's log names, or one it may still take.
+
+    A QUEST'S NAME ON AN ITEM IS NOT A USE FOR IT (#1813). The sale used to keep
+    every item any catalogue quest names. Read live on 2026-12-28: of 79 gray
+    and white stacks thirteen full questers kept for a quest's name, 18 were
+    for a quest in the quester's own log. A quest it has handed in holds
+    nothing, nor does one `open_to` never lets it take for being too low
+    (`under_worth`, elite quests excepted)."""
+    seen = settled(member, tried)
+    out = set()
+    for qid, q in cat.book.quests.items():
+        if qid in seen.quests_done:
+            continue
+        facts = cat.facts.get(qid)
+        if (
+            qid not in seen.quest_log
+            and facts is not None
+            and under_worth(seen, facts)
+            and not classquest.elite_only(q)
+        ):
+            continue
+        out.update(i for i, _n in q.items)
+        out.update(q.provided)
+        out.update(q.sources)
+        out.update(i for i, _from in q.item_from)
+        out.update(u.item for u in q.uses if u.item)
+    return frozenset(out)
+
+
 def sell_step(
-    member, carried, worn, kept, cat: Catalogue, recent, cap, tried=(), guard=None
+    member,
+    carried,
+    worn,
+    kept,
+    cat: Catalogue,
+    recent,
+    cap,
+    tried=(),
+    guard=None,
+    relief=frozenset(),
 ):
     """The guildcorps.Step that sends a quester with full bags to a vendor, or
     None: its bags have room or are unread, it is offline, dead or unplaced,
@@ -3853,7 +4140,8 @@ def sell_step(
     (None unread: no weapon or armor short of outgrown is sold), `kept` the
     keep.py reservations, `recent` guildjobs.Recent rows of the questers' own
     sources. What it sells is guildjobs.vendor_stacks with every item a quest
-    of the catalogue needs, hands over or uses protected. `tried` is its
+    in its log, or one it may still take, needs, hands over or uses protected
+    (`_sale_quest_entries`). `tried` is its
     Attempt rows: a take refused for bag room sends it too (#1992).
 
     ONLY WHAT THE LOOT POLICY LETS GO (#1813). Every sell row passes the guild
@@ -3861,22 +4149,30 @@ def sell_step(
     the first row it refuses ends the step. The sale used to plan the
     priciest stacks first, an uncommon gem or a green piece the policy keeps,
     so from 2026-11-16 every walk arrived and sold nothing while the white
-    goods behind them stayed. A stack above common quality is never planned
-    (`policy_may_sell`), and `guard(stack)`, the bridge's read of the same
-    policy for a `sell` row, drops the rest it refuses before the MAX_SALES
-    cut. Unset, nothing more is dropped here; the row writer asks again."""
+    goods behind them stayed. A stack above common quality is planned only when
+    `relief` names it (`policy_may_sell`): the guids of the gear the families'
+    bag floor relief lets a full member sell (bridge._quester_floor_relief).
+    `guard(stack)`, the bridge's read of the same policy for a `sell` row, drops
+    what it refuses before the MAX_SALES cut, a relief piece too. Unset, nothing
+    more is dropped here; the row writer asks again."""
     if not needs_sale(member, tried) or kept is None:
         return None
     if not member.online or not member.alive or not member.placed:
         return None
-    if _selling_lately(member.name, recent):
+    if selling_lately(member.name, recent):
         return None
-    seller = _seller(member, carried, worn)
+    seller = replace(
+        _seller(member, carried, worn),
+        plan_sales=tuple(c for c in carried or () if int(c.guid) in relief),
+    )
     stacks = guildjobs.vendor_stacks(
         seller,
         kept,
-        guildjobs._protected_entries(cat.book),
-        allow=lambda c: policy_may_sell(c) and (guard is None or guard(c)),
+        guildjobs._protected_entries(None) | _sale_quest_entries(cat, member, tried),
+        allow=lambda c: (
+            (policy_may_sell(c) or int(c.guid) in relief)
+            and (guard is None or guard(c))
+        ),
     )
     if not stacks:
         return None

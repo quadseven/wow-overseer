@@ -17,6 +17,7 @@ import bankforecast
 import clearance
 import itemplan_route
 import materials
+from test_bank_plan_fetch import banked_row, carried_fill
 
 LINEN = 2589
 NAMES = {"Linen Cloth"}
@@ -106,7 +107,7 @@ class TheBridgeFetchesAndSellsBankedStacks(unittest.TestCase):
         self.assertIn('"bag.slot BETWEEN 67 AND 73"', sql)
 
     def test_the_bank_plan_takes_the_surplus_out(self):
-        self.assertIn("_banked_surplus_routes(", self.block("def _plan_bank("))
+        self.assertIn("_banked_surplus_leaves(", self.block("def _plan_bank("))
 
     def test_the_item_plan_does_not_bank_it_again(self):
         self.assertIn("_without_deposits_of(", self.block("def _plan_bank("))
@@ -117,7 +118,7 @@ class TheBridgeNamesWhatGoesToMarket(unittest.TestCase):
 
     def load(self, release, carried, banked):
         source = TheBridgeFetchesAndSellsBankedStacks.SOURCE
-        start = source.index("def _banked_surplus_routes(")
+        start = source.index("_PAST_TARGET_WHY = ")
         end = source.index("# The clearance shape of a carried stack", start)
         forecast = bankforecast.Forecast(over_target=OVER, release=release)
         space = {
@@ -136,17 +137,56 @@ class TheBridgeNamesWhatGoesToMarket(unittest.TestCase):
         # 40 units cover two stacks of 20, taken smallest guid first.
         bridge = self.load({LINEN: {"Oz": 40}}, stacks(1, 1), stacks(100, 5))
         self.assertEqual(
-            {1: "the market", 100: "the market"},
-            bridge._banked_surplus_routes(["Oz"]),
+            {1: bridge._PAST_TARGET_WHY, 100: bridge._PAST_TARGET_WHY},
+            bridge._banked_surplus_leaves(["Oz"]),
         )
+
+    def bank_moves(self, carried_stacks, other_carried):
+        """What `bank.plan` does with five banked and some carried stacks of
+        cloth, all past the target, beside `other_carried` other items."""
+        carried, banked = stacks(1, carried_stacks), stacks(100, 5)
+        leaves = self.load(
+            {LINEN: {"Oz": 1000}}, carried, banked
+        )._banked_surplus_leaves(["Oz"])
+        rows = [
+            banked_row(r["item_guid"], slot, name=r["name"], entry=LINEN, count=20)
+            | {"holder": "Oz", "item_class": 7}
+            for slot, r in enumerate(carried + banked, 40 - carried_stacks)
+        ]
+        for slot, one in enumerate(rows[:carried_stacks], 23):
+            one["slot"] = slot
+        rows += [
+            r | {"holder": "Oz", "slot": 23 + carried_stacks + i}
+            for i, r in enumerate(carried_fill(other_carried))
+        ]
+        held = {"Oz": {"tailoring": 151}}
+        result = bank.plan(
+            bank.members_from_rows(rows, ["Oz"]),
+            bank.family_from_skills(held),
+            storage=bank.storage_from(held, plan_leaves=leaves),
+        )
+        return [(m.verb, m.guid) for m in result.moves]
+
+    def test_banked_surplus_comes_out_down_to_the_bag_floor(self):
+        # Sixteen backpack slots, six in use: two stacks reach the floor of 8.
+        moves = self.bank_moves(0, 6)
+        self.assertEqual([(bank.WITHDRAW, 100), (bank.WITHDRAW, 101)], moves)
+
+    def test_a_holder_at_the_bag_floor_takes_none_out(self):
+        self.assertEqual([], self.bank_moves(0, bank.BACKPACK_SIZE - 8))
+        self.assertEqual([], self.bank_moves(0, bank.BACKPACK_SIZE - 1))
+
+    def test_a_carried_surplus_stack_is_not_put_down(self):
+        moves = self.bank_moves(2, bank.BACKPACK_SIZE - 3)
+        self.assertNotIn(bank.DEPOSIT, {verb for verb, guid in moves if guid in (1, 2)})
 
     def test_a_holder_with_no_allotment_is_not_named(self):
         bridge = self.load({LINEN: {"Oz": 40}}, stacks(1, 10, holder="Og"), [])
-        self.assertEqual({}, bridge._banked_surplus_routes(["Og", "Oz"]))
+        self.assertEqual({}, bridge._banked_surplus_leaves(["Og", "Oz"]))
 
     def test_with_nothing_allotted_nothing_is_read(self):
         bridge = self.load({}, None, None)
-        self.assertEqual({}, bridge._banked_surplus_routes(["Oz"]))
+        self.assertEqual({}, bridge._banked_surplus_leaves(["Oz"]))
 
     def test_the_item_plan_deposit_of_a_market_stack_is_dropped(self):
         def move(verb, guid):
@@ -162,9 +202,7 @@ class TheBridgeNamesWhatGoesToMarket(unittest.TestCase):
         kept = (move(bank.DEPOSIT, 2), move(bank.WITHDRAW, 1))
         routed = itemplan_route.Routed(moves=(move(bank.DEPOSIT, 1),) + kept)
         bridge = self.load({}, [], [])
-        self.assertEqual(
-            kept, bridge._without_deposits_of(routed, {1: "the market"}).moves
-        )
+        self.assertEqual(kept, bridge._without_deposits_of(routed, {1: "sold"}).moves)
 
 
 if __name__ == "__main__":

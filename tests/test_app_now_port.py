@@ -238,7 +238,7 @@ class TheV3Model(unittest.TestCase):
                 "since": None,
                 "guild": "Cave",
                 "family": "Grug",
-                "to": "#/m/Grug",
+                "to": {"type": "member", "id": "Grug"},
             }
         ]
         out = run({"payload": payload(attention=rows)})
@@ -246,6 +246,16 @@ class TheV3Model(unittest.TestCase):
         self.assertIn("ghost", out["watcher"]["text"])
         self.assertEqual(out["watcher"]["href"], "#/m/Grug")
         self.assertEqual(out["watcher"]["total"], 1)
+
+    def test_the_watcher_links_a_run_and_a_family_to_their_own_pages(self):
+        for kind, ident, href in (
+            ("run", "42", "#/runs/42"),
+            ("family", "Tug", "#/now/family/tug"),
+            ("planet", "Azeroth", None),
+        ):
+            row = {"subject": "x", "problem": "y", "to": {"type": kind, "id": ident}}
+            out = run({"payload": payload(attention=[row])})
+            self.assertEqual(out["watcher"]["href"], href)
 
     def test_doing_waiting_splits_the_member_line(self):
         member = {

@@ -22,7 +22,7 @@ import { makeHold, makeGate, endOnce } from "./redraw.js";
 import { NARROW, onCross } from "./breakpoint.js";
 import { learn as learnRealm } from "./families.js";
 import { savedTheme, saveTheme, lastPage, saveLastPage, stampVisit, previousVisit, savedSlashShortcut, saveSlashShortcut } from "./store.js";
-import { html, ago, plural, clearStatusAnnouncement } from "./ui.js";
+import { html, ago, plural, clearStatusAnnouncement, duration } from "./ui.js";
 import { stripPlaces, placeStrips } from "./tabstrip.js";
 import badgeProviders from "./badges.js";
 import { afterFirstDraw, waitForRouteRealm } from "./startup.js";
@@ -64,7 +64,24 @@ window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", ()
 // view that has none.
 function ageReads() { return current && current.reads.length ? current.reads : ["/api/realm"]; }
 
+// The top bar's pill: the families' members online, and how long the realm is up.
+function realmPill() {
+  const now = api.peek("/api/v3/now").data;
+  const realm = api.peek("/api/realm").data;
+  const fams = (now && now.data && now.data.families) || [];
+  const all = fams.reduce((n, f) => n + ((f && f.members) || []).length, 0);
+  const on = fams.reduce((n, f) => n + ((f && f.online) || 0), 0);
+  const tiers = (now && now.data && now.data.realm && now.data.realm.tiers) || [];
+  const world = tiers.find((t) => t && t.tier === "REALM");
+  return {
+    state: world ? (world.state === "ON" ? "up" : "down") : "unknown",
+    online: all ? on + "/" + all + " online" : "",
+    up: realm && typeof realm.reported_seconds === "number" ? "up " + duration(realm.reported_seconds) : "",
+  };
+}
+
 function drawShell() {
+  shell.setPill(realmPill());
   shell.update(root, {
     section: current ? current.section : "",
     hash: location.hash || "#/now",
@@ -251,6 +268,8 @@ window.addEventListener("scroll", () => hold.scrolled(), { passive: true });
 window.addEventListener("scrollend", () => hold.scrollEnd(), { passive: true });
 window.addEventListener("overseer:redraw", () => draw(true));
 
+let entered = false;
+
 async function route() {
   clearStatusAnnouncement();
   let hash = location.hash;
@@ -286,7 +305,10 @@ async function route() {
   draw(!fresh);
   if (fresh) {
     window.scrollTo(0, update.takePlace(hash));
-    main.focus({ preventScroll: true });
+    // The first view of a visit leaves focus where the browser starts. Moved here
+    // by script before any click, it reads as a keyboard's and rings the page.
+    if (entered) main.focus({ preventScroll: true });
+    entered = true;
     easeIn();
   }
   api.watch(current.reads, module.every || 15000, module.quick, current.once);
@@ -384,6 +406,8 @@ function badgeCtx() {
 function refreshBadges() {
   if (document.hidden) return;
   const bctx = badgeCtx();
+  // The bar's pill is on every page; Now reads this itself.
+  if (!bctx.viewReads.includes("/api/v3/now")) api.loadAll(["/api/v3/now"]);
   badgeProviders.forEach((b) => {
     const paths = (typeof b.reads === "function" ? b.reads(bctx) : b.reads) || [];
     const run = paths.length ? api.loadAll(paths) : Promise.resolve();
@@ -418,7 +442,10 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 // immediately. A saved copy can supply the lists at once, and later answers
 // are learned too.
 api.onChange((path) => {
-  if (path === "/api/realm") {
+  if (path === "/api/v3/now") {
+    shell.setPill(realmPill());
+    shell.updatePill(root);
+  } else if (path === "/api/realm") {
     const d = api.peek(path).data;
     shell.setDeploy(d && d.deploy);
     if (d && d.realm) shell.setRealmTag(d.realm);

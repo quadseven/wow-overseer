@@ -27,7 +27,7 @@ whose sale was served.
 import unittest
 
 import guildjobs
-from test_bound_blues_sell import ekka
+from test_bound_blues_sell import LETS_GO, ekka
 
 NAME = "Ekka"
 
@@ -99,7 +99,8 @@ class APassingRefusalIsAskedAgain(unittest.TestCase):
 class AFullMemberSellsAgainAfterTheHold(unittest.TestCase):
     def test_a_full_member_held_twenty_minutes_ago_walks_to_sell(self):
         rows = sale("character is held by another verb", 20)
-        step = guildjobs._full_bags_first(ekka(), None, rows, 600.0)
+        with guildjobs.sale_policy(LETS_GO):
+            step = guildjobs._full_bags_first(ekka(), None, rows, 600.0)
         self.assertIsNotNone(step)
         self.assertEqual(step.action, "sell")
 

@@ -29,9 +29,12 @@ empty list means no zone met the routing threshold on the sampled member's map.
 | `redraw.js` | A redraw that does not fight the reader: `makeHold` waits while a touch is down or the page just scrolled (a fake clock tests it), and `makeGate` skips a body identical to the one on screen. A view may export `stamp(ctx)` for what its `after` draws from outside its markup. A `overseer:redraw` event on `window` redraws at once. |
 | `views/now/stage.js` | Now's stage on a phone: `#stage`, drawn once by the shell outside `<main>`, holds the staged family's picture and a switcher. `stagechoice.js` picks the staged family (saved in `store.js`) and plans which streams connect: the staged one only on a phone. |
 | `views/now/keepslots.js` | Now's wall across a redraw: the body swap leaves each stream slot the new body still has where it is, with the elements that hold it, and replaces the rest, so a playing `<video>` is not taken out of the document. `streams.js` lets go of a picture whose head left the wall. Tested under node with a small fake DOM. |
-| `shell.js` | The sidebar, phone header and tab bar, data age, `setBadge`, and `setThumb` (the guild switch on phone). |
+| `shell.js` | The top bar, phone header and tab bar, data age, `setBadge`, and `setThumb` (the guild switch on phone). |
 | `families.js` | The realm's families and family guilds from `/api/realm`: the routes, the nav and the views draw these, never names written into the app. |
 | `badges.js` | Nav badge providers. |
+| `views/_questpage.js` | The Quests page: the member profile's quests tab at full width, the log by what can be done with it, then the class quest chains. Now's panel keeps the two columns. |
+| `views/_inventory.js` | The Bags and Bank pages: the member profile's inventory tab at full width, each bag a card and the items by the server's kinds. Now's panels keep the plain grids. |
+| `views/_character.js` | The Character page: the member profile's gear tab at full width, drawn from the armory read, the live runs and the roster. Now's panel keeps the compact `paperdoll` card. |
 | `views/<name>.js` | One view per route kind. |
 | `views/<name>.css` | That view's own styles, listed in its `css`. |
 

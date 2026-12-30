@@ -120,7 +120,7 @@ function sideTotal(p, side) {
 function totals(p) {
   const fam = p.family || {};
   const cards = (p.sides || []).map((s) => sideTotal(p, s));
-  cards.push({ label: "Both families", value: money(fam.money), sub: "across " + plural(fam.present || 0, "purse") });
+  cards.push({ label: "All families", value: money(fam.money), sub: "across " + plural(fam.present || 0, "purse") });
   cards.push({ label: "Carried goods", value: money(fam.vendor), sub: "what a vendor would pay" });
   return html`<div class="eco-totals">${cards.map((c) => html`<div class="card"><span class="eco-k">${c.label}</span><span class="eco-v">${c.value}</span><span class="eco-meta">${c.sub}</span></div>`)}</div>`;
 }
@@ -131,7 +131,7 @@ function richList(members) {
   const withMoney = members.filter((m) => m.money);
   const top = Math.max(1, ...withMoney.map((m) => m.money.total));
   const rows = withMoney.slice().sort((a, b) => b.money.total - a.money.total);
-  const row = (m) => html`<a class="eco-rich" href="${memberHref(m.name)}"><span><span class="eco-name" style="color:${classVar(m.class)}">${m.name}</span> <span class="muted">${m.guild || ""}</span></span>${bar((100 * m.money.total) / top, "gold")}<span class="num">${gold(m.money.total)}</span></a>`;
+  const row = (m) => html`<a class="eco-rich" href="${memberHref(m.name)}"><span><span class="eco-name" style="color:${classVar(m.class)}">${m.name}</span> <span class="muted">${m.guild || ""}</span></span>${bar((100 * m.money.total) / top)}<span class="num">${gold(m.money.total)}</span></a>`;
   const rest = rows.length > RICH_SHOWN
     ? fold("rich|more", plural(rows.length - RICH_SHOWN, "more purse"), html`${rows.slice(RICH_SHOWN).map(row)}`)
     : "";

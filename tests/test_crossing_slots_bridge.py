@@ -251,14 +251,30 @@ class TheNextMemberIsAsked(unittest.TestCase):
         self.assertEqual(runner._job_steps, {})
         return rows
 
+    COMBAT = ("error", "the character is in combat")
     FLIGHT = ("error", "the character is in flight")
+
+    def test_a_member_in_combat_passes_the_slot_on(self):
+        answers = {"Wukk": self.COMBAT, "Sogg": ("verifying", "")}
+        self.assertEqual(self.asked(answers, ["Sogg", "Yugg"]), ["Wukk", "Sogg"])
 
     def test_a_member_in_flight_passes_the_slot_on(self):
         answers = {"Wukk": self.FLIGHT, "Sogg": ("verifying", "")}
-        self.assertEqual(self.asked(answers, ["Sogg", "Yugg"]), ["Wukk", "Sogg"])
+        with (
+            mock.patch.object(bridge, "IN_FLIGHT_WAIT_SECONDS", 0.0),
+            mock.patch.object(bridge, "IN_FLIGHT_REASKS", 0),
+        ):
+            self.assertEqual(self.asked(answers, ["Sogg", "Yugg"]), ["Wukk", "Sogg"])
 
     def test_a_crossing_under_way_keeps_its_slot(self):
         self.assertEqual(self.asked({"Wukk": ("verifying", "")}, ["Sogg"]), ["Wukk"])
+
+    def test_died_on_the_way_passes_the_slot_on(self):
+        answers = {
+            "Wukk": ("error", "the character died on the way"),
+            "Sogg": ("verifying", ""),
+        }
+        self.assertEqual(self.asked(answers, ["Sogg"]), ["Wukk", "Sogg"])
 
     def test_a_full_realm_ends_the_asking(self):
         self.assertEqual(self.asked({"Wukk": ("error", AT_ONCE)}, ["Sogg"]), ["Wukk"])
@@ -267,20 +283,20 @@ class TheNextMemberIsAsked(unittest.TestCase):
         # The first count is the one Wukk's own slot is taken on (#4400).
         for free in ([1, 0], [1, None]):
             self.assertEqual(
-                self.asked({"Wukk": self.FLIGHT}, ["Sogg"], free), ["Wukk"]
+                self.asked({"Wukk": self.COMBAT}, ["Sogg"], free), ["Wukk"]
             )
 
     def test_a_slot_gone_before_the_first_ask_writes_no_row(self):
-        self.assertEqual(self.asked({"Wukk": self.FLIGHT}, ["Sogg"], 0), [])
+        self.assertEqual(self.asked({"Wukk": self.COMBAT}, ["Sogg"], 0), [])
 
     def test_a_member_another_pass_took_is_passed_over(self):
-        answers = {"Wukk": self.FLIGHT, "Yugg": ("verifying", "")}
+        answers = {"Wukk": self.COMBAT, "Yugg": ("verifying", "")}
         self.assertEqual(
             self.asked(answers, ["Sogg", "Yugg"], busy=("Sogg",)), ["Wukk", "Yugg"]
         )
 
     def test_the_asking_ends_with_the_standby(self):
-        answers = dict.fromkeys(("Wukk", "Sogg", "Yugg"), self.FLIGHT)
+        answers = dict.fromkeys(("Wukk", "Sogg", "Yugg"), self.COMBAT)
         self.assertEqual(
             self.asked(answers, ["Sogg", "Yugg"]), ["Wukk", "Sogg", "Yugg"]
         )

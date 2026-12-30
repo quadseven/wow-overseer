@@ -435,7 +435,7 @@ body is read.
 ## `GET /api/v2/roster`
 
 - Query: none
-- Answers: every family-guild member, what each is doing, and who is stuck.
+- Answers: every family-guild member, what each is doing, who is stuck, and which guilds raid.
 - Example: `overseer get /api/v2/roster`
 
 ## `GET /api/v2/run`
@@ -443,6 +443,12 @@ body is read.
 - Query: `id`
 - Answers: one guild run, whenever it ran.
 - Example: `overseer get /api/v2/run id=1`
+
+## `GET /api/v2/run-orders`
+
+- Query: `limit`
+- Answers: live status and run records for talk-ordered runs.
+- Example: `overseer get /api/v2/run-orders limit=20`
 
 ## `GET /api/v2/search`
 
@@ -498,17 +504,71 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/attention`
+
+- Query: none
+- Answers: every family, member and run that needs a look, worst first, with the families and the runs.
+- Example: `overseer get /api/v3/attention`
+
+## `GET /api/v3/chat`
+
+- Query: `channel`, `family`, `guild`, `limit`, `hours`, `cursor`
+- Answers: one bounded raw scan of a closed chat scope, newest first, with scanned and dropped counts.
+- Example: `overseer get /api/v3/chat channel=X`
+
 ## `GET /api/v3/clips`
 
 - Query: `limit`, `cursor`
 - Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
 - Example: `overseer get /api/v3/clips limit=20`
 
+## `GET /api/v3/council`
+
+- Query: `family`
+- Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
+- Example: `overseer get /api/v3/council family=grug`
+
+## `GET /api/v3/economy`
+
+- Query: none
+- Answers: every family guild's totals first: purse, bank, live auctions and trades.
+- Example: `overseer get /api/v3/economy`
+
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one filtered page of the guild chronicle, newest first.
+- Example: `overseer get /api/v3/feed guild=cave`
+
+## `GET /api/v3/guildbank`
+
+- Query: `guild`, `tab`, `q`, `limit`, `cursor`
+- Answers: a family guild's bank as searchable text rows, one tab or all, capped and cursor paged.
+- Example: `overseer get /api/v3/guildbank guild=cave`
+
+## `GET /api/v3/loot`
+
+- Query: `limit`, `cursor`
+- Answers: one bounded page of notable loot stories, newest first, with a stable cursor.
+- Example: `overseer get /api/v3/loot limit=20`
+
+## `GET /api/v3/map`
+
+- Query: `continent`
+- Answers: every fresh member with a named placement, instance and unplaced members explicit.
+- Example: `overseer get /api/v3/map continent=X`
+
 ## `GET /api/v3/now`
 
 - Query: none
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
+
+## `GET /api/v3/server`
+
+- Query: none
+- Answers: the server verdict, eye tiers abnormal first, with what is live and upstream collapsed unless abnormal.
+- Example: `overseer get /api/v3/server`
 
 ## `GET /api/wall`
 

@@ -73,6 +73,7 @@ ECONOMY_CLAIMANTS = frozenset(
         "gear vendor",
         "gearup",
         "guild bank",
+        "guild fund",
         "guild route",
         "mail",
         "towntrip",

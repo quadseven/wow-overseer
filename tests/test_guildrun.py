@@ -645,19 +645,35 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         self.assertEqual(len(free), 5)
         self.assertEqual(skipped, {guildrun.SEATED_IN_RAID: 1})
 
-    def test_stale_assemble_and_restage_orders_release_every_seat(self):
-        seats = [
+    def test_gathering_orders_stay_live_until_gather_limit_then_release(self):
+        # Ticket #2571: FORM, ASSEMBLE and RESTAGE stay live up to RAID_GATHER_SECONDS (3h)
+        # so guild runs do not steal raiders mid-gather; past 3h they release.
+        gathering = [
             {
                 "family": "Family",
                 "keyword": phase.lower(),
                 "name": phase + "60",
-                "seat_age_seconds": 31 * 60,
+                "seat_age_seconds": 91 * 60,
                 "latest_phase": phase,
-                "phase_age_seconds": 31 * 60,
+                "phase_age_seconds": 91 * 60,
+            }
+            for phase in ("FORM", "ASSEMBLE", "RESTAGE")
+        ]
+        held, released = guildrun.live_raid_seats(gathering)
+        self.assertEqual(held, frozenset({"FORM60", "ASSEMBLE60", "RESTAGE60"}))
+        self.assertEqual(released, ())
+        stale = [
+            {
+                "family": "Family",
+                "keyword": phase.lower(),
+                "name": phase + "60",
+                "seat_age_seconds": 181 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 181 * 60,
             }
             for phase in ("ASSEMBLE", "RESTAGE")
         ]
-        held, released = guildrun.live_raid_seats(seats)
+        held, released = guildrun.live_raid_seats(stale)
         self.assertEqual(held, frozenset())
         self.assertEqual([r["count"] for r in released], [1, 1])
         self.assertEqual({r["keyword"] for r in released}, {"assemble", "restage"})
@@ -1977,13 +1993,13 @@ class TheSeatsThatCarryStandAtTheBossesLevel(unittest.TestCase):
         self.assertIn('"boss_levels": boss_levels', facts)
         self.assertIn("guildrun.BOSS_LEVELS_SQL", BRIDGE)
         self.assertIn("GROUP BY cr.map", guildrun.BOSS_LEVELS_SQL)
-        # The formation pass and the social pass.
+        # Formation, social runs, and the capped-family carry.
         self.assertEqual(BRIDGE.count('guildrun.doors(facts["finder_floors"])'), 0)
         self.assertEqual(
             BRIDGE.count(
                 'guildrun.doors(facts["finder_floors"], facts.get("boss_levels"))'
             ),
-            2,
+            3,
         )
 
 

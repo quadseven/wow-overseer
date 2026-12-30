@@ -55,7 +55,7 @@ class QuesterIsInNoFamily(unittest.TestCase):
 
     def test_every_bridge_caller_passes_the_questers(self):
         starts = [m.end() for m in re.finditer(r"townslot\.other_cohorts\(", BRIDGE)]
-        self.assertEqual(len(starts), 3)
+        self.assertEqual(len(starts), 5)
         for start in starts:
             # The call's arguments: up to the first line that closes it.
             args = BRIDGE[

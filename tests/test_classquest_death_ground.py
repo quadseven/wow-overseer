@@ -256,11 +256,16 @@ class AMoveWithNoSpot(unittest.TestCase):
         self.assertEqual(kinds - {classquest.BLOCKED}, set(self.cases()))
 
     def test_each_kind_is_planned_while_a_zone_is_avoided(self):
+        # Redridge is not where these members stand. A spotless move is not
+        # death ground (#4469), so an avoided zone the member is outside
+        # does not hold it. Standing in the avoided zone is the escape's
+        # pass (test_guildjobs_avoided_stand), ahead of this move.
         for kind, (m, quests, command) in self.cases().items():
             with self.subTest(kind=kind):
                 move, _blocked = classquest.next_move(quests or class_book(), m)
                 self.assertEqual((move.kind, move.spot), (kind, None))
-                result = class_plan([m], b=quests, avoided={m.name: {int(m.zone_id)}})
+                self.assertNotEqual(int(m.zone_id), 44)
+                result = class_plan([m], b=quests, avoided={m.name: {44}})
                 self.assertEqual(
                     [r.command for s in class_steps(result) for r in s.rows],
                     [command],

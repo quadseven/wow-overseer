@@ -101,6 +101,7 @@ COLLATIONS = {
     "overseer_operator_hold": "utf8mb4_0900_ai_ci",
     # Bridge-owned (#1499), named in orderrecord.CREATE_SQL the same way.
     "overseer_order": "utf8mb4_0900_ai_ci",
+    "overseer_ordered_run": "utf8mb4_0900_ai_ci",
     # Bridge-owned (#1487), named in workorderstore.CREATE_SQL the same way.
     "overseer_work_order": "utf8mb4_0900_ai_ci",
     # Bridge-owned (the guild coordinator), named in
@@ -137,9 +138,15 @@ COLLATIONS = {
     # Module-owned (mod-overseer#616), named in its own CREATE TABLE
     # (COLLATE=utf8mb4_unicode_ci) exactly as overseer_build is above.
     "overseer_dungeon_run_event": "utf8mb4_unicode_ci",
+    # Module-owned (2026_11_29_00_overseer_raid_first_clear_evidence.sql), and
+    # read on the dev realm's information_schema.
+    "overseer_raid_first_clear_evidence": "utf8mb4_unicode_ci",
     # Module-owned (mod-overseer#634, 2026_09_23_01_overseer_raid_seat.sql),
     # named in its own CREATE TABLE the same way. The bridge only writes it.
     "overseer_raid_seat": "utf8mb4_unicode_ci",
+    # Module-owned (2026_12_28_00_overseer_outfit_hold.sql), named in its own
+    # CREATE TABLE the same way. The bridge only reads it.
+    "overseer_outfit_hold": "utf8mb4_unicode_ci",
     # Module-owned (2026_09_25_10_overseer_raid_spec.sql), named in its own
     # CREATE TABLE the same way. The bridge only writes it.
     "overseer_raid_spec": "utf8mb4_unicode_ci",
@@ -314,6 +321,20 @@ STRING_COLUMNS = {
     "overseer_operator_hold": frozenset({"family", "reason", "source"}),
     # From its own DDL (orderrecord.CREATE_SQL): every VARCHAR column.
     "overseer_order": frozenset({"channel_id", "author", "text", "kind"}),
+    "overseer_ordered_run": frozenset(
+        {
+            "family",
+            "keyword",
+            "dungeon",
+            "party_json",
+            "extra_json",
+            "order_text",
+            "state",
+            "outcome",
+            "failure_point",
+            "source",
+        }
+    ),
     # From its own DDL (workorderstore.CREATE_SQL): every VARCHAR and ENUM column.
     "overseer_work_order": frozenset(
         {"kind", "item", "zone", "requested_by", "status", "assigned_to"}
@@ -384,7 +405,10 @@ STRING_COLUMNS = {
     "overseer_economy_sample": frozenset({"kind", "subject"}),
     # From its own DDL (mod-overseer's 2026_09_23_01): every VARCHAR column.
     # And 2026_09_24_03's `duty`.
+    "overseer_raid_first_clear_evidence": frozenset({"guild_name", "raid_keyword"}),
     "overseer_raid_seat": frozenset({"duty", "family", "keyword", "name", "role"}),
+    # From its own DDL (mod-overseer's 2026_12_28_00): every VARCHAR column.
+    "overseer_outfit_hold": frozenset({"family", "former", "name", "pieces"}),
     # From its own DDL (mod-overseer's 2026_09_25_10): every VARCHAR column.
     "overseer_raid_spec": frozenset({"duty", "guild", "name", "tree"}),
     # From its own DDL (mod-overseer's 2026_09_24_06): every VARCHAR column.

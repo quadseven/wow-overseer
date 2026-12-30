@@ -51,6 +51,39 @@ def book():
     return classchain.book_of(QUESTS, STARTED, [{"spell": 74}])
 
 
+class TheRosterOfTheRoad(unittest.TestCase):
+    def test_each_seat_carries_what_the_goal_asks_of_it(self):
+        seat = {"class": "Warrior", "seat": "tank"}
+        teams = {
+            "seats": [[{"name": "Grug", **seat}, {"name": None, **seat}]],
+            "members": {
+                "Grug": {
+                    "level": 60,
+                    "class_quests": True,
+                    "attuned": False,
+                    "fire_resistance": 12,
+                }
+            },
+        }
+        ((grug, vacant),) = ragnaros._roster(teams)
+        self.assertEqual(
+            grug,
+            {
+                "name": "Grug",
+                **seat,
+                "level": 60,
+                "class_quests": True,
+                "attuned": False,
+                "fire_resistance": 12,
+            },
+        )
+        self.assertIsNone(vacant["name"])
+        self.assertIsNone(vacant["attuned"])
+
+    def test_a_guild_with_no_lineup_has_no_roster(self):
+        self.assertIsNone(ragnaros._roster(None))
+
+
 class TheMilestoneRace(unittest.TestCase):
     def test_done_once_every_group_the_race_can_take_is_rewarded(self):
         # The human can take rewards 71 and 73, not the orc-only 72.

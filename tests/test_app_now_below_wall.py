@@ -218,7 +218,7 @@ def full_reads():
                     "since": None,
                     "guild": "Cave",
                     "family": "Grug",
-                    "to": "#/m/Grug",
+                    "to": {"type": "member", "id": "Grug"},
                     "life": "ghost",
                     "zone": "Stormwind",
                 },
@@ -232,7 +232,7 @@ def full_reads():
                     "since": None,
                     "guild": "Cave",
                     "family": "Grug",
-                    "to": "#/m/Og",
+                    "to": {"type": "member", "id": "Og"},
                     "life": "dead",
                     "zone": "Westfall",
                 },
@@ -246,7 +246,7 @@ def full_reads():
                     "since": 100,
                     "guild": "Bonkers",
                     "family": "Zug",
-                    "to": "#/m/Zug",
+                    "to": {"type": "member", "id": "Zug"},
                     "zone": "Razorfen Kraul",
                     "stuck_kind": "stall",
                 },
@@ -361,8 +361,10 @@ class SingleStatementRule(unittest.TestCase):
         cards = [n for n in live.walk() if "sp-live-group" in n.classes]
         self.assertEqual(len(cards), 1)
         card = cards[0]
-        # Guild named first, boss pips, seat chips, duration, emphasised deaths.
-        self.assertIn("Bonkers | The Deadmines", card.all_text())
+        # The dungeon, then the guild, boss pips, seat chips, duration, emphasised deaths.
+        self.assertIn("The Deadmines", card.all_text())
+        (guild,) = [n for n in card.walk() if "lr-guild" in n.classes]
+        self.assertEqual(guild.all_text(), "Bonkers")
         self.assertTrue([n for n in card.walk() if "pips" in n.classes])
         self.assertTrue([n for n in card.walk() if "seat-chips" in n.classes])
         self.assertIn("21m inside", card.all_text())
@@ -409,7 +411,8 @@ class WatcherLine(unittest.TestCase):
         text = lines[0].all_text()
         self.assertIn("Grug", text)
         self.assertIn("Released spirit", text)
-        self.assertIn("3 need attention", text)
+        self.assertIn("All 3", text)
+        self.assertIn('href="#/attention"', render(full_reads()))
         # The spectate camera card is gone from Now.
         self.assertEqual(tree.find("sp-stage"), [])
         self.assertNotIn("data-spectate", render(full_reads()))

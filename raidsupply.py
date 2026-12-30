@@ -69,6 +69,7 @@ from datetime import datetime, timezone
 import auction
 import classreagents
 import classic
+import armory
 import fireplan
 import guildcorps
 import guildroute
@@ -139,13 +140,15 @@ class Raider:
         return sum(int(f) for s, f in self.worn_fire if int(s) == int(slot))
 
 
-def _worn_fire(fire_rows) -> dict:
+def _worn_fire(fire_rows, book=None) -> dict:
     """name -> ((equipment slot, fire resistance), ...) off the worn items."""
+    active_book = armory.default_item_book() if book is None else book
     worn: dict = {}
     for row in fire_rows or ():
         name = str(row.get("name") or "")
-        fire = int(row.get("fire_res") or 0)
-        worn.setdefault(name, []).append((int(row.get("slot") or 0), fire))
+        fire = armory.fire_resistance(row, active_book)
+        if fire > 0:
+            worn.setdefault(name, []).append((int(row.get("slot") or 0), fire))
     return worn
 
 
@@ -555,6 +558,11 @@ SUPPLY_BY_ENTRY = {s.entry: s for s in SUPPLIES}
 
 # The fire potion lines; the night wants one of them, and the fire gear after it.
 FIRE_POTIONS = frozenset({GREATER_FIRE_PROTECTION, FIRE_PROTECTION})
+
+# A seat can hold the guild's whole night of these and another seat can still
+# be short, so the hand-out shares them even when the line is not short.
+# Either fire potion fills the one fire want.
+HANDOUT_POTIONS = frozenset({MAJOR_HEALING, MAJOR_MANA}) | FIRE_POTIONS
 
 # THE RAID RECIPES NO VENDOR SELLS (#893): recipe item -> the craft spell it
 # teaches, in the night's order (the fire potion first). A looted copy is the
@@ -1095,33 +1103,41 @@ def _gathered_casts(member, make) -> int:
     return min(counts) if counts else 0
 
 
-def post_step(crafter, entry, name, recipients, cap):
-    """Post the crafter's stack of `entry` to the first raider still short.
+def post_step(crafter, entry, name, recipients, cap, stack=None):
+    """Post one stack to the first raider still short.
 
     `recipients` are (name, gap) in order. There is no split verb, so the whole
     stack goes; the craft batch is sized to the gaps, which keeps it close.
+    `stack` is the one to send when the caller already chose a spare stack.
+    Otherwise the largest stack of `entry` goes, which is the crafter's path.
+    A spare stack of the other fire potion keeps that potion's own name.
     """
-    stack = _stack(crafter, entry)
-    if stack is None:
+    chosen = _stack(crafter, entry) if stack is None else stack
+    if chosen is None:
         return None
+    posted = int(chosen.entry)
+    supply = SUPPLY_BY_ENTRY.get(posted)
+    posted_name = name
+    if supply is not None and posted != int(entry):
+        posted_name = supply.name
     taker = next((n for n, _ in recipients if n != crafter.name), None)
     if taker is None:
         return None
     return guildcorps.Step(
         crafter.name,
         "post",
-        entry,
+        posted,
         "raid supply: %s posts %d %s to %s, who is short for Molten Core"
-        % (crafter.name, int(stack.count), name, taker),
+        % (crafter.name, int(chosen.count), posted_name, taker),
         rows=(
             guildcorps.Row(
                 "mail",
-                "send item:%d subject:%s" % (int(stack.guid), name[:40]),
+                "send item:%d subject:%s" % (int(chosen.guid), posted_name[:40]),
                 taker,
-                source_for("post", entry),
+                source_for("post", posted),
             ),
         ),
-        walk=_walk("post", entry, cap),
+        walk=_walk("post", posted, cap),
     )
 
 
@@ -1587,16 +1603,65 @@ def _makes():
     return [s.make for s in SUPPLIES if s.make] + [g.make for g in FIRE_GEAR]
 
 
+def _covering(entry) -> frozenset:
+    """Entries that fill the same night want as `entry`.
+
+    Either fire protection potion fills the one fire want. Everything else
+    counts only as itself.
+    """
+    entry = int(entry)
+    if entry in FIRE_POTIONS:
+        return FIRE_POTIONS
+    return frozenset({entry})
+
+
+def _toward(member, entry) -> int:
+    """Carried plus incoming of every entry that fills `entry`'s want."""
+    if member is None:
+        return 0
+    return sum(member.count(e) + member.incoming(e) for e in _covering(entry))
+
+
+def _own_keep(entry, member, wants) -> int:
+    """How many of this want the member still needs once mail on the way counts.
+
+    A name the night does not want any of keeps nothing. What is left in the
+    bags after a post has to cover whatever the incoming mail does not.
+    """
+    need = 0
+    for covered in _covering(entry):
+        need = max(need, int((wants.get(covered) or {}).get(member.name, 0)))
+    incoming = sum(member.incoming(e) for e in _covering(entry))
+    return max(0, need - incoming)
+
+
+def _spare_stack(member, entry, keep):
+    """The largest carried stack in the cover whose removal leaves `keep`.
+
+    There is no split verb, so a stack that would drop the holder under its
+    own share stays. None when every stack is that kind.
+    """
+    cover = _covering(entry)
+    held = [h for h in member.carried if int(h.entry) in cover and int(h.count) > 0]
+    total = sum(int(h.count) for h in held)
+    spare = [h for h in held if total - int(h.count) >= int(keep)]
+    if not spare:
+        return None
+    return max(spare, key=lambda h: (int(h.count), -int(h.guid)))
+
+
 def _recipients(entry, raiders, members_by_name, standing=frozenset()) -> list:
     """(name, gap) for raiders still short of `entry`: the main tank, then
-    tanks, healers and the rest, the biggest gap first inside each."""
+    tanks, healers and the rest, the biggest gap first inside each.
+
+    Either fire potion counts toward the one fire want.
+    """
     wants = night_wants(raiders, standing).get(entry) or {}
     order = {TANK: 0, HEALER: 1, PHYSICAL: 2, CASTER: 3}
     short = []
     for r in raiders:
         m = members_by_name.get(r.name)
-        held = (m.count(entry) + m.incoming(entry)) if m else 0
-        gap = int(wants.get(r.name, 0)) - held
+        gap = int(wants.get(r.name, 0)) - _toward(m, entry)
         if gap > 0:
             short.append((not r.main_tank, order.get(r.role, 4), -gap, r.name))
     return [(name, -neg) for _, _, neg, name in sorted(short)]
@@ -1772,14 +1837,33 @@ def _why_not(crafter, make, name, members) -> str:
 def handout_steps(
     lines, facts, by_name, busy, recent, cap, room, standing=frozenset()
 ) -> list:
-    """Stacks a guild member off the raid and off the family already carries,
-    posted to the raider who needs them most: stock is routed before more is
-    made. One step per supply, at most `room`."""
+    """Post spare raid potions, then a short supply, then fire gear.
+
+    Family bags stay with the family passes. Anyone else may post a stack of
+    a healing, mana or fire protection potion, and a seated raider posts one
+    only when the stacks left behind still cover that seat's own night. The
+    guild total can already match the night and a seat can still be short.
+    Either fire potion fills that one want, so a spare Greater stack can go
+    to a seat short of the stand-in. Other supplies, and the fire gear, are
+    still posted only by a member off the raid. One step per supply, at most
+    `room`.
+    """
     raiding = {r.name for r in facts.raiders}
-    wanted = [(line.entry, line.name) for line in lines if line.short]
-    wanted += [(g.entry, g.name) for g in FIRE_GEAR]
+    wants = night_wants(facts.raiders, standing)
+    wanted = []
+    seen = set()
+    for line in lines:
+        if int(line.entry) in HANDOUT_POTIONS:
+            cover = _covering(line.entry)
+            if cover in seen:
+                continue
+            seen.add(cover)
+            wanted.append((int(line.entry), line.name, True))
+        elif line.short:
+            wanted.append((int(line.entry), line.name, False))
+    wanted += [(g.entry, g.name, False) for g in FIRE_GEAR]
     steps = []
-    for entry, name in wanted:
+    for entry, name, potion in wanted:
         if len(steps) >= room:
             break
         gear = FIRE_GEAR_BY_ENTRY.get(entry)
@@ -1790,21 +1874,42 @@ def handout_steps(
         )
         if not recipients:
             continue
-        holders = sorted(
-            (
-                m
-                for m in facts.members
-                if m.name not in raiding
-                and not m.family
-                and m.online
-                and m.name not in busy
-                and not classic.stands_outside(m)
-                and m.count(entry) > 0
-            ),
-            key=lambda m: (-m.count(entry), m.name),
-        )
-        for holder in holders:
-            step = post_step(holder, entry, name, recipients, cap)
+        if potion:
+            ranked = []
+            for m in facts.members:
+                if (
+                    m.family
+                    or not m.online
+                    or m.name in busy
+                    or classic.stands_outside(m)
+                ):
+                    continue
+                stack = _spare_stack(m, entry, _own_keep(entry, m, wants))
+                if stack is None:
+                    continue
+                carried = sum(m.count(e) for e in _covering(entry))
+                ranked.append((m, stack, carried))
+            ranked.sort(key=lambda item: (-item[2], item[0].name))
+            holders = [(m, stack) for m, stack, _carried in ranked]
+        else:
+            holders = [
+                (m, None)
+                for m in sorted(
+                    (
+                        m
+                        for m in facts.members
+                        if m.name not in raiding
+                        and not m.family
+                        and m.online
+                        and m.name not in busy
+                        and not classic.stands_outside(m)
+                        and m.count(entry) > 0
+                    ),
+                    key=lambda m: (-m.count(entry), m.name),
+                )
+            ]
+        for holder, stack in holders:
+            step = post_step(holder, entry, name, recipients, cap, stack)
             if step is not None and not _cooling(step, recent):
                 steps.append(step)
                 busy.add(holder.name)

@@ -757,6 +757,19 @@ def sittings(rows: list[dict]) -> list[list[dict]]:
     return grouped
 
 
+def _thought_id(row: dict) -> int | None:
+    """The recorded thought row id, or None when the row carries none.
+
+    Never a hash of the words and never a place in a list: the id the
+    store wrote is the only identity a line has, and a row read without
+    it says so with null rather than inventing one.
+    """
+    value = row.get("id")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
 def transcript(rows: list[dict]) -> list[dict]:
     """The last sitting, oldest speaker first.
 
@@ -784,6 +797,7 @@ def transcript(rows: list[dict]) -> list[dict]:
             "hue": speaker_hue(row["character_name"]),
             "text": str(row.get("text") or ""),
             "at": _iso(row["created_at"]),
+            "thought_id": _thought_id(row),
         }
         for row in ordered
     ]
@@ -1176,7 +1190,12 @@ def _rows_of(lines: list[dict]) -> list[dict]:
         except ValueError:
             continue
         rows.append(
-            {"character_name": line["who"], "text": line["text"], "created_at": at}
+            {
+                "id": line.get("thought_id"),
+                "character_name": line["who"],
+                "text": line["text"],
+                "created_at": at,
+            }
         )
     return rows
 
@@ -1955,20 +1974,31 @@ NO_COUNCIL = (
 )
 
 
-def _family_view(
+def family_sitting(
     fam: str,
     names: list[str],
     thought_rows: list[dict],
     goal_rows: list[dict],
     level_rows: list[dict],
-    cards: list[dict],
     quest_titles: dict | None,
     roster_rows: list[dict] | None,
     now: datetime,
+    *,
+    thought_at_limit: bool = False,
 ) -> dict:
-    """One family's half of the tab."""
+    """One family, its last sitting and its consensus, and nothing else.
+
+    The unit a transcript page draws. Prospects are deliberately not
+    here: they need the Chronicle cards and a door table a sitting
+    never asks about, so the tab adds them itself (_family_view).
+
+    `sitting_may_be_cut` is judged on the boundary, not the cap alone.
+    A thought read at its line cap whose window still shows an earlier
+    sitting separated by SITTING_GAP proves the last sitting whole;
+    a window holding only that sitting cannot, so earlier lines are
+    unknown rather than absent.
+    """
     holds = any(bonds.canon(name) for name in names)
-    mine = [row for row in level_rows if str(row.get("name") or "") in set(names)]
     if holds:
         lines = transcript(thought_rows)
         agreed = consensus(
@@ -1983,12 +2013,13 @@ def _family_view(
         quiet = quiet_line(lines)
         undecided = undecided_line(agreed)
         note = ""
+        may_be_cut = bool(
+            thought_at_limit and lines and len(sittings(thought_rows)) == 1
+        )
     else:
         lines, agreed, quiet, undecided = [], None, "", ""
         note = NO_COUNCIL % (fam, fam)
-    # What has been SEEN to drop comes from the Chronicle's cards, which are
-    # built for the family bonds knows. Handing them to the other family
-    # would credit it with runs it never did.
+        may_be_cut = False
     faction = _faction(level_rows, names)
     return {
         "family": fam,
@@ -1998,14 +2029,48 @@ def _family_view(
         "faction": faction,
         "members": names,
         "holds_council": holds,
+        "state": ("sitting" if lines else "quiet") if holds else "no_council",
         "note": note,
         "transcript": lines,
         "spoke": sorted({line["who"] for line in lines}),
+        "sitting_may_be_cut": may_be_cut,
         "consensus": agreed,
         "quiet": quiet,
         "undecided": undecided,
-        "prospects": prospects(mine, cards if holds else []),
     }
+
+
+def _family_view(
+    fam: str,
+    names: list[str],
+    thought_rows: list[dict],
+    goal_rows: list[dict],
+    level_rows: list[dict],
+    cards: list[dict],
+    quest_titles: dict | None,
+    roster_rows: list[dict] | None,
+    now: datetime,
+    *,
+    thought_at_limit: bool = False,
+) -> dict:
+    """One family's half of the tab: its sitting, plus where next."""
+    view = family_sitting(
+        fam,
+        names,
+        thought_rows,
+        goal_rows,
+        level_rows,
+        quest_titles,
+        roster_rows,
+        now,
+        thought_at_limit=thought_at_limit,
+    )
+    # What has been SEEN to drop comes from the Chronicle's cards, which are
+    # built for the family bonds knows. Handing them to the other family
+    # would credit it with runs it never did.
+    mine = [row for row in level_rows if str(row.get("name") or "") in set(names)]
+    view["prospects"] = prospects(mine, cards if view["holds_council"] else [])
+    return view
 
 
 def build_council(
@@ -2016,6 +2081,7 @@ def build_council(
     quest_titles: dict | None = None,
     now: datetime | None = None,
     roster_rows: list[dict] | None = None,
+    thought_limit: int | None = None,
 ) -> dict:
     """Rows in, the Council tab's JSON out.
 
@@ -2027,6 +2093,8 @@ def build_council(
     now           the clock, injectable so the suite can stand still
     roster_rows   overseer_roster rows: who is in which family, and the
                   leader's job, which is how a dungeon decision is checked
+    thought_limit the thought read's line cap, when the caller read one;
+                  a window at it may have cut the last sitting
 
     EVERY ONE OF THOSE MAY BE EMPTY, exactly as build_agenda's may. A realm
     whose schema predates a table hands in [] for it and gets a thinner view,
@@ -2048,6 +2116,7 @@ def build_council(
             quest_titles,
             roster_rows,
             now,
+            thought_at_limit=bool(thought_limit and len(thought_rows) >= thought_limit),
         )
         for fam, names in families_of(roster_rows)
     ]

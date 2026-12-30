@@ -2037,7 +2037,7 @@ const reads = {
 };
 const ctx = { get: (p) => reads[p] || { data: null, at: 0 } };
 const box = fakeBox(420, 294);
-const link = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+const link = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, querySelector: () => null };
 const main = {
   querySelector: (sel) => {
     if (sel === '[data-map-box="Grug"]') return box;

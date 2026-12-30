@@ -4,6 +4,7 @@ import pathlib
 import sys
 import types
 import unittest
+from unittest import mock
 
 from _stub_modules import PYMYSQL, stub_modules
 
@@ -47,7 +48,8 @@ def quest(qid, title):
 
 
 def run_pass(store, github, catalogue=()):
-    return qt.run(store, qt.Client(github), catalogue, "")
+    with mock.patch.object(qt, "MAX_PER_PASS", 5):
+        return qt.run(store, qt.Client(github), catalogue, "")
 
 
 class TheScorer(unittest.TestCase):

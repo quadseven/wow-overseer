@@ -191,6 +191,7 @@ class Extras:
     # (holder, item guid) -> the guild loot policy's route, or None; see
     # itemplan.Context.loot_route. None means no policy is wired in.
     loot_route: Callable | None = None
+    house_closed: bool = False
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -356,6 +357,7 @@ def _context(extras: Extras, verdicts) -> itemplan.Context:
         class_reagents=extras.class_reagents,
         banker_free=extras.banker_free or {},
         loot_route=extras.loot_route,
+        house_closed=bool(extras.house_closed),
         worn_bags=extras.worn_bags,
         fishers=extras.fishers,
         inbound=extras.inbound or {},
@@ -447,6 +449,78 @@ def sold_from_bank(plan_, stack_rows) -> dict:
                 decision.reason,
             )
     return out
+
+
+def _personal_clear_protected(stack, row: dict) -> bool:
+    """Whether a banked stack must stay untouched by full-bank clearance (#3731)."""
+    if stack is None or stack.item_class in (itemplan.C_CONTAINER, itemplan.C_QUEST):
+        return True
+    if bool(stack.quest_needed) or int(stack.quality or 0) >= 4:
+        return True
+    if int(stack.fire_res or 0) > 0 or bag_pressure.is_darkmoon(stack.name):
+        return True
+    return int((row or {}).get("lock_id") or (row or {}).get("lockid") or 0) > 0
+
+
+def _personal_clear_priority(decision, stack) -> int:
+    """Clearance order: vendor trash/outgrown bound gear (1), recipe give (2),
+    recipe list/sell (3), other auction/give (4)."""
+    if stack.item_class == itemplan.C_RECIPE:
+        return 2 if decision.route == itemplan.GIVE else 3
+    if decision.route == itemplan.SELL_VENDOR:
+        return 1
+    return 4
+
+
+def personal_bank_clearance(plan_, stack_rows, routes) -> dict:
+    """item guid -> (priority, why) for full personal bank clearance (#3731).
+
+    Covers banked stacks the item plan already routes to SELL_VENDOR, AUCTION
+    or GIVE while excluding quest-protected stacks, epics, fire-resistance
+    pieces, Darkmoon cards, containers and lockboxes.
+    """
+    active = frozenset(routes or ()) & frozenset(
+        {itemplan.SELL_VENDOR, itemplan.AUCTION, itemplan.GIVE}
+    )
+    if not active:
+        return {}
+    by_key = {stack.key: (stack, row) for stack, row in stack_rows}
+    out: dict = {}
+    for decision in plan_.decisions:
+        if decision.route not in active:
+            continue
+        if decision.stuck or decision.reason.startswith(itemplan.NO_ROOM):
+            continue
+        if not itemplan_vendor.chosen_first(decision):
+            continue
+        stack, row = by_key.get(decision.key, (None, None))
+        if _personal_clear_protected(stack, row):
+            continue
+        guid = _int((row or {}).get("item_guid"))
+        if guid > 0:
+            priority = _personal_clear_priority(decision, stack)
+            out[guid] = (
+                priority,
+                "%s (%s: %s)" % (decision.name, decision.route, decision.reason),
+            )
+    return out
+
+
+def stays_banked(plan_, stack_rows) -> frozenset:
+    """Guids of banked stacks the plan leaves in their holder's own bank.
+
+    A stack the plan would rather see carried is not one of them, although no
+    route fetches it (`itemplan._banked_stays` marks it): the bank pass may
+    still bring that one out.
+    """
+    by_key = {stack.key: row for stack, row in stack_rows}
+    guids = {
+        _int((by_key.get(decision.key) or {}).get("item_guid"))
+        for decision in plan_.decisions
+        if decision.route == itemplan.BANK_PERSONAL
+        and "; stays banked" not in decision.reason
+    }
+    return frozenset(guid for guid in guids if guid > 0)
 
 
 def _learnable_class9(decision, stack) -> bool:

@@ -35,6 +35,7 @@ The read side is tests/test_decree.py and the page contract is
 tests/test_decree_tab.py.
 """
 
+import contextlib
 import io
 import json
 import logging
@@ -1015,10 +1016,14 @@ class TheEndpointFromTheOutside(unittest.TestCase):
             "_fetch_roster_rows": mock.DEFAULT,
             "_fetch_guild_members": mock.DEFAULT,
             "_apply_order": mock.DEFAULT,
+            "_mysql_lock": mock.DEFAULT,
         }
         self.patcher = mock.patch.multiple(map_server, **patches)
         self.mocks = self.patcher.start()
         self.addCleanup(self.patcher.stop)
+        self.mocks["_mysql_lock"].side_effect = lambda *args, **kwargs: (
+            contextlib.nullcontext()
+        )
         self.mocks["_fetch_roster_rows"].return_value = roster()
         self.mocks["_fetch_guild_members"].return_value = (
             guild_members(),

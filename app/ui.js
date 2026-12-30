@@ -223,6 +223,12 @@ export function sectionHead(idx, title, aside, opts) {
   return html`<div class="section-head">${idx ? html`<span class="idx">${idx}</span>` : ""}${raw("<h" + lvl)}${idAttr}>${title}${raw("</h" + lvl + ">")}${aside ? html`<span class="aside">${aside}</span>` : ""}</div>`;
 }
 
+// A section that arrived as null or as something other than an object is
+// not a refusal. It is open, and its body says it was not measured.
+export function unmeasuredSection(id, title) {
+  return html`<section class="section" id="${id}">${sectionHead("", title)}<details class="fold sv-fold" open><summary><span class="sv-line">Not measured</span></summary><div class="sv-body">${state("unmeasured", "Not measured", "This section has no reading.")}</div></details></section>`;
+}
+
 export function cardHead(title, level, cls) {
   const lvl = clampHeading(level, 3);
   const c = cls ? "card-title " + cls : "card-title";

@@ -91,7 +91,6 @@ def _copy_sources_for_destination(dockerfile: str, destination: str) -> list[str
 # module in or stop copying it, then delete its name here.
 KNOWN_UNREACHED = {
     "bag_economy",
-    "bonkers",
     "dungeonladder",
     "enroll",
     "lootcard",

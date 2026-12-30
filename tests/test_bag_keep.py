@@ -151,15 +151,18 @@ def _bank_rows(fixture=UGGA, holder="Ugga"):
     ]  # fmt: skip
 
 
-def _quest_flags(rewarded=UGGA_REWARDED, untaken=(), race=1):
+def _quest_flags(rewarded=UGGA_REWARDED, untaken=(), race=1, level=59):
     """name -> the set of QUEST_NEEDED_SQL answers over its carried stacks.
 
     `untaken` is ((quest id, AllowableRaces, item entry), ...): quests of the
-    world the holder is not on, which name an item as a requirement (#2607)."""
+    world the holder is not on, which name an item as a requirement (#2607).
+    `level` stands one under her own, where such a quest still keeps a priced
+    item (#4693)."""
     db = sqlite3.connect(":memory:")
     db.execute("ATTACH DATABASE ':memory:' AS acore_world")
     db.execute(
-        "CREATE TABLE acore_world.item_template (entry, name, class, startquest)"
+        "CREATE TABLE acore_world.item_template "
+        "(entry, name, class, startquest, Quality, SellPrice)"
     )
     db.execute("CREATE TABLE item_instance (guid, itemEntry)")
     db.execute("CREATE TABLE character_inventory (guid, bag, slot, item)")
@@ -171,8 +174,8 @@ def _quest_flags(rewarded=UGGA_REWARDED, untaken=(), race=1):
         "RequiredItemId5, RequiredItemId6, ItemDrop1, ItemDrop2, ItemDrop3, "
         "ItemDrop4, AllowableRaces DEFAULT 0)"
     )
-    db.execute("CREATE TABLE characters (guid, race)")
-    db.execute("INSERT INTO characters VALUES (?,?)", (CHAR_GUID, race))
+    db.execute("CREATE TABLE characters (guid, race, level)")
+    db.execute("INSERT INTO characters VALUES (?,?,?)", (CHAR_GUID, race, level))
     for quest, races, entry in untaken:
         db.execute(
             "INSERT INTO acore_world.quest_template "
@@ -180,12 +183,12 @@ def _quest_flags(rewarded=UGGA_REWARDED, untaken=(), race=1):
             (quest, entry, races),
         )
     for row in UGGA:
-        bag, slot, guid, entry, name, cls, startq = (
-            row[0], row[1], row[2], row[3], row[6], row[7], row[12],
+        bag, slot, guid, entry, name, cls, quality, price, startq = (
+            row[0], row[1], row[2], row[3], row[6], row[7], row[9], row[10], row[12],
         )  # fmt: skip
         db.execute(
-            "INSERT OR IGNORE INTO acore_world.item_template VALUES (?,?,?,?)",
-            (entry, name, cls, startq),
+            "INSERT OR IGNORE INTO acore_world.item_template VALUES (?,?,?,?,?,?)",
+            (entry, name, cls, startq, quality, price),
         )
         db.execute("INSERT INTO item_instance VALUES (?,?)", (guid, entry))
         db.execute(
@@ -329,6 +332,17 @@ class TheQuestRule(unittest.TestCase):
         self.assertEqual({True}, mine["Un'Goro Soil"])
         theirs = _quest_flags(done, untaken=((900003, orc, self.SOIL),), race=1)
         self.assertEqual({False}, theirs["Un'Goro Soil"])
+
+    def test_at_the_cap_a_quest_not_taken_keeps_only_what_has_no_price(self):
+        """#4693: the soil has a vendor price, the hat has none."""
+        hat = next(r[3] for r in UGGA if r[NAME] == "Southsea Pirate Hat")
+        flags = _quest_flags(
+            UGGA_REWARDED + (22,),
+            untaken=((900001, 0, self.SOIL), (900005, 0, hat)),
+            level=60,
+        )
+        self.assertEqual({False}, flags["Un'Goro Soil"])
+        self.assertEqual({True}, flags["Southsea Pirate Hat"])
 
     def test_a_quest_already_rewarded_protects_nothing(self):
         flags = _quest_flags(
