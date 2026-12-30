@@ -48,9 +48,9 @@ NO_QUORUM, AFTER_RUN = "no quorum", "after a run"
 AFTER_RUN_SECONDS = 30 * 60
 AFTER_RUN_EVERY_MINUTES = 4 * 60
 
-# The pace the module's own route clock counts: a run is 7 yards a second, and a
-# long walk stops on its way. A third of the way is lost to bends, as
-# familyclass.WALK_YARDS counts it.
+# A run is 7 yards a second, but a long walk stops on its way, so a trip is
+# counted at 5. A third of the way is lost to bends, as familyclass.WALK_YARDS
+# counts it.
 RUN_YARDS_PER_SECOND = 5.0
 DETOUR = 4.0 / 3.0
 # Setting off, the talk with the giver, and the bridge's own passes between them.
