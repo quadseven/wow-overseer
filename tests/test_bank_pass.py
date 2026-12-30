@@ -351,7 +351,9 @@ class TheBankRowIsTheRowDoBankReads(unittest.TestCase):
         body = _block("def _insert_bank(")
         self.assertIn("(target_name, command, kind, target_arg, source)", body)
         self.assertIn("'bank'", body)
-        self.assertIn('(move.character, command, "economy")', body)
+        self.assertIn("(move.character, command, source)", body)
+        self.assertIn("bank.PERSONAL_BANK_CLEAR_SOURCE", body)
+        self.assertIn('"economy"', body)
 
     def test_target_arg_is_written_empty_rather_than_defaulted(self):
         body = _block("def _insert_bank(")
