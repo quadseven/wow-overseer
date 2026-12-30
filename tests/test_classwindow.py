@@ -43,7 +43,7 @@ def last(**over):
     return spirerun.last_of(row)
 
 
-def trip(name="Bork", kind=classwindow.AFTER_RUN, until=1600.0):
+def trip(name="Seatone", kind=classwindow.AFTER_RUN, until=1600.0):
     return classwindow.Trip(name, "Boss", kind, until, 50.0)
 
 
@@ -418,15 +418,15 @@ class TheTrip(BridgeTest):
             self.assertEqual(self.held(None), "")
 
     def test_after_a_missed_quorum_the_way_back_is_waited_for_too(self):
-        answered = {"source": "guildjobs:classquest:Bork", "status": "delivered"}
+        answered = {"source": "guildjobs:classquest:Seatone", "status": "delivered"}
         back = trip(kind=classwindow.NO_QUORUM)
         self.assertFalse(classwindow.over(back, answered))
         self.assertTrue(classwindow.over(trip(), answered))
         self.assertFalse(classwindow.over(trip(), None))
 
     def test_a_trip_past_its_time_holds_nothing(self):
-        self.assertEqual(classwindow.under_way([trip()], ["Bork"], 1600.0), [])
-        self.assertEqual(classwindow.under_way([trip()], ["Bork"], 1599.0), [trip()])
+        self.assertEqual(classwindow.under_way([trip()], ["Seatone"], 1600.0), [])
+        self.assertEqual(classwindow.under_way([trip()], ["Seatone"], 1599.0), [trip()])
 
     def test_the_queue_writes_no_dungeon_job_while_it_lasts(self):
         bridge._CLASS_TRIPS["Dwarf"] = trip("Dwarf", until=float("inf"))
