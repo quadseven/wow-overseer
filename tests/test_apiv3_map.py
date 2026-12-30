@@ -91,10 +91,11 @@ class TheMapRead(unittest.TestCase):
         self.assertEqual(members["Inside"]["placement"], "instance_entrance")
         self.assertTrue(members["Inside"]["instance"])
         self.assertEqual(members["Inside"]["zone"], "The Stockade")
-        # An exile region is a region, never an instance.
+        # An exile region is a region, never an instance, and keeps its own zone.
         self.assertEqual(members["Exile"]["continent"], "azuremyst")
         self.assertEqual(members["Exile"]["placement"], "measured")
         self.assertFalse(members["Exile"]["instance"])
+        self.assertEqual(members["Exile"]["zone"], "AzuremystIsle")
         self.assertEqual(answer["data"]["instance_members"], ["Inside"])
         self.assertEqual(answer["data"]["freshest_seconds"], 4)
 

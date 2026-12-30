@@ -715,7 +715,7 @@ def _populated_reads():
             "sources": {"map": {"state": "ok", "checked_at": 1700000000}},
             "unknowns": [],
             "data": {
-                "continent": None,
+                "continent": "0",
                 "continents": [
                     {"id": "0", "name": "Eastern Kingdoms", "placed": 1},
                 ],

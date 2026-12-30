@@ -1,7 +1,7 @@
-"""The Map preview at #/next/map: one v3 map read, phone-first, honest states.
+"""The Map preview at #/next/map: one v3 map read, drawn continent picture, capped list.
 
 Router and view are the public seams, run under node like the other app
-tests. Fixtures are synthetic and follow apiv3/worldmap.py.
+tests. Fixtures are synthetic and follow apiv3/worldmap.py and shapes.json.
 """
 
 import json
@@ -13,6 +13,23 @@ from test_app_shell import node_module
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 AT = 1700000000
+
+SHAPES = {
+    "0": {
+        "name": "Eastern Kingdoms",
+        "aspect": 1.2,
+        "coast": ["M0 0 L1000 0 L1000 1200 L0 1200 Z"],
+        "zones": [
+            {"name": "ElwynnForest", "label": "Elwynn Forest", "d": "M10 10 L100 100 Z"}
+        ],
+    },
+    "1": {
+        "name": "Kalimdor",
+        "aspect": 1.1,
+        "coast": ["M0 0 L1000 0 L1000 1100 L0 1100 Z"],
+        "zones": [{"name": "Durotar", "label": "Durotar", "d": "M20 20 L120 120 Z"}],
+    },
+}
 
 
 def member(name="Alpha", **over):
@@ -65,9 +82,9 @@ def envelope(data, **over):
 
 def map_payload(**over):
     data = {
-        "continent": None,
+        "continent": "0",
         "continents": [
-            {"id": "0", "name": "Eastern Kingdoms", "placed": 3},
+            {"id": "0", "name": "Eastern Kingdoms", "placed": 4},
             {"id": "1", "name": "Kalimdor", "placed": 1},
         ],
         "members": [
@@ -85,14 +102,15 @@ def map_payload(**over):
                 placement="instance_entrance_clamped",
                 instance=True,
                 map_id=48,
-                continent="1",
                 u=0.0,
                 v=1.0,
                 zone="Blackfathom Deeps",
             ),
         ],
         "instance_members": ["Delver", "Rimdelver"],
-        "other_continents": [],
+        "other_continents": [
+            {"id": "1", "name": "Kalimdor", "members": ["Westrunner"]}
+        ],
         "unplaced_members": [unplaced_member("Lostbot")],
         "freshest_seconds": 5,
     }
@@ -100,9 +118,12 @@ def map_payload(**over):
     return envelope(data, **over)
 
 
-def render(query=None, payloads=None, now_ms=None, **read_over):
+EK_PATH = "/api/v3/map?continent=0"
+
+
+def render(query=None, payloads=None, now_ms=None, shapes=SHAPES, **read_over):
     reads = {}
-    for path, payload in (payloads or {"/api/v3/map": map_payload()}).items():
+    for path, payload in (payloads or {EK_PATH: map_payload()}).items():
         read = {
             "data": payload,
             "at": AT * 1000,
@@ -113,6 +134,15 @@ def render(query=None, payloads=None, now_ms=None, **read_over):
         }
         read.update(read_over)
         reads[path] = read
+    if shapes is not None:
+        reads["/shapes.json"] = {
+            "data": shapes,
+            "at": AT * 1000,
+            "error": None,
+            "failures": 0,
+            "loading": False,
+            "saved": False,
+        }
     clock_setup = ""
     if now_ms is not None:
         clock_setup = "Date.now = () => %d;\n" % now_ms
@@ -121,8 +151,11 @@ def render(query=None, payloads=None, now_ms=None, **read_over):
         + "const reads = %s; const asked = [];\n"
         + "const ctx = { params: {}, query: %s,"
         + " get: (k) => { asked.push(k); return reads[k]; } };\n"
-        + "console.log(JSON.stringify({markup: M.default.render(ctx).s, asked,"
-        + " reads: M.default.reads(ctx), css: M.default.css}));"
+        + "const t0 = performance.now();\n"
+        + "const markup = M.default.render(ctx).s;\n"
+        + "const drawMs = performance.now() - t0;\n"
+        + "console.log(JSON.stringify({markup, asked, drawMs,"
+        + " reads: M.default.reads(ctx), once: M.default.once, css: M.default.css}));"
     ) % (json.dumps(reads), json.dumps(query or {}))
     return node_module("views/nextmap.js", script)
 
@@ -146,66 +179,104 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertEqual(got["routes"][4]["view"], "map")
         self.assertEqual(got["routes"][5]["view"], "operator")
 
-    def test_one_primary_read_and_continent_scope_control(self):
-        whole = render()
-        self.assertEqual(whole["reads"], ["/api/v3/map"])
-        self.assertEqual(set(whole["asked"]), {"/api/v3/map"})
-        self.assertIn("#/next/map?continent=0", whole["markup"])
-        self.assertIn("#/next/map?continent=1", whole["markup"])
+    def test_defaults_to_eastern_kingdoms_and_switches_continent_in_one_read(self):
+        ek = render()
+        self.assertEqual(ek["reads"], [EK_PATH])
+        self.assertEqual(ek["once"], ["/shapes.json"])
+        self.assertEqual(set(ek["asked"]), {EK_PATH, "/shapes.json"})
+        self.assertIn("#/next/map?continent=0", ek["markup"])
+        self.assertIn("#/next/map?continent=1", ek["markup"])
+        self.assertIn("Other continents (1)", ek["markup"])
+        self.assertIn("Westrunner", ek["markup"])
+        self.assertIn("Instance members (2)", ek["markup"])
 
-        scoped_path = "/api/v3/map?continent=0"
-        scoped_payload = map_payload(
+        kal_path = "/api/v3/map?continent=1"
+        kal_payload = map_payload(
             data={
-                "continent": "0",
-                "members": [
-                    member("Scout", placement="measured"),
-                    member("Edgewalker", placement="clamped"),
-                    member("Delver", placement="instance_entrance", instance=True),
-                ],
-                "instance_members": ["Delver"],
+                "continent": "1",
+                "members": [member("Westrunner", continent="1", zone="Durotar")],
+                "instance_members": [],
                 "other_continents": [
-                    {"id": "1", "name": "Kalimdor", "members": ["Rimdelver"]}
+                    {"id": "0", "name": "Eastern Kingdoms", "members": ["Scout"]}
                 ],
             }
         )
-        scoped = render(
-            query={"continent": "0"}, payloads={scoped_path: scoped_payload}
-        )
-        self.assertEqual(scoped["reads"], [scoped_path])
-        self.assertEqual(set(scoped["asked"]), {scoped_path})
-        self.assertIn("Kalimdor", scoped["markup"])
-        self.assertIn("Rimdelver", scoped["markup"])
-        self.assertIn("Delver", scoped["markup"])
-        self.assertIn("Lostbot", scoped["markup"])
+        kal = render(query={"continent": "1"}, payloads={kal_path: kal_payload})
+        self.assertEqual(kal["reads"], [kal_path])
+        self.assertIn("Kalimdor map with 1 placed members", kal["markup"])
 
-        # Bad continent query falls back to unscoped read rather than injecting.
+        # Bad continent query falls back to Eastern Kingdoms ("0").
         bad = render(
-            query={"continent": "bad/continent!"},
-            payloads={"/api/v3/map": map_payload()},
+            query={"continent": "bad/continent!"}, payloads={EK_PATH: map_payload()}
         )
-        self.assertEqual(bad["reads"], ["/api/v3/map"])
+        self.assertEqual(bad["reads"], [EK_PATH])
 
-    def test_all_four_placement_kinds_are_distinct_and_legended_and_unplaced_has_no_dot(
-        self,
-    ):
+    def test_draws_continent_svg_with_four_distinct_shapes_and_legend(self):
         out = render()["markup"]
+        # Continent SVG picture is drawn with coast, zones, and all four dot shapes.
+        self.assertIn('<svg class="nm-svg"', out)
+        self.assertIn('class="nm-coast"', out)
+        self.assertIn('class="nm-zone"', out)
+        self.assertIn('class="nm-svg-dot--measured"', out)
+        self.assertIn('class="nm-svg-dot--clamped"', out)
+        self.assertIn('class="nm-svg-dot--instance"', out)
+        self.assertIn('class="nm-svg-dot--instance-clamped"', out)
         # Legend names all four placement kinds explicitly.
         self.assertIn("Measured inside region", out)
         self.assertIn("Clamped to region edge", out)
         self.assertIn("Instance entrance", out)
         self.assertIn("Clamped instance entrance", out)
-        # Distinct marker classes for each placement kind.
-        self.assertIn("nm-dot--measured", out)
-        self.assertIn("nm-dot--clamped", out)
-        self.assertIn("nm-dot--instance", out)
-        self.assertIn("nm-dot--instance-clamped", out)
         # Unplaced member is named with recorded facts, never given a dot.
         self.assertIn("Lostbot", out)
         self.assertIn("Unknown Map 99999", out)
+        self.assertIn("no dot placed", out)
         self.assertNotIn("zone center", out.lower())
 
+    def test_2600_members_draw_on_svg_and_cap_list_at_50_rows(self):
+        # 2,600 live-scale characters on one continent: all plotted as SVG dots,
+        # list below capped at 50 rows with "2550 more".
+        script = (
+            "const many = Array.from({ length: 2600 }, (_, i) => ({\n"
+            "  name: 'Bot' + i, level: 60, map_id: 0, faction: 'horde',\n"
+            "  zone: 'Elwynn Forest', combat: false, bot: true, age_seconds: 5,\n"
+            "  continent: '0', u: (i %% 100) / 100, v: (Math.floor(i / 100) %% 26) / 26,\n"
+            "  placement: i %% 2 === 0 ? 'measured' : 'clamped', instance: false,\n"
+            "}));\n"
+            "const payload = {\n"
+            "  generated_at: %d, version: 'v1', partial: false,\n"
+            "  sources: { map: { state: 'ok', checked_at: %d } }, unknowns: [],\n"
+            "  data: {\n"
+            "    continent: '0',\n"
+            "    continents: [{ id: '0', name: 'Eastern Kingdoms', placed: 2600 }],\n"
+            "    members: many, instance_members: [], other_continents: [],\n"
+            "    unplaced_members: [], freshest_seconds: 5,\n"
+            "  },\n"
+            "};\n"
+            "const reads = {\n"
+            "  %s: { data: payload, at: %d, error: null, failures: 0, loading: false, saved: false },\n"
+            "  '/shapes.json': { data: %s, at: %d, error: null, failures: 0, loading: false, saved: false },\n"
+            "};\n"
+            "const ctx = { params: {}, query: {}, get: (k) => reads[k] };\n"
+            "const t0 = performance.now();\n"
+            "const markup = M.default.render(ctx).s;\n"
+            "const drawMs = performance.now() - t0;\n"
+            "console.log(JSON.stringify({ markup, drawMs }));\n"
+        ) % (AT, AT, json.dumps(EK_PATH), AT * 1000, json.dumps(SHAPES), AT * 1000)
+        got = node_module("views/nextmap.js", script)
+        out = got["markup"]
+        self.assertEqual(out.count('class="nm-row"'), 50)
+        self.assertIn("Showing 50 of 2600 (2550 more).", out)
+        self.assertEqual(
+            out.count('class="nm-svg-dot--measured"')
+            + out.count('class="nm-svg-dot--clamped"'),
+            2600,
+        )
+        print(
+            f"nextmap 2600-member draw: {got['drawMs']:.1f} ms, 50 list rows, 2550 more"
+        )
+        self.assertLess(got["drawMs"], 2000.0)
+
     def test_null_partial_empty_saved_and_failed_states_are_honest(self):
-        # Null members: never draw as an empty world.
         null_payload = map_payload(
             partial=True,
             sources={"map": {"state": "failed", "checked_at": AT}},
@@ -219,12 +290,11 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
                 "freshest_seconds": None,
             },
         )
-        null_out = render(payloads={"/api/v3/map": null_payload})["markup"]
+        null_out = render(payloads={EK_PATH: null_payload})["markup"]
         self.assertIn("not measured", null_out)
         self.assertIn("Some data is missing", null_out)
         self.assertNotIn("No fresh members", null_out)
 
-        # Measured empty world.
         empty_payload = map_payload(
             unknowns=["freshest_seconds"],
             data={
@@ -235,10 +305,9 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
                 "freshest_seconds": None,
             },
         )
-        empty_out = render(payloads={"/api/v3/map": empty_payload})["markup"]
+        empty_out = render(payloads={EK_PATH: empty_payload})["markup"]
         self.assertIn("No fresh members", empty_out)
 
-        # Saved copy and failed refresh notices with no green verdict.
         saved_out = render(saved=True, now_ms=(AT + 90) * 1000)["markup"]
         self.assertIn("Saved copy", saved_out)
         self.assertNotIn("nm-ok", saved_out)
@@ -263,12 +332,13 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
                     )
                 ],
                 "instance_members": [],
+                "other_continents": [],
                 "unplaced_members": [
                     unplaced_member("Lost<b>bot</b>", zone="Zone<&>One")
                 ],
             }
         )
-        out = render(payloads={"/api/v3/map": payload})["markup"]
+        out = render(payloads={EK_PATH: payload})["markup"]
         self.assertNotIn("<script>", out)
         self.assertNotIn("<img src=x", out)
         self.assertNotIn("<b>bot</b>", out)
@@ -281,11 +351,11 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         js = (HERE / "app/views/nextmap.js").read_text()
         self.assertIn("min-height: 44px", css)
         self.assertIn("min-width: 0", css)
+        self.assertNotIn("#", css)
         self.assertTrue(all(ord(c) < 128 for c in js + css))
         self.assertNotIn("/api/map", js)
         self.assertNotIn("/api/wall", js)
         self.assertNotIn("/api/v2/", js)
-        self.assertNotIn("/shapes.json", js)
         self.assertNotIn("operator", js.lower())
 
 
