@@ -36,7 +36,7 @@ SHAs reflect the read-only upstream audit on 2026-12-13.
 | `DustinHendrickson/mod-ollama-chat` | `main` | `8ba5e791f0a84ee04636f0b19b62d3c4aff3dce1` | `906eb2a45f5b3b815a281977005371193517eb32` | +21 unread | LLM chat voice for bots (personalities, chat memory, sentiment, event and guild chatter). On dev realm: yes; event and guild chatter on, whisper replies off. |
 | `noisiver/mod-junk-to-gold` | `master` | `2134690bb03899e5c9e44d0682e8e6abf0bbbaf2` | `2134690bb03899e5c9e44d0682e8e6abf0bbbaf2` | 0 unread | Sells grey loot on pickup via one loot hook; grey items become money and are destroyed. On dev realm: yes. |
 | `NathanHandley/mod-ah-bot-plus` | `master` | `f685832994c825f90aa5a3dc0e1620aa568e875b` | `f685832994c825f90aa5a3dc0e1620aa568e875b` | 0 unread | Auction house bot (seller, buyer, pricing and listing rules). On dev realm: installed, seller intentionally not used (below). |
-| `quadseven/mod-overseer` | `main` | `fe0ca8f3c9f6e30c144b81fb2aeb19ba3b01db5d` | `ae2cae0ff7e7c6878cd3558958686b30c1177fbe` | +61 unread | This project's control plane inside the worldserver (`overseer_command` verbs, run drivers, recovery, snapshots and records). On dev realm: yes. |
+| `quadseven/mod-overseer` | `main` | `7a5964678b4f591077f9c403e6b61413222c5e59` | `ae2cae0ff7e7c6878cd3558958686b30c1177fbe` | +54 unread | This project's control plane inside the worldserver (`overseer_command` verbs, run drivers, recovery, snapshots and records). On dev realm: yes. |
 
 ## Audit read scope (2026-12-13)
 
