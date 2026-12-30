@@ -13,6 +13,7 @@ slot, no buy for a quest that is not in the log) are the ticket's.
 
 import contextlib
 import dataclasses
+import pathlib
 import unittest
 from unittest import mock
 
@@ -21,12 +22,23 @@ import followhold
 import guildjobs
 import questers
 import test_quest_174_look_to_the_stars as stars
+from ephemeral import lint
+from ephemeral.miniyaml import loads
 from test_guildsocial_bridge import bridge
 from test_questers import ORC, ended, giver, quest
 
 TUBE, PRICE = 4371, 800
 DARKSHIRE_SHOP, RATCHET_SHOP = 3133, 3495
 ALLIANCE_BIT, HORDE_BIT = 2, 4
+DECREE = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "data"
+    / "decrees"
+    / "look-to-the-stars-quest-174-buys-its-tube.yaml"
+)
+BOX = (
+    "After the change ships, the quest ledger shows completion or an explained reason."
+)
 
 
 def shop(entry, x, y, map_id=0, **kw):
@@ -302,6 +314,47 @@ class TheWorldRows(unittest.TestCase):
             cat = bridge._quester_catalogue()
         self.assertEqual(asked["quester shops"], (questers.SHOP_SQL, "items", {TUBE}))
         self.assertEqual(len(cat.shops[TUBE]), len(SHOPS))
+
+
+class TheProvingWorld(unittest.TestCase):
+    """The decree's start is one from which the planner makes the buy it counts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = DECREE.read_text(encoding="utf-8")
+        cls.doc = loads(cls.text)
+        cls.seed = cls.doc["cast"][0]["set"]
+
+    def test_it_lints_and_names_the_box(self):
+        self.assertEqual(lint.lint_text(self.text), [])
+        self.assertEqual(
+            self.doc["proves"],
+            [{"repo": "quadseven/wow-overseer", "issue": 2002, "criterion": BOX}],
+        )
+
+    def test_the_quest_is_the_aim_from_the_first_second(self):
+        self.assertEqual(self.seed["quests"], {"174": "incomplete"})
+        self.assertIn(
+            {"at": "0s", "quest_aim": {"who": "Mirra", "quest": 174}}, self.doc["act"]
+        )
+
+    def test_from_that_start_the_planner_buys_the_tube(self):
+        # The giver's spot, a creature row of acore_world.
+        member = buyer(
+            x=-10581.1,
+            y=-1321.31,
+            level=self.seed["level"],
+            money=self.seed["money"],
+            free_slots=self.seed["free_backpack_slots"],
+        )
+        move = move_of(member, aim=174)
+        self.assertEqual((move.kind, move.quest), (questers.BUY, 174))
+        row = questers.step_for(member, move, 300, None).rows[0]
+        bought = self.doc["observe"][-2]
+        self.assertEqual(bought["name"], "the-quester-bought-the-tube")
+        self.assertIn("command LIKE 'entry:%d %%'" % TUBE, bought["sql"])
+        self.assertIn("source = '%s'" % row.source, bought["sql"])
+        self.assertTrue(row.command.startswith("entry:%d " % TUBE))
 
 
 if __name__ == "__main__":

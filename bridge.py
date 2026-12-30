@@ -29847,7 +29847,14 @@ class Bridge(discord.Client):
             return False
         # A quest use row (classuse.py) is followed by what it answers.
         if classuse.is_use_row(row.command):
-            return await self._class_use_row(step, row, cap)
+            went = await self._class_use_row(step, row, cap)
+            rest = jobwalks.rows_after(step, row)
+            if went and rest and classuse.is_talk_row(row.command):
+                # The hand-in of a quest that was heard out, with its own walk
+                # (guildjobs._rows_after_talk).
+                await self._run_rest(step, rest, cap, "has heard its quest out")
+                return False
+            return went
         # A class quest crossing row is written once and left to the module:
         # it takes up to half an hour. What follows it in the step is run when
         # the member lands (_walk_on_ashore).
@@ -30043,6 +30050,9 @@ class Bridge(discord.Client):
                     # walk back keeps it there; one that fights is refused it.
                     await self._class_rewalk(step, cap)
                 return True
+            if classuse.is_talk_row(row.command):
+                self._talk_failed(step, answer, verdict)
+                return False
             if verdict.state == classuse.UNSUPPORTED:
                 self._class_use_unsupported_until = (
                     time.monotonic() + guildroute.WALK_UNSUPPORTED_SECONDS)
@@ -30090,6 +30100,20 @@ class Bridge(discord.Client):
             else:
                 await asyncio.sleep(verdict.wait)
         return False
+
+    def _talk_failed(self, step, answer, verdict) -> None:
+        """A talk that did not complete its quest. It is not asked again in this
+        step: the class cooldown spaces the asks, and the quest is given up at
+        once when the module cannot know the row, else after TALK_LIMIT."""
+        why = str(answer.get("detail") or verdict.said)
+        stop = self._class_use_streaks.refused(
+            step.holder, step.key, classquest.TALK, classuse.TALK_LIMIT)
+        if stop or verdict.state == classuse.NEVER:
+            log.warning("guild jobs: %s's talk for quest %s is given up for now (%s): %s",
+                        step.holder, step.key,
+                        "%d in a row failed" % classuse.TALK_LIMIT if stop
+                        else "it can never succeed", why)
+            self._class_hunts.give_up(step.holder, step.key, time.time())
 
     async def _class_hunt_row(self, step, row) -> bool:
         """Write a class quest hunt row and follow it (classhunt.py); True when
