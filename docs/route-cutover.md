@@ -12,6 +12,8 @@ Each route gate requires measured requests, payload and first paint against the 
 
 No route cuts over without its gates recorded on its own ticket. Operator writes keep their existing reviewed path until separately audited.
 
+A preview cuts over only when it is drawn in the approved redesign, not as plain rows.
+
 ## Order
 
 1. Now, the family page, and attention. Their primary reads are already `/api/v3/now` and `/api/v3/attention`. A later ticket may fold the leftover wall and map reads into that one answer. It does not move the hash.

@@ -54,6 +54,7 @@ GATES = (
     "verdict comparison",
     "own ticket",
     "Operator writes",
+    "approved redesign",
 )
 
 
