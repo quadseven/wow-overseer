@@ -162,6 +162,7 @@ WRITERS = {
         guildranks.motd_command("Cave goal: raid mc"),
     ],
     ("bridge.py", "_stray_follow_loop", "r.command"): lambda: [strayfollow.VERB],
+    ("bridge.py", "_raid_muster_wait", "strayfollow.VERB"): lambda: [strayfollow.VERB],
     ("bridge.py", "_member_ride_once", "r.command"): lambda: [memberloop.VERB],
     # The writer itself: its callers are the rows above.
     ("bridge.py", "_insert_guild", "command"): lambda: [],

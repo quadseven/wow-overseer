@@ -258,12 +258,18 @@ class RaidFerryMap530Support(unittest.TestCase):
 class BridgeMusterWiring(unittest.TestCase):
     def test_drive_raid_runs_muster_before_stone_wait_and_persist(self):
         bridge = (ROOT / "bridge.py").read_text()
-        start = bridge.index("def _drive_raid(")
-        muster = bridge.index("_raid_muster_wait(", start)
-        stone = bridge.index("_raid_stone_wait(", start)
-        persist = bridge.index("_persist_raid_lineup(", start)
+        gather_start = bridge.index("def _raid_gather_wait(")
+        gather_end = bridge.index("\ndef ", gather_start + 1)
+        gather_body = bridge[gather_start:gather_end]
+        muster = gather_body.index("_raid_muster_wait(")
+        stone = gather_body.index("_raid_stone_wait(")
         self.assertLess(muster, stone)
-        self.assertLess(stone, persist)
+        drive_start = bridge.index("def _drive_raid(")
+        drive_end = bridge.index("\n# --- the campaign queue", drive_start)
+        drive_body = bridge[drive_start:drive_end]
+        wait_call = drive_body.index("_raid_gather_wait(")
+        persist = drive_body.index("_persist_raid_lineup(")
+        self.assertLess(wait_call, persist)
 
     def test_called_raid_seats_includes_mustering_seats(self):
         bridge = (ROOT / "bridge.py").read_text()
@@ -298,12 +304,17 @@ class BridgeMusterWiring(unittest.TestCase):
     ):
         self.assertEqual(raidmuster.STALE_SECONDS, 5 * 60)
         bridge = (ROOT / "bridge.py").read_text()
+        clear_start = bridge.index("def _raid_muster_clear(")
+        clear_end = bridge.index("\ndef ", clear_start + 1)
+        self.assertIn(
+            "_memo_delete(raidmuster.MEMO_KIND", bridge[clear_start:clear_end]
+        )
         start = bridge.index("def _drive_raid(")
         end = bridge.index("\n# --- the campaign queue", start)
         body = bridge[start:end]
         persist = body.index("_persist_raid_lineup(")
-        delete = body.index("_memo_delete(raidmuster.MEMO_KIND")
-        self.assertGreater(delete, persist)
+        clear = body.index("_raid_muster_clear(")
+        self.assertGreater(clear, persist)
 
 
 if __name__ == "__main__":

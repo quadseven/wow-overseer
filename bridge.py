@@ -7162,6 +7162,23 @@ def _raid_stone_orders() -> list:
     return orders
 
 
+def _raid_gather_wait(cur, keyword: str, family: str, names: list,
+                      seats: list, queue_id: int = 0) -> str:
+    """Pre-start wait for a queued raid: muster first, then meeting stone."""
+    return (
+        _raid_muster_wait(cur, keyword, family, names, seats, queue_id=queue_id)
+        or _raid_stone_wait(cur, keyword, family, names, seats)
+    )
+
+
+def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
+    """Release the muster hold and wall-clock memo after lineup persists."""
+    _RAID_MUSTER_HELD.pop(family, None)
+    _RAID_MUSTER_WAIT.pop(family, None)
+    if keyword in raidmuster.KEYWORDS:
+        _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
+
+
 def _drive_raid(keyword: str, family: str, names: list, source: str,
                 withheld: list | None = None, first_kill: bool = False,
                 gather: bool = False, queue_id: int = 0) -> int:
@@ -7189,22 +7206,17 @@ def _drive_raid(keyword: str, family: str, names: list, source: str,
             return 0
         lineup, seats = planned
         why = (
-            _raid_muster_wait(cur, keyword, family, names, seats, queue_id=queue_id)
+            _raid_gather_wait(cur, keyword, family, names, seats, queue_id=queue_id)
             if gather else ""
         )
-        if why:
-            return _withheld(withheld, why)[0]
-        why = _raid_stone_wait(cur, keyword, family, names, seats) if gather else ""
         if why:
             return _withheld(withheld, why)[0]
         # ONE STATEMENT FOR ALL FORTY: if insertion fails, no partial seat set
         # is written, and the job loop below does not run.
         if not _persist_raid_lineup(cur, family, keyword, lineup, seats, withheld):
             return 0
-    _RAID_MUSTER_HELD.pop(family, None)
-    _RAID_MUSTER_WAIT.pop(family, None)
-    if keyword in raidmuster.KEYWORDS:
-        _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
+    if gather:
+        _raid_muster_clear(family, keyword, queue_id=queue_id)
     written = _insert_raid_jobs(names, mode, source)
     log.info("raid: %s ordered into %s - %d seats written in %d groups, %d "
              "job row(s) of %d. %s", campaignqueue._family(family), keyword,
