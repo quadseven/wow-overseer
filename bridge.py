@@ -28949,8 +28949,8 @@ class Bridge(discord.Client):
                   if m.name not in busy
                   and (guildbags.eligible(m, recent)
                        or guildbags.equip_eligible(m, recent))]
-        chosen, self._bag_read_offset = guildjobs.rotate_reads(
-            [m.name for m in wanted], getattr(self, "_bag_read_offset", 0),
+        chosen, self._bag_read_offset = guildbags.reads(
+            wanted, getattr(self, "_bag_read_offset", 0),
             GUILD_SUPPLY_READS_PER_PASS)
         if not chosen:
             return {}
@@ -28962,7 +28962,14 @@ class Bridge(discord.Client):
             vendors[member.name] = bag_pressure.bag_vendors_from_rows(
                 await asyncio.to_thread(_fetch_bag_vendors, member, cap))
         steps, notes = guildbags.plan(members, containers, vendors, cap)
-        _log_capped("guild bags", notes)
+        # Why a seat without any bag still gets none is said uncapped (#3731).
+        bagless = tuple(
+            m.name + end for m in members if guildbags.without_a_bag(m)
+            for end in (":", " "))
+        for note in notes:
+            if note.startswith(bagless):
+                log.info("guild bags: %s", note)
+        _log_capped("guild bags", [n for n in notes if not n.startswith(bagless)])
         return steps
 
     async def _job_supply_offers(self, members, recent, loops=None) -> dict:
