@@ -3,12 +3,17 @@
 # Horde Supply Crate (gameobject 142191, a chest with 10 spawns) (wow-overseer issue 2553). Gorvash, the
 # quester whose ledger row stalled on "no huntable source" on 2026-11-14, starts with the quest in its log.
 # The previous quest (650) is not seeded: the take is seeded, not exercised.
+# The first decree seeded no level, aim, position or bag room, and neither arm sent a crate row
+# (batch 0c99f2). The questers' pass hands in and takes what is near before it hunts, and the quest is
+# on another continent than the template's Gorvash. So Gorvash starts at the quest's level beside
+# Gilveradin Sunchaser, who gives and ends the quest, with the quest as its aim, which is worked before
+# nearer takes and hunts, and with bag room for the honey.
 # Fix: wow-overseer PR 2683 (questers open the chests that hold an item no creature drops), merged
 # 2026-11-15, the change the ticket's ledger box names. The control arm is a bridge from before it.
 # Checks: the quester's own `use-gameobject 142191` row (source guildjobs:quester:Gorvash) is the reason
 # the arms differ, and the ledger's completed row is the ticket's box.
-# Scope: whether the bridge picks quest 77 out of everything else in Gorvash's log inside the window, and
-# the walk to The Hinterlands from wherever the template leaves Gorvash, are shown only by a run.
+# Scope: the walk to the crates, the ten picks and the hand-in, not the way to The Hinterlands.
+# The crossing to a chest on the other continent came with pull 4408 and has tests of its own.
 decree: v1
 id: sticky-situation-quest-77-opens-supply-crates
 proves:
@@ -19,9 +24,11 @@ runs: {control: 3, treatment: 3}
 duration: 2h
 cast:
   - who: Gorvash
-    set: {alive: true, quests: {77: incomplete}}
-    ceiling: "quest 77 status only; no levels, items, gold, gear, or position"
+    set: {alive: true, level: 48, quests: {77: incomplete}, at: {creature: "Gilveradin Sunchaser"}, free_backpack_slots: 6}
+    ceiling: "level 48 to 48, quest 77 status, position at the quest giver, and 6 free backpack slots; no items, gold, or gear"
 act:
+  - at: 0s
+    quest_aim: {who: Gorvash, quest: 77}
   - at: 0s
     roster: {who: Gorvash, job: "quest"}
 observe:
