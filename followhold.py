@@ -141,10 +141,14 @@ def is_spawn_walk(command) -> bool:
     return command == SPAWN_WALK or command.startswith(SPAWN_WALK + " ")
 
 
-def passes_following(command, sale=False, bank=False) -> bool:
+def passes_following(command, sale=False, bank=False, stone=False) -> bool:
     """Whether this walk, from this pass, is written while its member follows:
-    a bag-room sale walk or a seat's walk to its banker (#1962, #3745)."""
-    return bool((sale and is_sale_walk(command)) or (bank and is_spawn_walk(command)))
+    a bag-room sale walk, a seat's walk to its banker, or a raid-stone
+    walk/release when the module supports meeting-stone standers
+    (#1962, #3745, #2571)."""
+    return bool(
+        (sale and is_sale_walk(command)) or ((bank or stone) and is_spawn_walk(command))
+    )
 
 
 def _verb(command) -> str:
@@ -167,7 +171,14 @@ class Holds:
             self._refused[str(name)] = float(now)
 
     def held(
-        self, name, command, group: Group | None, now, sale=False, bank=False
+        self,
+        name,
+        command,
+        group: Group | None,
+        now,
+        sale=False,
+        bank=False,
+        stone=False,
     ) -> str:
         """Why `command` must not be written for `name` now; "" when it may.
 
@@ -175,12 +186,14 @@ class Holds:
         questers.SELL_FLOOR free slots or fewer, or for a raid seat's bag-loop
         sale: its SALE_WALK is not held for following (#1962, #3745), only for
         a follower refusal still in force. `bank` is True for a raid seat's
-        walk to its banker, whose spawn walk is let through the same way."""
+        walk to its banker, whose spawn walk is let through the same way.
+        `stone` is True for a raid-stone walk or release when the module
+        reports `stone_stander = stone` (#2571)."""
         if not is_walk(command):
             return ""
         name = str(name)
         follows = group is not None and group.follows
-        if follows and not passes_following(command, sale, bank):
+        if follows and not passes_following(command, sale, bank, stone=stone):
             return (
                 "%s is grouped as a follower of %s, so its %s is held until it is "
                 "ungrouped rather than written for the world to refuse"

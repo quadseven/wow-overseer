@@ -205,6 +205,11 @@ def release_command(stone) -> str:
     return stone.command
 
 
+def is_stone_walk(command) -> bool:
+    """Whether `command` is a walk or release targeting a meeting-stone gameobject."""
+    return str(command or "").startswith("walk-to-spawn gameobject:")
+
+
 def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
     """The seats that can click the stone now, the nearest first. The leader is
     summoned and never clicks; non-head family seats may click only when
