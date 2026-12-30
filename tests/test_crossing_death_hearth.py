@@ -175,6 +175,23 @@ class CrossingDeathHearthEscape(unittest.TestCase):
         self.assertIsNotNone(step2)
         self.assertEqual(step2.rows[0].command, "cross-to-map map:1")
 
+    def test_missing_home_or_zone_does_not_raise(self):
+        died = (_cross_row(age=25),)
+        no_home = _member(home_map=None, home_zone=None, home_x=None, home_y=None)
+        step_nh, doing_nh, note_nh = guildjobs.level_cross_step(
+            no_home, self.choice, "outgrown", died
+        )
+        self.assertIsNone(step_nh)
+        self.assertEqual(doing_nh, "")
+        self.assertIn("180 minutes", note_nh)
+
+        no_zone = _member(zone_id=None)
+        step_nz, _doing_nz, _note_nz = guildjobs.level_cross_step(
+            no_zone, self.choice, "outgrown", died
+        )
+        self.assertIsNotNone(step_nz)
+        self.assertEqual(step_nz.action, "hearth")
+
 
 if __name__ == "__main__":
     unittest.main()
