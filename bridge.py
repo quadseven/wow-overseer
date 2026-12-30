@@ -19650,7 +19650,7 @@ class Bridge(discord.Client):
         # bank pass, which owns the walk to the vault and its town slot lease,
         # reads these on its next turn.
         self._gear_bank_routes = await self._gear_bank_requests(
-            report, bank_rows, wearers)
+            report, bank_rows, wearers, barred=gearroomwait.barred(waits))
         if not report.routes:
             log.info("gear routing: no routes this pass")
             # No move waits on room this pass, so no wait keeps its clock.
@@ -19721,13 +19721,15 @@ class Bridge(discord.Client):
                                     "guid:%s" % row.get("item_guid"))]
         return bag_pressure.freeable_greys(junk, OWNER_KEEPS)
 
-    async def _gear_bank_requests(self, report, bank_rows, wearers) -> tuple:
+    async def _gear_bank_requests(self, report, bank_rows, wearers,
+                                  barred=frozenset()) -> tuple:
         """(clock, ((route, tab, guild), ...), name -> guild) for the report's
         vault pieces, less those an operator hold stands the wearer's family
         down for; the guild bank pass takes them out (#2504)."""
         routes = gearroutingexec.bank_routes(report, bank_rows)
         guilds = {str(w.get("name") or ""): str(w.get("guild") or "")
                   for w in wearers}
+        _record_gear_bank_upgrades(routes, guilds, barred)
         if routes:
             rows = await asyncio.to_thread(_roster_cohort_rows)
             family_of = {str(r.get("name") or ""): str(r.get("family") or "")
@@ -46443,6 +46445,8 @@ _EPIC_FACTS_SQL = (
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
     "it.RequiredSkill AS required_skill, it.spellid_2 AS spell_id, "
+    "it.startquest AS start_quest, "
+    "it.RequiredReputationFaction AS required_reputation, "
     # What the policy cannot judge about a bound piece (boundgear.py, #1592).
     "it.fire_res AS fire_res, it.itemset AS itemset, "
     "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
@@ -46911,6 +46915,11 @@ def _is_surplus_class_book(holder: str, row: dict) -> bool:
     return entry in _bank_forecast([holder]).over_target
 
 
+def _is_surplus_green_gear(row: dict) -> bool:
+    """True when `row` is unbound uncommon non-raid/craft/quest/tool gear (#2261)."""
+    return bankforecast.is_uncommon_surplus_gear_row(row)
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -46929,6 +46938,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
 
     item = dict(row, holder=holder)
     book_judge = globals().get("_is_surplus_class_book")
+    green_judge = globals().get("_is_surplus_green_gear")
     verdict = lootpolicy.decide(
         item,
         classes,
@@ -46939,6 +46949,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         failed_listings=lambda item: _failed_listing_count(item),
         copies=lambda item: _carried_copies(holder, item),
         surplus_class_book=(lambda item: book_judge(holder, item)) if book_judge else None,
+        surplus_green_gear=green_judge,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -53912,6 +53923,38 @@ BANK_FORECAST_SECONDS = 600.0
 _BANK_FORECAST_CACHE: dict = {}
 
 
+# Unfiltered vault upgrade guids per guild from the last fresh gearrouting
+# pass (#2261): guild -> (monotonic, frozenset[int]). Recorded before any
+# operator hold filtering and including room-barred guids so bankforecast never
+# vendors a vault green that upgrades a guildmate.
+_GEAR_BANK_UPGRADES: dict = {}
+
+
+def _record_gear_bank_upgrades(routes, guilds: dict, barred=frozenset()) -> None:
+    """Record fresh vault upgrade guids per guild for bankforecast (#2261)."""
+    now = time.monotonic()
+    by_guild: dict = {g: set() for g in (guilds or {}).values() if g}
+    for route, _tab, guild in routes or ():
+        if guild:
+            by_guild.setdefault(str(guild), set()).add(int(route.guid))
+    for wearer, guid in barred or ():
+        guild = (guilds or {}).get(str(wearer), "")
+        if guild:
+            by_guild.setdefault(str(guild), set()).add(int(guid))
+    for guild, guids in by_guild.items():
+        _GEAR_BANK_UPGRADES[guild] = (now, frozenset(guids))
+
+
+def _gear_bank_upgrade_guids(guild: str):
+    """Fresh vault upgrade guids for `guild`, or None when unread/stale."""
+    if not guild:
+        return None
+    hit = _GEAR_BANK_UPGRADES.get(str(guild))
+    if hit is None or time.monotonic() - hit[0] > GEAR_BANK_ROUTES_SECONDS:
+        return None
+    return hit[1]
+
+
 def _bank_forecast(names: list, fresh: bool = False) -> "bankforecast.Forecast":
     """The forecast for the guild of `names`, cached; blocking.
 
@@ -53931,7 +53974,11 @@ def _bank_forecast(names: list, fresh: bool = False) -> "bankforecast.Forecast":
         house = auction.TEAM_HOUSE.get(teams.get(key[0], ""), 0)
         with _connect() as conn, conn.cursor() as cur:
             facts = bankforecast.read(cur, list(key))
-        forecast = facts.plan(house)
+        upgrades_fn = globals().get("_gear_bank_upgrade_guids")
+        gear_upgrades = (
+            upgrades_fn(facts.guild) if upgrades_fn is not None else None
+        )
+        forecast = facts.plan(house, gear_upgrades=gear_upgrades)
     except (pymysql.err.MySQLError, OSError):
         # THE READ'S OWN FAILURES ONLY: a bug in the model raises, and the
         # pass's loop logs it, rather than passing for an empty forecast.

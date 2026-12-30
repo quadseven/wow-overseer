@@ -102,6 +102,7 @@ import craft_supply
 import disposition
 import guildbank
 import guildshare
+import lootpolicy
 import raidsupply
 import raidteams
 
@@ -784,6 +785,16 @@ class _World:
         self.darkmoon_counts = darkmoon_counts
         self.darkmoon_aces = darkmoon_aces
         self.enchanters = self._enchanters()
+        self._loot_routes: dict = {}
+
+    def loot_route(self, holder: str, guid: int):
+        """Cached policy route per (holder, guid) so one plan asks at most once."""
+        if self.ctx.loot_route is None:
+            return None
+        key = (holder, guid)
+        if key not in self._loot_routes:
+            self._loot_routes[key] = self.ctx.loot_route(holder, guid)
+        return self._loot_routes[key]
 
     def siblings(self, holder: str) -> list:
         me = self.members[holder]
@@ -1596,10 +1607,7 @@ def expected_auction_copper(quote, sell: int) -> int:
 def _disenchant_option(w: _World, s: Stack, me: Member):
     if s.quality < 2 or s.quality > 4 or not s.gear:
         return None
-    if (
-        w.ctx.loot_route is not None
-        and w.ctx.loot_route(s.holder, s.guid) != DISENCHANT
-    ):
+    if w.ctx.loot_route is not None and w.loot_route(s.holder, s.guid) != DISENCHANT:
         # The guild loot policy decides what is trash: an upgrade for a
         # guildmate, or a piece worth shelving, is not broken down here.
         return None
@@ -1649,6 +1657,20 @@ def _give_to_enchanter(w: _World, s: Stack, need: int):
 def _rule_gear(w: _World, s: Stack, me: Member):
     if not s.gear:
         return None
+    if (
+        s.quality == 2
+        and s.tradable
+        and s.sell > 0
+        and w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    ):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "uncommon gear nobody in the guild wears as an upgrade",
+                "R8",
+            )
+        ]
     own = wanted_by(s, me)
     sibs = []
     if s.tradable:

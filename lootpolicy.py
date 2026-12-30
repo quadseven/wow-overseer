@@ -222,6 +222,7 @@ def decide(
     copies=None,
     reach=None,
     surplus_class_book=None,
+    surplus_green_gear=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -287,10 +288,28 @@ def decide(
         return Verdict(HOLD, "the guild's classes could not be read")
     if equipment and _wearable(row, guild_classes):
         return _wearable_verdict(
-            row, quality, upgrade, auction_value, enchanters, copies, reach
+            row,
+            quality,
+            upgrade,
+            auction_value,
+            enchanters,
+            copies,
+            reach,
+            surplus_green_gear,
         )
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
+    if equipment:
+        green = _surplus_green_gear_verdict(
+            row,
+            quality,
+            surplus_green_gear,
+            "surplus uncommon gear no guild class can wear",
+            auction_value=auction_value,
+            enchanters=enchanters,
+        )
+        if green is not None:
+            return green
     if _int(row.get("item_class")) == _RECIPE_CLASS:
         fallback = _class_book_or_recipe_fallback(
             row, failed_listings, surplus_class_book
@@ -302,6 +321,35 @@ def decide(
     return _shelve(row, "no guild member can use it", False, auction_value, enchanters)
 
 
+def _surplus_green_gear_verdict(
+    row: dict,
+    quality: int,
+    surplus_green_gear,
+    why: str,
+    auction_value=None,
+    enchanters=None,
+) -> Verdict | None:
+    """DISENCHANT when a guild enchanter can break down truly-trash green gear,
+    else VENDOR for confirmed unbound surplus uncommon gear (#2261)."""
+    if (
+        quality == UNCOMMON
+        and not is_bound(row)
+        and (_int(row.get("sell_price")) or 0) > 0
+        and surplus_green_gear is not None
+        and bool(surplus_green_gear(row))
+    ):
+        breaker = _truly_trash(row, auction_value, enchanters)
+        if breaker:
+            return Verdict(
+                DISENCHANT,
+                why
+                + "; worth under %d copper, so %s disenchants it"
+                % (TRASH_CEILING, breaker),
+            )
+        return Verdict(VENDOR, why)
+    return None
+
+
 def _wearable_verdict(
     row: dict,
     quality: int,
@@ -310,12 +358,13 @@ def _wearable_verdict(
     enchanters=None,
     copies=None,
     reach=None,
+    surplus_green_gear=None,
 ) -> Verdict:
     """A piece some guild class could wear: an upgrade for somebody, or kept."""
     wanted = upgrade(row) if upgrade is not None else None
     if wanted is None:
         return Verdict(HOLD, "the guild's upgrade judge could not answer")
-    judges = (auction_value, enchanters, copies)
+    judges = (auction_value, enchanters, copies, surplus_green_gear)
     verdict = _wanted_verdict(row, quality, wanted, *judges)
     near = tuple(wanted) if reach is None else tuple(reach(wanted))
     if verdict.route != UPGRADE or near == tuple(wanted):
@@ -333,7 +382,13 @@ def _wearable_verdict(
 
 
 def _wanted_verdict(
-    row: dict, quality: int, wanted, auction_value, enchanters, copies
+    row: dict,
+    quality: int,
+    wanted,
+    auction_value,
+    enchanters,
+    copies,
+    surplus_green_gear=None,
 ) -> Verdict:
     """The verdict for a piece `wanted` would put on over what they wear."""
     if wanted and is_bound(row):
@@ -342,11 +397,15 @@ def _wanted_verdict(
         holder = row.get("holder")
         wanted = tuple(name for name in wanted if holder and name == holder)
     if wanted and _is_further_copy(row, wanted, copies):
-        rest = _unwanted_verdict(row, quality, auction_value, enchanters)
+        rest = _unwanted_verdict(
+            row, quality, auction_value, enchanters, surplus_green_gear
+        )
         return replace(rest, why="a further copy of a piece already kept; " + rest.why)
     if wanted:
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
-    return _unwanted_verdict(row, quality, auction_value, enchanters)
+    return _unwanted_verdict(
+        row, quality, auction_value, enchanters, surplus_green_gear
+    )
 
 
 def _is_further_copy(row: dict, wanted, copies) -> bool:
@@ -381,7 +440,11 @@ def _is_further_copy(row: dict, wanted, copies) -> bool:
 
 
 def _unwanted_verdict(
-    row: dict, quality: int, auction_value=None, enchanters=None
+    row: dict,
+    quality: int,
+    auction_value=None,
+    enchanters=None,
+    surplus_green_gear=None,
 ) -> Verdict:
     """A piece some guild class could wear that upgrades nobody now."""
     if quality == COMMON:
@@ -393,6 +456,16 @@ def _unwanted_verdict(
         return _bound_disposal(
             row, "only its holder could ever use it, and it would not", enchanters
         )
+    green = _surplus_green_gear_verdict(
+        row,
+        quality,
+        surplus_green_gear,
+        "surplus uncommon gear nobody in the guild wears as an upgrade",
+        auction_value=auction_value,
+        enchanters=enchanters,
+    )
+    if green is not None:
+        return green
     return _shelve(
         row, "a guild member could use it later", True, auction_value, enchanters
     )
