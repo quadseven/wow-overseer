@@ -55,77 +55,21 @@ FACTIONS = (HORDE, ALLIANCE, BOTH)
 
 # A quest level of -1 scales to the player (holiday and repeatable quests):
 # not over the cap, so the map test alone decides.
-QUESTS_SQL = (
-    "SELECT t.ID AS quest, t.LogTitle AS title, t.QuestLevel AS level, "
-    "t.MinLevel AS min_level, t.QuestSortID AS sort, t.AllowableRaces AS races, "
-    "t.StartItem AS provided_item, t.TimeAllowed AS time_allowed, "
-    "t.SuggestedGroupNum AS grp, "
-    + "".join(
-        "t.RequiredItemId%d AS item%d, t.RequiredItemCount%d AS item_count%d, "
-        % (i, i, i, i)
-        for i in range(1, 7)
-    )
-    + "".join(
-        "t.RequiredNpcOrGo%d AS objective%d, t.RequiredNpcOrGoCount%d AS objective_count%d, "
-        % (i, i, i, i)
-        for i in range(1, 5)
-    )
-    + ""
-    "COALESCE(a.AllowableClasses, 0) AS classes, "
-    "COALESCE(a.PrevQuestID, 0) AS follows "
-    "FROM acore_world.quest_template t "
-    "LEFT JOIN acore_world.quest_template_addon a ON a.ID = t.ID "
-    "WHERE t.LogTitle NOT LIKE '<%%' AND t.LogTitle NOT LIKE 'NOT A QUEST%%'"
-)
-
-ITEM_NAMES_SQL = (
-    "SELECT entry, name FROM acore_world.item_template WHERE entry IN ({ids})"
-)
-CREATURE_NAMES_SQL = (
-    "SELECT entry, name FROM acore_world.creature_template WHERE entry IN ({ids})"
-)
-OBJECT_NAMES_SQL = (
-    "SELECT entry, name FROM acore_world.gameobject_template WHERE entry IN ({ids})"
-)
-REWARD_SQL = (
-    "SELECT ID AS quest, RewardItem1 AS item FROM acore_world.quest_template "
-    "WHERE RewardItem1 IN ({ids}) UNION ALL "
-    "SELECT ID, RewardItem2 FROM acore_world.quest_template WHERE RewardItem2 IN ({ids}) "
-    "UNION ALL SELECT ID, RewardItem3 FROM acore_world.quest_template "
-    "WHERE RewardItem3 IN ({ids}) UNION ALL "
-    "SELECT ID, RewardItem4 FROM acore_world.quest_template WHERE RewardItem4 IN ({ids})"
-)
-VENDOR_SQL = (
-    "SELECT DISTINCT item, entry FROM acore_world.npc_vendor WHERE item IN ({ids})"
-)
+QUESTS_SQL = questworld.CATALOGUE_QUESTS_SQL
+ITEM_NAMES_SQL = questworld.ITEM_NAMES_SQL
+CREATURE_NAMES_SQL = questworld.CREATURE_NAMES_SQL
+OBJECT_NAMES_SQL = questworld.OBJECT_NAMES_SQL
+REWARD_SQL = questworld.REWARD_SQL
+VENDOR_SQL = questworld.VENDOR_SQL
 # Counted by map, never by zoneId: creature.zoneId is unset on almost every
 # row of the dev realm, so a zone filter reads 0 for creatures that stand on
 # the right map and files a false "broken quest" ticket.
-SPAWN_COUNTS_SQL = (
-    "SELECT id AS entry, map, COUNT(*) AS n FROM acore_world.creature "
-    "WHERE id IN ({ids}) GROUP BY id, map"
-)
-OBJECT_COUNTS_SQL = (
-    "SELECT id AS entry, map, COUNT(*) AS n FROM acore_world.gameobject "
-    "WHERE id IN ({ids}) GROUP BY id, map"
-)
+SPAWN_COUNTS_SQL = questworld.SPAWN_COUNTS_SQL
+OBJECT_COUNTS_SQL = questworld.OBJECT_COUNTS_SQL
 
 # Every map a quest's starters and enders stand on. creature.id, not id1, as
 # everywhere else on this world.
-GIVERS_SQL = (
-    "SELECT DISTINCT s.quest AS quest, 'start' AS role, c.map AS map_id "
-    "FROM acore_world.creature_queststarter s "
-    "JOIN acore_world.creature c ON c.id = s.id "
-    "UNION SELECT DISTINCT s.quest, 'start', g.map "
-    "FROM acore_world.gameobject_queststarter s "
-    "JOIN acore_world.gameobject g ON g.id = s.id "
-    "UNION SELECT DISTINCT e.quest, 'end', c.map "
-    "FROM acore_world.creature_questender e "
-    "JOIN acore_world.creature c ON c.id = e.id "
-    "UNION SELECT DISTINCT e.quest, 'end', g.map "
-    "FROM acore_world.gameobject_questender e "
-    "JOIN acore_world.gameobject g ON g.id = e.id"
-)
+GIVERS_SQL = questworld.CATALOGUE_GIVERS_SQL
 
 
 @dataclass(frozen=True)
