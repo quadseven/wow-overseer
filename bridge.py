@@ -43464,6 +43464,145 @@ def _raid_ferry_lineup(guild):
     return names, roles
 
 
+def _raid_ferry_called(owner) -> set:
+    """Seats currently called by a raid order (claims.RAID_ORDER)."""
+    claims_store = getattr(owner, "_claims", None)
+    if claims_store is None:
+        return set()
+    return set(claims_store.walks.holders().get(claims.RAID_ORDER, ()))
+
+
+def _raid_ferry_class_crossings(cur):
+    """Recent outward/return class-quest crossings, or () on a read failure."""
+    prefix = guildjobs.source_for(classquest.CROSS_ACTION, "%")
+    sql = (
+        "SELECT target_name, command, source, status, "
+        "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age "
+        "FROM overseer_command "
+        "WHERE source LIKE %s AND status IN ('applied', 'unchanged') "
+        "AND created_at > NOW() - INTERVAL 1 DAY"
+    )
+    try:
+        cur.execute(sql, (prefix,))
+        return guildjobs.recent_from_rows(list(cur.fetchall()))
+    except Exception:
+        log.exception("raid ferry runner failed for the class crossing read")
+        return ()
+
+
+def _raid_ferry_class_away(owner, cur, members) -> set:
+    """Members away on a class-quest crossing within
+    guildjobs.RAID_CLASS_AWAY_MINUTES whose class quest is not done.
+
+    Any unreadable table degrades to empty so the ferry stays as it is today.
+    """
+    recent = _raid_ferry_class_crossings(cur)
+    if not recent:
+        return set()
+    candidates = [
+        row
+        for row in members or ()
+        if guildjobs.class_quest_away(
+            str(row.get("name") or ""),
+            recent,
+            raid_map=raidferry.DEST_MAP,
+            has_class_quest=True,
+        )
+    ]
+    if not candidates:
+        return set()
+    book = getattr(owner, "_class_book", None) or _CLASS_BOOK
+    if book is None:
+        return set()
+    guids = sorted(
+        {
+            _raid_ferry_int(row.get("guid"))
+            for row in candidates
+            if _raid_ferry_int(row.get("guid")) > 0
+        }
+    )
+    if not guids:
+        return set()
+    marks = ", ".join(["%s"] * len(guids))
+    qlog: dict = {}
+    qdone: dict = {}
+    qspells: dict = {}
+    try:
+        cur.execute(
+            "SELECT guid, quest, status FROM character_queststatus "  # noqa: S608
+            "WHERE guid IN (" + marks + ")",
+            tuple(guids),
+        )
+        for row in cur.fetchall():
+            qlog.setdefault(_raid_ferry_int(row.get("guid")), {})[
+                _raid_ferry_int(row.get("quest"))
+            ] = _raid_ferry_int(row.get("status"))
+        cur.execute(
+            "SELECT guid, quest FROM character_queststatus_rewarded "  # noqa: S608
+            "WHERE guid IN (" + marks + ")",
+            tuple(guids),
+        )
+        for row in cur.fetchall():
+            qdone.setdefault(_raid_ferry_int(row.get("guid")), set()).add(
+                _raid_ferry_int(row.get("quest"))
+            )
+        spell_ids = book.spell_ids()
+        if spell_ids:
+            smarks = ", ".join(["%s"] * len(spell_ids))
+            cur.execute(
+                "SELECT guid, spell FROM character_spell "  # noqa: S608
+                "WHERE guid IN (" + marks + ") AND spell IN (" + smarks + ")",
+                (*guids, *spell_ids),
+            )
+            for row in cur.fetchall():
+                qspells.setdefault(_raid_ferry_int(row.get("guid")), set()).add(
+                    _raid_ferry_int(row.get("spell"))
+                )
+    except Exception:
+        log.exception("raid ferry runner failed for the class quest read")
+        return set()
+    away = set()
+    for row in candidates:
+        name = str(row.get("name") or "")
+        guid = _raid_ferry_int(row.get("guid"))
+        probe = SimpleNamespace(
+            name=name,
+            class_id=_raid_ferry_int(row.get("class_id")),
+            race=_raid_ferry_int(row.get("race")),
+            level=_raid_ferry_int(row.get("level")),
+            map_id=_raid_ferry_int(row.get("map_id")),
+            x=float(row.get("x") or 0),
+            y=float(row.get("y") or 0),
+            quest_log=qlog.get(guid, {}),
+            quests_done=qdone.get(guid, frozenset()),
+            known=qspells.get(guid, frozenset()),
+            carries=frozenset(),
+            count={},
+            recently_taken=frozenset(),
+        )
+        member_qlog = qlog.get(guid, {})
+        has_open = any(
+            member_qlog.get(qid)
+            in (classquest.STATUS_COMPLETE, classquest.STATUS_INCOMPLETE)
+            for qid in book.quests
+        )
+        has_late = any(
+            member_qlog.get(qid) == classquest.STATUS_COMPLETE
+            for qid in book.late
+        )
+        owed = None if (has_open or has_late) else classquest.owed(book, probe)
+        has_work = (
+            has_open
+            or has_late
+            or (owed is not None and owed.to_map != raidferry.DEST_MAP)
+        )
+        if guildjobs.class_quest_away(
+            name, recent, raid_map=raidferry.DEST_MAP, has_class_quest=has_work
+        ):
+            away.add(name)
+    return away
+
+
 def _raid_ferry_load(owner):
     """The Facts for every guild this pass, or () when the read failed.
 
@@ -43489,12 +43628,13 @@ def _raid_ferry_load(owner):
             bags = _raid_ferry_bags(cur, guids)
             roster = _raid_ferry_roster(cur)
             live_names, live_roles = _raid_ferry_live_seats(cur)
+            class_away = _raid_ferry_class_away(owner, cur, members)
     except Exception:
         log.exception("raid ferry runner failed for the member read")
         return ()
     return _raid_ferry_assemble(
         owner, cleared, meetings, members, spells, bags, roster,
-        live_names, live_roles)
+        live_names, live_roles, class_away=class_away)
 
 
 def _raid_ferry_busy(owner) -> set:
@@ -43508,7 +43648,7 @@ def _raid_ferry_busy(owner) -> set:
 
 
 def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
-                         roster, live_names, live_roles):
+                         roster, live_names, live_roles, *, class_away=()):
     """Turn the reads into one Facts per guild. Names are matched here."""
     roster_names = set()
     family_of = {}
@@ -43527,6 +43667,7 @@ def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
         family for family, job_list in jobs_by_family.items()
         if any(raidferry.campaign_armed(job) for job in job_list)}
     busy = _raid_ferry_busy(owner)
+    away = set(class_away or ()) - _raid_ferry_called(owner)
     live = getattr(owner, "_raid_ferry_live", None)
     failed = getattr(owner, "_raid_ferry_failed", None)
     if not isinstance(live, dict):
@@ -43565,7 +43706,7 @@ def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
                     row, guild, faction, meet_guid, meet_x, meet_y, cleared,
                     lineup_names, lineup_roles, live_names, live_roles,
                     roster_names, family_of, armed, busy, spells, bags,
-                    meet_map=meet_map))
+                    meet_map=meet_map, class_away=away))
             found.append(raidferry.Facts(
                 guild=guild,
                 faction=faction,
@@ -43583,7 +43724,7 @@ def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
 def _raid_ferry_seat(row, guild, faction, meet_guid, meet_x, meet_y, cleared,
                      lineup_names, lineup_roles, live_names, live_roles,
                      roster_names, family_of, armed, busy, spells, bags,
-                     *, meet_map: int = raidferry.MEETING_MAP):
+                     *, meet_map: int = raidferry.MEETING_MAP, class_away=()):
     """One member as the planner's Seat. The raid continent is the east."""
     name = str(row.get("name") or "")
     guid = _raid_ferry_int(row.get("guid"))
@@ -43624,7 +43765,8 @@ def _raid_ferry_seat(row, guild, faction, meet_guid, meet_x, meet_y, cleared,
         teleport_runes=_raid_ferry_int(counts.get(raidferry.RUNE_TELEPORT)),
         role=role,
         yards_from_meeting=yards,
-        busy=name in busy)
+        busy=name in busy,
+        class_quest_away=name in class_away)
 
 
 async def _raid_ferry_gather(owner, action):
