@@ -301,6 +301,7 @@ class DepositSideMatchesClearingSide(unittest.TestCase):
         start_quest=0,
         required_reputation=0,
         quest_needed=False,
+        random_property_id=0,
     ):
         return {
             "holder": "Drak",
@@ -321,6 +322,7 @@ class DepositSideMatchesClearingSide(unittest.TestCase):
             "start_quest": start_quest,
             "required_reputation": required_reputation,
             "quest_needed": quest_needed,
+            "random_property_id": random_property_id,
             "disenchant_id": 1,
             "disenchant_skill": 225,
             "holder_class": 11,
@@ -645,6 +647,8 @@ class PostWithdrawalAndBridgeWiring(unittest.TestCase):
         self.assertIn("gear_upgrades=", src)
         self.assertIn("it.startquest AS start_quest", src)
         self.assertIn("it.RequiredReputationFaction AS required_reputation", src)
+        self.assertIn("ii.randomPropertyId AS random_property_id", src)
+        self.assertIn("ii.randomPropertyId AS random_property_id", bf.VAULT_SQL)
 
         tree = ast.parse(src)
         funcs = [
@@ -678,6 +682,133 @@ class PostWithdrawalAndBridgeWiring(unittest.TestCase):
         # Stale cache fails closed (None).
         clock[0] = 800.0
         self.assertIsNone(ns["_gear_bank_upgrade_guids"]("GuildA"))
+
+
+class FireResistanceRandomPropertyKept(unittest.TestCase):
+    """Uncommon greens with a random ending 'of Fire Resistance' (or an ending
+    that cannot be named) stay KEEP in both the vault and bags (#2261)."""
+
+    def _fake_book(self):
+        return types.SimpleNamespace(
+            properties={
+                1399: ("of Fire Resistance", (2001,)),
+                1179: ("of the Bear", (2002,)),
+            },
+            suffixes={
+                32: ("of Fire Protection", ((2003, 10000),)),
+            },
+        )
+
+    def test_vault_keeps_fire_resistance_and_unreadable_suffix_but_vendors_bear(self):
+        items = {
+            WARBRINGER_GAUNTLETS: _gear_item(
+                WARBRINGER_GAUNTLETS,
+                "Warbringer's Gauntlets",
+                sell_price=4120,
+                inventory_type=10,
+            ),
+        }
+        # Same entry in vault: one 'of Fire Resistance', one 'of Fire Protection',
+        # one unknown id (cannot be named), one unread None, and one 'of the Bear'.
+        stacks = (
+            bf.Stack(801, WARBRINGER_GAUNTLETS, 1, 1, random_property_id=1399),
+            bf.Stack(802, WARBRINGER_GAUNTLETS, 1, 1, random_property_id=-32),
+            bf.Stack(803, WARBRINGER_GAUNTLETS, 1, 1, random_property_id=999999),
+            bf.Stack(804, WARBRINGER_GAUNTLETS, 1, 1, random_property_id=None),
+            bf.Stack(805, WARBRINGER_GAUNTLETS, 1, 1, random_property_id=1179),
+        )
+        fc = bf.plan(
+            stacks,
+            items,
+            members=(),
+            held={},
+            gear_upgrades=frozenset(),
+            book=self._fake_book(),
+        )
+        by_guid = {d.stack.guid: d for line in fc.lines for d in line.decisions}
+        self.assertEqual(by_guid[801].action, bf.KEEP)
+        self.assertEqual(by_guid[802].action, bf.KEEP)
+        self.assertEqual(by_guid[803].action, bf.KEEP)
+        self.assertEqual(by_guid[804].action, bf.KEEP)
+        self.assertEqual(by_guid[805].action, bf.VENDOR)
+
+        # If the item book itself failed to load (book=None), any non-zero
+        # random property cannot be named and stays KEEP.
+        fc_no_book = bf.plan(
+            (bf.Stack(805, WARBRINGER_GAUNTLETS, 1, 1, random_property_id=1179),),
+            items,
+            members=(),
+            held={},
+            gear_upgrades=frozenset(),
+            book=None,
+        )
+        no_book_by_guid = {
+            d.stack.guid: d for line in fc_no_book.lines for d in line.decisions
+        }
+        self.assertEqual(no_book_by_guid[805].action, bf.KEEP)
+
+    def test_bags_keep_fire_resistance_and_unreadable_suffix_but_vendor_bear(self):
+        book = self._fake_book()
+        classes = frozenset({1, 5, 8, 11})
+
+        def judge(r):
+            return bf.is_uncommon_surplus_gear_row(r, book=book)
+
+        def row(guid, rpid):
+            return {
+                "holder": "Drak",
+                "item_guid": guid,
+                "entry": WARBRINGER_GAUNTLETS,
+                "name": "Warbringer's Gauntlets",
+                "quality": 2,
+                "item_class": 4,
+                "subclass": 4,
+                "inventory_type": 10,
+                "required_level": 56,
+                "item_level": 60,
+                "allowable_class": -1,
+                "bonding": 2,
+                "instance_flags": 0,
+                "sell_price": 4120,
+                "fire_res": 0,
+                "start_quest": 0,
+                "required_reputation": 0,
+                "quest_needed": False,
+                "random_property_id": rpid,
+                "disenchant_id": 1,
+                "disenchant_skill": 225,
+                "holder_class": 1,
+                "holder_level": 60,
+            }
+
+        # Fire Resistance (1399), Fire Protection (-32), unknown id (999999),
+        # unread None, or missing key -> KEEP (never VENDOR / DISENCHANT).
+        for guid, rpid in ((901, 1399), (902, -32), (903, 999999), (904, None)):
+            verdict = lootpolicy.decide(
+                row(guid, rpid),
+                classes,
+                upgrade=lambda _r: (),
+                enchanters=lambda: {"Ench": 21},
+                surplus_green_gear=judge,
+            )
+            self.assertEqual(verdict.route, lootpolicy.BANK_OR_AUCTION, (guid, rpid))
+
+        missing = row(905, 0)
+        del missing["random_property_id"]
+        self.assertFalse(bf.is_uncommon_surplus_gear_row(missing, book=book))
+
+        # Book unavailable (book=None) -> non-zero randomPropertyId stays KEEP.
+        self.assertFalse(bf.is_uncommon_surplus_gear_row(row(906, 1179), book=None))
+
+        # Named non-fire suffix ('of the Bear', 1179) -> still VENDOR.
+        bear = lootpolicy.decide(
+            row(907, 1179),
+            classes,
+            upgrade=lambda _r: (),
+            enchanters=lambda: {"Ench": 21},
+            surplus_green_gear=judge,
+        )
+        self.assertEqual(bear.route, lootpolicy.VENDOR)
 
 
 if __name__ == "__main__":

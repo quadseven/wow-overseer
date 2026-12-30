@@ -46672,6 +46672,7 @@ _EPIC_FACTS_SQL = (
     "it.class AS item_class, it.subclass AS subclass, "
     "it.InventoryType AS inventory_type, it.AllowableClass AS allowable_class, "
     "it.ItemLevel AS item_level, ii.flags AS instance_flags, "
+    "ii.randomPropertyId AS random_property_id, "
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
@@ -47148,7 +47149,7 @@ def _is_surplus_class_book(holder: str, row: dict) -> bool:
 
 def _is_surplus_green_gear(row: dict) -> bool:
     """True when `row` is unbound uncommon non-raid/craft/quest/tool gear (#2261)."""
-    return bankforecast.is_uncommon_surplus_gear_row(row)
+    return bankforecast.is_uncommon_surplus_gear_row(row, book=_jev_item_book())
 
 
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
@@ -54210,7 +54211,9 @@ def _bank_forecast(names: list, fresh: bool = False) -> "bankforecast.Forecast":
         gear_upgrades = (
             upgrades_fn(facts.guild) if upgrades_fn is not None else None
         )
-        forecast = facts.plan(house, gear_upgrades=gear_upgrades)
+        forecast = facts.plan(
+            house, gear_upgrades=gear_upgrades, book=_jev_item_book()
+        )
     except (pymysql.err.MySQLError, OSError):
         # THE READ'S OWN FAILURES ONLY: a bug in the model raises, and the
         # pass's loop logs it, rather than passing for an empty forecast.
