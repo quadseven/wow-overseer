@@ -11217,14 +11217,19 @@ def _class_spot(move) -> Spot:
     # (classquest.SCRIPTED_FOCI), and its walk ends near it.
     creature = bool(getattr(s, "creature", False))
     near = int(getattr(s, "near", 0) or 0)
-    # use-gameobject, fly-eye and plain-focus use-item-here require standing inside
-    # object interaction reach (classquest.USE_NEAR); without `near:`,
+    # use-gameobject, fly-eye, talk and plain-focus use-item-here require standing
+    # inside interaction reach (classquest.USE_NEAR); without `near:`,
     # walk-to-spawn stops at SPAWN_WALK_ARRIVE_YARDS (20 yards).
     if (
         not near
         and move.kind == classquest.USE
         and move.use.verb
-        in (classquest.USE_OBJECT, classquest.USE_HERE, classquest.FLY_EYE)
+        in (
+            classquest.USE_OBJECT,
+            classquest.USE_HERE,
+            classquest.FLY_EYE,
+            classquest.TALK,
+        )
     ):
         near = int(classquest.USE_NEAR)
     return Spot(
@@ -13232,7 +13237,18 @@ def _use_rows(m, move, cap) -> tuple:
             "",
             source_for(classquest.ACTION, m.name),
         ),
+        *_rows_after_talk(m, move, cap),
     )
+
+
+def _rows_after_talk(m, move, cap) -> tuple:
+    """The walk to the quest's ender and the hand-in there, in the same visit as
+    the talk that completes it (#4431). () for every other use."""
+    ender = move.use.ender if move.use.verb == classquest.TALK else None
+    if ender is None or int(ender.map_id) != int(move.spot.map_id):
+        return ()
+    back = replace(move, kind=classquest.TURN_IN, spot=ender, use=None)
+    return _quest_rows(m, back, _class_spot(back), cap)
 
 
 def landing_step(step, rows):
@@ -13353,6 +13369,8 @@ def class_room_needed(m, move, book) -> int:
         classquest.TURN_IN,
         classquest.TAKE,
     ):
+        return 0
+    if getattr(move.use, "verb", "") == classquest.TALK:
         return 0
     if move.kind == classquest.TAKE:
         return min(ROOM_CAP, len(quest.provided))
@@ -14759,7 +14777,7 @@ def _use_step(m, move, spot, cap):
         classquest.ACTION,
         int(move.quest),
         move.said,
-        rows=(row,),
+        rows=(row, *_rows_after_talk(m, move, cap)),
         walk=walk,
         goal=spot.name,
     )
