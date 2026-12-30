@@ -1,5 +1,6 @@
 """The pure rules of the cutter API and the two sweeps it adds."""
 
+import contextlib
 import errno
 import io
 import os
@@ -168,6 +169,11 @@ class TheTick(unittest.TestCase):
 
     def test_the_sweep_runs_even_when_the_scan_fails(self):
         with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
             mock.patch.object(map_server, "scan_clips", side_effect=RuntimeError("x")),
             mock.patch.object(map_server, "sweep_clips") as sweep,
         ):
@@ -297,6 +303,11 @@ class TheTickLine(unittest.TestCase):
 
     def tick(self, scan, swept):
         with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
             mock.patch.object(map_server, "scan_clips", return_value=scan),
             mock.patch.object(map_server, "sweep_clips", return_value=swept),
         ):
@@ -351,6 +362,11 @@ class TheTickLine(unittest.TestCase):
         )
         self.assertEqual(clipledger.tick_line(None, self.QUIET_SWEEP), "")
         with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
             mock.patch.object(map_server, "scan_clips", side_effect=RuntimeError("x")),
             mock.patch.object(
                 map_server,
@@ -403,6 +419,11 @@ class TheTickLineReadsTheRealCounts(unittest.TestCase):
         scan = {"written": 0, "expired": 0, "timed_out": quiet}
         swept = {"timed_out": dict(quiet), "deleted": 0, "partial": 0}
         with (
+            mock.patch.object(
+                map_server,
+                "_mysql_lock",
+                side_effect=lambda *args, **kwargs: contextlib.nullcontext(),
+            ),
             mock.patch.object(map_server, "scan_clips", return_value=scan),
             mock.patch.object(map_server, "sweep_clips", return_value=swept),
             self.assertNoLogs(map_server.log, level="INFO"),

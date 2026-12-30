@@ -319,6 +319,8 @@ def _connect() -> pymysql.connections.Connection:
 
 _DECREE_DB_LOCK = "wow_map_decree"
 _SPECTATE_RECOVER_DB_LOCK = "wow_map_spectate_recover"
+_STREAM_SWEEP_DB_LOCK = "wow_map_stream_sweep"
+_CLIP_SCAN_DB_LOCK = "wow_map_clip_scan"
 # Strictly below _connect()'s read_timeout (10 s) so MySQL returns 0 cleanly
 # before the socket read timeout fires; a wait that cannot acquire the lock
 # within 8 s refuses the request with 503 rather than running unlocked.
@@ -4680,13 +4682,18 @@ def sweep_quiet_streams(clock=time.time) -> list:
     """Expire every stream nobody is watching. Returns the names expired.
 
     The same read and the same write GET /api/watch makes on every read, run
-    by the server itself, because nothing polls that endpoint any more.
+    by the server itself, because nothing polls that endpoint any more. Holds a
+    non-blocking MySQL GET_LOCK so only one replica sweeps at a time.
     """
-    expired = stream_expire(_fetch_streams(), clock())
-    if expired:
-        log.info("stream: expiring %d stale row(s): %s",
-                 len(expired), ", ".join(expired))
-    return expired
+    try:
+        with _mysql_lock(_STREAM_SWEEP_DB_LOCK, timeout=0):
+            expired = stream_expire(_fetch_streams(), clock())
+            if expired:
+                log.info("stream: expiring %d stale row(s): %s",
+                         len(expired), ", ".join(expired))
+            return expired
+    except LockNotAcquiredError:
+        return []
 
 
 def _sweep_until(stop: threading.Event, every: float, sweep,
@@ -5290,15 +5297,22 @@ def clip_tick() -> dict:
     """One timer pass: the scan, then the sweeps, even when the scan fails.
 
     A pass that planned, expired, timed out or removed anything logs one line
-    with its counts; a pass that did nothing logs nothing."""
-    scan = None
+    with its counts; a pass that did nothing logs nothing. Holds a non-blocking
+    MySQL GET_LOCK so two replicas starting or ticking together never double-scan
+    or double-delete clips.
+    """
     try:
-        scan = scan_clips()
-        return scan
-    finally:
-        line = clipledger.tick_line(scan, sweep_clips())
-        if line:
-            log.info(line)
+        with _mysql_lock(_CLIP_SCAN_DB_LOCK, timeout=0):
+            scan = None
+            try:
+                scan = scan_clips()
+                return scan
+            finally:
+                line = clipledger.tick_line(scan, sweep_clips())
+                if line:
+                    log.info(line)
+    except LockNotAcquiredError:
+        return {}
 
 
 def start_clip_scanner(every: float = CLIP_SCAN_SECONDS, scan=None,
