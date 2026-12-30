@@ -214,6 +214,7 @@ def verdict_rows(stacks, templates, characters) -> list:
                 "subclass": t["subclass"],
                 "allowable_class": t.get("allowable_class", -1),
                 "resistance_only": bool(t.get("resistance_only")),
+                "guid": s.guid,
                 "key": s.key,
             }
         )
@@ -498,12 +499,13 @@ def _parse_verdict_row(row) -> tuple | None:
 
 
 def upgrade_verdict_selection(
-    worn: dict, bag_rows, drive=None
+    worn: dict, bag_rows, drive=None, *, by_guid: bool = False
 ) -> tuple[dict, frozenset]:
     """`({(member, entry): "wear"}, frozenset[Stack.key])` for carried gear.
 
-    For a member in `drive`, the drive's verdict is the authority. For every
-    other member (all raid seats), a bag piece gets "wear" only when:
+    For a member in `drive`, the equip judge's verdict is the authority
+    (keyed by item guid when `by_guid=True`, else entry). For every other
+    member (one equipscore cannot judge), a bag piece gets "wear" only when:
     - the holder's class can wear it (`itemplan.wearable`'s own table);
     - its item level beats every worn slot it can fill and `req_level <= level`;
     - it is not resistance-only; and
@@ -522,7 +524,8 @@ def upgrade_verdict_selection(
             continue
         member, entry, itype, ilvl, req, level = parsed
         if member in drive:
-            if drive[member].get(entry) == "wear":
+            lookup = _int(row.get("guid"), 0) if by_guid else entry
+            if drive[member].get(lookup) == "wear":
                 out[(member, entry)] = "wear"
                 if "key" in row:
                     chosen_keys.add(row["key"])
@@ -550,9 +553,11 @@ def upgrade_verdict_selection(
     return out, frozenset(chosen_keys)
 
 
-def upgrade_verdicts(worn: dict, bag_rows, drive=None) -> dict:
+def upgrade_verdicts(
+    worn: dict, bag_rows, drive=None, *, by_guid: bool = False
+) -> dict:
     """`itemplan.Context.gear_verdict`: {(member, entry): "wear"}."""
-    return upgrade_verdict_selection(worn, bag_rows, drive)[0]
+    return upgrade_verdict_selection(worn, bag_rows, drive, by_guid=by_guid)[0]
 
 
 # --- auction prices --------------------------------------------------------

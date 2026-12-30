@@ -46164,10 +46164,12 @@ def _fetch_seat_auctioneers(map_ids) -> tuple:
 def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
     """The item plan shadow's inputs, read with the passes' own reads (#1973).
 
-    A roster member's equips are the module's gear drive's, so the plan's
-    gear verdict for one is the drive's rule (#2381): a piece the drive
-    declines is not carried for ever as an upgrade. A failed read leaves the
-    item-level verdict, as before."""
+    For every member equipscore can judge, the plan's gear verdict matches
+    what the equip pass (`_scored_equips`) would order, by item guid (#2381,
+    #3731): a declined piece falls on to the plan's next rules, while item
+    level stays the judge only for members equipscore cannot judge. A failed
+    read marks `drive_unread=True` so carried gear is kept.
+    """
     extras = itemplan_reads.read(
         names, family, rows, gear_rows, worn_rows, connect=_connect,
         bank_rows=_fetch_bank_items, guild_setup=_fetch_guild_bank_setup,
@@ -46183,22 +46185,38 @@ def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
         extras, loot_route=_loot_route, house_closed=house_closed,
         inbound=reagentplan.inbound_slots(_craft_plans_of(names)))
     try:
-        roster = set(_fetch_enabled_roster_names())
-        drive = _drive_verdicts([n for n in names if n in roster])
+        drive = _drive_verdicts(names, planned=True)
     except (OSError, pymysql.err.MySQLError) as exc:
         log.warning("itemplan: could not read the gear drive's verdicts: %s", exc)
-        return extras
-    return dataclasses.replace(extras, drive_verdict=drive)
+        unread = dict(extras.unread)
+        unread[itemplan_shadow.WORN_GEAR] = (
+            "equip verdicts read failed: %s" % type(exc).__name__
+        )
+        return dataclasses.replace(extras, drive_unread=True, unread=unread)
+    return dataclasses.replace(extras, drive_verdict=drive, drive_by_guid=True)
 
 
-def _drive_verdicts(names) -> dict:
-    """{member: {entry: verdict}} by the module's gear drive rule (#2381) for
-    the named roster members, read with the equip pass's own reads."""
+def _drive_verdicts(names, *, planned: bool = False) -> dict:
+    """{member: {entry or guid: verdict}} by the equip judge (#2381, #3731).
+
+    `planned=False` (default) returns entry-keyed drive verdicts for
+    `_equip_upgrades`. `planned=True` returns guid-keyed verdicts matching
+    `_scored_equips` (plus `waiting_on_skill`) for `_itemplan_reads`.
+    """
     names = list(names)
     if not names:
         return {}
-    return equipscore.drive_verdicts(
-        _fetch_wearers(names), _fetch_scored_gear(names), names, _jev_item_book())
+    wearers = _fetch_wearers(names)
+    gear_rows = _fetch_scored_gear(names)
+    book = _jev_item_book()
+    if planned:
+        return equipscore.plan_verdicts(
+            wearers, gear_rows, names,
+            keep_names=OWNER_KEEPS,
+            tanks=_fetch_shield_tanks(names),
+            book=book,
+        )
+    return equipscore.drive_verdicts(wearers, gear_rows, names, book)
 
 
 def _sale_guid(sale):
@@ -48389,6 +48407,74 @@ def _module_flies_the_eye() -> bool:
     return str((row or {}).get("value") or "") == classquest.FLY_EYE_CAPABILITY
 
 
+def _guild_bank_read_full_for_depositor(holder: str) -> bool:
+    """True when `holder`'s guild bank setup was read and every non-raid tab is full."""
+    guild = _fetch_guild_bank_setup([holder])
+    if not guild:
+        return False
+    depositors, tabs = bank._guild_tabs(guild)
+    non_raid = [
+        (free if holder in depositors else 0)
+        for tab, free in tabs.items()
+        if tab != itemplan.GUILD_TAB_RAID
+    ]
+    return bool(non_raid) and all(free <= 0 for free in non_raid)
+
+
+def _cached_enabled_roster_names(cache) -> set:
+    if cache is not None and "enabled_roster" in cache:
+        return cache["enabled_roster"]
+    roster = set(_fetch_enabled_roster_names())
+    if cache is not None:
+        cache["enabled_roster"] = roster
+    return roster
+
+
+def _holder_full_banks_for_gear(holder: str) -> bool:
+    """Whether `holder` is under BAG_FLOOR free slots with full banks (#3731).
+
+    For a raid seat (outside `overseer_roster`), the guild bank does not count
+    because a seat has no guild deposit route: under BAG_FLOOR plus personal
+    bank read and full is enough. For head family members (`overseer_roster`),
+    both personal bank and guild bank must be read as full. Fails closed.
+    """
+    cache = _plan_cache()
+    if cache is not None and holder in cache.get("full_banks_gear", {}):
+        return cache["full_banks_gear"][holder]
+    try:
+        free_map = _fetch_free_slots([holder])
+        under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+        bank_members = (
+            bank.members_from_rows(_fetch_bank_items([holder]), [holder])
+            if under_floor
+            else ()
+        )
+        personal_full = bool(bank_members) and bank_members[0].bank_free <= itemplan.BANK_RESERVE
+        if not personal_full:
+            result = False
+        elif holder not in _cached_enabled_roster_names(cache):
+            result = True
+        else:
+            result = _guild_bank_read_full_for_depositor(holder)
+    except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+        log.warning("loot policy: could not read bank/bag fullness for %s", holder)
+        return False
+    if cache is not None:
+        cache.setdefault("full_banks_gear", {})[holder] = result
+    return result
+
+
+def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
+    """Full-banks gear vendor exit judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    return _holder_full_banks_for_gear(holder)
+
+
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
@@ -48541,6 +48627,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     green_judge = globals().get("_is_surplus_green_gear")
     starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
+    full_banks_judge = globals().get("_is_full_banks_gear_exit")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -48566,6 +48653,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         grey_starter=starter_judge,
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
+        full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
