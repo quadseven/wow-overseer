@@ -28215,8 +28215,12 @@ class Bridge(discord.Client):
         for m in members:
             if m.guild and m.name in working:
                 working_by_guild[m.guild].add(m.name)
+        working_by = getattr(self, "_class_working_by", None)
+        if working_by is None:
+            working_by = {}
+            self._class_working_by = working_by
         for guild, names in working_by_guild.items():
-            self._class_working_by[guild] = (working_at, frozenset(names))
+            working_by[guild] = (working_at, frozenset(names))
         self._class_book = facts.get("class_book")
         if facts.get("unclaimed"):
             log.info("guild jobs: no new materials post for %s until the posts "
