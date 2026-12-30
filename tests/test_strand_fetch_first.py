@@ -171,7 +171,11 @@ class TheDoorYields(unittest.TestCase):
         ):
             with self.subTest(claimant=claimant, intent=intent):
                 _world, ns, adapter = self.world({}, 1000.0)
-                ns["_walk_intent_signal"] = lambda _leader, _said=intent: _said
+                ns["_walk_intent_signal"] = lambda _leader, _said=intent: (
+                    *_said,
+                    (),
+                    5.0,
+                )
                 want = adapter._claims.want_column
                 asked = []
                 adapter._claims.want_column = lambda *a, _w=want, _n=asked, **k: (

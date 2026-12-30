@@ -37,6 +37,7 @@ from apiv2 import activity as v2_activity
 from apiv2 import members as v2_members
 from apiv2 import presence as v2_presence
 from apiv2 import ragnaros as v2_ragnaros
+from apiv2 import run_orders as v2_run_orders
 
 import achievements
 import armory
@@ -262,6 +263,7 @@ import stonegather
 import strayfollow
 import memberloop
 import tabard
+import talkorder
 import teamsync
 import towntrip
 import deathcells
@@ -6759,10 +6761,17 @@ def _plan_raid_seats(cur, keyword: str, family: str, names: list,
     holes = ", ".join(["%s"] * len(names))
     cur.execute(raidrun.GUILD_MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608
     members = _with_readiness(cur, [dict(row) for row in cur.fetchall()])
+    ordered_extras = globals().get("_with_ordered_extras")
+    extras: list = []
+    if ordered_extras is not None:
+        members, extras = ordered_extras(cur, keyword, family, members)
     reach = globals().get("_with_raid_reach")
     if reach is not None:
         members = reach(cur, keyword, family, members)
-    lineup, short = raidrun.lineup_for_order(keyword, members, names)
+    if extras:
+        lineup, short = raidrun.lineup_for_order(keyword, members, names, extras=extras)
+    else:
+        lineup, short = raidrun.lineup_for_order(keyword, members, names)
     if short:
         log.info("raid: %s has no ten for %s: %s",
                  campaignqueue._family(family), keyword, short)
@@ -6846,6 +6855,34 @@ def _raid_stone(cur, keyword: str):
                                      (MEETING_STONE_GO_TYPE,)))
     return guildjobs.stone_for(keyword, guildjobs.entrances(),
                                guildjobs.spots_from_rows(_JOB_STONES))
+
+
+def _with_ordered_extras(cur, keyword: str, family: str, members: list) -> tuple:
+    """(members, the extra names) of the family's open Upper Spire order typed as
+    a sentence (talkorder.py, #4623). A named member of another guild is read and
+    added. No such order, or no order table on this realm, adds nobody."""
+    if keyword != raidrun.UPPER_SPIRE:
+        return members, []
+    try:
+        cur.execute(talkorder.ACTIVE_EXTRAS_SQL, (family, keyword))
+        row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return members, []
+        raise
+    try:
+        extras = [str(name) for name in json.loads((row or {}).get("extra_json") or "[]")]
+    except (TypeError, ValueError):
+        log.warning("raid: %s: the members named for %s could not be read from the "
+                    "order; the seats go by level", campaignqueue._family(family), keyword)
+        return members, []
+    have = {str(m.get("name") or "").lower() for m in members}
+    missing = [name for name in extras if name.lower() not in have]
+    if missing:
+        cur.execute(raidrun.NAMED_MEMBERS_SQL.format(
+            holes=", ".join(["%s"] * len(missing))), tuple(missing))
+        members = members + _with_readiness(cur, [dict(r) for r in cur.fetchall()])
+    return members, extras
 
 
 def _with_raid_reach(cur, keyword: str, family: str, members: list) -> list:
@@ -8456,13 +8493,8 @@ def _write_queue(plan, source: str, new_ids: list | None = None) -> int:
         if plan.entries and campaignqueue.ends_trade_turn(source):
             cur.execute(campaignqueue.TURN_END_SQL, (plan.family,))
         for position, entry in enumerate(plan.entries):
-            params = (plan.family, position, entry.keyword, entry.runs, source[:64])
-            if entry.goal_item:
-                cur.execute(campaignqueue.ITEM_INSERT_SQL, params + (entry.goal_item,))
-            elif entry.first_kill:
-                cur.execute(campaignqueue.FIRST_KILL_INSERT_SQL, params)
-            else:
-                cur.execute(campaignqueue.INSERT_SQL, params)
+            cur.execute(*campaignqueue.insert_order(
+                plan.family, position, entry, source[:64]))
             if new_ids is not None:
                 new_ids.append(cur.lastrowid)
             changed += 1
@@ -8600,6 +8632,51 @@ def _apply_queue_move(
     if move.start:
         _mark_queue(campaignqueue.START_SQL, move.start)
     return move.why
+
+
+# --- the record of an ordered run (talkorder.py, #4623) -------------------------
+
+
+def _record_ordered_runs() -> int:
+    """Write each open ordered run's state, outcome, failure point and run id.
+
+    The site inserts the order as 'accepted' and the module ends the run, so
+    this is where the two meet: GET /api/v2/evidence?name=ordered_runs serves
+    the stored row and derives nothing. Reads the newest MAX_LIMIT orders; a
+    family's older one closed when its next order replaced the queue. Returns
+    how many records changed.
+
+    AN ENDED RECORD IS KEPT FOR GOOD, so nothing is written when a table it is
+    judged on could not be read. A realm where nobody has typed an order yet
+    has no order table and nothing to do.
+    """
+    with realmread.Session(_connect) as rd:
+        try:
+            rows = rd.must(talkorder.RECENT_SQL, (v2_run_orders.MAX_LIMIT,))
+        except realmread.Gap as gap:
+            if gap.code != realmread.MISSING_TABLE:
+                raise
+            return 0
+        writes = [
+            write for row, queue, run, events in v2_run_orders.live_facts(rd, rows)
+            if (write := talkorder.write_back(
+                row, queue_row=queue, run_row=run, events=events)) is not None
+        ]
+        unread = sorted(set(rd.unavailable()))
+    if unread:
+        log.warning("ordered run: no record is written, because this realm "
+                    "cannot answer for %s", ", ".join(unread))
+        return 0
+    if not writes:
+        return 0
+    with _connect() as conn, conn.cursor() as cur:
+        for write in writes:
+            cur.execute(talkorder.UPDATE_STATE_SQL, write)
+    for state, outcome, failure_point, run_id, _, order_id in writes:
+        log.info("ordered run %s: %s%s%s", order_id, state,
+                 " (%s, run %s)" % (outcome, run_id) if outcome else "",
+                 ": " + failure_point if failure_point else "")
+    return len(writes)
 
 
 # --- the campaign planner ------------------------------------------------------
@@ -10566,16 +10643,20 @@ def _fetch_family_intents() -> dict:
 
 
 def _walk_intent_signal(leader: str) -> tuple:
-    """(current_kind, intent_fresh) for the town errand's walk-ended question
-    (#3616): the kind of walk the module's intent book says it is driving,
-    and whether the row is fresh enough to say it (jev_family_intent's
-    FRESH_SECONDS). A realm without the table, or a book gone quiet, reads
-    ("none", False): a book that says nothing proves nothing, and the errand
-    keeps the empty-column rule it has always had."""
+    """(current_kind, intent_fresh, table, age) for the town errand's
+    walk-ended question (#3616): the kind of walk the module's intent book
+    says it is driving, whether the row is fresh enough to say it
+    (jev_family_intent's FRESH_SECONDS), the requests still on its table
+    (#4312) and the row's age in seconds. A realm without the table, or a
+    book gone quiet, reads "none" and not fresh: a book that says nothing
+    proves nothing, and the errand keeps the empty-column rule it has always
+    had."""
     row = _fetch_family_intents().get(leader, {})
     age = row.get("module_age")
     fresh = age is not None and age <= jev_family_intent.FRESH_SECONDS
-    return str(row.get("current_kind") or "none"), fresh
+    return (str(row.get("current_kind") or "none"), fresh,
+            jev_family_intent.parse_table(row.get("on_the_table")),
+            float(age or 0.0))
 
 
 def _family_upkeep(names: list) -> dict:
@@ -15751,7 +15832,7 @@ class Bridge(discord.Client):
         walk_held = (
             intent is not None and closing_yards is not None
             and claimant in townslot.KEEPS_WHILE_CLOSING
-            and await asyncio.to_thread(intent, leader) == ("regroup", True))
+            and (await asyncio.to_thread(intent, leader))[:2] == ("regroup", True))
         cohort_key = getattr(cohort, "slot_key", getattr(cohort, "key", cohort))
         decision = self._claims.want_column(
             cohort_key,
@@ -30594,7 +30675,8 @@ class Bridge(discord.Client):
                     intent = await asyncio.to_thread(signal, leader)
                 if (intent is not None and clear is not None
                         and townerrand.walk_ended(
-                            standing, _hub_aim(hub), *intent)):
+                            standing, _hub_aim(hub), *intent,
+                            aimed_for=now - state.go_aimed_at)):
                     await asyncio.to_thread(clear, leader, standing)
                     aim_lost = not await asyncio.to_thread(column, leader)
                 else:
@@ -30605,7 +30687,7 @@ class Bridge(discord.Client):
             else:
                 aimed = await self._town_errand_aim(leader, _hub_aim(hub), cohort)
             if aimed:
-                state = townerrand.aimed(state)
+                state = townerrand.aimed(state, now, again=aim_lost)
         # Looked up: the adapter tests stub the family.
         portal = getattr(self, "_town_errand_portal", None)
         spot = {}
@@ -30654,7 +30736,7 @@ class Bridge(discord.Client):
             intent = (await asyncio.to_thread(signal, leader)
                       if signal is not None else ("none", False))
             line = "%s; %s, so the family goes back to its campaign" % (
-                line, townerrand.unlanded_cause(leader, *intent))
+                line, townerrand.unlanded_cause(leader, *intent[:2]))
         if line:
             away = sorted(n for n in names if not townerrand.in_range(
                 hub, positions.get(n), townerrand.GATHER_YARDS))
@@ -34340,6 +34422,14 @@ class Bridge(discord.Client):
             except Exception:
                 log.exception("queue: completion notice %s remains pending", row["id"])
 
+    async def _ordered_runs_pass(self) -> None:
+        """Keep the ordered runs' records. A database fault leaves them for
+        the next pass and does not hold the queue."""
+        try:
+            await asyncio.to_thread(_record_ordered_runs)
+        except (pymysql.err.MySQLError, realmread.Gap):
+            log.exception("ordered run: the records could not be written")
+
     async def _campaign_queue_once(self) -> None:
         """One pass: every family with a pending entry, off its own leader."""
         # A family taken out of the step below is off its dungeon job, and the
@@ -34367,6 +34457,12 @@ class Bridge(discord.Client):
         if notices is not None:
             await notices()
         timer.stage("notices")
+        # EVERY PASS, QUEUE OR NO QUEUE (#4623): an order's own entry has
+        # closed by the time its record is due.
+        ordered_runs = getattr(self, "_ordered_runs_pass", None)
+        if ordered_runs is not None:
+            await ordered_runs()
+        timer.stage("ordered runs")
         pending = campaignqueue.pending_by_family(
             await asyncio.to_thread(_fetch_queue_rows))
         fams = campaignqueue.families(await asyncio.to_thread(_fetch_queue_roster))
@@ -43715,7 +43811,7 @@ def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
                 for g in {m.member.guild for m in mates}}
     fire_seats = facts.get("fire_seats") or {}
     fire_entries, fire_slots, fire_totals = guildsocial.fire_seat_totals(
-        fire_seats, facts.get("fire_owned", ())
+        fire_seats, facts.get("fire_owned", ()), book=_jev_item_book()
     )
     seat_guilds = {m.name: m.member.guild for m in mates}
     seat_guilds.update(facts.get("fire_seat_guilds") or {})
@@ -52380,11 +52476,14 @@ def _survey_job_nodes(map_id: int, lock_ids) -> list:
 # guild's master, and a day of the pass's own rows (its cooldowns and its
 # ledger of withdrawals and purchases).
 _RAID_SUPPLY_WORN_SQL = (
-    "SELECT c.name, ci.slot, it.fire_res FROM characters c "
+    "SELECT c.name, ci.slot, it.fire_res, it.ItemLevel AS item_level, "
+    "it.Quality AS quality, it.InventoryType AS inventory_type, "
+    "ii.randomPropertyId AS random_property_id, ii.enchantments AS enchantments "
+    "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid AND ci.bag = 0 AND ci.slot < 19 "
     "JOIN item_instance ii ON ii.guid = ci.item "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
-    "WHERE c.guid IN ({guids}) AND it.fire_res > 0"
+    "WHERE c.guid IN ({guids}) AND (it.fire_res > 0 OR ii.randomPropertyId <> 0)"
 )
 _RAID_SUPPLY_BANK_SQL = (
     "SELECT g.name AS guild_name, g.BankMoney AS bank, c.name AS master, c.money "
