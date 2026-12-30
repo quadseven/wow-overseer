@@ -37,6 +37,12 @@ AT_STONE_YARDS = 35.0
 # A seat nearer than this to the stone walks to the door by itself, and a second
 # summon would only pull it back from the door to the stone.
 NEAR_YARDS = 400.0
+# A seat within NEAR_YARDS of the stone that stays farther than STALLED_DOOR_YARDS
+# from the raid door without moving for STALLED_SECONDS and has no open walk
+# counts as far for summon() and gathered() too (#2571).
+STALLED_DOOR_YARDS = 60.0
+STALLED_SECONDS = 180.0
+STALLED_MOVE_YARDS = 5.0
 # How long one arrival is held at the stone: the module's own limit.
 STAY_SECONDS = 2400
 # A walk row younger than this may still be under way.
@@ -93,6 +99,15 @@ def enabled(environ=None) -> bool:
 def pair_wait(keyword: str) -> float:
     """How long an order into this raid waits for two seats at the stone."""
     return PAIR_WAITS.get(keyword, PAIR_WAIT_SECONDS)
+
+
+@dataclass(frozen=True)
+class Door:
+    """The raid door's outside coordinates."""
+
+    map_id: int
+    x: float
+    y: float
 
 
 @dataclass(frozen=True)
@@ -339,11 +354,76 @@ def regather(seats, stone, walks: dict, tries: dict | None = None) -> Pair:
     return Pair(False, there, walkers, why, names)
 
 
-def _far(seat: Seat, stone, inside_map: int) -> bool:
-    return seat.map_id != inside_map and yards(seat, stone) > NEAR_YARDS
+def stalled_seats(
+    seats,
+    seen: dict,
+    now: float,
+    walks: dict | None = None,
+) -> frozenset:
+    """Seats whose read position stayed within STALLED_MOVE_YARDS for at least
+    STALLED_SECONDS and that have no walk open (`walks`).
+
+    Updates `seen` in place (`name -> (map_id, x, y, since)`). A seat's first
+    read records its position without counting as stalled.
+    """
+    present = set()
+    stalled = set()
+    walk_map = walks or {}
+    for seat in seats:
+        if seat.map_id is None:
+            seen.pop(seat.name, None)
+            continue
+        present.add(seat.name)
+        x, y = float(seat.x), float(seat.y)
+        prev = seen.get(seat.name)
+        if (
+            prev is not None
+            and prev[0] == seat.map_id
+            and math.hypot(x - prev[1], y - prev[2]) <= STALLED_MOVE_YARDS
+        ):
+            since = prev[3]
+        else:
+            since = now
+            seen[seat.name] = (seat.map_id, x, y, since)
+        walk = walk_map.get(seat.name)
+        walk_open = walk is not None and walk.open and walk.age < WALK_SECONDS
+        if not walk_open and not seat.busy and (now - since) >= STALLED_SECONDS:
+            stalled.add(seat.name)
+    for gone in list(seen):
+        if gone not in present:
+            del seen[gone]
+    return frozenset(stalled)
 
 
-def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
+def _far(
+    seat: Seat,
+    stone,
+    inside_map: int,
+    *,
+    door=None,
+    stalled: frozenset | set = (),
+) -> bool:
+    if seat.map_id == inside_map:
+        return False
+    if yards(seat, stone) > NEAR_YARDS:
+        return True
+    if seat.name not in stalled:
+        return False
+    if yards(seat, stone) <= AT_STONE_YARDS:
+        return False
+    ref = stone if door is None else door
+    return yards(seat, ref) > STALLED_DOOR_YARDS
+
+
+def summon(
+    seats,
+    stone,
+    inside_map: int,
+    asked: dict,
+    *,
+    door=None,
+    stalled: frozenset | set = (),
+) -> Summon | None:
     """The next seat to summon, or None when there is nobody or no pair.
 
     The leader comes as soon as STANDING_FOR_HEAD stand at the stone, since the
@@ -364,7 +444,11 @@ def summon(seats, stone, inside_map: int, asked: dict) -> Summon | None:
         ask = asked.get(seat.name)
         if ask is not None and (ask.age < ASK_AGAIN_SECONDS or ask.spent):
             continue
-        if not seat.alive or seat.in_combat or not _far(seat, stone, inside_map):
+        if (
+            not seat.alive
+            or seat.in_combat
+            or not _far(seat, stone, inside_map, door=door, stalled=stalled)
+        ):
             continue
         rank = head_rank if seat.head else _ROLE_ORDER.get(seat.role, 3)
         turns = ask.tries + ask.waits if ask else 0
@@ -379,13 +463,21 @@ def passes(detail) -> bool:
     return any(words in str(detail or "") for words in PASSING)
 
 
-def gathered(seats, stone, inside_map: int, asked: dict) -> bool:
+def gathered(
+    seats,
+    stone,
+    inside_map: int,
+    asked: dict,
+    *,
+    door=None,
+    stalled: frozenset | set = (),
+) -> bool:
     """Nobody is left whom a summon may still bring, or the leader is inside:
     the pair is let go."""
     if any(seat.head and seat.map_id == inside_map for seat in seats):
         return True
     return not any(
-        _far(seat, stone, inside_map)
+        _far(seat, stone, inside_map, door=door, stalled=stalled)
         and (seat.name not in asked or not asked[seat.name].spent)
         for seat in seats
     )
