@@ -21822,7 +21822,27 @@ class Bridge(discord.Client):
         this first, so a failed history read or insert is logged and the
         destroys are skipped for this pass rather than raised into it.
         """
-        candidates = bag_pressure.destroy_candidates(rows, keep_names=OWNER_KEEPS)
+        allow_starter = False
+        if any(row.get("grey_starter") for row in rows):
+            checker = globals().get("_cached_module_destroy_starter")
+            fetcher = globals().get("_fetch_module_destroy_starter")
+            try:
+                if checker is not None:
+                    allow_starter = bool(await asyncio.to_thread(checker))
+                elif fetcher is not None:
+                    allow_starter = (
+                        await asyncio.to_thread(fetcher)
+                        == bag_pressure.DESTROY_STARTER_CAPABILITY
+                    )
+            except Exception:
+                log.exception(
+                    "economy: could not read destroy_starter capability; "
+                    "skipping grey quest starters this pass",
+                )
+                allow_starter = False
+        candidates = bag_pressure.destroy_candidates(
+            rows, keep_names=OWNER_KEEPS, allow_starter=allow_starter,
+        )
         if not candidates:
             return
         inserted = 0
@@ -40275,6 +40295,7 @@ _VENDOR_ITEMS_SQL = (
     # A quest item is one an open quest still needs (#144), not every
     # class-12 stack: see bag_pressure.QUEST_NEEDED_SQL.
     + bag_pressure.QUEST_NEEDED_SQL + " AS quest_item, "
+    + bag_pressure.GREY_STARTER_SQL + " AS grey_starter, "
     + bag_pressure.REAGENT_SQL + " AS reagent "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
@@ -47185,7 +47206,8 @@ _EPIC_FACTS_SQL = (
     "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
     # A quest in the holder's log names the item: never sold, destroyed or
     # disenchanted, whatever its class (lootpolicy.decide).
-    + bag_pressure.LOG_QUEST_NEEDED_SQL + " AS quest_needed "
+    + bag_pressure.LOG_QUEST_NEEDED_SQL + " AS quest_needed, "
+    + bag_pressure.grey_starter_sql("ii.owner_guid") + " AS grey_starter "
     "FROM item_instance ii "
     "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
     "LEFT JOIN characters c ON c.guid = ii.owner_guid "
@@ -47653,6 +47675,63 @@ def _is_surplus_green_gear(row: dict) -> bool:
     return bankforecast.is_uncommon_surplus_gear_row(row, book=_jev_item_book())
 
 
+_DESTROY_STARTER_CAPABILITY_SQL = (
+    "SELECT value FROM overseer_build WHERE name = %s"
+)
+DESTROY_STARTER_CAPABILITY_SECONDS = 300.0
+_DESTROY_STARTER_CACHE: dict = {"at": 0.0, "value": None}
+
+
+def _fetch_module_destroy_starter():
+    """The module's `destroy_starter` build fact, "" when absent, or None when unread."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                _DESTROY_STARTER_CAPABILITY_SQL,
+                (bag_pressure.DESTROY_STARTER_CAPABILITY_FACT,),
+            )
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return None
+        raise
+    return str((row or {}).get("value") or "")
+
+
+def _cached_module_destroy_starter() -> bool:
+    """Whether the running module advertises `destroy_starter = 'starter'`,
+    cached for five minutes. An unread answer (`None` or DB/OS error) is never
+    cached and fails closed as False (#3731)."""
+    now = time.monotonic()
+    cached = _DESTROY_STARTER_CACHE.get("value")
+    if (
+        cached is not None
+        and now - float(_DESTROY_STARTER_CACHE.get("at") or 0.0)
+        < DESTROY_STARTER_CAPABILITY_SECONDS
+    ):
+        return cached == bag_pressure.DESTROY_STARTER_CAPABILITY
+    fetcher = globals().get("_fetch_module_destroy_starter")
+    if fetcher is None:
+        return False
+    try:
+        value = fetcher()
+    except (pymysql.err.MySQLError, OSError):
+        return False
+    if value is None:
+        return False
+    _DESTROY_STARTER_CACHE["at"] = now
+    _DESTROY_STARTER_CACHE["value"] = value
+    return value == bag_pressure.DESTROY_STARTER_CAPABILITY
+
+
+def _is_grey_starter(row: dict) -> bool:
+    """True when `row` is a grey quest starter and the running module advertises
+    `overseer_build.destroy_starter = 'starter'` (#3731)."""
+    if not row.get("grey_starter"):
+        return False
+    return _cached_module_destroy_starter()
+
+
 GUILD_RECIPE_TRADES_CACHE_SECONDS = 60.0
 _GUILD_RECIPE_TRADES_CACHE: dict = {}
 
@@ -47746,6 +47825,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     item = dict(row, holder=holder)
     book_judge = globals().get("_is_surplus_class_book")
     green_judge = globals().get("_is_surplus_green_gear")
+    starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
@@ -47769,6 +47849,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         copies=lambda item: _carried_copies(holder, item),
         surplus_class_book=(lambda item: book_judge(holder, item)) if book_judge else None,
         surplus_green_gear=green_judge,
+        grey_starter=starter_judge,
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
     )
