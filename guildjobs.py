@@ -149,6 +149,7 @@ import mountbuy
 import places
 import purse
 import pvpgear
+import raidlineup
 import raidroles
 import raidrun
 import raidteams
@@ -2434,19 +2435,46 @@ def hearth_leaves_raid(m) -> bool:
 # lies over the sea could never finish it before the raid, nor could the raid be
 # ready before it did. The raid does not lose a seat that is away: the meeting
 # stone at its door summons a raid member from any map (stonegather). The bound
-# keeps the quorum of a first kill (raidrun.FIRST_KILL_QUORUM) on the raid's
-# continent all the same. It was 4: seats with a chain on Kalimdor held all four
-# places for hours, and those that need only the orb never had a turn.
-RAID_CLASS_AWAY = 8
-# A seat away keeps its place this long after its crossing, and after that while
-# its class quest makes progress (classquest.Owing). Then it is another's turn.
-RAID_CLASS_AWAY_MINUTES = 360
+# is the exact slack above a first kill's quorum (raidlineup.RAIDERS minus
+# raidrun.FIRST_KILL_QUORUM[0]), so the quorum always stays on the raid's
+# continent.
+RAID_CLASS_AWAY = raidlineup.RAIDERS - raidrun.FIRST_KILL_QUORUM[0]
+# A seat away keeps its place this long after its outward crossing, and after
+# that while its class quest makes progress (classquest.Owing). Then it loses
+# its place and _raid_boat brings it home.
+RAID_CLASS_AWAY_MINUTES = 120
 
 
-def _newest_crossing(name, recent):
-    """The member's newest crossing row, or None (CROSS_ACTIONS)."""
-    rows = [r for r in recent or () if r.name == name and r.action in CROSS_ACTIONS]
+def _newest_crossing(name, recent, exclude_map: int | None = None):
+    """The member's newest crossing row, or None (CROSS_ACTIONS).
+
+    When `exclude_map` is set, a crossing to that map (a return to the raid's
+    continent) is skipped so a failed return does not reset a stalled seat's
+    away clock."""
+    skip = classquest.cross_command(exclude_map) if exclude_map is not None else ""
+    rows = [
+        r
+        for r in recent or ()
+        if r.name == name
+        and r.action in CROSS_ACTIONS
+        and not (skip and str(r.command or "").startswith(skip))
+    ]
     return min(rows, key=lambda r: int(r.age_minutes), default=None)
+
+
+def _class_place_lost(m, recent, owing, now) -> bool:
+    """Whether an away raid seat has lost its class-quest leave place: its
+    owing clock expired AND its newest outward crossing (ignoring returns to
+    m.raid_map) is older than RAID_CLASS_AWAY_MINUTES (no outward crossing in
+    the read counts as older)."""
+    if owing is None or not owing.expired(
+        m.name, progress_mark(m), now, RAID_CLASS_AWAY_MINUTES / 60
+    ):
+        return False
+    skip = int(m.raid_map) if m.raid_map is not None else None
+    outward = _newest_crossing(m.name, recent, exclude_map=skip)
+    out_ago = int(outward.age_minutes) if outward is not None else float("inf")
+    return out_ago > RAID_CLASS_AWAY_MINUTES
 
 
 def _leaves_for_class(m, classes, recent, now, owing=None) -> tuple | None:
@@ -2468,11 +2496,10 @@ def _leaves_for_class(m, classes, recent, now, owing=None) -> tuple | None:
     ago = int(last.age_minutes) if last is not None else float("inf")
     boat = move.kind == classquest.CROSS
     if int(m.map_id) != int(m.raid_map):
-        stalled = owing is not None and owing.expired(
-            m.name, progress_mark(m), now, RAID_CLASS_AWAY_MINUTES / 60
-        )
-        turn = 2 if stalled and ago > RAID_CLASS_AWAY_MINUTES else 0
-        return turn, -ago, boat, m.name
+        outward = _newest_crossing(m.name, recent, exclude_map=int(m.raid_map))
+        out_ago = int(outward.age_minutes) if outward is not None else float("inf")
+        turn = 2 if _class_place_lost(m, recent, owing, now) else 0
+        return turn, -out_ago, boat, m.name
     if move.kind not in (classquest.ISLE_ORB, classquest.CROSS):
         return None
     if crossing_cooling(m.name, recent):
@@ -7967,9 +7994,12 @@ def _raid_boat(m, step, inputs, state) -> bool:
 def _class_quest_under_way(m, step, inputs) -> bool:
     """Whether the member's next class quest move is for a quest it has taken
     and needs no crossing. A walk to it that just failed and waits for hours
-    (_failed_road_note) is not under way."""
+    (_failed_road_note), or a class quest that lost its away place
+    (_class_place_lost), is not under way."""
     recent = inputs.recent
     if inputs.classes is None:
+        return False
+    if _class_place_lost(m, recent, inputs.owing, inputs.now):
         return False
     if step is not None and step.action == classquest.ACTION:
         if _failed_road_note(m, step, _step_walks(step), recent):

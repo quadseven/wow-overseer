@@ -250,7 +250,7 @@ class AFewLeaveForTheirClassQuest(unittest.TestCase):
         self.assertEqual(boats(plan([self.owing()], 1)), ["Brug"])
 
     def test_no_more_than_the_bound_of_one_guild(self):
-        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 2)]
+        names = ["S%02d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 2)]
         crew = [self.owing(n) for n in names]
         self.assertEqual(self.away(crew), names[: guildjobs.RAID_CLASS_AWAY])
         others = [replace(m, name=m.name + "b", guild="Oaks") for m in crew]
@@ -333,6 +333,91 @@ class AFewLeaveForTheirClassQuest(unittest.TestCase):
             )
             kept = next(m for m in left if m.name == "Zz").raid_map is None
             self.assertEqual(kept, stays, (landed, stalled))
+
+    def test_the_bound_is_raiders_minus_first_kill_quorum_and_two_hours(self):
+        # Expected (wow-overseer#4431, lead 2026-12-30): RAID_CLASS_AWAY is the
+        # exact difference raidlineup.RAIDERS - raidrun.FIRST_KILL_QUORUM[0]
+        # (10) and RAID_CLASS_AWAY_MINUTES is 120 (2 hours without progress).
+        self.assertEqual(
+            guildjobs.RAID_CLASS_AWAY,
+            raidlineup.RAIDERS - raidrun.FIRST_KILL_QUORUM[0],
+        )
+        self.assertEqual(guildjobs.RAID_CLASS_AWAY_MINUTES, 120)
+
+    def test_a_return_crossing_to_raid_map_does_not_keep_a_stalled_place(self):
+        # Expected (live Cave Bluk/Cronk 2026-12-30): a recent failed return
+        # crossing (`level-cross` to raid_map 0) does not reset the away timer
+        # of a stalled seat on Kalimdor; it drops to turn 2 and loses its place.
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        crew = [*(self.owing(n) for n in names), there]
+        late = guildjobs.RAID_CLASS_AWAY_MINUTES * 60.0 + 1
+        clock = classquest.Owing()
+        clock.idle("Zz", guildjobs.progress_mark(there), 0.0)
+        return_home = guildjobs.Recent(
+            name="Zz",
+            action=guildlevel.CROSS_ACTION,
+            age_minutes=30,
+            status="error",
+            refusal="the character died on the way",
+            dest=EASTERN,
+            command=classquest.cross_command(EASTERN),
+        )
+        left = guildjobs.with_class_leave(crew, book(), (return_home,), late, clock)
+        self.assertEqual(
+            next(m for m in left if m.name == "Zz").raid_map,
+            EASTERN,
+        )
+
+    def test_a_stalled_seat_that_loses_its_place_is_brought_home(self):
+        # Expected (wow-overseer#4431): a seat on Kalimdor with a taken class
+        # quest whose chain has made no progress past RAID_CLASS_AWAY_MINUTES
+        # loses its place in with_class_leave and is put on the boat back to
+        # its raid's continent by _raid_boat instead of _class_quest_under_way
+        # holding it over the sea.
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        names = ["S%02d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        crew = [
+            *(self.owing(n, map_id=KALIMDOR, x=-600.0, y=-4200.0) for n in names),
+            there,
+        ]
+        late = guildjobs.RAID_CLASS_AWAY_MINUTES * 60.0 + 1
+        clock = classquest.Owing()
+        clock.idle("Zz", guildjobs.progress_mark(there), 0.0)
+        went = (self.crossing("Zz", guildjobs.RAID_CLASS_AWAY_MINUTES + 10),)
+        result = plan(crew, 1, went, now=late, owing=clock)
+        self.assertEqual(boats(result), ["Zz"])
+        step = step_of(result, "Zz")
+        self.assertEqual(
+            [r.command for r in step.rows],
+            [classquest.cross_command(EASTERN)],
+        )
+
+    def test_a_seat_that_just_landed_with_an_old_owing_clock_is_not_shuttled_home(self):
+        # Expected (lead review 2026-12-30): a seat whose owing clock is 200m
+        # old (from waiting at home for a boat) but whose outward crossing is
+        # only 45m old (past crossing_cooling, inside RAID_CLASS_AWAY_MINUTES)
+        # is NOT queued home by _raid_boat; once the outward crossing is 130m
+        # old with no progress, it IS queued home.
+        there = seat(
+            "Zz",
+            attune="take quest:7848",
+            map_id=KALIMDOR,
+            x=-600.0,
+            y=-4200.0,
+            quests_done=frozenset({1505}),
+            quest_log={1498: 3},
+        )
+        now = 200 * 60.0
+        clock = classquest.Owing()
+        clock.idle("Zz", guildjobs.progress_mark(there), 0.0)
+        just_landed = (self.crossing("Zz", 45),)
+        self.assertEqual(boats(plan([there], 1, just_landed, now=now, owing=clock)), [])
+        stalled_away = (self.crossing("Zz", 130),)
+        self.assertEqual(
+            boats(plan([there], 1, stalled_away, now=now, owing=clock)),
+            ["Zz"],
+        )
 
 
 class TheBridgeMusters(unittest.TestCase):
