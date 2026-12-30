@@ -589,7 +589,7 @@ class TheBridgeWritesSeatsThenTheJob(unittest.TestCase):
             "_reset_campaign_done": lambda names: calls.append(("reset",)),
             "_insert_job": lambda *a: calls.append(("job",) + a),
             "_drive_dungeon": lambda *a, **k: calls.append(("dungeon",)) or (0, 0),
-            "_drive_raid": lambda keyword, family, names, source, withheld=None, first_kill=False, gather=False: (
+            "_drive_raid": lambda keyword, family, names, source, withheld=None, first_kill=False, gather=False, queue_id=0: (
                 calls.append(("raid", keyword, family, tuple(names))) or len(names)
             ),
         }

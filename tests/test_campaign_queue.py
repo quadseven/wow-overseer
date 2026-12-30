@@ -446,6 +446,7 @@ class FakeWorld:
         withheld=None,
         first_kill=False,
         gather=False,
+        queue_id=0,
     ):
         self.raid_orders = getattr(self, "raid_orders", []) + [(keyword, family)]
         for name in names:

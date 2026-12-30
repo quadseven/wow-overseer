@@ -34,7 +34,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      bonkers.py retire.py crosshold.py retrygate.py boatqueue.py strayfollow.py memberloop.py guildgather.py lowrung.py\
      quests.py overhear.py questbook.py questuntaken.py seatquests.py questcatalogue.py questworld.py questledger.py questtickets.py similar_issues.py corpstickets.py \
      questshare.py bankerloop.py questers.py travel.py stream.py frames.py clientstate.py \
-     professions.py craft.py craft_supply.py auction.py gearup.py weaponskill.py jobs.py jobwalks.py trainjob.py \
+     professions.py craft.py craft_supply.py alchbrew.py auction.py gearup.py weaponskill.py jobs.py jobwalks.py trainjob.py \
      craft_rhythm.py \
      skillgoal.py gatheraim.py gatherband.py farmassign.py farmjob.py \
      flightlearn.py \
@@ -64,7 +64,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      vendor_stall.py \
      campaignqueue.py dungeonpace.py dungeonstall.py errandgate.py standin.py speakgate.py \
      campaignhandoff.py campaignplan.py dungeonladder.py director.py levelroute.py \
-     preraid.py preraidcatalog.py fireplan.py recipehunt.py flasktrip.py craftpug.py raidferry.py seatlift.py stonegather.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
+     preraid.py preraidcatalog.py fireplan.py recipehunt.py flasktrip.py craftpug.py raidferry.py raidmuster.py seatlift.py stonegather.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
      runtimeline.py runreport.py runstory.py places.py commandwords.py orderrecord.py \
      vclient.py guildgear.py gearfetch.py gearrouting.py guildreach.py gearroutingexec.py gearroutingread.py gearroomwait.py \
      situation.py standstill.py deathhold.py deathavoid.py deathloop.py mcorder.py restsupply.py classreagents.py vision.py llmmode.py llmpool.py jev_movement.py jev_family_intent.py jev_outcomes.py leadcmd.py strategybook.py rebind.py \
