@@ -43,10 +43,7 @@ LIBRAM_ITEMS = frozenset(
 QUEST_SQL = (
     "SELECT q.ID AS quest, q.QuestSortID AS zone, q.MinLevel AS min_level, "
     "q.AllowableRaces AS races, a.PrevQuestID AS prev_quest, "
-    "COALESCE((SELECT id FROM acore_world.creature_queststarter s "
-    "WHERE s.quest = q.ID LIMIT 1), 0) AS starter, "
-    "COALESCE((SELECT id FROM acore_world.creature_questender e "
-    "WHERE e.quest = q.ID LIMIT 1), 0) AS ender, "
+    "s.id AS starter, e.id AS ender, "
     "q.RequiredItemId1 AS req_item1, q.RequiredItemCount1 AS req_count1, "
     "q.RequiredItemId2 AS req_item2, q.RequiredItemCount2 AS req_count2, "
     "q.RequiredItemId3 AS req_item3, q.RequiredItemCount3 AS req_count3, "
@@ -54,11 +51,12 @@ QUEST_SQL = (
     "q.RequiredItemId5 AS req_item5, q.RequiredItemCount5 AS req_count5, "
     "q.RequiredItemId6 AS req_item6, q.RequiredItemCount6 AS req_count6 "
     "FROM acore_world.quest_template q "
+    "JOIN (SELECT quest, MIN(id) AS id FROM acore_world.creature_queststarter "
+    "GROUP BY quest) s ON s.quest = q.ID "
+    "JOIN (SELECT quest, MIN(id) AS id FROM acore_world.creature_questender "
+    "GROUP BY quest) e ON e.quest = q.ID "
     "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
-    "WHERE q.QuestSortID IN ({zones}) AND q.LogTitle NOT LIKE '<%%' "
-    "AND EXISTS (SELECT 1 FROM acore_world.creature_queststarter s "
-    "WHERE s.quest = q.ID) AND EXISTS (SELECT 1 FROM acore_world.creature_questender e "
-    "WHERE e.quest = q.ID)"
+    "WHERE q.QuestSortID IN ({zones}) AND q.LogTitle NOT LIKE '<%%'"
 )
 MEMBERS_SQL = "SELECT name, level, race FROM characters WHERE name IN ({holes})"
 SNAPSHOT_SQL = (
@@ -91,9 +89,15 @@ CARRIED_LIBRAMS_SQL = (
     "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22)) "
     "GROUP BY c.name, ii.itemEntry"
 )
+# Status list and updated_at bound let idx_kind_status_updated (kind, status,
+# updated_at) bound the read even when MySQL does not pick idx_source_created (#4473).
 RECENT_SQL = (
     "SELECT target_name, command FROM overseer_command WHERE kind = 'quest' "
-    "AND source = %s AND created_at > NOW() - INTERVAL %s SECOND"
+    "AND status IN ('pending', 'claimed', 'delivered', 'error', 'verifying', "
+    "'applied', 'unchanged') "
+    "AND source = %s "
+    "AND updated_at > NOW() - INTERVAL %s SECOND "
+    "AND created_at > NOW() - INTERVAL %s SECOND"
 )
 INSERT_SQL = (
     "INSERT INTO overseer_command (target_name, command, kind, source) "

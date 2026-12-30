@@ -139,9 +139,15 @@ LOG_SQL = (
     "JOIN character_queststatus q ON q.guid = c.guid "
     "WHERE c.name IN ({holes}) AND q.quest IN ({quests})"
 )
+# Status list and updated_at bound let idx_kind_status_updated (kind, status,
+# updated_at) bound the read even when MySQL does not pick idx_source_created (#4473).
 RECENT_SQL = (
     "SELECT target_name, command FROM overseer_command "
-    "WHERE kind = 'quest' AND source = %s "
+    "WHERE kind = 'quest' "
+    "AND status IN ('pending', 'claimed', 'delivered', 'error', 'verifying', "
+    "'applied', 'unchanged') "
+    "AND source = %s "
+    "AND updated_at > NOW() - INTERVAL %s SECOND "
     "AND created_at > NOW() - INTERVAL %s SECOND"
 )
 INSERT_SQL = (

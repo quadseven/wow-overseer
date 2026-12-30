@@ -8046,8 +8046,14 @@ def _attunement_facts(family: str, leader: str, names: list, job: str,
         cur.execute(attunestep.SPAWN_SQL, (attunestep.LOTHOS,))
         spawn_rows = [dict(r) for r in cur.fetchall()]
         try:
-            cur.execute(attunestep.RECENT_SQL,
-                        (attunestep.SOURCE, attunestep.ROW_RETRY_SECONDS))
+            cur.execute(
+                attunestep.RECENT_SQL,
+                (
+                    attunestep.SOURCE,
+                    attunestep.ROW_RETRY_SECONDS,
+                    attunestep.ROW_RETRY_SECONDS,
+                ),
+            )
             recent_rows = [dict(r) for r in cur.fetchall()]
         except pymysql.err.MySQLError as exc:
             if not (exc.args and exc.args[0] in (1054, 1146)):
@@ -8104,7 +8110,11 @@ def _hydraxian_facts(names: list) -> hydraxian.Facts:
         recent_rows = _hydraxian_optional_rows(
             cur,
             hydraxian.RECENT_SQL,
-            (hydraxian.SOURCE, hydraxian.ROW_RETRY_SECONDS),
+            (
+                hydraxian.SOURCE,
+                hydraxian.ROW_RETRY_SECONDS,
+                hydraxian.ROW_RETRY_SECONDS,
+            ),
             "recent quest commands",
         )
     return hydraxian.facts_from_rows(
@@ -8147,6 +8157,32 @@ def _insert_hydraxian_row(name: str, command: str) -> int:
     return _insert_quest_row(name, command, hydraxian.SOURCE, "Hydraxian quest")
 
 
+# Static acore_world dungeon quest templates and giver spawns, keyed by zones
+# string (#4473): immutable for the bridge process lifetime, so _dungeonquest_facts
+# reads them once instead of once per family on every queue pass.
+_DUNGEON_QUEST_WORLD_CACHE: dict = {}
+
+
+def _dungeonquest_world(cur, zones: str) -> tuple:
+    cached = _DUNGEON_QUEST_WORLD_CACHE.get(zones)
+    if cached is not None:
+        return cached
+    cur.execute(dungeonquests.QUEST_SQL.format(zones=zones))
+    quests = tuple(cur.fetchall())
+    entries = sorted(
+        ({int(row.get("starter") or 0) for row in quests}
+         | {int(row.get("ender") or 0) for row in quests}) - {0}
+    )
+    givers = ()
+    if entries:
+        cur.execute(dungeonquests.GIVERS_SQL.format(
+            entries=", ".join(str(x) for x in entries)))
+        givers = tuple(cur.fetchall())
+    if quests:
+        _DUNGEON_QUEST_WORLD_CACHE[zones] = (quests, givers)
+    return quests, givers
+
+
 def _dungeonquest_facts(family: dict, keyword: str, leader: str,
                         due: bool, mid_run: bool) -> dungeonquests.Facts:
     names = list(family["names"])
@@ -8162,8 +8198,7 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             if not (exc.args and exc.args[0] in (1054, 1146)):
                 raise
             snapshots = []
-        cur.execute(dungeonquests.QUEST_SQL.format(zones=zones))
-        quests = list(cur.fetchall())
+        quests, givers = _dungeonquest_world(cur, zones)
         cur.execute(dungeonquests.REWARDED_SQL.format(holes=holes), tuple(names))
         rewarded = list(cur.fetchall())
         cur.execute(dungeonquests.LOG_SQL.format(holes=holes), tuple(names))
@@ -8186,26 +8221,19 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] in (1054, 1146, 1265)):
                     raise
-        entries = sorted(
-            ({int(row.get("starter") or 0) for row in quests}
-             | {int(row.get("ender") or 0) for row in quests}) - {0}
-        )
-        givers = []
-        if entries:
-            cur.execute(dungeonquests.GIVERS_SQL.format(
-                entries=", ".join(str(x) for x in entries)))
-            givers = list(cur.fetchall())
         try:
-            cur.execute(dungeonquests.RECENT_SQL,
-                        ("overseer:dungeon-quests", 600))
+            cur.execute(
+                dungeonquests.RECENT_SQL,
+                ("overseer:dungeon-quests", 600, 600),
+            )
             recent = list(cur.fetchall())
         except pymysql.err.MySQLError as exc:
             if not (exc.args and exc.args[0] in (1054, 1146)):
                 raise
             recent = []
     return dungeonquests.facts_from_rows(
-        keyword, leader, members, quests, rewarded, log_rows, snapshots,
-        givers, recent, due=due, mid_run=mid_run, held=held)
+        keyword, leader, members, list(quests), rewarded, log_rows, snapshots,
+        list(givers), recent, due=due, mid_run=mid_run, held=held)
 
 
 def _insert_dungeonquest_row(name: str, command: str,
@@ -8261,8 +8289,14 @@ def _legacy_facts(guilds: list) -> dungeonquests.LegacyFacts:
         cur.execute(dungeonquests.LEGACY_RUNS_SQL)
         runs = list(cur.fetchall())
         runs += _legacy_family_runs(cur)
-        cur.execute(dungeonquests.RECENT_SQL, (dungeonquests.LEGACY_SOURCE,
-                                               dungeonquests.LEGACY_RETRY_SECONDS))
+        cur.execute(
+            dungeonquests.RECENT_SQL,
+            (
+                dungeonquests.LEGACY_SOURCE,
+                dungeonquests.LEGACY_RETRY_SECONDS,
+                dungeonquests.LEGACY_RETRY_SECONDS,
+            ),
+        )
         recent = list(cur.fetchall())
     return dungeonquests.legacy_facts_from_rows(
         snaps, log_rows, rewarded, spawns, runs, recent)
