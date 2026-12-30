@@ -36498,8 +36498,10 @@ class Bridge(discord.Client):
             return
 
         def passed_over(why: str) -> None:
-            log.info("planner: %s carries no guildmate this pass: %s",
-                     campaignqueue._family(key), why)
+            # Once per change of reason: an idle family is asked every pass.
+            _log_changed("planner", [
+                "%s carries no guildmate: %s" % (campaignqueue._family(key), why)
+            ], key=("family carry", key))
 
         bounds = guildrun.limits()
         gate = await asyncio.to_thread(_guild_run_gate)
@@ -36546,6 +36548,7 @@ class Bridge(discord.Client):
         if carry is None:
             passed_over(familycarry.passed_over(**who))
             return
+        _log_changed("planner", [], key=("family carry", key))
         run_id = await asyncio.to_thread(
             _start_family_carry, carry, sorted(family_names)
         )

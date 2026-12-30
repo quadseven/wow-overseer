@@ -323,8 +323,8 @@ def bank_wants(plans) -> dict:
 
     NOTHING WHILE A REAGENT STILL HAS TO BE GATHERED (#4710). Taking the rest
     out does not start the craft, and the room rule puts it down again before
-    the next run: Oj's twenty vials came out on 2026-12-28 and again on the
-    29th while he had neither herb. They come out once the herbs are there.
+    the next run, so the same vials went round. They come out once the herbs
+    are there.
     """
     out: dict = {}
     for p in plans or ():

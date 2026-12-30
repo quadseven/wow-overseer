@@ -4,6 +4,7 @@ import unittest
 import asyncio
 import json
 import re
+import time
 import types
 from pathlib import Path
 from unittest import mock
@@ -249,9 +250,13 @@ class FamilyCarryContract(unittest.TestCase):
             boss_levels={},
         )
         ns = _load(
-            ["_idle_family_carry"],
+            ["_idle_family_carry", "_log_capped", "_unsaid", "_log_changed"],
             {
                 "asyncio": asyncio,
+                "time": time,
+                "_SAID": {},
+                "LOG_RESAY_SECONDS": 3600.0,
+                "GUILD_ROUTE_NOTE_LINES": 5,
                 "guildrun": guildrun,
                 "familycarry": familycarry,
                 "campaignqueue": campaignqueue,
@@ -262,7 +267,8 @@ class FamilyCarryContract(unittest.TestCase):
                     writes.append((carry, names)) or 7
                 ),
                 "log": types.SimpleNamespace(
-                    info=lambda text, *args: said.append(text % args)
+                    info=lambda text, *args: said.append(text % args),
+                    debug=lambda *args: None,
                 ),
             },
         )
@@ -275,11 +281,13 @@ class FamilyCarryContract(unittest.TestCase):
         facts["busy"] = {"Learner"}
         asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
         self.assertEqual(1, len(writes))
-        self.assertEqual(1, len(said), "one line, with the first reason")
-        self.assertIn("no guildmate below level 50", said[0])
+        asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
+        reasons = [line for line in said if "carries no guildmate" in line]
+        self.assertEqual(1, len(reasons), "two passes, one reason, one line")
+        self.assertIn("no guildmate below level 50", reasons[0])
         ns["_guild_runs_in_flight"] = lambda: 99
         asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
-        self.assertIn("guild runs are under way", said[1])
+        self.assertTrue(any("guild runs are under way" in line for line in said))
         ns["_guild_runs_in_flight"] = lambda: 0
         facts["busy"] = set()
         facts["rows"] = rows[:-1]

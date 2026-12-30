@@ -290,12 +290,11 @@ class TheBankAndTheVaultAreToldWhatToFetch(unittest.TestCase):
         )
 
     def test_the_bank_keeps_the_vials_while_a_herb_is_still_to_be_gathered(self):
-        # Oj, 2026-12-28: 20 vials in his bank, no Peacebloom and no Silverleaf.
         def wants(herbs):
             return reagentplan.bank_wants(
                 [
                     reagentplan.plan(
-                        "Oj",
+                        "Uzza",
                         MINOR_HEALING_POTION,
                         {
                             PEACEBLOOM: stock(**herbs),
@@ -303,15 +302,15 @@ class TheBankAndTheVaultAreToldWhatToFetch(unittest.TestCase):
                             EMPTY_VIAL: stock(bank=20),
                         },
                         KINDS,
-                        {"Oj": {"herbalism": 60}},
+                        {"Uzza": {"herbalism": 60}},
                     )
                 ]
             )
 
         self.assertEqual({}, wants({}))
-        self.assertEqual({"Oj": frozenset({EMPTY_VIAL})}, wants({"bags": 9}))
+        self.assertEqual({"Uzza": frozenset({EMPTY_VIAL})}, wants({"bags": 9}))
         self.assertEqual(
-            {"Oj": frozenset({PEACEBLOOM, EMPTY_VIAL})}, wants({"bank": 9})
+            {"Uzza": frozenset({PEACEBLOOM, EMPTY_VIAL})}, wants({"bank": 9})
         )
 
     def _zug_plan(self):
