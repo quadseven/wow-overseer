@@ -85,6 +85,12 @@ class ThePlanNamesWhatStays(unittest.TestCase):
         self.assertEqual(frozenset({1}), shadow.stays_banked(plan_, pairs))
 
 
+def read_plan(stays, judged):
+    """What `_bank_plan_leaves` keeps of its last read."""
+    judged = None if judged is None else frozenset(judged)
+    return (0, (), {}, False, {}, frozenset(stays), judged)
+
+
 class TheBridgePassesItOn(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -98,11 +104,31 @@ class TheBridgePassesItOn(unittest.TestCase):
 
     def test_the_last_read_answers_while_the_bank_route_is_on(self):
         b = self.bridge
-        b._BANK_LEAVES_CACHE[("Bork", "Ugga")] = (0, (), {}, False, {}, frozenset({7}))
+        b._BANK_LEAVES_CACHE[("Bork", "Ugga")] = read_plan({7}, {7})
         with mock.patch.dict("os.environ", {}, clear=True):
             self.assertEqual({7}, b._bank_plan_stays(["Ugga", "Bork"]))
         with mock.patch.dict("os.environ", {"ITEMPLAN_BANK": "off"}, clear=True):
             self.assertEqual(frozenset(), b._bank_plan_stays(["Ugga", "Bork"]))
+
+    def stays(self, plan_, rows):
+        self.bridge._BANK_LEAVES_CACHE[("Ugga",)] = plan_
+        with mock.patch.dict("os.environ", {}, clear=True):
+            return self.bridge._bank_plan_stays(["Ugga"], rows)
+
+    def test_a_stack_banked_since_the_plan_was_read_waits_for_the_next_one(self):
+        # 21 was judged and may come out; 22 the plan still saw in the bags.
+        rows = [banked_row(21, 40, **ROBE), banked_row(22, 41, **ROBE)]
+        stays = self.stays(read_plan((), {21}), rows)
+        self.assertEqual({22}, stays)
+        self.assertEqual([21], withdrawn(rows, spare={21, 22}, plan_stays=stays))
+
+    def test_a_carried_stack_is_not_named(self):
+        rows = [banked_row(23, 23, **ROBE)]  # a backpack slot
+        self.assertEqual(frozenset(), self.stays(read_plan((), ()), rows))
+
+    def test_a_plan_that_could_not_be_read_holds_nothing_back(self):
+        rows = [banked_row(21, 40, **ROBE)]
+        self.assertEqual(frozenset(), self.stays(read_plan((), None), rows))
 
 
 if __name__ == "__main__":

@@ -4234,6 +4234,45 @@ def _mail_gear_reachable(names, mail_gear: dict, free_slots: dict) -> dict:
     }
 
 
+def _letters_the_errand_serves(names, leader: str, mail_gear: dict,
+                               free_slots: dict) -> dict:
+    """`mail_gear` without the members the errand's mailbox could not serve.
+
+    A letter is handed over only to a member who stands at the mailbox with
+    room for it. The errand started for the letters of members far from the
+    leader, or with no free slot, took no letter, and started again (#4106).
+
+    Reach is read as the bag-room errand reads it: townerrand.out_of_reach,
+    with anyone inside an instance read at its door. The hub and the stones
+    are read only when somebody is away. A member with no reading of its place
+    or its bags is not left out. Blocking.
+    """
+    waiting = [name for name, count in (mail_gear or {}).items() if count > 0]
+    full = {name for name in waiting
+            if name in free_slots and free_slots[name] <= 0}
+    positions = _fetch_positions(list(names))
+    doors = guildjobs.entrances()
+    places = {name: townerrand.errand_standing(at, doors)
+              for name, at in positions.items()}
+    away = townerrand.out_of_reach(waiting, places, leader)
+    if away:
+        standing = places[leader]
+        capital = _fetch_capital_hub(
+            leader, _fetch_teams([leader]).get(leader, ""), standing)
+        hub = townerrand.choose_hub(_fetch_bind_hub(leader), capital, standing)
+        reads = _movement_reads(list(names))
+        away = townerrand.out_of_reach(
+            waiting, places, leader, brought=townerrand.to_hearth(
+                hub, positions, names, reads["hearthed"], reads["binds"]))
+    _log_changed("town errand", [
+        "bought gear waits in the mailbox for %s, who %s; its letters start "
+        "no errand" % (name, "is too far from %s for the errand to serve"
+                       % leader if name in away else "has no free bag slot")
+        for name in sorted({*away, *full})], ("letters", leader), capped=False)
+    return {name: count for name, count in (mail_gear or {}).items()
+            if name not in away and name not in full}
+
+
 def _note_vendor_sellable(names, sellable: dict) -> None:
     """Record the stacks a vendor would buy from each member, as the vendor
     pass counted them for its trip decision: none for a member it leaves
@@ -10395,6 +10434,32 @@ def _strand_fetch_first(watch, leader: str, to_go: float | None = None) -> str:
     return strandhearth.fetch_first(watch, leader, time.monotonic(), to_go)
 
 
+_FAMILY_LED_BY_SQL = (
+    "SELECT r.name FROM overseer_roster r JOIN overseer_roster head "
+    "ON head.family = r.family AND head.family <> '' "
+    "WHERE head.name = %s AND r.enabled = 1 ORDER BY r.name"
+)
+
+
+def _full_members_away(leader: str) -> tuple:
+    """(members at the bag floor, those of them out of `leader`'s reach) of a
+    family whose run waits, or ((), ()) (#2117).
+
+    Only a waiting run makes their room the family's business. Reach is
+    townerrand.out_of_reach, with anyone inside an instance read at its door,
+    so a member or a leader with no position is never away. Blocking."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_FAMILY_LED_BY_SQL, (leader,))
+        names = [str(row["name"]) for row in cur.fetchall()]
+    full = _at_floor(names, _fetch_free_slots(names)) if names else []
+    if not full or not _campaign_waiting(names):
+        return (), ()
+    doors = guildjobs.entrances()
+    places = {name: townerrand.errand_standing(at, doors)
+              for name, at in _fetch_positions(sorted({leader, *full})).items()}
+    return tuple(full), tuple(townerrand.out_of_reach(full, places, leader))
+
+
 _HEARTH_ENDS_SQL = (
     "SELECT s.map_id, s.pos_x, s.pos_y, s.pos_z, h.mapId AS home_map, "
     "h.posX AS home_x, h.posY AS home_y, h.posZ AS home_z "
@@ -15206,6 +15271,28 @@ class Bridge(discord.Client):
                         "while %s has not closed on it; the module's fetch "
                         "goes back for it first (#3183)",
                         leader, claimant, aim, stranded)
+                return False
+            _ERRAND_HOLD_SAID.pop(said, None)
+        # NOR A WALK THAT SERVES NOBODY WHO IS FULL (#2117). The run waits for
+        # bag room, every member at the floor is far off, and a sale or a
+        # mailbox serves only who stands there: the walk took the leader from
+        # the fetch and made no room. The door above waits until a member has
+        # stopped closing; this one does not. Looked up like the holds above.
+        full_away = globals().get("_full_members_away")
+        if (full_away is not None and not traveller and column != aim
+                and claimant in strandhearth.FULL_AWAY_WALKS):
+            full, away = await asyncio.to_thread(full_away, leader)
+            said = (leader, "full away")
+            if strandhearth.full_away_hold(
+                    self.__dict__.setdefault("_full_away_holds", {}),
+                    leader, full, away, time.monotonic()):
+                if _ERRAND_HOLD_SAID.get(said) != away:
+                    _ERRAND_HOLD_SAID[said] = away
+                    log.info(
+                        "town slot: %s takes no new errand (%s asked for %s) "
+                        "while its run waits for bag room and every full "
+                        "member is far off (%s); the fetch goes first (#2117)",
+                        leader, claimant, aim, ", ".join(away))
                 return False
             _ERRAND_HOLD_SAID.pop(said, None)
         now = time.monotonic()
@@ -24901,6 +24988,12 @@ class Bridge(discord.Client):
             for qid in questers.lifted_unsourced(cat, m.name, ledger_reasons):
                 held.pop(qid, None)
                 ledger[(m.name, qid)] = questers.LEDGER_STALLED
+            # A no-objectives verdict the world rows no longer hold (a required
+            # gameobject, creature, or item, #4626) is taken again: no longer
+            # held broken.
+            for qid in questers.lifted_no_objectives(cat, m.name, ledger_reasons):
+                held.pop(qid, None)
+                ledger[(m.name, qid)] = questers.LEDGER_STALLED
             known = questers.known_broken(m.name, held, ledger)
             plan = questers.plan(
                 cat, m, self._quester_clock, now, known, tried,
@@ -30031,6 +30124,20 @@ class Bridge(discord.Client):
         if (due and not loop_why and await asyncio.to_thread(
                 _solo_bank_trip, list(names), leader, free_slots, now, due)):
             return state
+        # A LETTER FOR A MEMBER THE ERRAND CANNOT SERVE IS NO REASON TO GO
+        # (#4106). Read only once the letters are the reason, and then the
+        # next reason is asked for. Nothing is remembered: the letter counts
+        # again on the first pass that finds its holder near and with room.
+        # Looked up, as above.
+        served = globals().get("_letters_the_errand_serves")
+        if served is not None and why.startswith(townerrand.MAIL_WHY):
+            mail_gear = await asyncio.to_thread(
+                served, names, leader, mail_gear, free_slots)
+            why = townerrand.should_start(
+                state, now=now, in_run=in_run, mail_gear=mail_gear,
+                facts=facts, stalled=stalled,
+                bag_pressure_needed=bag_pressure_needed,
+                floor_sale=floor_sale, loop_why=loop_why)
         if (not why and not in_run
                 and stalled < townerrand.HOLD_CEILING_SECONDS
                 and not (state.ended and now - state.ended
@@ -33550,8 +33657,17 @@ class Bridge(discord.Client):
             # lock only matters to a `town run` (other loops hold it too).
             self._town_errand_lock(names).locked())
 
-        async def default_job():
+        async def default_job(over_errand: bool = False):
+            # AN ERRAND THAT STARTED DURING THIS PASS OWNS THE JOB (#4679). The
+            # leader's job was read when the pass began; written over the
+            # errand's town run, the default sends the family out to quest
+            # while its errand waits in town for nobody. A lock alone is no
+            # errand, so the next pass writes the default if none started.
             for name in names:
+                if not over_errand and (
+                        _town_errand_active(names)
+                        or self._town_errand_lock(names).locked()):
+                    return
                 await asyncio.to_thread(_insert_job, name, jobs.DEFAULT,
                                         campaignqueue.SOURCE)
 
@@ -33579,7 +33695,7 @@ class Bridge(discord.Client):
                     _TOWN_ERRANDS[errand_key] = townerrand.State(
                         ended=errand.ended)
                 _TOWN_ERRAND_MARKS.pop(errand_key, None)
-                await default_job()
+                await default_job(over_errand=True)
                 log.info("trade turn: %s releases its town errand - the %d "
                          "second allowance for time off a trade job is spent",
                          label, town_setting)
@@ -52147,7 +52263,17 @@ _BANK_ITEMS_SQL = (
     "       ii.itemEntry AS entry, it.BagFamily AS bag_family, "
     "       it.RequiredSkill AS required_skill, "
     "       it.RequiredSkillRank AS required_rank, it.lockid AS lock_id, "
-    "       it.startquest AS start_quest, ii.flags AS instance_flags "
+    "       it.startquest AS start_quest, ii.flags AS instance_flags, "
+    # Whether an open quest of the holder starts from the stack or names it
+    # (bank._idle_starter).
+    "       EXISTS (SELECT 1 FROM character_queststatus qs "
+    "         JOIN acore_world.quest_template qt ON qt.ID = qs.quest "
+    "         WHERE qs.guid = ci.guid AND qs.status <> 0 "
+    "         AND (qs.quest = it.startquest OR ii.itemEntry IN ("
+    "         qt.RequiredItemId1, qt.RequiredItemId2, qt.RequiredItemId3, "
+    "         qt.RequiredItemId4, qt.RequiredItemId5, qt.RequiredItemId6, "
+    "         qt.ItemDrop1, qt.ItemDrop2, qt.ItemDrop3, qt.ItemDrop4, "
+    "         qt.StartItem))) AS quest_open "
     "FROM character_inventory ci "
     "JOIN characters c                  ON c.guid = ci.guid "
     "JOIN item_instance ii              ON ii.guid = ci.item "
@@ -52381,6 +52507,7 @@ def _bank_plan_leaves(names: list) -> tuple:
                 | {m[0] for m in (extras.guild_class_members or ())}
             )
             gift_books, stays = {}, frozenset()
+            judged = frozenset(int(r["item_guid"]) for r in banked_rows)
             leaves = itemplan_shadow.leaving(
                 report.plan, list(zip(stacks, rows, strict=True)), routes, key,
                 guild_names=guild_names)
@@ -52403,16 +52530,30 @@ def _bank_plan_leaves(names: list) -> tuple:
             log.exception("bank: the item plan could not be read; nothing new is "
                           "stored on the keeper rule's word this pass")
             leaves, unread, gift_books, stays = {}, True, {}, frozenset()
-        _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books, stays)
+            judged = None
+        _BANK_LEAVES_CACHE[key] = (
+            now, routes, leaves, unread, gift_books, stays, judged)
         return leaves, unread, gift_books
 
 
-def _bank_plan_stays(names: list) -> frozenset:
+def _bank_plan_stays(names: list, rows=()) -> frozenset:
     """Guids of banked stacks the item plan leaves in the bank, from the plan
     `_bank_plan_leaves` read last; empty when it read none, or while nothing
-    carries the plan's bank routes out (`itemplan_route.enabled`)."""
+    carries the plan's bank routes out (`itemplan_route.enabled`).
+
+    A STACK THAT PLAN DID NOT SEE IN THE BANK STAYS TOO (#4710). The world saves
+    a deposit some minutes after it is made, so a plan read just before the save
+    still has the stack in the bags and names nothing. `rows` are this visit's
+    fresh `_fetch_bank_items`: what they show banked and the plan never judged
+    waits for the next plan, a minute or two, instead of coming straight out."""
     hit = _BANK_LEAVES_CACHE.get(tuple(sorted(str(n) for n in names or ())))
-    return hit[5] if hit is not None and itemplan_route.enabled() else frozenset()
+    if hit is None or not itemplan_route.enabled():
+        return frozenset()
+    stays, judged = hit[5], hit[6]
+    if judged is None or not rows:
+        return stays
+    banked = {h.guid for m in bank.members_from_rows(rows, names) for h in m.banked}
+    return stays | (banked - judged)
 
 
 # Whether the item plan wants more guild bank slots than are free (#4485).
@@ -52553,7 +52694,7 @@ def _plan_bank(names: list) -> "bank.Plan":
             plan_leaves=plan_leaves, plan_unread=plan_unread,
             gift_books=gift_books,
             # WHAT THE ITEM PLAN LEAVES IN A BANK IS NOT FETCHED BACK OUT.
-            plan_stays=_bank_plan_stays(names),
+            plan_stays=_bank_plan_stays(names, rows),
         )
         # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
         # the resume floor puts its trade goods down, and nothing is fetched back
@@ -56296,7 +56437,9 @@ def _fetch_bag_weapons(names: list) -> list:
 # _VENDOR_SPAWN_SQL gives.
 _MOUNT_STOCK_SQL = (
     "SELECT DISTINCT v.entry AS vendor, v.item AS entry, it.name, "
-    "it.BuyPrice AS price, it.RequiredSkillRank AS required_rank, cr.map AS map_id "
+    "it.BuyPrice AS price, it.RequiredSkillRank AS required_rank, "
+    "it.AllowableRace AS races, it.RequiredReputationFaction AS reputation, "
+    "cr.map AS map_id, cr.position_x AS x, cr.position_y AS y "
     "FROM acore_world.npc_vendor v "
     "JOIN acore_world.item_template it ON it.entry = v.item "
     "JOIN acore_world.creature cr ON cr.id = v.entry "

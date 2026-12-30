@@ -221,6 +221,9 @@ class Holding:
     required_rank: int = 0
     lock_id: int = 0
     start_quest: int = 0
+    # An open quest of the holder starts from this stack or names it. The
+    # default keeps a starter in the bags.
+    quest_open: bool = True
     bound: bool = True
     container_guid: int = 0
 
@@ -445,6 +448,7 @@ def members_from_rows(rows, names):
             required_rank=_int(row.get("required_rank")),
             lock_id=_int(row.get("lock_id")),
             start_quest=_int(row.get("start_quest")),
+            quest_open=bool(_int(row.get("quest_open"), 1)),
             bound=(
                 item.binding == disposition.BIND_ON_PICKUP
                 or bool(_int(row.get("instance_flags")) & _INSTANCE_SOULBOUND)
@@ -642,7 +646,8 @@ class Storage:
     plan_unread: bool = False
     # guids of banked stacks the item plan leaves in the holder's own bank
     # (`itemplan_shadow.stays_banked`). The plan put them there, so the bags,
-    # the spare-copy sale and the guild vault do not fetch them back out.
+    # the spare-copy sale and the guild vault do not fetch them back out. A
+    # stack banked since that plan was read is among them until the next one.
     plan_stays: frozenset = frozenset()
 
 
@@ -1010,26 +1015,52 @@ def _deposit_candidates(member, family, totals, storage):
 # with nothing a vendor would take, the campaign was held in town for bag room
 # for over three hours, and the bank that could have taken his stock was never
 # asked to. Only goods nobody uses inside a dungeon: trade goods and gems.
-# Never food, drink, reagents, keys, quest items, gear or bags, and never the
+# Never food, drink, reagents, keys, gear, bags or a quest item other than an
+# idle starter (_idle_starter), and never the
 # hearthstone (a misc item, which is why misc is not on this list).
 ROOM_CLASSES = frozenset({ITEM_CLASS_TRADE_GOODS, ITEM_CLASS_GEM})
 
 
-def _room_stacks(member, chosen, storage, need, keep_craft=False):
-    """Carried trade goods and gems that may be put down for room.
+def _idle_starter(holding, member) -> bool:
+    """A quest starter nobody is going to use: it may wait in the bank.
 
-    Biggest stacks first (`member.carried` is already in that order), at
-    most `need`. Routed stacks, bags and quest items never qualify;
-    `keep_craft` also leaves what the holder's craft errand is short of.
+    A member at the level cap picks these up from everything it kills and no
+    pass takes the quests, which pay it no experience. They are bound and have
+    no price, so no vendor, letter or guild bank takes them, and a third of a
+    raider's bags was nothing else. Kept in the bags: a starter whose quest is
+    open or that an open quest names, one that can still be traded (a class
+    book), and an epic one, which starts a class quest.
+    """
+    return (
+        holding.start_quest > 0
+        and holding.item.quest_item
+        and not holding.quest_open
+        and holding.bound
+        and holding.item.sell_price <= 0
+        and holding.item.quality <= 2
+        and member.level >= bag_pressure.LEVEL_CAP
+    )
+
+
+def _room_stacks(member, chosen, storage, need, keep_craft=False):
+    """Carried stacks that may be put down for room, at most `need`.
+
+    Idle quest starters first (`_idle_starter`), then trade goods and gems,
+    the biggest stacks first (`member.carried` is already in that order).
+    Routed stacks, bags and any other quest item never qualify; `keep_craft`
+    also leaves what the holder's craft errand is short of.
     """
     if need <= 0:
         return []
     routed = storage.routed if storage else {}
     out = []
-    for holding in member.carried:
+    for holding in sorted(member.carried, key=lambda h: not _idle_starter(h, member)):
         if len(out) >= need:
             break
         if holding.guid in chosen or holding.guid in routed:
+            continue
+        if _idle_starter(holding, member):
+            out.append(holding)
             continue
         if keep_craft and _craft_wanted(holding, storage):
             continue
@@ -1284,6 +1315,10 @@ def _wanted_back(holding, member, family, totals, storage):
         # disposition it is a quest item, which belongs in the bags. Each trip
         # took the cards back out and the next one put them down again. One the
         # plan sells, lists or gives away is in `plan_leaves`, above.
+        return ""
+    if _idle_starter(holding, member):
+        # Put down for room (`_room_stacks`), and to disposition a quest item
+        # like the cards: it comes back out when its quest is open.
         return ""
     return verdict.why if verdict.route in WITHDRAW_ROUTES else ""
 

@@ -513,7 +513,7 @@ COOLDOWN_MINUTES = {
     SEAT_DESTROY_ACTION: 20,
     # A walk to a riding trainer (riding_step): a rank is bought once.
     "riding": 180,
-    # A walk to the race's mount vendor, its buy and the use (mount_step).
+    # A walk to a mount vendor, its buy and the use (mount_step).
     mountbuy.ACTION: 180,
     # A walk to a weapon master and its `train-weapon` (weapon_step): learned,
     # the weapon is no longer a need; refused, the trip waits two hours.
@@ -2434,8 +2434,10 @@ def hearth_leaves_raid(m) -> bool:
 # lies over the sea could never finish it before the raid, nor could the raid be
 # ready before it did. The raid does not lose a seat that is away: the meeting
 # stone at its door summons a raid member from any map (stonegather). The bound
-# keeps the quorum of a first kill on the raid's continent all the same.
-RAID_CLASS_AWAY = 4
+# keeps the quorum of a first kill (raidrun.FIRST_KILL_QUORUM) on the raid's
+# continent all the same. It was 4: seats with a chain on Kalimdor held all four
+# places for hours, and those that need only the orb never had a turn.
+RAID_CLASS_AWAY = 8
 # A seat away keeps its place this long after its crossing, and after that while
 # its class quest makes progress (classquest.Owing). Then it is another's turn.
 RAID_CLASS_AWAY_MINUTES = 360
@@ -3883,11 +3885,13 @@ def riding_due_skill(level, money, skills):
 
 
 def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, master=""):
-    """Plan in-place use of a carried mount for an idle roster member (#2642).
+    """Plan the mount of an idle roster member (#2642): one it carries is used,
+    and one is bought where it stands beside a seller.
 
-    The purchase decision keeps `FAMILY_RIDING_FLOAT` over the price. A vendor
-    walk and its bag-clearing step both wait for a roster-valid route. A
-    follower without a planned step stays silent."""
+    The purchase decision keeps `FAMILY_RIDING_FLOAT` over the price. The module
+    refuses every walk-to-vendor for a roster character ("aim it through
+    travel_npc"), so a step that needs one, and the make-room step before it, is
+    a note and never a row."""
     if m.role != FAMILY or not m.eligible:
         return None, ""
     if not m.online or not m.alive or m.in_combat:
@@ -3912,19 +3916,17 @@ def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, mas
         crafters=crafters,
         master=master,
     )
-    if getattr(m, "follows", False) and (step is None or step.walk is not None):
-        return None, ""
-    if step is not None and (step.action != mountbuy.ACTION or step.walk is not None):
-        # The module refuses every walk-to-vendor for a roster character ("aim
-        # it through travel_npc"), as it does walk-to-trainer, and a make-room
-        # step exists only for that walk. Planning either writes a row that
-        # errors on every cooldown and never buys; only the in-place use of a
-        # carried mount can work.
-        return None, (
-            "%s waits to buy a mount: the module walks no roster character to a "
-            "vendor" % m.name
+    if step is None or (step.action == mountbuy.ACTION and step.walk is None):
+        return step, note
+    if mount_decision(m, facts).beside:
+        why = "it stands beside the seller and no bag slot is free"
+    elif getattr(m, "follows", False):
+        why = (
+            "it follows its head, and the module walks no roster character to a vendor"
         )
-    return step, note
+    else:
+        why = "the module walks no roster character to a vendor"
+    return None, "%s waits to buy a mount: %s" % (m.name, why)
 
 
 def _newest_buy(name, action, recent):
@@ -4005,31 +4007,37 @@ def _buy_room(m, action, item, recent, cap, kept, book, crafters, master):
     )
 
 
-def mount_step(m, facts, recent, cap, kept=None, book=None, crafters=None, master=""):
-    """(step or None, a note): a member with Apprentice Riding and no mount
-    walks to its race's mount vendor, buys the cheapest mount it can ride with
-    its own gold above its class spell reserve, and uses the item to learn the
-    mount (mountbuy.decide, #779). A member carrying an unused mount item only
-    uses it. `facts` is a mountbuy.Facts, None for a member the bridge did not
-    read. Never while offline, dead or fighting, and once per
-    COOLDOWN_MINUTES[mountbuy.ACTION]. With no bag slot for the item
-    (buy_room_short, #1593) it makes room first or holds the walk."""
-    if facts is None:
-        return None, ""
+def mount_decision(m, facts):
+    """mountbuy.decide for this member, on its own facts."""
     order = m.purse
-    reserve = order.held_before(purse.RIDING) if order is not None else 0
-    decision = mountbuy.decide(
+    return mountbuy.decide(
         m.name,
         m.level,
         m.class_id,
         m.race,
         m.skill(purse.RIDING_SKILL),
         m.money,
-        reserve,
+        order.held_before(purse.RIDING) if order is not None else 0,
         m.map_id,
         tuple((c.entry, c.item_class, c.subclass) for c in m.carried),
         facts,
+        x=m.x,
+        y=m.y,
     )
+
+
+def mount_step(m, facts, recent, cap, kept=None, book=None, crafters=None, master=""):
+    """(step or None, a note): a member with Apprentice Riding and no mount
+    walks to a mount vendor of its side, unless it stands beside one, buys the
+    best mount it can ride with its own gold above its class spell reserve, and
+    uses the item to learn the mount (mountbuy.decide, #779). A member carrying
+    an unused mount item only uses it. `facts` is a mountbuy.Facts, None for a
+    member the bridge did not read. Never while offline, dead or fighting, and
+    once per COOLDOWN_MINUTES[mountbuy.ACTION]. With no bag slot for the item
+    (buy_room_short, #1593) it makes room first or holds the walk."""
+    if facts is None:
+        return None, ""
+    decision = mount_decision(m, facts)
     if not decision.kind:
         return None, decision.why
     if not m.online or not m.alive or m.in_combat:
@@ -4053,8 +4061,14 @@ def mount_step(m, facts, recent, cap, kept=None, book=None, crafters=None, maste
         return _buy_room(
             m, mountbuy.ACTION, item, recent, cap, kept, book, crafters, master
         )
-    said = "%s walks to its race's mount vendor to buy %s for %s of its own" % (
+    own = offer.vendor == mountbuy.MOUNT_VENDORS.get(int(m.race or 0))
+    vendor = "its race's mount vendor" if own else "a mount vendor of its side"
+    if decision.beside:
+        vendor += " beside it"
+    said = "%s %s %s to buy %s for %s of its own" % (
         m.name,
+        "turns to" if decision.beside else "walks to",
+        vendor,
         offer.name or "item %d" % offer.entry,
         purse.money(offer.price),
     )
@@ -4073,7 +4087,9 @@ def mount_step(m, facts, recent, cap, kept=None, book=None, crafters=None, maste
                 ),
                 use,
             ),
-            walk=guildcorps.Row(
+            walk=None
+            if decision.beside
+            else guildcorps.Row(
                 "buy",
                 "walk-to-vendor item:%d%s" % (offer.entry, _cap_word(cap)),
                 "",
@@ -6911,6 +6927,21 @@ def _plan_family_class_member(
         log_riding_hold(m, "family_switch_off")
         return
     master = str(masters.get(m.guild) or "")
+    mount = functools.partial(
+        _plan_family_mount,
+        m,
+        recent,
+        counters,
+        busy,
+        per_guild,
+        steps,
+        notes,
+        mounts=mounts,
+        kept=kept,
+        book=classes,
+        crafters=crafters,
+        master=master,
+    )
     step, doing, note = class_step(
         m,
         classes,
@@ -6935,32 +6966,22 @@ def _plan_family_class_member(
                 return
         if class_owed(m, classes, recent, now=now) is not None and note:
             class_holds[m.name] = _class_hold_reason(m.name, note)
-        _plan_family_riding(
-            m,
-            recent,
-            counters,
-            busy,
-            per_guild,
-            steps,
-            notes,
-            mounts=mounts,
-            kept=kept,
-            book=classes,
-            crafters=crafters,
-            master=master,
-        )
+        log_riding_hold(m, family_riding_hold(m, recent))
+        mount()
         return
     gap_hold = familyclass.holds(m, step.move, recent)
     log_riding_hold(m, ("class_step_first", "gap_hold")[bool(gap_hold)])
     if gap_hold:
         class_holds[m.name] = _class_hold_reason(m.name, gap_hold)
         _release_slots(m.name, far, None)
+        mount()
         return
     unsafe = familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
     if boats.slots.rations(step):
         why = _queue_class_boat(m, step, recent, boats, busy, unsafe)
         if why:
             class_holds[m.name] = why
+            mount()
         return
     started, allowance = _allowance(step, counters, per_guild)
     why = (
@@ -6972,6 +6993,7 @@ def _plan_family_class_member(
         notes.append(why)
         class_holds[m.name] = _class_hold_reason(m.name, why)
         _release_slots(m.name, far, None)
+        mount()
         return
     started[m.guild] = started.get(m.guild, 0) + 1
     busy.add(m.name)
@@ -6999,7 +7021,7 @@ def _commit_family_step(
     return True
 
 
-def _plan_family_riding(
+def _plan_family_mount(
     m,
     recent,
     counters,
@@ -7013,13 +7035,11 @@ def _plan_family_riding(
     crafters=None,
     master="",
 ) -> None:
-    """Log why an idle family member's riding rank is or is not due, and plan
-    the mount step once riding is held, when its class step has nothing for
-    it (#2625, #2642). The rank itself is no longer planned here: a roster
+    """Plan the mount step of an idle family member whose class step has nothing
+    for it or is held (#2642). The riding rank is not planned here: a roster
     member buys it through the learn errand (#3727), and a `walk-to-trainer`
     row written for one is refused by the world."""
-    log_riding_hold(m, family_riding_hold(m, recent))
-    mount_step_row, mount_note = family_mount_step(
+    step, note = family_mount_step(
         m,
         _offer_for(mounts, m.name),
         recent,
@@ -7028,9 +7048,7 @@ def _plan_family_riding(
         crafters=crafters,
         master=master,
     )
-    _commit_family_step(
-        m, mount_step_row, mount_note, recent, counters, busy, per_guild, steps, notes
-    )
+    _commit_family_step(m, step, note, recent, counters, busy, per_guild, steps, notes)
 
 
 def _offer_for(offers, name):
@@ -11389,27 +11407,28 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
 # more. So the crossing for a finished quest carries the walk to its ender and the
 # hand-in, and the bridge writes them when it lands (bridge._class_cross_row).
 def _landing_rows(m, move, book, recent, cap) -> tuple:
-    """Walk to the orb quest's starter or a finished boat quest's ender.
-    Walk alone if the bags cannot hold the quest items. Skip a lethal way
-    or a hand-in that still needs a bank withdrawal."""
+    """Walk to the orb quest's starter, or to the use it is left at, or to a
+    finished quest's ender. Walk alone if the bags cannot hold the quest items.
+    Skip a lethal way or a hand-in that still needs a bank withdrawal."""
     quest = book.quest(move.quest) if book is not None else None
     if quest is None:
         return ()
-    if move.kind == classquest.ISLE_ORB:
-        kind, givers = classquest.TAKE, quest.starters
-    elif (m.quest_log or {}).get(quest.id) == classquest.STATUS_COMPLETE:
-        if m.quest_withdrawals.get(quest.id):
-            return ()
-        kind, givers = classquest.TURN_IN, quest.enders
-    else:
+    kind, spawns, use = classquest.next_work(quest, m)
+    if kind == classquest.HUNT:
         return ()
-    spots = classquest.own_side(m, givers)
-    giver = next((s for s in spots if int(s.map_id) == int(move.to_map)), None)
-    if giver is None:
+    if kind != classquest.TURN_IN and move.kind != classquest.ISLE_ORB:
         return ()
-    ashore = replace(move, kind=kind, spot=giver)
+    if kind == classquest.TURN_IN and m.quest_withdrawals.get(quest.id):
+        return ()
+    spots = spawns if use is not None else classquest.own_side(m, spawns)
+    spot = next((s for s in spots if int(s.map_id) == int(move.to_map)), None)
+    if spot is None:
+        return ()
+    ashore = replace(move, kind=kind, spot=spot, use=use)
     if deadly_way_note(m, ashore, recent):
         return ()
+    if use is not None:
+        return _use_rows(m, ashore, cap)
     walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
     need = class_room_needed(m, ashore, book)
     room = m.free_slots is None or int(m.free_slots) >= need
@@ -11445,18 +11464,24 @@ def _rows_after_take(m, move, book, cap) -> tuple:
         use = classquest.use_after_take(quest)
     if use is None:
         return ()
-    after = replace(move, kind=classquest.USE, use=use, spot=use.spots[0])
     # Its walk is always written: the member stands at the giver by then.
+    return _use_rows(
+        m, replace(move, kind=classquest.USE, use=use, spot=use.spots[0]), cap
+    )
+
+
+def _use_rows(m, move, cap) -> tuple:
+    """(the walk to a USE move's spot, the use made there)."""
     return (
         guildcorps.Row(
             "job",
-            _class_spot(after).command + _cap_word(cap),
+            _class_spot(move).command + _cap_word(cap),
             "",
             source_for(classquest.ACTION + "-walk", m.name),
         ),
         guildcorps.Row(
             "quest",
-            classquest.use_command(use, after.spot),
+            classquest.use_command(move.use, move.spot),
             "",
             source_for(classquest.ACTION, m.name),
         ),
@@ -12104,9 +12129,10 @@ def _class_move_step(
             return waiting(None, move.said, note)
         # What the giver over there hands over needs a free slot. A full member
         # went, could not take the quest, came home and went again.
+        quest = book.quest(move.quest)
         full = class_room_step(
             m,
-            replace(move, kind=classquest.TAKE),
+            replace(move, kind=classquest.next_work(quest, m)[0]),
             book,
             recent,
             cap,

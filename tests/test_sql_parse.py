@@ -49,7 +49,7 @@ NAME_LINE = re.compile(r"^(_?[A-Z][A-Z0-9_]*_SQL)\s*[:=]", re.M)
 
 
 def source_files():
-    folders = (ROOT, ROOT / "apiv2", ROOT / "fixprobes")
+    folders = (ROOT, ROOT / "apiv2", ROOT / "apiv3", ROOT / "fixprobes")
     return [path for folder in folders for path in sorted(folder.glob("*.py"))]
 
 

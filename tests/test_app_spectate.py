@@ -6,6 +6,7 @@ id and nothing else, and that a refusal is shown in words.
 """
 
 import json
+import re
 import time
 import unittest
 
@@ -236,6 +237,100 @@ class TheCameraCard(unittest.TestCase):
         )
         self.assertNotIn("<script>", m)
         self.assertNotIn("<img", m)
+
+    def test_the_confirmed_watch_caption_is_in_figure_and_not_printed_twice(self):
+        # Expected caption wording comes from #3809 acceptance criteria:
+        # "Watching Crag (Cave), Gnomeregan, Engineering Labs, for 3 minutes; lapses in 27 minutes"
+        w = {
+            "watcher": "Watcher",
+            "target": "Crag",
+            "target_guild": "Cave",
+            "zone": "Gnomeregan",
+            "subzone": "Engineering Labs",
+            "map": 90,
+            "instance": 1,
+            "attached": True,
+            "attached_since": time.time() - 180,
+            "last_replace_reason": "",
+            "refusal_reason": "",
+        }
+        m = stage(cam(active=True, run=285, target="Crag", watch=w, expires_in=27 * 60))
+        fig = re.search(
+            r"<figure\b[^>]*>.*?data-spectate-slot.*?<figcaption\b[^>]*data-spectate-caption[^>]*>(.*?)</figcaption></figure>",
+            m,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(fig, m)
+        cap = fig.group(1)
+        self.assertIn("Watching Crag (Cave), Gnomeregan, Engineering Labs", cap)
+        self.assertIn("for 3 minutes", cap)
+        self.assertIn("lapses in 27 minutes", cap)
+        self.assertEqual(
+            m.count("Watching Crag (Cave), Gnomeregan, Engineering Labs"), 1
+        )
+
+    def test_a_refused_watch_caption_is_escaped_and_not_printed_twice(self):
+        # Expected refusal caption comes from #3809 acceptance criteria:
+        # refusal reason rendered in the Watcher figure's figcaption, HTML-escaped, once.
+        w = {
+            "watcher": "Watcher",
+            "target": "<img src=x onerror=alert(1)>",
+            "target_guild": "Cave",
+            "zone": "",
+            "subzone": "",
+            "map": 0,
+            "instance": 0,
+            "attached": False,
+            "attached_since": None,
+            "last_replace_reason": "",
+            "refusal_reason": "<script>alert(1)</script>",
+        }
+        m = stage(
+            cam(
+                active=True,
+                run=285,
+                target="Crag",
+                state="refused",
+                arrived=False,
+                reason="<script>alert(1)</script>",
+                watch=w,
+            )
+        )
+        fig = re.search(
+            r"<figure\b[^>]*>.*?data-spectate-slot.*?<figcaption\b[^>]*data-spectate-caption[^>]*>(.*?)</figcaption></figure>",
+            m,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(fig, m)
+        cap = fig.group(1)
+        self.assertIn("Could not watch", cap)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", cap)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", cap)
+        self.assertNotIn("<script>", m)
+        self.assertNotIn("<img", m)
+        self.assertEqual(m.count("Could not watch"), 1)
+
+    def test_caption_has_no_text_when_nothing_is_confirmed_or_refused(self):
+        # Expected empty caption when no watch row is confirmed and state is not refused (#3809).
+        for sp in (
+            cam(active=True, run=285, target="Tanky"),
+            cam(
+                active=True,
+                run=285,
+                target="Crag",
+                state="moving",
+                arrived=False,
+                watch={"watcher": "Watcher", "target": "Crag", "attached": False},
+            ),
+        ):
+            m = stage(sp)
+            fig = re.search(
+                r"<figure\b[^>]*>.*?data-spectate-slot.*?<figcaption\b[^>]*data-spectate-caption[^>]*>(.*?)</figcaption></figure>",
+                m,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(fig, m)
+            self.assertEqual(fig.group(1), "")
 
 
 CLICK = (

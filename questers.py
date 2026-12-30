@@ -51,7 +51,9 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      scripted-event verdict the ledger holds for such a quest is lifted
      (`lifted_scripted_events`);
   3. take a quest in reach while the log has a free slot (questlog.LOG_SLOTS),
-     the nearest quest giver first;
+     the nearest quest giver first; a no-objectives verdict the ledger holds
+     for a quest whose rows now name a creature, item, or object is lifted
+     (`lifted_no_objectives`, #4626);
   4. work a quest it holds: open the nearest chest that holds an item it still
      lacks (`chest_spots`, the module's `use-gameobject` row), or walk to the
      nearest objective spawn fewer than
@@ -677,6 +679,45 @@ def _sourced_now(quest) -> bool:
     (`open_to`) no longer refuses it for want of a chest that stands."""
     return not classquest.unmet(quest) and not (
         (quest.kills or quest.items) and not quest.fields and not _chested(quest)
+    )
+
+
+# The no-objectives verdict's older sentence. Today's wording is NO_OBJECTIVES.
+# The ledger still holds rows of the older one (#4626).
+NO_OBJECTIVES_OLD = "the world defines no required objectives to complete"
+
+
+def _no_objectives_hold(reason) -> bool:
+    """True for a ledger reason that holds a quest broken because the world
+    rows named no required creature, item, or object: today's verdict, or the
+    verdict's older sentence (#4626)."""
+    return (
+        questledger.classify_reason(reason) == questledger.BrokenKind.NO_OBJECTIVES
+        or str(reason) == NO_OBJECTIVES_OLD
+    )
+
+
+def _objective_now(quest) -> bool:
+    """True when the catalogue's quest names a required creature, item, or
+    object a quester can work."""
+    return bool(quest and (quest.kills or quest.items or quest.objects))
+
+
+def lifted_no_objectives(cat: Catalogue, name, reasons) -> frozenset:
+    """The quests the ledger holds broken for this quester as having no
+    required objective (questledger.BrokenKind.NO_OBJECTIVES, or that
+    verdict's older sentence) whose catalogue rows now name a creature, item,
+    or object (#4626). The verdict was a reading of the world rows, so the
+    quest is taken again. A scripted event that still names none of those
+    stays held. `reasons` is the ledger reason map keyed by (name, quest)."""
+    return frozenset(
+        int(q)
+        for (who, q), reason in (reasons or {}).items()
+        if who == name
+        and int(q) in cat.facts
+        and not cat.facts[int(q)].scripted_event
+        and _no_objectives_hold(reason)
+        and _objective_now(cat.quest(int(q)))
     )
 
 
