@@ -129,6 +129,22 @@ class TheMove(unittest.TestCase):
             ],
         )
 
+    def test_both_sides_quests_are_spoken(self):
+        # The menu that credits each, as the module's QuestTalkRefusal takes it.
+        for quest in (5929, 5930):
+            use = classquest.Use(classquest.TALK, quest=quest)
+            self.assertEqual(
+                classquest.use_command(use, None),
+                "talk creature:11956 menu:3884 option:0 quest:%d" % quest,
+            )
+        rows = [
+            qrow(q, "Great Bear Spirit", sort=-263, classes=1024) for q in (5929, 5930)
+        ]
+        spoken = classquest.build(rows, [], [BEAR], [])
+        for quest in (5929, 5930):
+            uses = spoken.quests[quest].uses
+            self.assertEqual([(u.verb, u.quest) for u in uses], [("talk", quest)])
+
     def test_a_talk_needs_no_bag_room(self):
         self.assertIn(COMMAND, self.commands(druid(free_slots=0)))
 
