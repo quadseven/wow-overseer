@@ -448,6 +448,32 @@ PINS = {
             ),
         ),
     ),
+    ("molten-core-ten-seats-cross-the-door", "no-seat-was-refused-the-last-step"): Pin(
+        writers=(
+            module(
+                "WARN",
+                "overseer: raid run for family '{}' refuses to walk '{}' from "
+                "the staging point onto areatrigger {}: no grounded step is "
+                "proved; it stays here and retries",
+                "Grug",
+                "Frakk",
+                3529,
+            ),
+        ),
+        ignores=(
+            # The step it does take, said once for each seat.
+            module(
+                "INFO",
+                "overseer: raid run for family '{}' steps '{}' from the "
+                "staging point onto areatrigger {}, so it is knocked back into "
+                "{}",
+                "Grug",
+                "Frakk",
+                3529,
+                "Molten Core",
+            ),
+        ),
+    ),
     ("ubrs-ten-seat-run", "the-dungeon-brain-was-accepted-in-the-spire"): Pin(
         writers=(
             module(
