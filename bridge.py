@@ -10783,8 +10783,8 @@ def _train_hearth_reads(names: list) -> tuple:
 
 
 def _movement_reads(names: list) -> dict:
-    """Hearthstone points and whose stone is still cooling. Reads only."""
-    out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}}
+    """Hearthstone points, standing aims and whose stone is still cooling. Reads only."""
+    out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}, "aims": {}}
     if not names:
         return out
     marks = ", ".join(["%s"] * len(names))
@@ -10802,6 +10802,15 @@ def _movement_reads(names: list) -> dict:
         rows = _situation_try(cur, "hearths", _MOVEMENT_HEARTHED % marks,
                               tuple(names))
         out["hearthed"] = frozenset(str(r["target_name"]) for r in rows or ())
+        rows = _situation_try(
+            cur,
+            "travel aims",
+            "SELECT name, travel_npc FROM overseer_roster WHERE name IN (%s)" % marks,  # noqa: S608 - placeholders from a COUNT, values still bound
+            tuple(names),
+        )
+        out["aims"] = {
+            str(r["name"]): str(r.get("travel_npc") or "") for r in rows or ()
+        }
     return out
 
 
@@ -23724,8 +23733,12 @@ class Bridge(discord.Client):
         that saves it the sea or a long walk, its family's head first
         (raidhearth). The stone is the member's own item; nothing is granted."""
         raids = await asyncio.to_thread(_fetch_gathering_raids)
+        stuck_books = self.__dict__.setdefault("_raid_stuck_hearth", {})
+        for gone in set(stuck_books) - set(raids):
+            del stuck_books[gone]
         doors = await asyncio.to_thread(guildjobs.entrances) if raids else {}
         sent = 0
+        now = time.monotonic()
         for (family, keyword), seats in sorted(raids.items()):
             door = doors.get(str(raidrun.MAPS.get(keyword)))
             if not door:
@@ -23739,14 +23752,34 @@ class Bridge(discord.Client):
                 _hearth_backed_off_names, names, raidhearth.SOURCE,
                 guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
             head, followers = await asyncio.to_thread(_fetch_raid_family, family)
-            go, held = raidhearth.plan(
-                hearthcast.members(names, positions, reads["binds"],
-                                   reads["hearthed"], facts),
-                door, head, followers, backed_off)
-            for name in go:
+            members = hearthcast.members(
+                names, positions, reads["binds"], reads["hearthed"], facts)
+            go, held = raidhearth.plan(members, door, head, followers, backed_off)
+            stuck_state = stuck_books.setdefault(
+                (family, keyword), raidhearth.StuckOrderState())
+            stuck_state.hearthed.update(go)
+            stuck_go, stuck_notices = raidhearth.plan_stuck(
+                stuck_state,
+                members,
+                door,
+                head,
+                followers,
+                aims=reads.get("aims"),
+                backed_off=backed_off,
+                now=now,
+            )
+            all_go = list(dict.fromkeys((*go, *stuck_go)))
+            for name in all_go:
                 await asyncio.to_thread(_insert_hearth, name, raidhearth.SOURCE)
-            sent += len(go)
-            log.info("%s", raidhearth.summary_line(family, keyword, go, held))
+            sent += len(all_go)
+            for name, why in stuck_notices:
+                log.info(
+                    "raid hearth: %s (%s) stuck on door walk, %s - leaving it",
+                    name,
+                    keyword,
+                    hearthcast.SAID.get(why, why),
+                )
+            log.info("%s", raidhearth.summary_line(family, keyword, all_go, held))
         return sent
 
     async def _hearth_stranded_followers(self) -> int:
@@ -45620,7 +45653,7 @@ def _fetch_family_levels(names: list) -> dict:
 # gathering survey already calls `_fetch_positions([leader])` for the map it
 # stands on, so the zone arrives in a query that was already being run.
 _FAMILY_POSITION_SQL = (
-    "SELECT name, race, map_id, instance_id, zone_id, pos_x, pos_y, pos_z FROM overseer_snapshot "
+    "SELECT name, race, map_id, instance_id, zone_id, pos_x, pos_y, pos_z, in_combat FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
 

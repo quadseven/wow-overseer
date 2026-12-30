@@ -202,5 +202,210 @@ class TheBridge(unittest.TestCase):
             self.assertIn("gone", line)
 
 
+class StuckRaidFamilyMemberRule3b(unittest.TestCase):
+    """#2571 Rule 3b: a raid family member stuck on its walk to the raid door
+    hearths once per order to its inn on the door's continent."""
+
+    STUCK_SPOT = at(0, -7392.0, -863.0)
+    DOOR_AIM = "at:0:-7518.0,-1239.0,287.0"
+    OTHER_CONTINENT_BIND = situation.Point(1, 1600.0, -4400.0, 15.0)
+    FARTHER_SAME_CONTINENT_BIND = situation.Point(0, -5000.0, -3500.0, 200.0)
+
+    def test_unreachable_twice_hearths_once_even_when_near_door_or_bind_farther(self):
+        state = rh.StuckOrderState()
+        # Bind is farther from DOOR than STUCK_SPOT: still allowed on same continent.
+        hunter = seat(
+            "Hunter",
+            where=self.STUCK_SPOT,
+            bind=self.FARTHER_SAME_CONTINENT_BIND,
+        )
+        head = seat("Head", where=at(0, DOOR["x"], DOOR["y"]))
+        members = [head, hunter]
+        # 1st door aim -> released as empty (1st unreachable release): not yet stuck.
+        go, notices = rh.plan_stuck(
+            state,
+            members,
+            DOOR,
+            HEAD,
+            FOLLOWERS,
+            aims={"Hunter": self.DOOR_AIM},
+            now=0.0,
+        )
+        self.assertEqual((go, notices), ([], []))
+        go, notices = rh.plan_stuck(
+            state,
+            members,
+            DOOR,
+            HEAD,
+            FOLLOWERS,
+            aims={"Hunter": ""},
+            now=60.0,
+        )
+        self.assertEqual((go, notices), ([], []))
+        # 2nd door aim -> released as empty (2nd unreachable release): hearths now!
+        go, notices = rh.plan_stuck(
+            state,
+            members,
+            DOOR,
+            HEAD,
+            FOLLOWERS,
+            aims={"Hunter": self.DOOR_AIM},
+            now=120.0,
+        )
+        self.assertEqual((go, notices), ([], []))
+        go, notices = rh.plan_stuck(
+            state,
+            members,
+            DOOR,
+            HEAD,
+            FOLLOWERS,
+            aims={"Hunter": ""},
+            now=180.0,
+        )
+        self.assertEqual(go, ["Hunter"])
+        # Once per order: a third cycle does not hearth again.
+        go2, notices2 = rh.plan_stuck(
+            state,
+            members,
+            DOOR,
+            HEAD,
+            FOLLOWERS,
+            aims={"Hunter": ""},
+            now=900.0,
+        )
+        self.assertEqual((go2, notices2), ([], []))
+
+    def test_no_30_yard_progress_in_10_minutes_hearths_once(self):
+        state = rh.StuckOrderState()
+        head = seat("Head", where=at(0, DOOR["x"], DOOR["y"]))
+        # Starts ~397y from DOOR; drifts 10y (less than 30y) over 10 minutes.
+        hunter0 = seat("Hunter", where=at(0, -7392.0, -863.0), bind=TOWN)
+        hunter1 = seat("Hunter", where=at(0, -7392.0, -873.0), bind=TOWN)
+        go, _ = rh.plan_stuck(state, [head, hunter0], DOOR, HEAD, FOLLOWERS, now=0.0)
+        self.assertEqual(go, [])
+        go, _ = rh.plan_stuck(state, [head, hunter1], DOOR, HEAD, FOLLOWERS, now=599.0)
+        self.assertEqual(go, [])
+        go, _ = rh.plan_stuck(state, [head, hunter1], DOOR, HEAD, FOLLOWERS, now=600.0)
+        self.assertEqual(go, ["Hunter"])
+
+    def test_30_yard_progress_resets_the_10_minute_clock(self):
+        state = rh.StuckOrderState()
+        head = seat("Head", where=at(0, DOOR["x"], DOOR["y"]))
+        hunter0 = seat("Hunter", where=at(0, -7392.0, -863.0), bind=TOWN)
+        hunter_closer = seat("Hunter", where=at(0, -7392.0, -903.0), bind=TOWN)
+        rh.plan_stuck(state, [head, hunter0], DOOR, HEAD, FOLLOWERS, now=0.0)
+        go, _ = rh.plan_stuck(
+            state, [head, hunter_closer], DOOR, HEAD, FOLLOWERS, now=500.0
+        )
+        self.assertEqual(go, [])
+        # 500s after progress (< 600s): still walking, not stuck.
+        go, _ = rh.plan_stuck(
+            state, [head, hunter_closer], DOOR, HEAD, FOLLOWERS, now=1000.0
+        )
+        self.assertEqual(go, [])
+        # 600s after progress: now stuck.
+        go, _ = rh.plan_stuck(
+            state, [head, hunter_closer], DOOR, HEAD, FOLLOWERS, now=1100.0
+        )
+        self.assertEqual(go, ["Hunter"])
+
+    def test_guards_combat_dead_instance_guild_seat_and_at_door(self):
+        # Combat blocks hearth.
+        state = rh.StuckOrderState()
+        combat_spot = {**self.STUCK_SPOT, "in_combat": 1}
+        hunter = seat("Hunter", where=combat_spot, bind=TOWN)
+        rh.plan_stuck(state, [hunter], DOOR, HEAD, FOLLOWERS, now=0.0)
+        go, notices = rh.plan_stuck(state, [hunter], DOOR, HEAD, FOLLOWERS, now=600.0)
+        self.assertEqual(go, [])
+        self.assertEqual(notices, [])
+        # Dead blocks hearth.
+        state_dead = rh.StuckOrderState()
+        dead_hunter = seat("Hunter", where=self.STUCK_SPOT, bind=TOWN, alive=False)
+        rh.plan_stuck(state_dead, [dead_hunter], DOOR, HEAD, FOLLOWERS, now=0.0)
+        go, _ = rh.plan_stuck(
+            state_dead, [dead_hunter], DOOR, HEAD, FOLLOWERS, now=600.0
+        )
+        self.assertEqual(go, [])
+        # Non-family guild seat is untouched by Rule 3b.
+        state_guild = rh.StuckOrderState()
+        warlock = seat("Warlock", where=self.STUCK_SPOT, bind=TOWN)
+        rh.plan_stuck(state_guild, [warlock], DOOR, HEAD, FOLLOWERS, now=0.0)
+        go, _ = rh.plan_stuck(state_guild, [warlock], DOOR, HEAD, FOLLOWERS, now=600.0)
+        self.assertEqual(go, [])
+        # Already at door (<= 60y) is not stuck.
+        state_door = rh.StuckOrderState()
+        at_door = seat("Hunter", where=at(0, DOOR["x"] + 10.0, DOOR["y"]), bind=TOWN)
+        rh.plan_stuck(state_door, [at_door], DOOR, HEAD, FOLLOWERS, now=0.0)
+        go, _ = rh.plan_stuck(state_door, [at_door], DOOR, HEAD, FOLLOWERS, now=600.0)
+        self.assertEqual(go, [])
+
+    def test_cooldown_and_other_continent_bind_said_once_and_left_alone(self):
+        for label, kwargs, expected_reason in (
+            ("cooldown", {"cooldown": 300.0}, hearthcast.ON_COOLDOWN),
+            (
+                "other continent",
+                {"bind": self.OTHER_CONTINENT_BIND},
+                hearthcast.BOUND_ELSEWHERE,
+            ),
+        ):
+            with self.subTest(label=label):
+                state = rh.StuckOrderState()
+                hunter = seat("Hunter", where=self.STUCK_SPOT, **kwargs)
+                rh.plan_stuck(state, [hunter], DOOR, HEAD, FOLLOWERS, now=0.0)
+                go1, notices1 = rh.plan_stuck(
+                    state, [hunter], DOOR, HEAD, FOLLOWERS, now=600.0
+                )
+                self.assertEqual(go1, [])
+                self.assertEqual(notices1, [("Hunter", expected_reason)])
+                # Second cycle: silent, left alone.
+                go2, notices2 = rh.plan_stuck(
+                    state, [hunter], DOOR, HEAD, FOLLOWERS, now=660.0
+                )
+                self.assertEqual((go2, notices2), ([], []))
+
+    def test_bridge_hearths_stuck_family_member_once_and_resets_on_new_order(self):
+        owner = types.SimpleNamespace()
+        names = frozenset({"Head", "Hunter"})
+        where = {"Head": at(0, DOOR["x"], DOOR["y"]), "Hunter": self.STUCK_SPOT}
+        wrote = []
+        clock = [0.0]
+        facts = types.SimpleNamespace(
+            stones=names, cooldowns={}, alive=dict.fromkeys(names, True)
+        )
+        reads = {
+            "binds": dict.fromkeys(names, TOWN),
+            "hearthed": frozenset(),
+            "aims": {"Hunter": self.DOOR_AIM},
+        }
+        raids = [{("Fam", "ubrs"): names}]
+        with (
+            mock.patch.multiple(
+                bridge,
+                _fetch_gathering_raids=lambda: raids[0],
+                _fetch_positions=lambda asked: {n: where[n] for n in asked},
+                _movement_reads=lambda asked: reads,
+                _hearth_backed_off_names=lambda *a: set(),
+                _fetch_raid_family=lambda family: ("Head", {"Hunter"}),
+                _insert_hearth=lambda name, source: wrote.append((name, source)),
+            ),
+            mock.patch.object(bridge.hearthcast_data, "read_from", lambda *a: facts),
+            mock.patch.object(bridge.time, "monotonic", lambda: clock[0]),
+        ):
+            asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
+            self.assertEqual(wrote, [])
+            clock[0] = 600.0
+            asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
+            self.assertEqual(wrote, [("Hunter", "raid-hearth")])
+            # Same order, 10 minutes later: does not hearth a second time.
+            clock[0] = 1200.0
+            asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
+            self.assertEqual(wrote, [("Hunter", "raid-hearth")])
+            # Order ends -> state pruned.
+            raids[0] = {}
+            clock[0] = 1260.0
+            asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
+            self.assertEqual(owner._raid_stuck_hearth, {})
+
+
 if __name__ == "__main__":
     unittest.main()
