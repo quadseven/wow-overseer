@@ -1,4 +1,4 @@
-"""GET /api/v2/run-orders - live status and run records for talk-ordered runs (#4623).
+"""GET /api/v2/run-orders?limit= - live status and run records for talk-ordered runs (#4623).
 
 Read-only, like every route under /api/v2. Reads `overseer_ordered_run` and
 joins each order's live state against `overseer_dungeon_queue`,

@@ -447,8 +447,8 @@ body is read.
 ## `GET /api/v2/run-orders`
 
 - Query: `limit`
-- Answers: where each run ordered in one sentence stands, and how it ended.
-- Example: `overseer get /api/v2/run-orders`
+- Answers: live status and run records for talk-ordered runs.
+- Example: `overseer get /api/v2/run-orders limit=20`
 
 ## `GET /api/v2/search`
 
