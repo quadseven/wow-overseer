@@ -188,6 +188,7 @@ class Extras:
     class_reagents: Mapping[str, Mapping[int, int]] | None = None
     worn_bags: Mapping[str, tuple] | None = None
     fishers: frozenset | None = None
+    guild_vault_counts: Mapping[int, int] | None = None
     # (holder, item guid) -> the guild loot policy's route, or None; see
     # itemplan.Context.loot_route. None means no policy is wired in.
     loot_route: Callable | None = None
@@ -359,6 +360,7 @@ def _context(extras: Extras, verdicts) -> itemplan.Context:
         worn_bags=extras.worn_bags,
         fishers=extras.fishers,
         inbound=extras.inbound or {},
+        guild_vault_counts=extras.guild_vault_counts,
     )
 
 

@@ -100,6 +100,7 @@ import craft
 import craft_rhythm
 import craft_supply
 import disposition
+import dungeonquests
 import guildbank
 import guildshare
 import raidsupply
@@ -470,6 +471,9 @@ class Context:
     history_holds: set = field(default_factory=set)
     # (family, tab id) -> free slots. Absent means unknown, treated as full.
     guild_free: Mapping[tuple, int] = field(default_factory=dict)
+    # entry -> units currently held in the guild vault for capped items (#2261).
+    # None means unread (falls back conservatively for nonzero caps).
+    guild_vault_counts: Mapping[int, int] | None = None
     # guildmates outside the family who work a trade: ((name, trade, skill), ...)
     guild_crafters: tuple = ()
     # guildmates outside the family: ((name, class_id, level, online), ...);
@@ -1920,6 +1924,52 @@ def _class_book_options(w: _World, s: Stack, me: Member):
     return _outside_class_book_route(w, s, future_taker)
 
 
+def _libram_options(w: _World, s: Stack):
+    """Route a Dire Maul or Burning Steppes libram against its per-guild cap (#2261).
+
+    Up to the guild cap goes to GUILD_BANK; copies past the cap go to AUCTION
+    only (never SELL_VENDOR, never DESTROY, never left in bags when tradable).
+    """
+    cap = dungeonquests.LIBRAM_CAPS[s.entry]
+    auction_opt = (
+        _opt(
+            AUCTION,
+            SURPLUS,
+            "libram past guild cap (%d): listed by its holder" % cap,
+            "R9",
+        )
+        if s.tradable
+        else None
+    )
+    if cap > 0:
+        if w.ctx.guild_vault_counts is None:
+            return _recipe_raid_options()
+        room = cap - int(w.ctx.guild_vault_counts.get(s.entry, 0))
+        if room > 0:
+            opts = [
+                _opt(
+                    GUILD_BANK,
+                    RAID_NIGHT,
+                    "libram under guild cap (%d)" % cap,
+                    "R9",
+                    target="Raid Supplies",
+                    tab=GUILD_TAB_RAID,
+                    cap_group=("libram", s.entry, room),
+                    cap_rank=(s.index,),
+                )
+            ]
+            if auction_opt is not None:
+                opts.append(auction_opt)
+            else:
+                opts.append(
+                    _opt(BANK_PERSONAL, RAID_NIGHT, "bound libram: never sold", "R9")
+                )
+            return opts
+    if auction_opt is not None:
+        return [auction_opt]
+    return [_opt(BANK_PERSONAL, RAID_NIGHT, "bound libram: never sold", "R9")]
+
+
 def _rule_recipe(w: _World, s: Stack, me: Member):
     if s.item_class != C_RECIPE:
         return None
@@ -1936,6 +1986,8 @@ def _rule_recipe(w: _World, s: Stack, me: Member):
     rank = s.required_skill_rank
     # Group 3: class books and Dire Maul librams (RequiredSkill == 0, subclass 0).
     if s.required_skill == 0 and rank == 0 and s.subclass == 0:
+        if s.entry in dungeonquests.LIBRAM_CAPS:
+            return _libram_options(w, s)
         if s.name.startswith("Libram of "):
             return _recipe_raid_options()
         if s.allowable_class > 0:

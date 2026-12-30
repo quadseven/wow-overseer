@@ -40,6 +40,19 @@ LIBRAM_ITEMS = frozenset(
     }
 )
 
+# Per-guild keep caps for Dire Maul and Burning Steppes librams (#2261).
+# Past the cap, surplus librams go to the auction house only (never vendor or destroy).
+LIBRAM_CAPS = {
+    18332: 3,  # Libram of Rapidity
+    18333: 3,  # Libram of Focus
+    18334: 2,  # Libram of Protection
+    11732: 0,  # Libram of Rumination
+    11733: 2,  # Libram of Constitution
+    11734: 0,  # Libram of Tenacity
+    11736: 4,  # Libram of Resilience (Molten Core fire resistance)
+    11737: 2,  # Libram of Voracity
+}
+
 QUEST_SQL = (
     "SELECT q.ID AS quest, q.QuestSortID AS zone, q.MinLevel AS min_level, "
     "q.AllowableRaces AS races, a.PrevQuestID AS prev_quest, "

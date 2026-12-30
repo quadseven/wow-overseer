@@ -75,6 +75,7 @@ import bankpolicy
 import craft
 import craft_rhythm
 import disposition
+import dungeonquests
 import guildbank
 import guildjobs
 import guildshare
@@ -796,6 +797,22 @@ def _give_lockboxes(stacks, item: Item, members) -> dict:
     return {stack.guid: (taker.name, why) for stack in stacks}
 
 
+def _judge_libram(item: Item) -> tuple:
+    """Dire Maul and Burning Steppes librams keep per-guild caps; excess is surplus."""
+    cap = dungeonquests.LIBRAM_CAPS[item.entry]
+    if cap <= 0:
+        return (
+            SURPLUS,
+            0,
+            "guild keeps no %s; surplus goes to the auction house" % item.name,
+        )
+    return (
+        SURPLUS,
+        cap,
+        "guild keeps %d %s; excess goes to the auction house" % (cap, item.name),
+    )
+
+
 def judge(item: Item, held: int, members, need: Need | None) -> tuple:
     """(kind, target units, why) for one item the guild holds `held` of.
 
@@ -813,6 +830,8 @@ def judge(item: Item, held: int, members, need: Need | None) -> tuple:
         # A rung eats it, and every member has climbed past that rung, or no
         # member climbs a trade whose rungs eat it.
         return SURPLUS, 0, "no member still climbs a rung that eats it"
+    if item.entry in dungeonquests.LIBRAM_CAPS:
+        return _judge_libram(item)
     if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
         return _judge_recipe(item, held, members)
     if _is_lockbox(item):
@@ -853,6 +872,19 @@ def _give(stacks, need: Need, carried: dict, item: Item, given: dict) -> dict:
 
 def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
     """SELL at the fair price when it beats the vendor, else VENDOR, else KEEP."""
+    if item.entry in dungeonquests.LIBRAM_CAPS:
+        if price > 0:
+            return Decision(
+                stack, item.name, SELL, kind, why, price=price, note=price_why
+            )
+        return Decision(
+            stack,
+            item.name,
+            KEEP,
+            kind,
+            why,
+            note="%s, and librams are auction-only" % price_why,
+        )
     beats = disposition.AUCTION_BEATS_VENDOR_BY
     if price > 0 and price >= max(1, item.sell_price) * beats:
         return Decision(stack, item.name, SELL, kind, why, price=price, note=price_why)
@@ -1589,6 +1621,7 @@ def _may_vendor(decision) -> bool:
         and decision.kind not in (RAID, UNJUDGED, NOW, LATER)
         and decision.item_class != -1
         and decision.stack.entry not in raidsupply.DROP_RECIPES
+        and decision.stack.entry not in dungeonquests.LIBRAM_CAPS
         and decision.quality < 3
         and 0 < decision.worth < itemplan.CONFIRM_VALUE
     )
