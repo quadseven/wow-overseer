@@ -390,6 +390,40 @@ class NextLootStatesAndSafety(unittest.TestCase):
         self.assertIn("Some data is missing.", html)
         self.assertIn("Some unreadable stories were skipped.", html)
 
+    def drawn(self, *stories):
+        payload = envelope(page_data(list(stories)))
+        return render(payloads={"/api/v3/loot?limit=30": payload})["markup"]
+
+    def test_an_item_wears_its_quality_ring_and_opens_the_shared_tooltip(self):
+        out = self.drawn(story())
+        self.assertIn('class="item q4"', out)
+        self.assertIn('data-item="19019"', out)
+        self.assertIn('<span class="noicon" aria-hidden="true">AB</span>', out)
+        self.assertIn('<span class="nm">Azure Blade</span>', out)
+
+    def test_an_item_with_no_number_or_no_quality_claims_neither(self):
+        bare = self.drawn(story(item={"name": "Odd Thing", "quality": 4}))
+        self.assertIn('<strong class="nl-plain">Odd Thing</strong>', bare)
+        self.assertNotIn("data-item=", bare)
+        odd = self.drawn(story(item={"entry": 7, "name": "Odd", "quality": "4 x"}))
+        self.assertIn('class="item q1"', odd)
+
+    def test_the_tiles_count_the_stories_in_view_by_quality_and_guild(self):
+        rare = {"entry": 5, "name": "Oak Ring", "quality": 3, "quality_name": "rare"}
+        out = self.drawn(
+            story(1), story(2, item=rare), story(3, item=rare, guild="Betaguild")
+        )
+        tile = '<span class="v">%d</span><span class="k">%s, in view</span>'
+        for count, name in (
+            (2, "Rare"),
+            (1, "Epic"),
+            (2, "Alphaguild"),
+            (1, "Betaguild"),
+        ):
+            with self.subTest(name=name):
+                self.assertIn(tile % (count, name), out)
+        self.assertNotIn("in view", self.drawn())
+
     def test_null_stories_says_not_measured_never_empty_fortnight(self):
         payload = envelope(
             page_data(stories=None, empty=None, basis=None),

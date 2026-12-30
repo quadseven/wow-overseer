@@ -8,8 +8,12 @@
 // not measured (never an empty fortnight); measured empty windows use the
 // read's own empty text; source cap is a quiet line under the list; clip
 // links use _clips.js for /clips/ and https-only links for external URLs.
+//
+// Each story is a framed panel: the item with its quality ring and tooltip
+// from ui.js, the guild, the line and the age. The tiles above count only the
+// stories in view, by quality and by guild, and say so.
 
-import { ago, html, isHttps, notMeasured, pageHead, pendingRead, readState, state } from "../ui.js";
+import { ago, html, isHttps, item as itemLink, notMeasured, pageHead, pendingRead, readState, state } from "../ui.js";
 import { u } from "../api.js";
 import { build } from "../router.js";
 import { CSS as CLIP_CSS, bindShelf, clipLink } from "./_clips.js";
@@ -176,17 +180,51 @@ function refused() {
     html`The latest loot read carried no stories. Nothing is drawn as empty. <button type="button" class="btn btn-ghost" data-action="retry">Retry</button>`);
 }
 
+// Two letters stand in for the picture of an item that carries no icon.
+function markOf(name) {
+  const words = String(name).split(/[^A-Za-z0-9]+/).filter((w) => w && !/^(of|the|and)$/i.test(w));
+  return words.slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+}
+
+function itemHead(it) {
+  const name = present(it.name) ? String(it.name) : "Unnamed item";
+  if (!(Number(it.entry) > 0)) return html`<strong class="nl-plain">${name}</strong>`;
+  const known = Number.isInteger(it.quality) && it.quality >= 0 && it.quality <= 5;
+  return itemLink({
+    entry: it.entry, name, quality: known ? it.quality : 1, icon: it.icon, mark: markOf(name),
+  });
+}
+
+function countBy(list, pick) {
+  const out = new Map();
+  for (const row of list) {
+    const name = pick(row);
+    if (present(name)) out.set(String(name), (out.get(String(name)) || 0) + 1);
+  }
+  return [...out.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+}
+
+function tiles(list) {
+  const cells = [
+    ...countBy(list, (r) => r.item && r.item.quality_name),
+    ...countBy(list, (r) => r.guild),
+  ];
+  if (!cells.length) return "";
+  return html`<div class="nl-kpis" role="group" aria-label="The stories in view">
+    ${cells.map(([name, n]) => html`<div class="kpi"><span class="v">${n}</span><span class="k">${name[0].toUpperCase() + name.slice(1)}, in view</span></div>`)}
+  </div>`;
+}
+
 export function storyRow(story, nowMs) {
   const key = storyKey(story);
   const item = story.item && typeof story.item === "object" ? story.item : {};
-  const itemName = present(item.name) ? item.name : "Unnamed item";
   const quality = present(item.quality_name) ? item.quality_name : "";
   const guild = present(story.guild) ? story.guild : "";
   const when = formatWhen(story.at, nowMs);
   return html`<li class="nl-row" data-story-key="${key}">
     <div class="nl-head">
-      <strong>${itemName}</strong>
-      ${guild ? html`<span class="nl-meta">${guild}</span>` : ""}
+      ${itemHead(item)}
+      ${guild ? html`<span class="nl-guild">${guild}</span>` : ""}
     </div>
     <p class="nl-line">${present(story.line) ? story.line : notMeasured()}</p>
     <p class="nl-meta">${quality && when ? html`${quality}; ${when}` : (quality || when || notMeasured())}</p>
@@ -220,7 +258,7 @@ function storiesBody(payload, combined, nowMs) {
   const nextCursor = pagerState.nextCursor !== undefined
     ? pagerState.nextCursor
     : cleanCursor(page.next_cursor);
-  return html`<ul class="nl-items" id="nl-list">${combined.map((row) => storyRow(row, nowMs))}</ul>
+  return html`${tiles(combined)}<ul class="nl-items" id="nl-list">${combined.map((row) => storyRow(row, nowMs))}</ul>
     ${pagerMarkup(nextCursor)}
     ${cap}
     ${basis}`;
