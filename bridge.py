@@ -20307,13 +20307,13 @@ class Bridge(discord.Client):
         ]
         if not waiting:
             return
-        roster_set = (
-            set(priority_names) if priority_names is not None
-            else set(family_names or ())
-        )
-        holders = list(dict.fromkeys(
-            [r.holder for r in waiting if r.holder in roster_set]
-            + [r.holder for r in waiting]))
+        if priority_names:
+            roster_set = set(priority_names)
+            holders = list(dict.fromkeys(
+                [r.holder for r in waiting if r.holder in roster_set]
+                + [r.holder for r in waiting]))
+        else:
+            holders = list(dict.fromkeys(r.holder for r in waiting))
         holders = holders[:GUILD_ROUTE_MAILBOX_CHECKS]
         row_walks = now >= self._mail_walk_unsupported_until
         walkers = await asyncio.to_thread(
