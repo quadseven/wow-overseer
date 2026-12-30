@@ -77,6 +77,10 @@ MAX_ENTRIES = 10
 # The key column is the roster's own `family` value, the head's name.
 FAMILY_WIDTH = 32
 
+# The source of a run ordered in one sentence on the site (#4623). A person's order,
+# so it starts with no "overseer:", and one that asks for a single run now.
+TALK_SOURCE = "web:talk"
+
 CREATE_SQL = (
     "CREATE TABLE IF NOT EXISTS overseer_dungeon_queue ("
     " id INT UNSIGNED NOT NULL AUTO_INCREMENT,"
@@ -263,6 +267,8 @@ class Plan:
     entries: tuple
     clear: bool
     says: str
+    # Who the entries are written for, when it is not the surface writing them.
+    source: str = ""
 
 
 @dataclass(frozen=True)

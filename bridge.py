@@ -37,6 +37,7 @@ from apiv2 import activity as v2_activity
 from apiv2 import members as v2_members
 from apiv2 import presence as v2_presence
 from apiv2 import ragnaros as v2_ragnaros
+from apiv2 import run_orders as v2_run_orders
 
 import achievements
 import armory
@@ -262,6 +263,7 @@ import stonegather
 import strayfollow
 import memberloop
 import tabard
+import talkorder
 import teamsync
 import towntrip
 import deathcells
@@ -6756,10 +6758,17 @@ def _plan_raid_seats(cur, keyword: str, family: str, names: list,
     holes = ", ".join(["%s"] * len(names))
     cur.execute(raidrun.GUILD_MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608
     members = _with_readiness(cur, [dict(row) for row in cur.fetchall()])
+    ordered_extras = globals().get("_with_ordered_extras")
+    extras: list = []
+    if ordered_extras is not None:
+        members, extras = ordered_extras(cur, keyword, family, members)
     reach = globals().get("_with_raid_reach")
     if reach is not None:
         members = reach(cur, keyword, family, members)
-    lineup, short = raidrun.lineup_for_order(keyword, members, names)
+    if extras:
+        lineup, short = raidrun.lineup_for_order(keyword, members, names, extras=extras)
+    else:
+        lineup, short = raidrun.lineup_for_order(keyword, members, names)
     if short:
         log.info("raid: %s has no ten for %s: %s",
                  campaignqueue._family(family), keyword, short)
@@ -6843,6 +6852,34 @@ def _raid_stone(cur, keyword: str):
                                      (MEETING_STONE_GO_TYPE,)))
     return guildjobs.stone_for(keyword, guildjobs.entrances(),
                                guildjobs.spots_from_rows(_JOB_STONES))
+
+
+def _with_ordered_extras(cur, keyword: str, family: str, members: list) -> tuple:
+    """(members, the extra names) of the family's open Upper Spire order typed as
+    a sentence (talkorder.py, #4623). A named member of another guild is read and
+    added. No such order, or no order table on this realm, adds nobody."""
+    if keyword != raidrun.UPPER_SPIRE:
+        return members, []
+    try:
+        cur.execute(talkorder.ACTIVE_EXTRAS_SQL, (family, keyword))
+        row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return members, []
+        raise
+    try:
+        extras = [str(name) for name in json.loads((row or {}).get("extra_json") or "[]")]
+    except (TypeError, ValueError):
+        log.warning("raid: %s: the members named for %s could not be read from the "
+                    "order; the seats go by level", campaignqueue._family(family), keyword)
+        return members, []
+    have = {str(m.get("name") or "").lower() for m in members}
+    missing = [name for name in extras if name.lower() not in have]
+    if missing:
+        cur.execute(raidrun.NAMED_MEMBERS_SQL.format(
+            holes=", ".join(["%s"] * len(missing))), tuple(missing))
+        members = members + _with_readiness(cur, [dict(r) for r in cur.fetchall()])
+    return members, extras
 
 
 def _with_raid_reach(cur, keyword: str, family: str, members: list) -> list:
@@ -8597,6 +8634,51 @@ def _apply_queue_move(
     if move.start:
         _mark_queue(campaignqueue.START_SQL, move.start)
     return move.why
+
+
+# --- the record of an ordered run (talkorder.py, #4623) -------------------------
+
+
+def _record_ordered_runs() -> int:
+    """Write each open ordered run's state, outcome, failure point and run id.
+
+    The site inserts the order as 'accepted' and the module ends the run, so
+    this is where the two meet: GET /api/v2/evidence?name=ordered_runs serves
+    the stored row and derives nothing. Reads the newest MAX_LIMIT orders; a
+    family's older one closed when its next order replaced the queue. Returns
+    how many records changed.
+
+    AN ENDED RECORD IS KEPT FOR GOOD, so nothing is written when a table it is
+    judged on could not be read. A realm where nobody has typed an order yet
+    has no order table and nothing to do.
+    """
+    with realmread.Session(_connect) as rd:
+        try:
+            rows = rd.must(talkorder.RECENT_SQL, (v2_run_orders.MAX_LIMIT,))
+        except realmread.Gap as gap:
+            if gap.code != realmread.MISSING_TABLE:
+                raise
+            return 0
+        writes = [
+            write for row, queue, run, events in v2_run_orders.live_facts(rd, rows)
+            if (write := talkorder.write_back(
+                row, queue_row=queue, run_row=run, events=events)) is not None
+        ]
+        unread = sorted(set(rd.unavailable()))
+    if unread:
+        log.warning("ordered run: no record is written, because this realm "
+                    "cannot answer for %s", ", ".join(unread))
+        return 0
+    if not writes:
+        return 0
+    with _connect() as conn, conn.cursor() as cur:
+        for write in writes:
+            cur.execute(talkorder.UPDATE_STATE_SQL, write)
+    for state, outcome, failure_point, run_id, _, order_id in writes:
+        log.info("ordered run %s: %s%s%s", order_id, state,
+                 " (%s, run %s)" % (outcome, run_id) if outcome else "",
+                 ": " + failure_point if failure_point else "")
+    return len(writes)
 
 
 # --- the campaign planner ------------------------------------------------------
@@ -34295,6 +34377,14 @@ class Bridge(discord.Client):
             except Exception:
                 log.exception("queue: completion notice %s remains pending", row["id"])
 
+    async def _ordered_runs_pass(self) -> None:
+        """Keep the ordered runs' records. A database fault leaves them for
+        the next pass and does not hold the queue."""
+        try:
+            await asyncio.to_thread(_record_ordered_runs)
+        except (pymysql.err.MySQLError, realmread.Gap):
+            log.exception("ordered run: the records could not be written")
+
     async def _campaign_queue_once(self) -> None:
         """One pass: every family with a pending entry, off its own leader."""
         # A family taken out of the step below is off its dungeon job, and the
@@ -34322,6 +34412,12 @@ class Bridge(discord.Client):
         if notices is not None:
             await notices()
         timer.stage("notices")
+        # EVERY PASS, QUEUE OR NO QUEUE (#4623): an order's own entry has
+        # closed by the time its record is due.
+        ordered_runs = getattr(self, "_ordered_runs_pass", None)
+        if ordered_runs is not None:
+            await ordered_runs()
+        timer.stage("ordered runs")
         pending = campaignqueue.pending_by_family(
             await asyncio.to_thread(_fetch_queue_rows))
         fams = campaignqueue.families(await asyncio.to_thread(_fetch_queue_roster))
