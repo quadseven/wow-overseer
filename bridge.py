@@ -33657,8 +33657,17 @@ class Bridge(discord.Client):
             # lock only matters to a `town run` (other loops hold it too).
             self._town_errand_lock(names).locked())
 
-        async def default_job():
+        async def default_job(over_errand: bool = False):
+            # AN ERRAND THAT STARTED DURING THIS PASS OWNS THE JOB (#4679). The
+            # leader's job was read when the pass began; written over the
+            # errand's town run, the default sends the family out to quest
+            # while its errand waits in town for nobody. A lock alone is no
+            # errand, so the next pass writes the default if none started.
             for name in names:
+                if not over_errand and (
+                        _town_errand_active(names)
+                        or self._town_errand_lock(names).locked()):
+                    return
                 await asyncio.to_thread(_insert_job, name, jobs.DEFAULT,
                                         campaignqueue.SOURCE)
 
@@ -33686,7 +33695,7 @@ class Bridge(discord.Client):
                     _TOWN_ERRANDS[errand_key] = townerrand.State(
                         ended=errand.ended)
                 _TOWN_ERRAND_MARKS.pop(errand_key, None)
-                await default_job()
+                await default_job(over_errand=True)
                 log.info("trade turn: %s releases its town errand - the %d "
                          "second allowance for time off a trade job is spent",
                          label, town_setting)
@@ -52259,7 +52268,17 @@ _BANK_ITEMS_SQL = (
     "       ii.itemEntry AS entry, it.BagFamily AS bag_family, "
     "       it.RequiredSkill AS required_skill, "
     "       it.RequiredSkillRank AS required_rank, it.lockid AS lock_id, "
-    "       it.startquest AS start_quest, ii.flags AS instance_flags "
+    "       it.startquest AS start_quest, ii.flags AS instance_flags, "
+    # Whether an open quest of the holder starts from the stack or names it
+    # (bank._idle_starter).
+    "       EXISTS (SELECT 1 FROM character_queststatus qs "
+    "         JOIN acore_world.quest_template qt ON qt.ID = qs.quest "
+    "         WHERE qs.guid = ci.guid AND qs.status <> 0 "
+    "         AND (qs.quest = it.startquest OR ii.itemEntry IN ("
+    "         qt.RequiredItemId1, qt.RequiredItemId2, qt.RequiredItemId3, "
+    "         qt.RequiredItemId4, qt.RequiredItemId5, qt.RequiredItemId6, "
+    "         qt.ItemDrop1, qt.ItemDrop2, qt.ItemDrop3, qt.ItemDrop4, "
+    "         qt.StartItem))) AS quest_open "
     "FROM character_inventory ci "
     "JOIN characters c                  ON c.guid = ci.guid "
     "JOIN item_instance ii              ON ii.guid = ci.item "

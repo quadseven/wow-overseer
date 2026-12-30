@@ -31,6 +31,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 CHECK_YML = WORKFLOWS / "check.yml"
 BUILD_YML = WORKFLOWS / "build.yml"
 DOCKERFILE = ROOT / "Dockerfile"
+DOCKERIGNORE = ROOT / ".dockerignore"
 
 
 def _trigger_paths(text, event):
@@ -307,6 +308,33 @@ class CheckClassifierTest(unittest.TestCase):
                     _glob_ere(pattern)
 
 
+def _dockerignore_rules():
+    """Ordered (negated, pattern) rules from .dockerignore."""
+    if not DOCKERIGNORE.exists():
+        return []
+    rules = []
+    for raw in DOCKERIGNORE.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        pat = line[1:] if negated else line
+        if pat.endswith("/"):
+            pat = pat.rstrip("/") + "/**"
+        rules.append((negated, pat))
+    return rules
+
+
+def _dockerignored(path, rules):
+    """Whether .dockerignore excludes `path` from the Docker build context."""
+    ignored = False
+    for negated, pat in rules:
+        pats = [pat, pat[3:]] if pat.startswith("**/") else [pat]
+        if _matches(path, pats):
+            ignored = not negated
+    return ignored
+
+
 class BuildPathsTest(unittest.TestCase):
     def setUp(self):
         self.text = BUILD_YML.read_text(encoding="utf-8")
@@ -314,15 +342,24 @@ class BuildPathsTest(unittest.TestCase):
     def test_every_dockerfile_copy_source_triggers_build(self):
         sources = _dockerfile_copy_sources()
         self.assertIn("app", sources)
+        ignore_rules = _dockerignore_rules()
         files = []
         for src in sources:
-            found = _tracked(src)
+            found = [f for f in _tracked(src) if not _dockerignored(f, ignore_rules)]
             self.assertTrue(found, f"Dockerfile copies {src}, which git does not track")
             files.extend(found)
         for event in ("push", "pull_request"):
             patterns = _trigger_paths(self.text, event)
             missed = sorted({f for f in files if not _matches(f, patterns)})
             self.assertEqual(missed, [], f"build.yml on.{event} skips these")
+
+    def test_dockerignore_excludes_agents_docs_and_keeps_runtime_files(self):
+        rules = _dockerignore_rules()
+        self.assertTrue(_dockerignored("apiv2/AGENTS.md", rules))
+        self.assertTrue(_dockerignored("AGENTS.md", rules))
+        self.assertFalse(_dockerignored("apiv2/__init__.py", rules))
+        self.assertFalse(_dockerignored("tools/metric_watcher.py", rules))
+        self.assertTrue(_dockerignored("tools/other.py", rules))
 
     def test_push_and_pull_request_filters_agree(self):
         self.assertEqual(
