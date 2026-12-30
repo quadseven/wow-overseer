@@ -44,6 +44,13 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      holder wears or would wear, never fire resistance gear the raid asks for,
      never quest items, and never when any required fact was unread (HOLD
      stays HOLD).
+     A third exit (gem/essence guild reserve and raid-seat lockboxes, #3731):
+     gems (class 3) with a vendor price and classic mithril/thorium essences
+     sell above a per-guild reserve (40 gems, 100 essences across bags and
+     banks) unless named by an open guild craft, the fire gear plan, raid
+     supplies, or a seat's quest; non-rogue raid-seat lockboxes with a vendor
+     price sell under `BAG_FLOOR` (8 free slots) with no mail. Both refuse
+     quality 3 and up, fire resistance, quest starters, and unread facts.
   3. Vendor only gray (quality 0) and junk.                           VENDOR
 
 `decide` is the whole policy: pure, rows in, a `Verdict` out. No MySQL, no
@@ -70,6 +77,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import bag_pressure
+import fireplan
 import raidsupply
 
 VENDOR = "VENDOR"
@@ -86,6 +94,50 @@ UNCOMMON = 2
 RARE = 3
 # Molten Core fire resistance gear entries: never vendored by full-banks exit.
 _FIRE_GEAR_ENTRIES = frozenset(g.entry for g in raidsupply.FIRE_GEAR)
+# Raid supplies and their crafting reagents: never counted as surplus.
+_RAID_SUPPLY_ENTRIES = frozenset(
+    {s.entry for s in raidsupply.SUPPLIES}
+    | {entry for s in raidsupply.SUPPLIES if s.make for entry, _n in s.make.reagents}
+)
+# Fire gear plan items, plans, crafted pieces, reagents, and turn-ins (#3731).
+FIRE_PLAN_ENTRIES = frozenset(
+    set(fireplan.ITEM_NAMES)
+    | {p.entry for p in fireplan.PLANS}
+    | {p.piece for p in fireplan.PLANS}
+    | {entry for p in fireplan.PLANS for entry, _n in p.reagents}
+    | {
+        entry
+        for _q, needs in (
+            fireplan.TURNINS + fireplan.NEUTRAL_TURNINS + (fireplan.FRIENDLY_TURNIN,)
+        )
+        for entry, _n in needs
+    }
+)
+# Per-guild unit reserves (bags + personal banks + guild bank) for Slice D (#3731).
+GEM_GUILD_RESERVE = 40
+ESSENCE_GUILD_RESERVE = 100
+# Mithril-age (40-50) and Thorium-age (50-60) elemental essences (#3731).
+# Elemental Fire (7068) stays in raidsupply.SUPPLIES; enchanting essences have
+# no vendor price and stay in craft_rhythm.
+CLASSIC_ESSENCE_ENTRIES = frozenset(
+    {
+        7075,  # Core of Earth
+        7076,  # Essence of Earth
+        7077,  # Heart of Fire
+        7078,  # Essence of Fire
+        7079,  # Globe of Water
+        7080,  # Essence of Water
+        7081,  # Breath of Wind
+        7082,  # Essence of Air
+        7972,  # Ichor of Undeath
+        10286,  # Heart of the Wild
+        12803,  # Living Essence
+        12808,  # Essence of Undeath
+    }
+)
+_GEM_CLASS = 3
+_TRADE_CLASS = 7
+_ROGUE_CLASS = 4
 _QUEST_CLASS = 12
 # item_template.class values the guild's trades and bags use: consumable,
 # container, gem, reagent, trade goods, recipe, quiver.
@@ -149,6 +201,16 @@ def _int(value):
         return None
 
 
+def guild_reserve_for_entry(item_class: int | None, entry: int | None) -> int:
+    """Per-guild unit reserve (bags + banks) for Slice D vendor surplus (#3731).
+    Returns 0 for entries outside the gem / classic-essence reserve rule."""
+    if item_class == _GEM_CLASS:
+        return GEM_GUILD_RESERVE
+    if item_class == _TRADE_CLASS and entry in CLASSIC_ESSENCE_ENTRIES:
+        return ESSENCE_GUILD_RESERVE
+    return 0
+
+
 def is_junk(row: dict) -> bool:
     """A gray item, or an item the game itself files as junk."""
     quality = _int(row.get("quality"))
@@ -158,6 +220,7 @@ def is_junk(row: dict) -> bool:
         quality == COMMON
         and _int(row.get("item_class")) == _JUNK_CLASS
         and _int(row.get("subclass")) == _JUNK_SUBCLASS
+        and (_int(row.get("lock_id")) or 0) <= 0
     )
 
 
@@ -253,6 +316,8 @@ def decide(
     house_closed: bool = False,
     recipe_learnable=None,
     full_banks_gear=None,
+    guild_reserve_surplus=None,
+    seat_lockbox_sell=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -312,6 +377,11 @@ def decide(
         quality == COMMON
         and not equipment
         and _int(row.get("item_class")) != _RECIPE_CLASS
+        and guild_reserve_for_entry(
+            _int(row.get("item_class")),
+            _int(row.get("entry") or row.get("item_entry")),
+        )
+        == 0
     ):
         return Verdict(VENDOR, "a common item no guild rule claims", bankable=True)
     if equipment and (
@@ -368,9 +438,72 @@ def decide(
         )
         if fallback is not None:
             return fallback
+    slice_d = _slice_d_vendor_exit(
+        row, quality, guild_reserve_surplus, seat_lockbox_sell
+    )
+    if slice_d is not None:
+        return slice_d
     if _int(row.get("item_class")) in _GUILD_USED_CLASSES:
         return _shelve(row, "the guild's trades use it", usable=True)
     return _shelve(row, "no guild member can use it", False, auction_value, enchanters)
+
+
+def _slice_d_common_guards(row: dict, quality: int) -> bool:
+    """Common hard guards for Slice D vendor exits (#3731): quality <= 2,
+    vendor price > 0, readable fire_res == 0, readable start_quest == 0."""
+    if quality > UNCOMMON or (_int(row.get("sell_price")) or 0) <= 0:
+        return False
+    fire_res = _int(row.get("fire_res"))
+    if fire_res is None or fire_res > 0:
+        return False
+    sq = _int(row.get("start_quest"))
+    return sq == 0
+
+
+def _guild_reserve_surplus_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is eligible for the gem/essence guild-reserve exit (#3731)."""
+    if not _slice_d_common_guards(row, quality):
+        return False
+    entry = _int(row.get("entry") or row.get("item_entry")) or 0
+    if guild_reserve_for_entry(_int(row.get("item_class")), entry) <= 0:
+        return False
+    return (
+        entry not in _FIRE_GEAR_ENTRIES
+        and entry not in FIRE_PLAN_ENTRIES
+        and entry not in _RAID_SUPPLY_ENTRIES
+    )
+
+
+def _seat_lockbox_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is a non-rogue raid-seat lockbox eligible to vendor (#3731)."""
+    if not _slice_d_common_guards(row, quality):
+        return False
+    if (
+        _int(row.get("item_class")) != _JUNK_CLASS
+        or (_int(row.get("lock_id")) or 0) <= 0
+    ):
+        return False
+    holder_class = _int(row.get("holder_class"))
+    return holder_class is not None and holder_class != _ROGUE_CLASS
+
+
+def _slice_d_vendor_exit(
+    row: dict, quality: int, guild_reserve_surplus, seat_lockbox_sell
+) -> Verdict | None:
+    """Gem/essence guild-reserve exit or non-rogue raid-seat lockbox exit (#3731)."""
+    if (
+        guild_reserve_surplus is not None
+        and _guild_reserve_surplus_safe(row, quality)
+        and bool(guild_reserve_surplus(row))
+    ):
+        return Verdict(VENDOR, "guild gem/essence stock above reserve (#3731)")
+    if (
+        seat_lockbox_sell is not None
+        and _seat_lockbox_safe(row, quality)
+        and bool(seat_lockbox_sell(row))
+    ):
+        return Verdict(VENDOR, "non-rogue raid seat lockbox under bag floor (#3731)")
+    return None
 
 
 def _surplus_green_gear_verdict(

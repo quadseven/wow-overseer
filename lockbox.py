@@ -143,6 +143,18 @@ def boxes_from_rows(rows) -> list:
     return out
 
 
+def self_plan(boxes, pickers) -> Plan:
+    """Self-only lockbox plan for rogue raid seats (#3731): unlock or open own
+    boxes when the holder can pick them, with zero hands, mail, or sales."""
+    by_name = {p.name: p for p in pickers}
+    unlock, opens = set(), set()
+    for box in sorted(boxes, key=lambda b: (b.holder, b.guid)):
+        holder = by_name.get(box.holder)
+        if holder is not None and holder.can_pick(box):
+            (opens if box.unlocked else unlock).add(box.holder)
+    return Plan(unlock=tuple(sorted(unlock)), open=tuple(sorted(opens)))
+
+
 def plan(boxes, pickers, trigger: int) -> Plan:
     """Route every box. `trigger` is `bag_pressure.TOWN_RUN_FREE_SLOTS`."""
     by_name = {p.name: p for p in pickers}

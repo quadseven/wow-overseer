@@ -197,6 +197,12 @@ class Extras:
     # True/False when a caller (e.g. seatbags) already evaluated whether the
     # guild bank was read as full before clearing guild_free; None derives it.
     guild_bank_full: bool | None = None
+    # Slice D (#3731): member -> guild_id and (guild_id, entry) -> units across
+    # bags + personal banks + guild bank; None fails closed.
+    member_guilds: Mapping[str, int] | None = None
+    guild_entry_totals: Mapping[tuple, int] | None = None
+    # True when planning raid seats (`seatbags.plan_for`).
+    seat_mode: bool = False
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -341,6 +347,8 @@ def build_stacks(
                 required_skill=_int(t.get("required_skill"), 0),
                 allowable_class=_int(t.get("allowable_class"), -1),
                 spell_id=_int(t.get("spell_id"), 0),
+                start_quest=t.get("start_quest"),
+                lock_id=t.get("lock_id"),
                 quest_needed=(bool(row["quest_item"]) if "quest_item" in row else None),
             )
         )
@@ -386,6 +394,7 @@ def _context(
     *,
     family: str = "",
     free_slots=None,
+    members=(),
 ) -> itemplan.Context:
     guild_full = (
         extras.guild_bank_full
@@ -415,6 +424,12 @@ def _context(
         guild_bank_full=guild_full,
         worn_read=verdicts is not None and not extras.drive_unread,
         free_slots_read=_free_slots_read(free_slots),
+        member_guilds=extras.member_guilds,
+        guild_entry_totals=extras.guild_entry_totals,
+        guild_craft_entries=itemplan.guild_open_craft_entries(
+            members, extras.guild_roster, extras.family_skills
+        ),
+        seat_mode=bool(extras.seat_mode),
     )
 
 
@@ -464,7 +479,14 @@ def banked_plan(
         skills=extras.family_skills,
     )
     verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
-    ctx = _context(extras, verdicts, verdict_keys, family=family, free_slots=free_slots)
+    ctx = _context(
+        extras,
+        verdicts,
+        verdict_keys,
+        family=family,
+        free_slots=free_slots,
+        members=members,
+    )
     plan_ = itemplan.plan(stacks, members, ctx)
     return plan_, list(zip(stacks, banked_rows, strict=True))
 
@@ -936,7 +958,14 @@ def shadow(
         skills=extras.family_skills,
     )
     verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
-    ctx = _context(extras, verdicts, verdict_keys, family=family, free_slots=free_slots)
+    ctx = _context(
+        extras,
+        verdicts,
+        verdict_keys,
+        family=family,
+        free_slots=free_slots,
+        members=members,
+    )
     plan_ = itemplan.plan(stacks, members, ctx)
     rows_by_key = {s.key: r for s, r in zip(stacks, rows, strict=True)}
     opinions = _opinions(rows, sales, keep_names, bank_keeps, clear)

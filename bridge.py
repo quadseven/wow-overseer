@@ -153,6 +153,7 @@ import gearscore
 import holdings
 import hunterpet
 import interview
+import itemplan_data
 import itemplan_reads
 import itemplan_shadow
 import itemplan
@@ -28092,6 +28093,41 @@ class Bridge(discord.Client):
             _drop_class_plan(self, cohort)
             return
         await self._start_guild_job_pass(cohort, facts, members)
+        try:
+            await self._open_seat_rogue_lockboxes(members)
+        except Exception:
+            log.exception("lockbox: seat rogue open pass failed; retrying next cycle")
+
+    async def _open_seat_rogue_lockboxes(self, members) -> None:
+        """Online, alive, out-of-combat rogue raid seats open their own lockboxes (#3731).
+
+        Never hands or mails lockboxes between seats (`lockbox.self_plan`).
+        """
+        rogues = sorted(
+            m.name
+            for m in members
+            if seatbags.is_seat(m)
+            and m.online
+            and m.alive
+            and not m.in_combat
+            and int(m.class_id or 0) == lockbox.ROGUE
+        )
+        if not rogues:
+            return
+        boxes = lockbox.boxes_from_rows(
+            await asyncio.to_thread(_fetch_lockboxes, rogues)
+        )
+        if not boxes:
+            return
+        free_slots = {
+            m.name: int(m.free_slots or 0) for m in members if m.name in rogues
+        }
+        pickers = await asyncio.to_thread(_fetch_lock_pickers, rogues, free_slots)
+        locks = lockbox.self_plan(boxes, pickers)
+        if not (locks.unlock or locks.open):
+            return
+        seen = await asyncio.to_thread(_recent_lockbox_keys, LOCKBOX_RETRY_MINUTES)
+        await self._pick_lockboxes(locks, seen)
 
     async def _hold_called_raid_seats(self) -> None:
         """Put the seats a raid has called into the register every guild walk
@@ -48122,6 +48158,7 @@ _EPIC_FACTS_SQL = (
     "it.RequiredSkill AS required_skill, it.spellid_2 AS spell_id, "
     "it.RequiredSkillRank AS required_skill_rank, "
     "it.startquest AS start_quest, "
+    "it.lockid AS lock_id, ii.count AS count, "
     "it.RequiredReputationFaction AS required_reputation, "
     # What the policy cannot judge about a bound piece (boundgear.py, #1592).
     "it.fire_res AS fire_res, it.itemset AS itemset, "
@@ -48679,6 +48716,122 @@ def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
     return _holder_full_banks_for_gear(holder)
 
 
+def _guild_open_crafts_for(holder: str) -> frozenset | None:
+    """Item entries named by any open craft of `holder`'s guild, or None on read error."""
+    cache = _plan_cache()
+    if cache is not None and holder in cache.get("guild_open_crafts", {}):
+        return cache["guild_open_crafts"][holder]
+    roster = _guild_recipe_trades(holder)
+    if not roster:
+        return None
+    guild_roster = tuple(
+        (m.name, itemplan.TRADE_OF_SKILL[line], int(val), bool(m.online))
+        for m in roster
+        for line, val in (m.skills or {}).items()
+        if line in itemplan.TRADE_OF_SKILL and line != itemplan.FISHING and int(val or 0) > 0
+    )
+    crafts = itemplan.guild_open_craft_entries((), guild_roster)
+    if cache is not None:
+        cache.setdefault("guild_open_crafts", {})[holder] = crafts
+    return crafts
+
+
+def _guild_id_for_holder(holder: str, cache) -> int | None:
+    """Guild id for `holder` (cached per plan), or None if absent/unread."""
+    if cache is not None and holder in cache.get("member_guild", {}):
+        return cache["member_guild"][holder]
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(itemplan_data.MEMBER_GUILDS_SQL % "%s", [holder])
+        mg = itemplan_data.member_guilds([dict(r) for r in cur.fetchall()])
+    guild_id = mg.get(holder)
+    if cache is not None and guild_id is not None:
+        cache.setdefault("member_guild", {})[holder] = guild_id
+    return guild_id
+
+
+def _guild_entry_total_for(holder: str, entry: int) -> int | None:
+    """Total units of `entry` across `holder`'s guild bags, personal banks, and guild bank."""
+    cache = _plan_cache()
+    try:
+        guild_id = _guild_id_for_holder(holder, cache)
+        if guild_id is None:
+            return None
+        key = (guild_id, int(entry))
+        if cache is not None and key in cache.get("guild_entry_totals", {}):
+            return cache["guild_entry_totals"][key]
+        with _connect() as conn, conn.cursor() as cur:
+            sql = itemplan_data.GUILD_ENTRY_TOTALS_SQL % ("%s", "%s", "%s", "%s")
+            cur.execute(sql, [guild_id, int(entry), guild_id, int(entry)])
+            totals = itemplan_data.guild_entry_totals([dict(r) for r in cur.fetchall()])
+            total = totals.get(key)
+    except (pymysql.err.MySQLError, OSError):
+        log.warning("loot policy: guild entry total unreadable for %s entry %s", holder, entry)
+        return None
+    if cache is not None and total is not None:
+        cache.setdefault("guild_entry_totals", {})[key] = total
+    return total
+
+
+def _is_guild_reserve_surplus(holder: str, row: dict) -> bool:
+    """Gem/essence guild-reserve surplus judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    entry = lootpolicy._int(row.get("entry") or row.get("item_entry")) or 0
+    reserve = lootpolicy.guild_reserve_for_entry(
+        lootpolicy._int(row.get("item_class")), entry
+    )
+    if reserve <= 0 or entry in itemplan.FIRE_PLAN_ENTRIES or entry in itemplan.raid_entries():
+        return False
+    crafts = _guild_open_crafts_for(holder)
+    if crafts is None or entry in crafts:
+        return False
+    total = _guild_entry_total_for(holder, entry)
+    if total is None:
+        return False
+    stack_count = lootpolicy._int(row.get("count"))
+    if stack_count is None or stack_count <= 0:
+        return False
+    return total - stack_count >= reserve
+
+
+_ALL_SEAT_NAMES = frozenset().union(
+    *(seatbags.seat_names(g) for g in raidteams.GROUPS)
+)
+
+
+def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
+    """Non-rogue raid-seat lockbox vendor exit judge for `lootpolicy.decide` (#3731)."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    holder_class = lootpolicy._int(row.get("holder_class"))
+    if holder_class is None or holder_class == lockbox.ROGUE:
+        return False
+    if holder not in _ALL_SEAT_NAMES:
+        return False
+    cache = _plan_cache()
+    if holder in _cached_enabled_roster_names(cache):
+        return False
+    if cache is not None and holder in cache.get("seat_lockbox_under_floor", {}):
+        return cache["seat_lockbox_under_floor"][holder]
+    try:
+        free_map = _fetch_free_slots([holder])
+        under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+    except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+        log.warning("loot policy: could not read free slots for seat lockbox %s", holder)
+        return False
+    if cache is not None:
+        cache.setdefault("seat_lockbox_under_floor", {})[holder] = under_floor
+    return under_floor
+
+
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
@@ -48832,6 +48985,8 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     starter_judge = globals().get("_is_grey_starter")
     recipe_judge = globals().get("_is_recipe_learnable")
     full_banks_judge = globals().get("_is_full_banks_gear_exit")
+    reserve_judge = globals().get("_is_guild_reserve_surplus")
+    lockbox_judge = globals().get("_is_seat_lockbox_sell")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -48858,6 +49013,8 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         house_closed=house_closed,
         recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
         full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
+        guild_reserve_surplus=(lambda item: reserve_judge(holder, item)) if reserve_judge else None,
+        seat_lockbox_sell=(lambda item: lockbox_judge(holder, item)) if lockbox_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
