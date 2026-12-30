@@ -13712,6 +13712,10 @@ class Bridge(discord.Client):
         # across restarts.
         self._guild_still: dict = {}
         self._guild_still_restored: bool = False
+        # name -> monotonic timestamp when an idle guild member entered
+        # Blackrock Mountain without an order (#2571). In memory so a deploy
+        # begins every five-minute timer anew.
+        self._blackrock_idle_since: dict = {}
         # name -> why the last pass started nothing for a member standing still.
         self._guild_still_why: dict = {}
         # THE STARTING LANDS' RANDOM BOTS' STANDS (standstill.start_land_*,
@@ -28137,6 +28141,31 @@ class Bridge(discord.Client):
         # synchronous plan, the stretch that once blocked the gateway 40 s.
         members = await asyncio.to_thread(
             _with_fallback_vendors, members, facts["recent"])
+        all_plan_members = list(members) + list(facts.get("class_candidates") or ())
+        crater_grouped, crater_in_run, crater_raid_guilds = await asyncio.to_thread(
+            _fetch_blackrock_idle_context, all_plan_members)
+        ferry_guilds = set((getattr(self, "_raid_ferry_live", None) or {}).keys())
+        called_names = (
+            set(facts.get("raid_called") or ())
+            | set(self._claims.walks.holders().get(claims.RAID_ORDER, ()))
+        )
+        called_guilds = {
+            m.guild for m in all_plan_members if m.name in called_names and m.guild
+        }
+        raid_active_guilds = crater_raid_guilds | ferry_guilds | called_guilds
+        blackrock_now = time.monotonic()
+        self._blackrock_idle_since = guildjobs.track_blackrock_idle(
+            getattr(self, "_blackrock_idle_since", None) or {},
+            all_plan_members,
+            blackrock_now,
+            busy=busy,
+            recent=facts["recent"],
+            grouped=crater_grouped,
+            in_run=crater_in_run,
+            raid_active_guilds=raid_active_guilds,
+        )
+        blackrock_idle = guildjobs.blackrock_idle_minutes(
+            self._blackrock_idle_since, blackrock_now)
         plan_started = time.perf_counter()
         plan = guildjobs.plan(
             members, sale_ok=sale_ok,
@@ -28180,7 +28209,11 @@ class Bridge(discord.Client):
             loops=facts.get("death_loops"),
             risks=facts.get("death_risks"),
             avoided=facts.get("death_avoided"),
-            idle_shut=facts.get("death_idle_shut"))
+            idle_shut=facts.get("death_idle_shut"),
+            blackrock_idle=blackrock_idle,
+            grouped=crater_grouped,
+            in_run=crater_in_run,
+            raid_active_guilds=raid_active_guilds)
         log.info("guild jobs: the plan took %.2f s on the event loop for %d "
                  "member(s)%s", time.perf_counter() - plan_started, len(members),
                  _family_label(cohort))
@@ -51186,6 +51219,55 @@ def _low_rung_room(guild, master, crafter_names) -> "lowrung.Room":
     except (pymysql.err.MySQLError, OSError):
         log.exception("low rung feed: %s's room is unreadable; it is fed nothing", guild)
         return lowrung.Room()
+
+
+def _fetch_blackrock_idle_context(members) -> tuple[set, set, set]:
+    """(grouped_names, in_run_names, raid_active_guilds) for members currently
+    standing inside Blackrock Mountain (#2571).
+
+    Returns empty sets with zero DB queries when nobody is in the crater box.
+    Fails closed (marks crater members as in_run) if a DB read fails so an
+    unreadable state never evacuates a grouped or raiding character.
+    """
+    crater_names = [
+        m.name for m in (members or ())
+        if m.online and guildjobs.in_blackrock_crater(m.map_id, m.x, m.y)
+    ]
+    if not crater_names:
+        return set(), set(), set()
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            placeholders = ",".join(["%s"] * len(crater_names))
+            cur.execute(
+                "SELECT DISTINCT c.name AS name FROM characters c "  # noqa: S608 - placeholders only
+                "JOIN group_member gm ON gm.memberGuid = c.guid "
+                "WHERE c.name IN (%s)" % placeholders,
+                crater_names,
+            )
+            grouped = {str(r["name"]) for r in cur.fetchall() if r.get("name")}
+            in_run = set(_guild_run_state_names(cur, (guildrun.QUEUED, guildrun.INSIDE)))
+            cur.execute(
+                "SELECT DISTINCT q.keyword AS keyword, g.name AS guild "
+                "FROM overseer_dungeon_queue q "
+                "JOIN overseer_roster r "
+                "ON r.family COLLATE utf8mb4_unicode_ci = q.family COLLATE utf8mb4_unicode_ci "
+                "JOIN characters c ON c.name = r.name COLLATE utf8mb4_bin "
+                "JOIN guild_member gm ON gm.guid = c.guid "
+                "JOIN guild g ON g.guildid = gm.guildid "
+                "WHERE q.status = 'active'"
+            )
+            raid_guilds = {
+                str(r["guild"])
+                for r in cur.fetchall()
+                if r.get("guild") and raidrun.is_raid(str(r.get("keyword") or ""))
+            }
+            return grouped, in_run, raid_guilds
+    except pymysql.err.MySQLError as exc:
+        log.warning(
+            "blackrock idle evac: context unreadable (%s); skipping evac this pass",
+            exc,
+        )
+        return set(), set(crater_names), set()
 
 
 def _fetch_active_raid_seats() -> frozenset:
