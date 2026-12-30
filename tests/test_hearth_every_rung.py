@@ -13,6 +13,7 @@ The positions and members are invented.
 """
 
 import ast
+import dataclasses
 import pathlib
 import unittest
 from unittest import mock
@@ -135,6 +136,22 @@ def by_the_dead_class_crossing(m):
         return guildjobs._cross_step(m, move, (died,))[0]
 
 
+def by_blackrock_idle(m):
+    # Shift m to the eastern edge of the Blackrock crater so bound(41.0) lands
+    # outside the crater (>40y away -> hearth) while bound(23.0) stays within
+    # 40y of its bind (stone_step returns None).
+    shifted = dataclasses.replace(
+        m,
+        map_id=guildjobs.BLACKROCK_CRATER_MAP,
+        x=-7130.0,
+        y=-1080.0,
+        home_map=guildjobs.BLACKROCK_CRATER_MAP,
+        home_x=-7130.0 + (m.home_x - m.x),
+        home_y=-1080.0,
+    )
+    return guildjobs.blackrock_idle_step(shifted, idle_minutes=6.0)
+
+
 RUNGS = {
     "death_loop_hearth": by_the_death_loop,
     "hearth_step": by_the_failed_gear_walk,
@@ -144,6 +161,7 @@ RUNGS = {
     "_sale_vendor_fallback": by_the_sale_vendor_fallback,
     "level_cross_step": by_the_dead_crossing,
     "_cross_step": by_the_dead_class_crossing,
+    "blackrock_idle_step": by_blackrock_idle,
 }
 
 

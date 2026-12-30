@@ -561,6 +561,8 @@ COOLDOWN_MINUTES = {
     classreagents.ACTION: classreagents.COOLDOWN_MINUTES,
     # A hunter's walk to a beast and its Tame Beast (hunterpet.py).
     hunterpet.ACTION: hunterpet.COOLDOWN_MINUTES,
+    # Evacuating an idle guild member out of Blackrock Mountain (#2571).
+    "blackrock-evac": 15,
 }
 
 # A TRAINER WALK THAT KEEPS FAILING IS ASKED LESS OFTEN (#766). Measured on the
@@ -6685,6 +6687,10 @@ def _plan(
     campaign="",
     family_members=(),
     family_danger=None,
+    blackrock_idle=None,
+    grouped=(),
+    in_run=(),
+    raid_active_guilds=(),
 ) -> JobsPlan:
     """Every member's job this pass, and the steps to start.
 
@@ -6808,6 +6814,10 @@ def _plan(
         idle_shut=idle_shut,
         bags=bags,
         campaign=campaign,
+        blackrock_idle=blackrock_idle or {},
+        grouped=frozenset(str(n) for n in (grouped or ())),
+        in_run=frozenset(str(n) for n in (in_run or ())),
+        raid_active_guilds=frozenset(str(g) for g in (raid_active_guilds or ())),
     )
     state = _PlannerState(
         counters=_plan_counters(),
@@ -6826,6 +6836,7 @@ def _plan(
     _plan_members(inputs, state)
     _grant_crossings(inputs, state)
     _start_standing_steps(inputs, state)
+    _evacuate_blackrock_idlers(inputs, state)
     return _finish_plan(inputs, state)
 
 
@@ -6873,6 +6884,10 @@ class _PlanInputs:
     idle_shut: Any
     bags: Any
     campaign: Any
+    blackrock_idle: Any = None
+    grouped: Any = frozenset()
+    in_run: Any = frozenset()
+    raid_active_guilds: Any = frozenset()
 
 
 @dataclass
@@ -15181,6 +15196,266 @@ def stone_step(m, said, onward=()):
         return None
     row = guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
     return guildcorps.Step(m.name, "hearth", 0, said, rows=(row, *onward))
+
+
+# NOBODY IDLES IN BLACKROCK MOUNTAIN (#2571). Measured from 254 magma deaths
+# over seven days (x -7948.4..-7204.7, y -1324.3..-788.8) and the four
+# Blackrock Mountain dungeon/raid doors in entrances.json (229/469, 230, 409),
+# widened by ~50 yards while staying well clear of Flame Crest, Morgan's Vigil,
+# and Thorium Point.
+BLACKROCK_CRATER_MAP = 0
+BLACKROCK_CRATER_X = (-8000.0, -7120.0)
+BLACKROCK_CRATER_Y = (-1380.0, -740.0)
+BLACKROCK_IDLE_MINUTES = 5
+BLACKROCK_EVAC_LIMIT = 6
+BLACKROCK_EVAC_ACTION = "blackrock-evac"
+BLACKROCK_CAMP_HUB = {
+    levelroute.HORDE: "burning",
+    levelroute.ALLIANCE: "burning-a",
+}
+
+
+def in_blackrock_crater(map_id, x, y) -> bool:
+    """True when (map_id, x, y) lies inside the open-world Blackrock Mountain
+    crater box (including its dungeon/raid doors)."""
+    if map_id is None or x is None or y is None:
+        return False
+    return (
+        int(map_id) == BLACKROCK_CRATER_MAP
+        and BLACKROCK_CRATER_X[0] <= float(x) <= BLACKROCK_CRATER_X[1]
+        and BLACKROCK_CRATER_Y[0] <= float(y) <= BLACKROCK_CRATER_Y[1]
+    )
+
+
+def _has_open_order(name: str, recent) -> bool:
+    """True when `name` has an in-flight overseer_command row in `recent`."""
+    return any(
+        r.name == name
+        and r.status in IN_FLIGHT_STATUSES
+        and int(r.age_minutes) < WALK_IN_FLIGHT_MINUTES
+        for r in (recent or ())
+    )
+
+
+def track_blackrock_idle(
+    since: dict,
+    members,
+    now: float,
+    *,
+    busy=(),
+    recent=(),
+    grouped=(),
+    in_run=(),
+    raid_active_guilds=(),
+) -> dict:
+    """Refresh the in-memory clock of when each idle guild character entered the
+    Blackrock Mountain crater box without an order (#2571).
+
+    The five-minute timer starts when a member is first seen inside the crater
+    without an order, group, run, or live guild raid order; leaving the box or
+    receiving any order clears its entry. Kept in memory so a deploy begins
+    every timer anew.
+    """
+    prev = dict(since or {})
+    busy_set = {str(n) for n in (busy or ())}
+    grouped_set = {str(n) for n in (grouped or ())}
+    run_set = {str(n) for n in (in_run or ())}
+    raid_guilds = {str(g) for g in (raid_active_guilds or ())}
+    out = {}
+    for m in members or ():
+        if (
+            not m.online
+            or not m.alive
+            or m.in_combat
+            or m.role == FAMILY
+            or not in_blackrock_crater(m.map_id, m.x, m.y)
+            or m.name in busy_set
+            or m.name in grouped_set
+            or m.name in run_set
+            or (bool(m.guild) and m.guild in raid_guilds)
+            or _has_open_order(m.name, recent)
+        ):
+            continue
+        out[m.name] = prev.get(m.name, float(now))
+    return out
+
+
+def blackrock_idle_minutes(since: dict, now: float) -> dict:
+    """name -> minutes spent idle inside Blackrock Mountain."""
+    return {
+        name: max(0.0, (float(now) - float(ts)) / 60.0)
+        for name, ts in (since or {}).items()
+    }
+
+
+def _blackrock_camp_master(m, leveling):
+    """Nearest side camp HubMaster (Flame Crest for Horde, Morgan's Vigil for
+    Alliance) from `leveling.masters`, or None when unavailable."""
+    if leveling is None:
+        return None
+    side = guildlevel.side_of(m.race)
+    hub_key = BLACKROCK_CAMP_HUB.get(side)
+    if not hub_key:
+        return None
+    return (getattr(leveling, "masters", None) or {}).get(hub_key)
+
+
+def blackrock_idle_step(
+    m,
+    *,
+    idle_minutes,
+    recent=(),
+    leveling=None,
+    cap=guildroute.MAIL_RUN_YARDS,
+    grouped=False,
+    in_run=False,
+    raid_active=False,
+    busy=(),
+):
+    """Move an idle guild member out of Blackrock Mountain (#2571), or None.
+
+    Prefers the member's own hearthstone when off cooldown and bound outside
+    the crater; otherwise walks to the nearest camp of its side (Horde Flame
+    Crest, Alliance Morgan's Vigil). Never touches roster family members,
+    dead/fighting/offline members, members with an open order, grouped
+    members, members in a run, or guilds with a live raid order.
+    """
+    if (
+        not m.online
+        or not m.alive
+        or m.in_combat
+        or m.role == FAMILY
+        or m.attune is not None
+        or grouped
+        or in_run
+        or raid_active
+        or m.name in (busy or ())
+        or (leveling is not None and m.name in (getattr(leveling, "roster", ()) or ()))
+        or not in_blackrock_crater(m.map_id, m.x, m.y)
+        or float(idle_minutes or 0.0) < BLACKROCK_IDLE_MINUTES
+        or _has_open_order(m.name, recent)
+        or _cooling(m, BLACKROCK_EVAC_ACTION, recent)
+    ):
+        return None
+
+    home_outside = (
+        m.home_map is not None
+        and int(m.home_map) == BLACKROCK_CRATER_MAP
+        and not in_blackrock_crater(m.home_map, m.home_x, m.home_y)
+    )
+    if home_outside and not _cooling(m, "hearth", recent):
+        said = "%s: idle in Blackrock Mountain for %dm; hearthing out" % (
+            m.name,
+            int(idle_minutes),
+        )
+        hearth = stone_step(m, said)
+        if hearth is not None:
+            return hearth
+
+    master = _blackrock_camp_master(m, leveling)
+    if master is None:
+        return None
+    camp = (
+        "Flame Crest"
+        if guildlevel.side_of(m.race) == levelroute.HORDE
+        else "Morgan's Vigil"
+    )
+    said = "%s: idle in Blackrock Mountain for %dm; walking to %s" % (
+        m.name,
+        int(idle_minutes),
+        camp,
+    )
+    row = guildcorps.Row(
+        "job",
+        "walk-to-spawn creature:%d%s" % (int(master.spawn), _cap_word(cap)),
+        "",
+        source_for(BLACKROCK_EVAC_ACTION, m.name),
+    )
+    return guildcorps.Step(
+        m.name, BLACKROCK_EVAC_ACTION, int(master.spawn), said, rows=(row,)
+    )
+
+
+def _class_quest_in_blackrock(m, book) -> bool:
+    """True when `m` holds or owes a class quest whose objective spawns lie
+    inside Blackrock Mountain."""
+    if book is None:
+        return False
+    qids = {int(q) for q in (m.quest_log or ()) if int(q) in book.quests}
+    owed = classquest.owed(book, m)
+    if owed is not None and owed.quest in book.quests:
+        qids.add(owed.quest)
+    for qid in qids:
+        quest = book.quests[qid]
+        spawns = (
+            *quest.starters,
+            *quest.enders,
+            *quest.fields,
+            *quest.source_fields,
+            *(s for u in quest.uses for s in u.spots),
+        )
+        if any(
+            in_blackrock_crater(
+                getattr(s, "map_id", None),
+                getattr(s, "x", None),
+                getattr(s, "y", None),
+            )
+            for s in spawns
+        ):
+            return True
+    return False
+
+
+def _evacuate_blackrock_idlers(inputs, state) -> None:
+    """Evacuate up to BLACKROCK_EVAC_LIMIT idle guild members out of Blackrock
+    Mountain after all active class-quest, attunement, raid-seat, and standing
+    steps have been planned (#2571)."""
+    idle_map = inputs.blackrock_idle or {}
+    if not idle_map:
+        return
+    started = {step.holder for step in state.steps}
+    family_names = (
+        set(inputs.family_candidates)
+        | {m.name for m in inputs.family_members}
+        | (
+            set(getattr(inputs.leveling, "roster", ()) or ())
+            if inputs.leveling is not None
+            else set()
+        )
+    )
+    evacuated = 0
+    for member in _all_plan_members(inputs):
+        if evacuated >= BLACKROCK_EVAC_LIMIT:
+            break
+        if (
+            member.name in started
+            or member.name in family_names
+            or member.name in state.class_holds
+            or member.name in inputs.doors
+            or _class_quest_in_blackrock(member, inputs.classes)
+        ):
+            continue
+        minutes = idle_map.get(member.name)
+        if not minutes:
+            continue
+        step = blackrock_idle_step(
+            member,
+            idle_minutes=minutes,
+            recent=inputs.recent,
+            leveling=inputs.leveling,
+            cap=inputs.cap,
+            grouped=member.name in inputs.grouped,
+            in_run=member.name in inputs.in_run,
+            raid_active=member.guild in inputs.raid_active_guilds,
+            busy=state.busy,
+        )
+        if step is None:
+            continue
+        state.steps.append(step)
+        state.busy.add(member.name)
+        state.lines[member.name] = step.said
+        started.add(member.name)
+        evacuated += 1
 
 
 # The longest reason the stuck list shows for one member.
