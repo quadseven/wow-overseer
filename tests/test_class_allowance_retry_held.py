@@ -126,10 +126,15 @@ class TheSameAskAgain(unittest.TestCase):
     """A class hunt refused for good is held as long as the bridge holds it,
     and a hunt the plan moved to another pack is not held here."""
 
-    def hunt_row(self, guid, age):
+    def hunt_row(
+        self,
+        guid,
+        age,
+        reason="the way to the spawn crosses the other side's ground",
+    ):
         body = (
-            '{"outcome":"refused","reason":"the way to the spawn crosses the '
-            'other side\'s ground","retryable":false,"transient":false}'
+            '{"outcome":"refused","reason":"%s","retryable":false,"transient":false}'
+            % reason
         )
         return {
             "id": 2224207,
@@ -147,8 +152,16 @@ class TheSameAskAgain(unittest.TestCase):
         return class_plan([hunter], b=book(), recent=recent)
 
     def test_the_same_hunt_waits_out_the_bridge_hold(self):
+        # A permanent refusal that is not a spawn refusal keeps the planner on
+        # the same pack, so retry_held holds it for the bridge's permanent wait.
         age = classquest.SPAWN_REFUSED_MINUTES
-        rows = [self.hunt_row(4788, age)]
+        rows = [
+            self.hunt_row(
+                4788,
+                age,
+                reason="character stands in Outland or Northrend, outside the classic world",
+            )
+        ]
         self.assertEqual(retrygate.hold(rows).kind, retrygate.PERMANENT)
         result = self.plan(rows)
         self.assertEqual(class_steps(result), [])

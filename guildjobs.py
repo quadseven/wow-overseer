@@ -10690,14 +10690,20 @@ def _far_class_walk(m, spot, cap) -> bool:
     return _yards(m.x, m.y, spot.x, spot.y) > guildroute.TRAINER_WALK_YARDS
 
 
-def refused_marks(name, recent, action=classquest.ACTION) -> dict:
-    """spawn id -> minutes since the newest evidence that the spawn is out of
-    reach of this member: a walk to it that the module refused or that ended
-    short (classquest.SPAWN_REFUSALS), still inside its hold (a stall or a death
-    SPAWN_SHORT_MINUTES, the rest SPAWN_REFUSED_MINUTES) and written after
-    classquest.TRIED_EPOCH. Only the walk rows of `action` count, as in
-    deadly_ways."""
+def _permanent_spawn_refusal(r) -> bool:
+    """Whether a spawn walk refusal is held by retrygate for PERMANENT_MINUTES."""
+    if r.result:
+        return retrygate.permanent(retrygate.tried(_gate_row(r)))
+    return bool(r.refusal) and not r.retryable
+
+
+def _refused_spawn_marks(name, recent, action=classquest.ACTION) -> tuple[dict, set]:
+    """(marks, permanent): spawn id -> minutes since the newest evidence that
+    the spawn is out of reach of this member, plus the subset of class-quest
+    spawns refused for good (held for retrygate.PERMANENT_MINUTES instead of
+    classquest.SPAWN_REFUSED_MINUTES; other actions keep SPAWN_REFUSED_MINUTES)."""
     marks = {}
+    permanent = set()
     for r in recent or ():
         if (
             r.name != name
@@ -10709,17 +10715,32 @@ def refused_marks(name, recent, action=classquest.ACTION) -> dict:
             continue
         age = int(r.age_minutes)
         short = r.reason in classquest.SPAWN_SHORT_REFUSALS
-        hold = (
-            classquest.SPAWN_SHORT_MINUTES
-            if short
-            else classquest.SPAWN_REFUSED_MINUTES
-        )
+        perm = action == classquest.ACTION and not short and _permanent_spawn_refusal(r)
+        if short:
+            hold = classquest.SPAWN_SHORT_MINUTES
+        elif perm:
+            hold = retrygate.PERMANENT_MINUTES
+        else:
+            hold = classquest.SPAWN_REFUSED_MINUTES
         if age < hold:
             marks[r.spawn] = min(age, marks.get(r.spawn, age))
+            if perm:
+                permanent.add(r.spawn)
     # A spawn the member has died on the way to more than once is left long.
     for spawn, (_deaths, newest) in deadly_ways(name, recent, action).items():
         marks[spawn] = min(newest, marks.get(spawn, newest))
-    return marks
+    return marks, permanent
+
+
+def refused_marks(name, recent, action=classquest.ACTION) -> dict:
+    """spawn id -> minutes since the newest evidence that the spawn is out of
+    reach of this member: a walk to it that the module refused or that ended
+    short (classquest.SPAWN_REFUSALS), still inside its hold (a stall or a death
+    SPAWN_SHORT_MINUTES, a class-quest refusal for good
+    retrygate.PERMANENT_MINUTES, the rest SPAWN_REFUSED_MINUTES) and written
+    after classquest.TRIED_EPOCH. Only the walk rows of `action` count, as in
+    deadly_ways."""
+    return _refused_spawn_marks(name, recent, action)[0]
 
 
 def deadly_ways(name, recent, action=classquest.ACTION) -> dict:
@@ -10798,12 +10819,17 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
     nearest pack at once, not after two failed walks and a half hour.
 
     A spawn of a creature the member hunted and killed since the mark is not
-    left. When every pack is left, the one left longest is asked again once its
-    mark is classquest.SPAWN_RETRY_MINUTES old."""
+    left. When every pack is left, the oldest non-permanent pack is asked again
+    once its mark is classquest.SPAWN_RETRY_MINUTES old; a spawn refused for
+    good stays avoided for retrygate.PERMANENT_MINUTES."""
     avoid, off = hunts.state(m.name, now) if hunts else ({}, frozenset())
-    marks = refused_marks(m.name, recent)
+    marks, permanent = _refused_spawn_marks(m.name, recent)
     if marks and book is not None:
-        killed = reached_hunt_entries(m.name, recent, classquest.SPAWN_REFUSED_MINUTES)
+        killed = reached_hunt_entries(
+            m.name,
+            recent,
+            max(classquest.SPAWN_REFUSED_MINUTES, retrygate.PERMANENT_MINUTES),
+        )
         entries = classquest.spawn_entries(book)
         marks = {
             g: age
@@ -10811,6 +10837,13 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
             if not (entries.get(g) in killed and killed[entries[g]] <= age)
         }
     marked = classquest.marked_places(book, marks) if marks and book else {}
+    rollable = (
+        classquest.marked_places(
+            book, {g: age for g, age in marks.items() if g not in permanent}
+        )
+        if marks and book
+        else {}
+    )
     merged = dict(avoid)
     _leave_resting(m, book, resting_entries(m.name, recent, book), merged)
     if not marked:
@@ -10819,7 +10852,9 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
         places = tuple(p[:3] for p in spots)
         left = tuple(dict.fromkeys(tuple(merged.get(quest, ())) + places))
         if quest in book.quests:
-            left = classquest.roll_oldest(m, book.quests[quest], left, spots)
+            left = classquest.roll_oldest(
+                m, book.quests[quest], left, rollable.get(quest, ())
+            )
         merged[quest] = left
     return merged, off
 
