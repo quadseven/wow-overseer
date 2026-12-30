@@ -3043,8 +3043,13 @@ def honor_potion_step(m, recent, cap):
 
 
 def raid_seat_step(m, recent, cap, far=None):
-    """The flight point Thorium Point first, then the Molten Core attunement."""
-    return flightpoint_step(m, recent, cap, far) or attune_step(m, recent, cap, far)
+    """The flight point Thorium Point, Molten Core attunement, then capital
+    honor combat potions (#2425)."""
+    return (
+        flightpoint_step(m, recent, cap, far)
+        or attune_step(m, recent, cap, far)
+        or honor_potion_step(m, recent, cap)
+    )
 
 
 def attune_step(m, recent, cap, far=None):
@@ -9588,9 +9593,6 @@ def _member_step(
     # THE RAID SEAT'S WALKS (#765, #4091): after what keeps the seat playing,
     # before its trades, PvP, post and ordinary job.
     step = raid_seat_step(m, recent, cap, far)
-    if step is not None:
-        return step, step.said, _join(quest_note, supply_note), gear_note
-    step = honor_potion_step(m, recent, cap)
     if step is not None:
         return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(
