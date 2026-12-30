@@ -39,6 +39,7 @@ import armory
 import auction
 import bankforecast
 import gearscore
+import itemplan
 
 # --- item template: binding and gear facts -----------------------------------
 
@@ -208,7 +209,12 @@ def verdict_rows(stacks, templates, characters) -> list:
                 "item_level": t["item_level"],
                 "req_level": t["req_level"],
                 "level": characters[s.holder][1],
+                "class_id": characters[s.holder][0],
+                "item_class": t["item_class"],
+                "subclass": t["subclass"],
+                "allowable_class": t.get("allowable_class", -1),
                 "resistance_only": bool(t.get("resistance_only")),
+                "key": s.key,
             }
         )
     return out
@@ -450,44 +456,103 @@ def _is_ilvl_upgrade(
     return all(ilvl > _worn_slot_ilvl(mine, slot) for slot in slots)
 
 
-def upgrade_verdicts(worn: dict, bag_rows, drive=None) -> dict:
-    """`itemplan.Context.gear_verdict`: {(member, entry): "wear"}.
+def _row_wearable(row: dict, itype: int, level: int) -> bool:
+    """Whether the holder's class can wear `row`, using `itemplan.wearable`."""
+    if "class_id" not in row:
+        return True
+    class_id = _int(row.get("class_id"))
+    item_class = _int(row.get("item_class"))
+    subclass = _int(row.get("subclass"))
+    allowable_class = _int(row.get("allowable_class"), -1)
+    if class_id is None or item_class is None or subclass is None:
+        return False
+    probe_stack = itemplan.Stack(
+        holder="",
+        loc=itemplan.BACKPACK,
+        entry=0,
+        name="",
+        item_class=item_class,
+        subclass=subclass,
+        quality=1,
+        count=1,
+        sell=0,
+        bind=itemplan.BIND_NONE,
+        allowable_class=allowable_class,
+    )
+    probe_member = itemplan.Member(name="", family="", level=level, class_id=class_id)
+    return itemplan.wearable(probe_stack, probe_member, inventory_type=itype)
 
-    A bag piece is "wear" when its item level beats the worn item in every
-    slot it can fill, or fills an empty slot, and its required level is within
-    the holder's reach (`req_level` <= `level`, both from the row). This is a
-    deliberately blunt signal: it keeps a probable upgrade carried and never
-    judges a piece as not better, so a doubtful piece gets no verdict and the
-    plan's other rules decide. `bag_rows` carry member, entry, inventory_type,
-    item_level, req_level and level; a row missing any is skipped.
 
-    `drive` is `equipscore.drive_verdicts`' answer, {member: {entry:
-    verdict}}, for the roster members whose equips the module's gear drive
-    makes (#2381). For a member in it, the drive's rule is the authority: a
-    piece is "wear" only when the drive would put it on, and item level is not
-    asked, so a piece the drive declines is never carried for ever as R4.
+def _parse_verdict_row(row) -> tuple | None:
+    try:
+        return (
+            str(row["member"]),
+            int(row["entry"]),
+            int(row["inventory_type"]),
+            int(row["item_level"]),
+            int(row["req_level"]),
+            int(row["level"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def upgrade_verdict_selection(
+    worn: dict, bag_rows, drive=None
+) -> tuple[dict, frozenset]:
+    """`({(member, entry): "wear"}, frozenset[Stack.key])` for carried gear.
+
+    For a member in `drive`, the drive's verdict is the authority. For every
+    other member (all raid seats), a bag piece gets "wear" only when:
+    - the holder's class can wear it (`itemplan.wearable`'s own table);
+    - its item level beats every worn slot it can fill and `req_level <= level`;
+    - it is not resistance-only; and
+    - a slot it can fill has not already been claimed by a higher-ilvl (or
+      earlier) piece for that holder (one piece / one copy per single slot;
+      two for rings, trinkets, and one-hand weapons). Extras get no verdict
+      and fall to the plan's other rules (fire resistance pieces keep R6).
     """
     drive = drive or {}
     out: dict = {}
-    for row in bag_rows or ():
-        try:
-            member = str(row["member"])
-            entry = int(row["entry"])
-            itype = int(row["inventory_type"])
-            ilvl = int(row["item_level"])
-            req = int(row["req_level"])
-            level = int(row["level"])
-        except (KeyError, TypeError, ValueError):
+    chosen_keys: set = set()
+    candidates_by_member: dict = {}
+    for idx, row in enumerate(bag_rows or ()):
+        parsed = _parse_verdict_row(row)
+        if parsed is None:
             continue
+        member, entry, itype, ilvl, req, level = parsed
         if member in drive:
             if drive[member].get(entry) == "wear":
                 out[(member, entry)] = "wear"
+                if "key" in row:
+                    chosen_keys.add(row["key"])
             continue
         if _row_resistance_only(row):
             continue
-        if _is_ilvl_upgrade(worn.get(member), entry, itype, ilvl, req, level):
+        if not _is_ilvl_upgrade(worn.get(member), entry, itype, ilvl, req, level):
+            continue
+        if not _row_wearable(row, itype, level):
+            continue
+        candidates_by_member.setdefault(member, []).append(
+            (-ilvl, entry, idx, itype, row.get("key"))
+        )
+    for member, candidates in candidates_by_member.items():
+        used_slots: set = set()
+        for _neg_ilvl, entry, _idx, itype, key in sorted(candidates):
+            slots = _SLOTS_FOR.get(itype, ())
+            free_slot = next((sl for sl in slots if sl not in used_slots), None)
+            if free_slot is None:
+                continue
+            used_slots.add(free_slot)
             out[(member, entry)] = "wear"
-    return out
+            if key is not None:
+                chosen_keys.add(key)
+    return out, frozenset(chosen_keys)
+
+
+def upgrade_verdicts(worn: dict, bag_rows, drive=None) -> dict:
+    """`itemplan.Context.gear_verdict`: {(member, entry): "wear"}."""
+    return upgrade_verdict_selection(worn, bag_rows, drive)[0]
 
 
 # --- auction prices --------------------------------------------------------
@@ -576,6 +641,7 @@ __all__ = [
     "known_spells_by_member",
     "open_quest_items",
     "quest_needs",
+    "upgrade_verdict_selection",
     "upgrade_verdicts",
     "verdict_rows",
     "worn_bags",
