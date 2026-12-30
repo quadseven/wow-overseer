@@ -33513,7 +33513,9 @@ class Bridge(discord.Client):
             can_form=spaced and in_flight < bounds.max_groups,
             campaigns=facts["campaigns"], records=records, cleared=cleared, lent=lent,
             recipes=facts.get("recipes"), door_runs=door_runs,
-            releasable_tanks=releasable_tanks)
+            releasable_tanks=releasable_tanks,
+            fire_asks_today=facts.get("fire_asks_today"),
+            fire_askers_today=facts.get("fire_askers_today", frozenset()))
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -42626,6 +42628,9 @@ def _fetch_guild_social_facts(bounds) -> dict:
                            if guarded else ()),
                 seats=familyseat.seats_played(facts["rows"]), guard=guarded,
                 holds=lend_held, crafting=crafting)
+        fire_seats, fire_seat_guilds, fire_owned, fire_asks_today, fire_askers_today = (
+            _fetch_fire_social(cur)
+        )
     facts.update({
         "now": now, "asks": asks, "answers": answers,
         "quests": guildsocial.quests_by_name(quest_rows),
@@ -42634,8 +42639,51 @@ def _fetch_guild_social_facts(bounds) -> dict:
         "module_changed": module_changed,
         "lendable": lendable, "death_loops": death_loops,
         "death_risks": death_risks,
+        "fire_seats": fire_seats, "fire_seat_guilds": fire_seat_guilds,
+        "fire_owned": fire_owned, "fire_asks_today": fire_asks_today,
+        "fire_askers_today": fire_askers_today,
     })
     return facts
+
+
+def _fetch_fire_social(cur) -> tuple:
+    """(fire_seats, seat_guilds, fire_owned, fire_asks_today, fire_askers_today)
+    for #4750."""
+    try:
+        cur.execute(guildsocial.FIRE_SEATS_SQL, (fireoutfit.KEYWORD,))
+        seat_rows = list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return {}, {}, [], {}, frozenset()
+        raise
+    fire_seats = {str(r["name"]): fireoutfit.role_of(r) for r in seat_rows}
+    seat_guilds = {str(r["name"]): str(r.get("guild") or "") for r in seat_rows}
+    if not fire_seats:
+        return {}, {}, [], {}, frozenset()
+    seat_names = sorted(fire_seats)
+    holes = ",".join(["%s"] * len(seat_names))
+    cur.execute(
+        guildsocial.FIRE_OWNED_SQL.format(holes=holes), seat_names  # noqa: S608 - placeholders only
+    )
+    fire_owned = list(cur.fetchall())
+    asks_today: dict = {}
+    askers_today: set = set()
+    try:
+        cur.execute(
+            guildsocial.FIRE_ASKS_TODAY_SQL,
+            (guildsocial.FIRE_REASON_PREFIX + "%", guildsocial.FIRE_ASK_DAY_HOURS),
+        )
+        for row in cur.fetchall():
+            guild = str(row.get("guild") or "")
+            asker = str(row.get("asker") or "")
+            if guild:
+                asks_today[guild] = asks_today.get(guild, 0) + 1
+            if asker:
+                askers_today.add(asker)
+    except pymysql.err.MySQLError as exc:
+        if not (exc.args and exc.args[0] in (1054, 1146)):
+            raise
+    return fire_seats, seat_guilds, fire_owned, asks_today, frozenset(askers_today)
 
 
 def _death_ask_pass(facts: dict, mates: list, held: dict,
@@ -43593,10 +43641,25 @@ def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
             held[mate.name] = why
     factions = {g: guildrun.faction_of([m.member for m in mates if m.member.guild == g])
                 for g in {m.member.guild for m in mates}}
-    needs = {m.name: guildsocial.needs_for(m, facts["drops"], doors,
-                                           factions.get(m.member.guild, ""),
-                                           facts["quests"].get(m.name, ()))
-             for m in mates if m.name not in held}
+    fire_seats = facts.get("fire_seats") or {}
+    fire_entries, fire_slots, fire_totals = guildsocial.fire_seat_totals(
+        fire_seats, facts.get("fire_owned", ())
+    )
+    seat_guilds = {m.name: m.member.guild for m in mates}
+    seat_guilds.update(facts.get("fire_seat_guilds") or {})
+    unlocked = guildsocial.healers_unlocked(fire_seats, seat_guilds, fire_totals)
+    needs = {
+        m.name: guildsocial.needs_for(
+            m, facts["drops"], doors,
+            factions.get(m.member.guild, ""),
+            facts["quests"].get(m.name, ()),
+            fire_role=fire_seats.get(m.name, ""),
+            fire_owned_entries=fire_entries.get(m.name, frozenset()),
+            fire_slot_fire=fire_slots.get(m.name),
+            allow_healer_fire=m.member.guild in unlocked,
+        )
+        for m in mates if m.name not in held
+    }
     return mates, held, needs
 
 

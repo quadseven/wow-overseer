@@ -88,6 +88,7 @@ from dataclasses import dataclass, field, replace
 
 import campaignplan
 import classquest
+import fireplan
 import gearscore
 import gearupgrades
 import guildrun
@@ -493,6 +494,8 @@ class Need:
     # A class quest that needs this dungeon (#4863): exempt from the 24h
     # bad-record door cap beside attunement.
     class_quest: bool = False
+    # A proved Molten Core fire-resistance drop for a tank or healer seat (#4750).
+    fire_gear: bool = False
 
     @property
     def exempt_bad_record(self) -> bool:
@@ -500,11 +503,12 @@ class Need:
 
     @property
     def rank(self) -> tuple:
-        """Best first: the Core Fragment, a class quest, a pre-raid pick, then
-        a drop by its gain, then a quest."""
+        """Best first: the Core Fragment, a class quest, a fire-resistance
+        piece, a pre-raid pick, then a drop by its gain, then a quest."""
         return (
             not self.attunement,
             not self.class_quest,
+            not self.fire_gear,
             not self.preraid,
             self.quest != 0,
             -self.gain,
@@ -746,8 +750,205 @@ def level_doors(level: int, all_doors: list, faction: str) -> list:
     return guildrun.fitting_doors([int(level)], all_doors, faction)
 
 
+# --- Molten Core fire-resistance dungeon asks (#4750) ----------------------------
+# Proved fixed-FR drops in dungeons that succeed today (72h record:
+# blackrock-depths 35/54 cleared, dire-maul-west-north 53/82 cleared).
+# Stratholme (0 runs) and Lower Blackrock Spire (0/6) stay out until they clear.
+FIRE_REASON_PREFIX = "fire resistance: "
+FIRE_ASKS_PER_GUILD_DAY = 2
+FIRE_ASK_DAY_HOURS = 24
+FIRE_SEATS_SQL = (
+    "SELECT s.name, s.role, s.duty, g.name AS guild "
+    "FROM overseer_raid_seat s "
+    "JOIN characters c ON c.name = s.name "
+    "JOIN guild_member gm ON gm.guid = c.guid "
+    "JOIN guild g ON g.guildid = gm.guildid "
+    "WHERE s.keyword = %s AND s.role IN ('tank', 'healer')"
+)
+FIRE_OWNED_SQL = (
+    "SELECT c.name, c.class AS class_id, it.entry, it.InventoryType, "
+    "it.subclass, it.fire_res "
+    "FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE c.name IN ({holes}) AND it.fire_res > 0 AND it.class IN (2, 4)"
+)
+FIRE_ASKS_TODAY_SQL = (
+    "SELECT guild, asker FROM overseer_guild_ask "
+    "WHERE kind = 'dungeon' AND reason LIKE %s "
+    "AND created_at >= NOW() - INTERVAL %s HOUR "
+    "ORDER BY id LIMIT 500"
+)
+_INV_TYPE_SLOT = {
+    1: 0,  # head
+    2: 1,  # neck
+    3: 2,  # shoulders
+    5: 4,  # chest
+    6: 5,  # waist
+    7: 6,  # legs
+    8: 7,  # feet
+    9: 8,  # wrist
+    10: 9,  # hands
+    11: 10,  # finger
+    12: 12,  # trinket
+    14: 16,  # shield
+    16: 14,  # back
+    20: 4,  # robe
+}
+
+
+@dataclass(frozen=True)
+class FireDrop:
+    """One proved fire-resistance dungeon drop (#4750)."""
+
+    entry: int
+    name: str
+    keyword: str
+    fire_res: int
+    slot: int
+    subclass: int
+    required_level: int
+    inventory_type: int
+
+
+FIRE_DROPS = (
+    FireDrop(
+        11812, "Cape of the Fire Salamander", "blackrock-depths", 12, 14, 1, 53, 16
+    ),
+    FireDrop(11767, "Emberplate Armguards", "blackrock-depths", 10, 8, 4, 52, 9),
+    FireDrop(11766, "Flameweave Cuffs", "blackrock-depths", 10, 8, 1, 52, 9),
+    FireDrop(11765, "Pyremail Wristguards", "blackrock-depths", 10, 8, 3, 52, 9),
+    FireDrop(11764, "Cinderhide Armsplints", "blackrock-depths", 10, 8, 2, 52, 9),
+    FireDrop(18397, "Elder Magus Pendant", "dire-maul-west-north", 10, 1, 0, 56, 2),
+    FireDrop(18374, "Flamescarred Shoulders", "dire-maul-west-north", 10, 2, 2, 57, 3),
+)
+
+
+def _fire_armor_fits(
+    role: str, class_id: int, inventory_type: int, subclass: int
+) -> bool:
+    """Whether a Molten Core seat can wear this fire-resistance piece for its role."""
+    if inventory_type == 16 or subclass not in (1, 2, 3, 4):
+        return True
+    cap = fireplan.ARMOUR_OF_CLASS.get(int(class_id), 0)
+    if role == fireplan.HEALER:
+        return subclass <= cap
+    return subclass == cap
+
+
+def fire_seat_totals(fire_seats: dict, owned_rows: list) -> tuple:
+    """(entries_by_name, slot_fire_by_name, totals_by_name) from FIRE_OWNED_SQL.
+
+    Counts worn, bag, and personal-bank pieces that fit the seat's role armor
+    rule so already-owned pieces are not re-farmed and wrong-armor items do not
+    inflate a tank's total.
+    """
+    entries: dict = {}
+    slots: dict = {}
+    for row in owned_rows or ():
+        name = str(row.get("name") or "")
+        role = fire_seats.get(name, "")
+        if not role:
+            continue
+        entry = int(row.get("entry") or 0)
+        fire_res = int(row.get("fire_res") or 0)
+        inv = int(row.get("InventoryType") or 0)
+        sub = int(row.get("subclass") or 0)
+        class_id = int(row.get("class_id") or 0)
+        if entry <= 0 or fire_res <= 0:
+            continue
+        entries.setdefault(name, set()).add(entry)
+        if not _fire_armor_fits(role, class_id, inv, sub):
+            continue
+        slot = _INV_TYPE_SLOT.get(inv)
+        if slot is None:
+            continue
+        by_slot = slots.setdefault(name, {})
+        if fire_res > by_slot.get(slot, 0):
+            by_slot[slot] = fire_res
+    frozen_entries = {n: frozenset(v) for n, v in entries.items()}
+    totals = {n: sum(by_slot.values()) for n, by_slot in slots.items()}
+    return frozen_entries, slots, totals
+
+
+def healers_unlocked(fire_seats: dict, seat_guilds: dict, totals: dict) -> frozenset:
+    """Guilds whose Molten Core tanks are all at or above half their fire target."""
+    by_guild: dict = {}
+    for name, role in (fire_seats or {}).items():
+        if role not in (fireplan.MAIN_TANK, fireplan.TANK):
+            continue
+        guild = seat_guilds.get(name, "")
+        if guild:
+            by_guild.setdefault(guild, []).append((name, role))
+    return frozenset(
+        guild
+        for guild, tanks in by_guild.items()
+        if tanks
+        and all(
+            int(totals.get(name, 0)) >= fireplan.FIRE_TARGET[role] // 2
+            for name, role in tanks
+        )
+    )
+
+
+def fire_gear_needs(
+    member,
+    all_doors: list,
+    faction: str,
+    fire_role: str = "",
+    owned_entries=frozenset(),
+    slot_fire=None,
+    allow_healer: bool = False,
+) -> list:
+    """Proved fire-resistance dungeon needs for a Molten Core tank or healer seat."""
+    if not fire_role or fire_role not in fireplan.FIRE_TARGET:
+        return []
+    if fire_role == fireplan.HEALER and not allow_healer:
+        return []
+    slot_map = slot_fire or {}
+    if sum(slot_map.values()) >= fireplan.FIRE_TARGET[fire_role]:
+        return []
+    by_door = {d.keyword: d for d in all_doors}
+    best_by_kw: dict = {}
+    for drop in FIRE_DROPS:
+        if int(member.level) < drop.required_level or drop.entry in owned_entries:
+            continue
+        if not _fire_armor_fits(
+            fire_role, member.class_id, drop.inventory_type, drop.subclass
+        ):
+            continue
+        gain = drop.fire_res - int(slot_map.get(drop.slot, 0))
+        if gain <= 0:
+            continue
+        door = by_door.get(drop.keyword)
+        if door is None or not guildrun.fitting_doors([member.level], [door], faction):
+            continue
+        prev = best_by_kw.get(drop.keyword)
+        if prev is None or (gain, -drop.entry) > (int(prev.gain), -prev.entry):
+            best_by_kw[drop.keyword] = Need(
+                member=member.name,
+                keyword=drop.keyword,
+                item=drop.name,
+                entry=drop.entry,
+                gain=float(gain),
+                fire_gear=True,
+                slot=_SLOT_WORDS.get(drop.slot, ""),
+            )
+    return list(best_by_kw.values())
+
+
 def needs_for(
-    mate: Mate, drops_by_map: dict, all_doors: list, faction: str, quests=()
+    mate: Mate,
+    drops_by_map: dict,
+    all_doors: list,
+    faction: str,
+    quests=(),
+    *,
+    fire_role: str = "",
+    fire_owned_entries=frozenset(),
+    fire_slot_fire=None,
+    allow_healer_fire: bool = False,
 ) -> list:
     """Everything this member would gain at a door its level fits, best first.
 
@@ -805,6 +1006,17 @@ def needs_for(
     fragment = attunement_need(member, all_doors, faction, quests)
     if fragment is not None:
         out.append(fragment)
+    out.extend(
+        fire_gear_needs(
+            member,
+            all_doors,
+            faction,
+            fire_role=fire_role,
+            owned_entries=fire_owned_entries,
+            slot_fire=fire_slot_fire,
+            allow_healer=allow_healer_fire,
+        )
+    )
     out.sort(key=lambda n: n.rank)
     return out
 
@@ -1148,6 +1360,12 @@ def ask_reason(need: Need | None) -> str:
         return ""
     if need.quest:
         return _fit("the quest %s" % need.item, 160)
+    if need.fire_gear:
+        return _fit(
+            "%s%s for my %s slot"
+            % (FIRE_REASON_PREFIX, need.item, need.slot or "gear"),
+            160,
+        )
     if need.node:
         return _fit("%s to gather" % need.item, 160)
     if need.preraid:
@@ -1521,6 +1739,9 @@ class _Board:
     # for one of these doors came to nothing within
     # ASK_REPEAT_COOLDOWN_MINUTES, so the member is not offered it again yet.
     recent_doors: set = field(default_factory=set)
+    # Daily fire-gear ask caps (#4750): per-guild count and per-seat set in 24h.
+    fire_asks_today: collections.Counter = field(default_factory=collections.Counter)
+    fire_askers_today: set = field(default_factory=set)
     # member -> {answer line: minutes since it said it}, over the asks read
     # (ASKS_READ_MINUTES back, guildsaid.lately): an answer is worded to
     # differ from them (#1636).
@@ -1994,10 +2215,50 @@ def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
         options = _needs_first(recipe_option, options)
     else:
         options = _recipe_first(recipe_option, options)
+    options = _fire_first(board, name, mate, guild, asked, options)
     options = _fragment_first(board, name, mate, guild, asked, options)
     if not options:
         return None
     return (options[0].need.rank, name, mate, tuple(options), band, shape)
+
+
+def _fire_allowed(board: _Board, guild: str, name: str) -> bool:
+    """Whether `name` in `guild` may post a fire-gear ask today (#4750)."""
+    return (
+        name not in board.fire_askers_today
+        and board.fire_asks_today[guild] < FIRE_ASKS_PER_GUILD_DAY
+    )
+
+
+def _fire_first(board: _Board, name: str, mate: Mate, guild: str, asked, options):
+    """Put a tank/healer fire-gear need ahead of cleared-tier ordering (#4750),
+    strictly behind attunement and any class quest."""
+    if not _fire_allowed(board, guild, name):
+        return options
+    if any(o.need.attunement or o.need.class_quest for o in options):
+        return options
+    faction = board.factions.get(guild, "")
+    guildmates = _free_guildmates(board, guild)
+    band = guildrun.band_of([mate.member.level])
+    shape = ask_shape(board, mate, guild)
+    for need in board.needs.get(name, []):
+        if not need.fire_gear or (guild, need.keyword) in asked:
+            continue
+        door = board.doors.get(need.keyword)
+        if door is None or (name, door.keyword) in board.recent_doors:
+            continue
+        if not _may_ask_for(mate.member, door, faction, guildmates):
+            continue
+        if _rests(board, guild, mate, door.keyword, need=need):
+            continue
+        record = board.records.get(
+            (door.keyword, band, shape), guildrun.NO_SHAPE_RECORD
+        )
+        if record.failing:
+            continue
+        first = DoorOption(need, door, record)
+        return [first] + [o for o in options if o.door.keyword != door.keyword]
+    return options
 
 
 def _fragment_first(board: _Board, name: str, mate: Mate, guild: str, asked, options):
@@ -2038,6 +2299,8 @@ def _tiered_options(
     guildmates = _free_guildmates(board, guild)
     options, failing, done, seen = [], [], [], set()
     for need in board.needs.get(name, []):
+        if need.fire_gear and not _fire_allowed(board, guild, name):
+            continue
         door = board.doors.get(need.keyword)
         if door is None or door.keyword in seen or (guild, door.keyword) in asked:
             continue
@@ -2493,6 +2756,9 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
                     ),
                 )
             posts.append(post)
+            if options and options[0].need.fire_gear:
+                board.fire_asks_today[guild] += 1
+                board.fire_askers_today.add(name)
             if needs_tank:
                 needing_tank[guild] = needing_tank.get(guild, 0) + 1
             spare -= 1
@@ -2540,6 +2806,8 @@ def plan_pass(
     recipes=None,
     door_runs=None,
     releasable_tanks=frozenset(),
+    fire_asks_today=None,
+    fire_askers_today=frozenset(),
 ) -> Pass:
     """One pass of the social layer.
 
@@ -2589,6 +2857,8 @@ def plan_pass(
     board.door_runs = dict(door_runs or {})
     board.all_mates = tuple(mates)
     board.releasable_tanks = frozenset(releasable_tanks or ())
+    board.fire_asks_today = collections.Counter(fire_asks_today or {})
+    board.fire_askers_today = set(fire_askers_today or ())
     form, filled = _form(board, still, can_form)
     complete = set(filled) | ({form.ask.id} if form else set())
     spoken = _spoken(board, still)
