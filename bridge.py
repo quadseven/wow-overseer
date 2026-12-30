@@ -27689,9 +27689,15 @@ class Bridge(discord.Client):
             guildjobs.class_quest_first, seats, classes, recent, time.time(),
             clock.copy() if clock is not None else None,
             getattr(self, "_class_hunts", None))
+        tank_names = getattr(self, "_answerable_tank_names", frozenset())
+        if not isinstance(tank_names, (set, frozenset)):
+            tank_names = frozenset()
+        tank_needed = pvpgear.tank_releases(
+            facts["seekers"], facts.get("tank_asks") or {}, recent, facts["maps"], tank_names
+        )
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
-            owing, questing)
+            owing, questing, tank_needed)
         aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
@@ -33157,6 +33163,12 @@ class Bridge(discord.Client):
         # escalated ask may reach are read first.
         class_helps = getattr(self, "_class_helps", ())
         class_pugs = await _class_pug_rows(facts, class_helps, bounds)
+        non_pvp_mid_job = self._claims.guild_busy(
+            self,
+            (),
+            getattr(self, "_classquest_held", ()),
+            exclude=("guild run",),
+        )
         mid_job = self._claims.guild_busy(
             self,
             {n for n, held in getattr(self, "_pvp_held", {}).items() if held},
@@ -33226,6 +33238,18 @@ class Bridge(discord.Client):
                                          facts.get("module_changed"),
                                          active=facts.get("active_runs", ()))
         _say_door_rests(self, door_runs, facts["now"])
+        waiting_pvp = {
+            n for n, mv in (getattr(self, "_pvp_pass", ({}, {}))[1]).items()
+            if mv.kind in (pvpgear.QUEUE, pvpgear.WAITING)
+        }
+        releasable_tanks = _releasable_bg_tanks(
+            mates, facts, held, non_pvp_mid_job, waiting_pvp
+        )
+        self._answerable_tank_names = frozenset(
+            m.name for m in mates
+            if guildsocial.role_of(m.member) == guildsocial.TANK
+            and (m.name not in held or m.name in releasable_tanks)
+        )
         social = guildsocial.plan_pass(
             mates, held, [a for a in facts["asks"] if a.kind == guildsocial.KIND_DUNGEON],
             facts["answers"], needs, doors,
@@ -33233,7 +33257,8 @@ class Bridge(discord.Client):
             room=max(0, bounds.max_groups - in_flight),
             can_form=spaced and in_flight < bounds.max_groups,
             campaigns=facts["campaigns"], records=records, cleared=cleared, lent=lent,
-            recipes=facts.get("recipes"), door_runs=door_runs)
+            recipes=facts.get("recipes"), door_runs=door_runs,
+            releasable_tanks=releasable_tanks)
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -41570,7 +41595,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
     return {"rows": rows, "family": family, "busy": busy | seated | set(crafting), "in_runs": in_runs,
             "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
-            "benched": benched, "family_benched": family_benched,
+            "benched": benched, "queued_seats": queued, "family_benched": family_benched,
             "in_flight_by_guild": by_guild, "active_runs": active_runs, "history": history,
             "finder_floors": floors, "boss_levels": boss_levels, "recipes": recipes,
             "bag_room": bag_room}
@@ -43197,6 +43222,71 @@ def _with_class_asks(social, quest_pass):
         notes=social.notes + quest_pass.notes,
         reasons=social.reasons + quest_pass.reasons,
     )
+
+
+def _open_tank_asks_by_guild(cur) -> dict:
+    """guild -> count of open dungeon asks still missing a tank seat (#4863)."""
+    try:
+        cur.execute(
+            "SELECT id, guild, roles_needed FROM overseer_guild_ask "
+            "WHERE kind = 'dungeon' AND state = 'open' "
+            "AND created_at >= NOW() - INTERVAL %s MINUTE "
+            "ORDER BY id LIMIT 500",
+            (guildsocial.ASKS_READ_MINUTES,),
+        )
+        asks = list(cur.fetchall())
+        if not asks:
+            return {}
+        holes = ",".join(["%s"] * len(asks))
+        cur.execute(
+            "SELECT ask_id FROM overseer_guild_answer "
+            "WHERE state = 'yes' AND role = 'tank' AND ask_id IN (" + holes + ")",  # noqa: S608 - placeholders only
+            [int(a["id"]) for a in asks],
+        )
+        has_tank = {int(r["ask_id"]) for r in cur.fetchall()}
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return {}
+        raise
+    counts: dict = {}
+    for a in asks:
+        if int(a["id"]) in has_tank:
+            continue
+        if guildsocial.TANK in guildsocial.roles_of(a.get("roles_needed") or ""):
+            g = str(a["guild"])
+            counts[g] = counts.get(g, 0) + 1
+    return counts
+
+
+def _releasable_bg_tanks(
+    mates: list, facts: dict, held: dict, non_pvp_mid_job: set, waiting_pvp: set
+) -> frozenset:
+    """Tank names held only by a waiting BG queue (deadlock guard, #4863)."""
+    queued = set(facts.get("queued_seats", ())) | set(waiting_pvp or ())
+    if not queued:
+        return frozenset()
+    non_queue_benched = set(facts.get("benched", ())) - set(facts.get("queued_seats", ()))
+    out = set()
+    for m in mates:
+        if (
+            guildsocial.role_of(m.member) != guildsocial.TANK
+            or m.name not in queued
+            or m.name in non_pvp_mid_job
+            or m.member.map_id not in guildrun.OPEN_WORLD_MAPS
+            or held.get(m.name) not in ("refused a run just now", _ON_A_GUILD_JOB)
+        ):
+            continue
+        if not guildrun.why_not(
+            m.member,
+            facts["busy"],
+            facts["resting"],
+            facts["family"],
+            non_queue_benched,
+            seated_in_raid=facts.get("seated_in_raid", frozenset()),
+            raid_heads=facts.get("raid_heads", frozenset()),
+        ):
+            out.add(m.name)
+    return frozenset(out)
 
 
 def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
@@ -52959,6 +53049,7 @@ def _fetch_pvp_facts(names: list, busy=(), recent=()) -> dict:
                 holes=holes, entries=",".join(str(int(e)) for e in entries)), names)
             for row in cur.fetchall():
                 carried.setdefault(str(row["name"]), set()).add(int(row["entry"]))
+        tank_asks = _open_tank_asks_by_guild(cur)
     gear = guildsocial.gear_by_name(rows, worn, skills)
     crossings = _pvp_crossings(rows, family_rows, set(busy or ()), recent)
     return {
@@ -52968,6 +53059,7 @@ def _fetch_pvp_facts(names: list, busy=(), recent=()) -> dict:
         "maps": {str(r["name"]): r.get("snapshot_map") for r in rows},
         "carried": carried,
         "crossings": crossings,
+        "tank_asks": tank_asks,
     }
 
 
