@@ -16,8 +16,8 @@ Pinned here:
 
   * The bank makes room. While a campaign waits, a member short of the
     resume floor puts its trade goods and gems in its own bank up to that
-    floor, never food, quest items, gear or the hearthstone, and nothing is
-    withdrawn below it.
+    floor, never food, gear, the hearthstone or a quest item somebody may use
+    (a starter nobody uses goes first), and nothing is withdrawn below it.
   * The town errand's bank step is the bank and the guild bank's turn.
   * The hold is judged on evidence. Once no held member has gained a slot in
     bag_pressure.BAG_HOLD_STUCK_SECONDS, the family goes back to questing
@@ -208,6 +208,59 @@ class TheBankMakesRoom(unittest.TestCase):
     def test_food_quest_items_gear_and_the_hearthstone_never_go_down(self):
         moves = _plan(_grog_full(), 16).moves
         self.assertFalse({200, 201, 202, 203} & {m.guid for m in moves})
+
+    def starter(self, guid=500, slot=36, **facts):
+        """A bound quest starter with no price, whose quest was never taken."""
+        return row(
+            **{
+                "item_guid": guid,
+                "name": "Odd Trophy",
+                "level": 60,
+                "item_class": 12,
+                "sell_price": 0,
+                "bonding": 1,
+                "quality": 2,
+                "start_quest": 24,
+                "quest_open": 0,
+                "slot": slot,
+                **facts,
+            }
+        )
+
+    def test_a_quest_starter_nobody_uses_goes_down_first(self):
+        rows = [dict(r, level=60) for r in _grog_full() if r["item_guid"] != 201]
+        moves = _plan(rows + [self.starter()], 3).moves
+        self.assertEqual([500, 100, 101], [m.guid for m in moves])
+        self.assertEqual({bank.PERSONAL}, {m.to for m in moves})
+
+    def test_without_a_campaign_a_quest_starter_stays_in_the_bags(self):
+        self.assertEqual((), _plan([self.starter()], 0).moves)
+
+    def test_a_quest_starter_somebody_may_use_never_goes_down(self):
+        base = [dict(r, level=60) for r in _grog_full() if r["item_guid"] != 201]
+        for facts in (
+            {"quest_open": 1},
+            {"quest_open": None},
+            {"level": 59},
+            {"bonding": 0},
+            {"quality": 4},
+            {"sell_price": 100},
+            {"start_quest": 0},
+        ):
+            with self.subTest(**facts):
+                rows = base
+                if "level" in facts:
+                    rows = [dict(r, **facts) for r in base]
+                moves = _plan(rows + [self.starter(**facts)], 16).moves
+                self.assertNotIn(500, {m.guid for m in moves})
+
+    def test_a_banked_quest_starter_stays_until_its_quest_is_open(self):
+        self.assertEqual((), _plan([self.starter(slot=39)], 0).moves)
+        moves = _plan([self.starter(slot=39, quest_open=1)], 0).moves
+        self.assertEqual([(bank.WITHDRAW, 500)], [(m.verb, m.guid) for m in moves])
+
+    def test_the_bank_read_asks_for_open_quests(self):
+        self.assertIn("AS quest_open", BRIDGE.split("_BANK_ITEMS_SQL = (")[1][:3000])
 
     def test_a_member_at_the_floor_banks_nothing_for_room(self):
         rows = _grog_full()[4:]  # four stacks fewer: 4 free
