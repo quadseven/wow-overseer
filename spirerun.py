@@ -393,7 +393,9 @@ def order_slot(
 
     NEVER OVER A RUNNING CAMPAIGN OR A PERSON'S ORDER. Those keep their turn
     and this sits behind them, in front of what a planner queued, which only
-    waits a turn. Nothing is cancelled either way.
+    waits a turn. A running planner campaign without a goal item (and not a
+    step-down) yields to the queued raid once its current run ends
+    (campaignqueue.step); a person's order keeps its full turn.
     """
     if any(
         str(r.get("keyword")) == keyword
