@@ -50304,7 +50304,17 @@ def _with_low_rung_feeds(members, masters, raid_called=()) -> list:
             members, starved, crafters, focus, room, raid_called=raid_called
         ),
     )
-    return [dataclasses.replace(m, feed=feeds.get(m.name)) for m in members]
+    herbs_by_guild = lowrung.starved_herbs(starved)
+    called = frozenset(str(n) for n in (raid_called or ()))
+    return [
+        dataclasses.replace(
+            m,
+            feed=feeds.get(m.name),
+            starved_herbs=herbs_by_guild.get(m.guild, frozenset()),
+            raid_called=m.name in called,
+        )
+        for m in members
+    ]
 
 
 def _fetch_trainees(names: list) -> list:
