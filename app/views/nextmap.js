@@ -4,8 +4,10 @@
 // Defaults to Eastern Kingdoms ("0"). Continent scope re-reads
 // /api/v3/map?continent=<id> with no second live map query. Every placement
 // kind has its own dot shape and legend entry, and a dot takes the colour of
-// its member's side. Beside the picture stand the count of each side, how
-// many fight and the busiest zones. The member list is capped at 50 rows with
+// its member's side. The members of the families are drawn last, larger and in
+// the accent colour, from the names the header's own read carries. Beside the
+// picture stand the count of each side, how many fight, where each family is
+// and the busiest zones. The member list is capped at 50 rows with
 // "N more" and sits behind a tap, as do instance and other-continent names,
 // each with its count shown; unplaced members stay named with no dot. Null
 // members say not measured, never an empty world, and ages advance against
@@ -41,6 +43,14 @@ function mapPath(ctx) {
 }
 
 const readsFor = (ctx) => [mapPath(ctx)];
+
+const NOW_PATH = "/api/v3/now";
+
+// The families as [{key, names}], from the read the header makes on every page.
+function familiesOf(read) {
+  const shell = ((read && read.data && read.data.data) || {}).shell || {};
+  return (rows(shell.families) || []).filter((f) => f && Array.isArray(f.names) && f.names.length);
+}
 
 function liveAgeSeconds(baseSeconds, generatedAt) {
   if (typeof baseSeconds !== "number" || !Number.isFinite(baseSeconds)) return null;
@@ -120,18 +130,24 @@ function zoneLabel(z) {
   return html`<text class="nm-zonename" x="${z.cx}" y="${z.cy}">${z.label}</text>`;
 }
 
-function dotSvg(m, aspect, zoneOf) {
+function dotSvg(m, aspect, zoneOf, family = false) {
   const meta = PLACEMENT_META[m.placement] || PLACEMENT_META.clamped;
   const x = (Number(m.u) || 0) * SVG_WIDTH;
   const y = (Number(m.v) || 0) * SVG_WIDTH * aspect;
   const label = `${m.name || "Unnamed"} (${zoneOf(m.zone)}, ${meta.label})`;
+  if (family && meta.shape === "rect") {
+    return html`<rect class="${meta.svg}" data-side="${sideOf(m)}" x="${(x - 12).toFixed(1)}" y="${(y - 12).toFixed(1)}" width="24" height="24" data-family="yes"><title>${label}</title></rect>`;
+  }
+  if (family) {
+    return html`<circle class="${meta.svg}" data-side="${sideOf(m)}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="12" data-family="yes"><title>${label}</title></circle>`;
+  }
   if (meta.shape === "rect") {
     return html`<rect class="${meta.svg}" data-side="${sideOf(m)}" x="${(x - 6).toFixed(1)}" y="${(y - 6).toFixed(1)}" width="12" height="12"><title>${label}</title></rect>`;
   }
   return html`<circle class="${meta.svg}" data-side="${sideOf(m)}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6"><title>${label}</title></circle>`;
 }
 
-function continentPicture(shape, scope, members, zoneOf) {
+function continentPicture(shape, scope, members, zoneOf, kin) {
   if (!shape) {
     return html`<p class="nm-note">Continent picture ${notMeasured()}.</p>`;
   }
@@ -145,18 +161,35 @@ function continentPicture(shape, scope, members, zoneOf) {
     <svg class="nm-svg" viewBox="0 0 ${SVG_WIDTH} ${height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${title}">
       ${coast.map((d) => html`<path class="nm-coast" d="${d}"></path>`)}
       ${zones.map((z) => html`<path class="nm-zone" d="${z.d || ""}"></path>`)}
-      ${dots.map((m) => dotSvg(m, aspect, zoneOf))}
+      ${dots.filter((m) => !kin.has(m.name)).map((m) => dotSvg(m, aspect, zoneOf))}
+      ${dots.filter((m) => kin.has(m.name)).map((m) => dotSvg(m, aspect, zoneOf, true))}
       ${zones.map(zoneLabel)}
     </svg>
   </figure>`;
 }
 
-function legend() {
+function legend(kin) {
   return html`<section class="nm-card" aria-label="Placement legend">
     <div class="nm-head"><h2>Placement legend</h2></div>
     <ul class="nm-legend">
       ${Object.values(PLACEMENT_META).map((m) => html`<li><span class="nm-dot ${m.cls}" aria-hidden="true"></span>${m.label}</li>`)}
+      ${kin.size ? html`<li><span class="nm-dot nm-dot--family" aria-hidden="true"></span>Family member</li>` : ""}
     </ul>
+  </section>`;
+}
+
+function familiesCard(families, members, zoneOf) {
+  if (!families.length) return "";
+  const placed = new Map(members.map((m) => [m.name, m]));
+  return html`<section class="nm-card" aria-label="Families">
+    <div class="nm-head"><h2>Families</h2><span class="nm-num">${families.length}</span></div>
+    <ul class="nm-zones">${families.map((f) => {
+      const here = f.names.filter((name) => placed.has(name));
+      return html`<li class="nm-zonerow">
+        <span class="nm-zonetop"><strong>${f.key}</strong><span class="nm-num">${here.length} of ${f.names.length} here</span></span>
+        ${here.length ? html`<span class="nm-meta">${here.map((name) => name + " in " + zoneOf(placed.get(name).zone)).join(", ")}</span>` : ""}
+      </li>`;
+    })}</ul>
   </section>`;
 }
 
@@ -263,7 +296,7 @@ function otherContinentsSection(others) {
   </details>`;
 }
 
-function body(payload, shapesRead, scope) {
+function body(payload, shapesRead, scope, families) {
   const data = payload.data;
   const generatedAt = payload.generated_at;
   const activeScope = data.continent || scope;
@@ -274,6 +307,7 @@ function body(payload, shapesRead, scope) {
   const freshest = ageText(data.freshest_seconds, generatedAt);
   const shape = shapeOf(shapesRead, activeScope);
   const zoneOf = zoneNames(shape);
+  const kin = new Set(families.flatMap((f) => f.names));
   const unplacedSection = !unplaced
     ? html`<p class="nm-note">Unplaced members ${notMeasured()}.</p>`
     : unplaced.length
@@ -281,10 +315,10 @@ function body(payload, shapesRead, scope) {
       : "";
   const main = members
     ? html`<div class="nm-cols">
-        ${continentPicture(shape, activeScope, members, zoneOf)}
-        <div class="nm-side-col">${tiles(members, freshest)}${busiestZones(members, zoneOf)}${legend()}</div>
+        ${continentPicture(shape, activeScope, members, zoneOf, kin)}
+        <div class="nm-side-col">${tiles(members, freshest)}${familiesCard(families, members, zoneOf)}${busiestZones(members, zoneOf)}${legend(kin)}</div>
       </div>`
-    : html`<p class="nm-meta">Freshest snapshot age: ${freshest}.</p>${legend()}`;
+    : html`<p class="nm-meta">Freshest snapshot age: ${freshest}.</p>${legend(kin)}`;
   return html`${scopeControls(data, activeScope)}${main}${membersList(members, unplaced, generatedAt, zoneOf)}${instanceSection(instanced)}${otherContinentsSection(others)}${unplacedSection}`;
 }
 
@@ -303,7 +337,7 @@ function summaryFor(wait, payload, scope) {
 
 export default {
   css: ["views/nextmap.css"],
-  once: ["/shapes.json"],
+  once: ["/shapes.json", NOW_PATH],
   reads: readsFor,
   every: 10000,
   title: () => "Map preview",
@@ -315,6 +349,6 @@ export default {
     const head = pageHead("Map preview", summaryFor(wait, payload, scope));
     if (wait) return html`<div class="nextmap">${head}${wait}</div>`;
     if (!payload) return html`<div class="nextmap">${head}${refused()}</div>`;
-    return html`<div class="nextmap">${head}${notices(read, payload)}${body(payload, ctx.get("/shapes.json"), scope)}</div>`;
+    return html`<div class="nextmap">${head}${notices(read, payload)}${body(payload, ctx.get("/shapes.json"), scope, familiesOf(ctx.get(NOW_PATH)))}</div>`;
   },
 };
