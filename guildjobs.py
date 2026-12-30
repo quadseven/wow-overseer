@@ -5961,6 +5961,7 @@ def _plan(
     loops=None,
     risks=None,
     avoided=None,
+    idle_shut=None,
     bags=None,
     class_candidates=(),
     family_candidates=(),
@@ -6087,6 +6088,7 @@ def _plan(
         loops=loops,
         risks=risks,
         avoided=avoided,
+        idle_shut=idle_shut,
         bags=bags,
         campaign=campaign,
     )
@@ -6150,6 +6152,7 @@ class _PlanInputs:
     loops: Any
     risks: Any
     avoided: Any
+    idle_shut: Any
     bags: Any
     campaign: Any
 
@@ -6363,6 +6366,11 @@ def _plan_ordered_member(member, inputs, state):
         )
         if why:
             state.class_holds[member.name] = why
+        elif not any(s.holder == member.name for s in state.steps):
+            _idle_shut_escape(member, inputs, state)
+        return
+    if member.role == UNASSIGNED:
+        _idle_shut_escape(member, inputs, state)
         return
     if member.role == FAMILY:
         _plan_family_class_member(
@@ -6520,6 +6528,78 @@ def _roster_member_step(member, inputs, state, class_waits=False):
     )
 
 
+def _bag_errand_waiting(member, inputs) -> bool:
+    """Whether `member` has a bag errand due or cooling that could need its
+    hearthstone (Guard 4 of #4341)."""
+    return bool(
+        member.plan_sales
+        or member.plan_bank
+        or member.plan_destroy
+        or member.banked_gifts
+        or _offer_for(inputs.bags, member.name) is not None
+        or _offer_for(inputs.equip_room, member.name) is not None
+    )
+
+
+def _idle_shut_escape(member, inputs, state) -> bool:
+    """Leave an open-world zone shut for a level-60 member with no job (#4341).
+
+    Called only after class quest, attunement, raid, and errand rungs returned
+    no step (Guard 1), so an idle-shut zone never turns away real work. A raid
+    seat of an order under way is already in `state.busy` (and excluded from
+    `inputs.idle_shut`), and a member with a bag errand waiting walks out
+    without burning its hearthstone (Guard 4)."""
+    if int(member.level or 0) < guildlevel.LEVEL_CAP or member.grouped:
+        return False
+    if member.name in state.busy:
+        return False
+    shut = _member_value(inputs.idle_shut, member.name, ())
+    if not (_in_the_open(member) and _stands_in_avoided(member, shut)):
+        return False
+    avoided = _avoid_ids(_member_value(inputs.avoided, member.name, ())) | _avoid_ids(
+        shut
+    )
+    if _bag_errand_waiting(member, inputs):
+        step, doing, note = level_step(
+            member,
+            inputs.leveling,
+            inputs.recent,
+            inputs.cap,
+            None,
+            inputs.campaign,
+            avoid_zones=avoided,
+        )
+        if step is None:
+            return False
+        if note:
+            state.notes.append(note)
+        state.lines[member.name] = doing
+        _commit_roster_step(member, step, inputs, state)
+        return True
+    found = death_loop_first(
+        member,
+        None,
+        inputs.leveling,
+        inputs.recent,
+        inputs.cap,
+        inputs.campaign,
+        _offer_for(inputs.supply, member.name),
+        inputs.kept,
+        inputs.classes,
+        mates=inputs.members,
+        looping=_member_map_keys(inputs.loops),
+        avoided_zones=avoided,
+    )
+    if found is None or found[0] is None or found[0].action not in _ESCAPE_ACTIONS:
+        return False
+    step, doing, note, _extra = found
+    if note:
+        state.notes.append(note)
+    state.lines[member.name] = doing
+    _commit_roster_step(member, step, inputs, state)
+    return True
+
+
 def _plan_roster_member(member, inputs, state):
     """Choose, report, and commit one member's ordinary job."""
     master = str(inputs.masters.get(member.guild) or "")
@@ -6556,6 +6636,8 @@ def _plan_roster_member(member, inputs, state):
     if gear_why:
         state.gear_holds.append(gear_why)
     if step is None:
+        if not asked and _idle_shut_escape(member, inputs, state):
+            return
         _count_focus(state.tally, member, None, inputs.fields)
         return
     _commit_roster_step(member, step, inputs, state)

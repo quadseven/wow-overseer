@@ -4817,13 +4817,63 @@ def _loop_zone_of_bind(name: str) -> int:
     return bind if guildroute.lands_in_avoided(bind, zones, here) else 0
 
 
+def _cap_level_zones(member, leveling) -> set:
+    """Open-world zones whose quest band fits level 60 for `member`'s side."""
+    if leveling is None:
+        return set()
+    side = guildlevel.side_of(member.race)
+    bands = (leveling.bands or {}).get(side, {})
+    roamers = ((getattr(leveling, "roamers", None) or {}).get(side) or {})
+    return {
+        hub.zone_id
+        for hub in levelroute.hubs_for(side)
+        if hub.friendly
+        and hub.map_id in deathloop.OPEN_WORLD_MAPS
+        and guildlevel.fits(bands.get(hub.zone_id), guildlevel.LEVEL_CAP)
+        and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, hub.zone_id, roamers)
+    }
+
+
+def _idle_shut_for_pass(members, facts, leveling, raid_seats) -> dict:
+    """Compute level-60 idle open-world shut zones for one guild jobs pass (#4341)."""
+    levels = {str(m.name): int(getattr(m, "level", 0) or 0) for m in members or ()}
+    home_zones = {}
+    level_zones = {}
+    for m in members or ():
+        hz = guildjobs._home_zone(m)
+        if hz is not None:
+            home_zones[str(m.name)] = int(hz)
+        if int(getattr(m, "level", 0) or 0) >= guildlevel.LEVEL_CAP:
+            zones = _cap_level_zones(m, leveling)
+            if zones:
+                level_zones[str(m.name)] = zones
+    return deathloop.idle_shut_zones(
+        facts.get("death_rows"),
+        levels,
+        home_zones=home_zones,
+        level_zones=level_zones,
+        already_avoided=facts.get("death_avoided"),
+        guild_zones=facts.get("guild_zone_deaths"),
+        excluded=raid_seats,
+    )
+
+
+def _merged_death_avoided(facts) -> dict:
+    """Union of loop-avoided zones and level-60 idle-shut zones for native avoidance."""
+    merged: dict = {}
+    for source in (facts.get("death_avoided"), facts.get("death_idle_shut")):
+        for name, zones in (source or {}).items():
+            merged.setdefault(name, set()).update(zones)
+    return merged
+
+
 def _write_death_avoids(members, facts) -> None:
     """Give native idle movement the same avoided zones as guild planning."""
     memos = _death_avoid_memos()
     if memos is None:
         return
     now = time.time()
-    out = deathavoid.plan(facts.get("death_avoided"),
+    out = deathavoid.plan(_merged_death_avoided(facts),
                           (str(m.name) for m in members or ()), memos, now)
     for name, value, expires in out.writes:
         _memo_upsert(deathavoid.KIND, name, value, now, expires)
@@ -27103,6 +27153,20 @@ class Bridge(discord.Client):
                      ("flightpoint", _cohort_key(cohort)), capped=False)
         # Those seats are held out of the next guild run while they go (#4152).
         self._attune_due = guildjobs.attune_due(members)
+        # Level-60 solo jobless shut zones (#4341): computed before writing
+        # death_avoid_zones so native idle movement and guildjobs see the same
+        # shut set; raid seats of an order under way are left alone (Guard 4).
+        leveling_for_shut = (
+            await asyncio.to_thread(_job_leveling, facts)
+            if spawn_walks else None
+        )
+        raid_seats = self._claims.walks.holders().get(claims.RAID_ORDER, set())
+        facts = dict(
+            facts,
+            death_idle_shut=_idle_shut_for_pass(
+                members, facts, leveling_for_shut, raid_seats
+            ),
+        )
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152) and the native-avoidance contract
         # (deathavoid.py, #3664) go out BEFORE planning: the contract must
@@ -27316,7 +27380,8 @@ class Bridge(discord.Client):
             family_holds=family_class_holds,
             loops=facts.get("death_loops"),
             risks=facts.get("death_risks"),
-            avoided=facts.get("death_avoided"))
+            avoided=facts.get("death_avoided"),
+            idle_shut=facts.get("death_idle_shut"))
         log.info("guild jobs: the plan took %.2f s on the event loop for %d "
                  "member(s)%s", time.perf_counter() - plan_started, len(members),
                  _family_label(cohort))
@@ -50342,6 +50407,12 @@ def _fetch_job_facts(family_names: list) -> dict:
         far_open = _far_walks_open(cur)
         hunt_open = _hunts_open(cur)
         death_rows = _job_deaths(cur, sorted(guid_of))
+        guild_zone_deaths = _job_read(
+            cur,
+            "guild zone deaths",
+            deathloop.GUILD_EXPERIENCE_SQL,
+            (deathloop.AVOID_SECONDS, levelroute.LEVEL_CAP),
+        )
     # THE ONE NATURAL GATE (natural.py, #331): who may act on a guild job and
     # give the guild anything.
     eligible = _natural_contributors(list(guid_of), family_names)
@@ -50365,6 +50436,8 @@ def _fetch_job_facts(family_names: list) -> dict:
      facts["death_avoided"]) = deathloop.judge(death_rows, levels)
     # Loops forming at three deaths, for the hold flag only (#3196).
     facts["death_forming"] = deathloop.forming(death_rows, levels)
+    facts["death_rows"] = death_rows
+    facts["guild_zone_deaths"] = guild_zone_deaths
     facts["far_open"] = far_open
     facts["hunt_open"] = hunt_open
     facts["unclaimed"] = {str(r.get("name") or "") for r in unclaimed_rows} - {""}

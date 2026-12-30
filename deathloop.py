@@ -83,13 +83,35 @@ KIND = "death-loop"
 # whole party wiping on a run's trash is the run's cause, not one bot's habit,
 # and it is still counted as stuck, under its own kind and its own digest line.
 RUN_KIND = "run-wipe"
+# Level-60 solo jobless open-world shut-zone rules (#4341):
+#   - per member: two idle open-world deaths in one zone inside 24 hours shut it;
+#   - guild experience: ten distinct level-60 members dying alone and jobless in
+#     one open-world zone inside 24 hours shut it for every level-60 member;
+#   - floor: never shut more than leaves this many zones of the member's level open.
+IDLE_CAP_MIN_DEATHS = 2
+GUILD_ZONE_MIN_MEMBERS = 10
+IDLE_CAP_MIN_OPEN_ZONES = 2
+OPEN_WORLD_MAPS = frozenset({0, 1})
 
 SQL = (
     "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
+    "job, travel_target, grouped, "
     "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
     "UNIX_TIMESTAMP(created_at) AS at FROM overseer_death "
     "WHERE character_name IN ({holes}) "
     "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id"
+)
+
+GUILD_EXPERIENCE_SQL = (
+    "SELECT d.zone, COUNT(*) AS deaths, "
+    "COUNT(DISTINCT d.character_name) AS who, "
+    "MIN(TIMESTAMPDIFF(SECOND, d.created_at, NOW())) AS newest_age "
+    "FROM overseer_death d "
+    "JOIN guild_member gm ON gm.guid = d.character_guid "
+    "WHERE d.created_at > NOW() - INTERVAL %s SECOND "
+    "AND d.map IN (0, 1) AND d.level >= %s "
+    "AND d.grouped = 0 AND d.job = '' AND d.travel_target = '' "
+    "GROUP BY d.zone"
 )
 
 
@@ -143,6 +165,9 @@ class _Death:
     level: int
     killer: str
     at: int | None = None
+    job: str | None = None
+    travel_target: str | None = None
+    grouped: bool = False
 
 
 def _int(value, default=0) -> int:
@@ -150,6 +175,10 @@ def _int(value, default=0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _opt_str(value) -> str | None:
+    return None if value is None else str(value).strip()
 
 
 def _deaths_of(rows) -> dict:
@@ -161,6 +190,7 @@ def _deaths_of(rows) -> dict:
         if not name or age is None:
             continue
         at = row.get("at")
+        grouped = row.get("grouped")
         out.setdefault(name, []).append(
             _Death(
                 age=max(0, _int(age)),
@@ -169,6 +199,9 @@ def _deaths_of(rows) -> dict:
                 level=_int(row.get("level")),
                 killer=str(row.get("killer") or ""),
                 at=_int(at) if at is not None else None,
+                job=_opt_str(row.get("job")),
+                travel_target=_opt_str(row.get("travel_target")),
+                grouped=bool(_int(grouped)) if grouped is not None else False,
             )
         )
     for deaths in out.values():
@@ -420,6 +453,141 @@ def avoided_zones(rows, levels=None) -> dict:
         } | _rover_zones(deaths, levels.get(name))
         if zones:
             out[name] = zones
+    return out
+
+
+def _is_idle_cap_open_death(d: _Death, level_now=None) -> bool:
+    """Whether `d` is a solo, jobless, no-travel open-world death at the level cap
+    within AVOID_SECONDS (#4341)."""
+    if d.zone <= 0 or d.map_id not in OPEN_WORLD_MAPS or d.age > AVOID_SECONDS:
+        return False
+    if d.level < levelroute.LEVEL_CAP:
+        return False
+    if level_now is not None and int(level_now) != d.level:
+        return False
+    return d.job == "" and d.travel_target == "" and not d.grouped
+
+
+def guild_deadly_zones(rows, *, guild_zones=None) -> dict:
+    """zone -> (deaths_per_member, newest_age) for open-world zones where at
+    least GUILD_ZONE_MIN_MEMBERS distinct level-60 members died alone and
+    jobless within AVOID_SECONDS (#4341). Pure."""
+    if guild_zones is not None:
+        out = {}
+        for row in guild_zones:
+            zone = _int(row.get("zone"))
+            who = _int(row.get("who"))
+            deaths = _int(row.get("deaths"))
+            age = max(0, _int(row.get("newest_age"), AVOID_SECONDS))
+            if zone > 0 and who >= GUILD_ZONE_MIN_MEMBERS and age <= AVOID_SECONDS:
+                out[zone] = (deaths / who, age)
+        return out
+    by_zone: dict = {}
+    for name, deaths in _deaths_of(rows).items():
+        for d in deaths:
+            if not _is_idle_cap_open_death(d):
+                continue
+            stat = by_zone.setdefault(d.zone, [0, set(), d.age])
+            stat[0] += 1
+            stat[1].add(name)
+            stat[2] = min(stat[2], d.age)
+    return {
+        zone: (count / len(members), newest_age)
+        for zone, (count, members, newest_age) in by_zone.items()
+        if len(members) >= GUILD_ZONE_MIN_MEMBERS
+    }
+
+
+def _personal_idle_zones(deaths, level_now) -> dict:
+    """zone -> (deaths_count, newest_age) for one member's >=2 idle open-world
+    cap deaths in 24h."""
+    by_zone: dict = {}
+    for d in deaths:
+        if not _is_idle_cap_open_death(d, level_now):
+            continue
+        by_zone.setdefault(d.zone, []).append(d)
+    return {
+        zone: (len(z_deaths), z_deaths[0].age)
+        for zone, z_deaths in by_zone.items()
+        if len(z_deaths) >= IDLE_CAP_MIN_DEATHS
+    }
+
+
+def _cap_shut_zones(personal, guild_deadly, open_pool, base_shut) -> set:
+    """Apply the two-open-zones floor (Guard 2): never shut more than leaves
+    IDLE_CAP_MIN_OPEN_ZONES of `open_pool` open. When the cap bites, fewest
+    deaths/member opens first for guild-experience zones, and oldest newest-death
+    opens first for personal-only zones."""
+    candidates = set(personal) | set(guild_deadly)
+    if not open_pool:
+        return candidates
+    outside_pool = candidates - open_pool
+    in_pool = list((candidates & open_pool) - base_shut)
+    allowed_extra = max(0, len(open_pool - base_shut) - IDLE_CAP_MIN_OPEN_ZONES)
+    if len(in_pool) <= allowed_extra:
+        return outside_pool | set(in_pool)
+    if guild_deadly:
+        in_pool.sort(
+            key=lambda z: (
+                -(guild_deadly[z][0] if z in guild_deadly else float(personal[z][0])),
+                guild_deadly[z][1] if z in guild_deadly else personal[z][1],
+                z,
+            )
+        )
+    else:
+        in_pool.sort(key=lambda z: (personal[z][1], -personal[z][0], z))
+    return outside_pool | set(in_pool[:allowed_extra])
+
+
+def idle_shut_zones(
+    rows,
+    levels=None,
+    *,
+    home_zones=None,
+    level_zones=None,
+    already_avoided=None,
+    guild_zones=None,
+    excluded=(),
+) -> dict:
+    """name -> set of open-world zones shut for a level-60 member with no job
+    and no travel target (#4341).
+
+    Combines per-member experience (>= IDLE_CAP_MIN_DEATHS idle open-world
+    deaths in 24h) and guild experience (>= GUILD_ZONE_MIN_MEMBERS distinct
+    level-60 members dying alone and jobless in 24h), subject to:
+      - Guard (1): non-idle / grouped / errand / quest / raid deaths excluded;
+      - Guard (2): never shut more than leaves IDLE_CAP_MIN_OPEN_ZONES open;
+      - Guard (3): the member's inn zone (`home_zones`) is never shut;
+      - Guard (4): members in `excluded` (raid seats of an order under way)
+        are left alone.
+    Pure: rows in, shut zones out."""
+    levels = levels or {}
+    home_zones = home_zones or {}
+    level_zones = level_zones or {}
+    already_avoided = already_avoided or {}
+    excluded_set = {str(n) for n in excluded or ()}
+    by_member = _deaths_of(rows)
+    guild_deadly = guild_deadly_zones(rows, guild_zones=guild_zones)
+    names = sorted((set(levels) | set(by_member)) - excluded_set)
+    out = {}
+    for name in names:
+        level_now = levels.get(name)
+        if level_now is not None and int(level_now) < levelroute.LEVEL_CAP:
+            continue
+        if level_now is None and not by_member.get(name):
+            continue
+        personal = _personal_idle_zones(by_member.get(name, ()), level_now)
+        home = _int(home_zones.get(name))
+        if home > 0:
+            personal.pop(home, None)
+        member_guild = {z: v for z, v in guild_deadly.items() if z != home}
+        if not personal and not member_guild:
+            continue
+        open_pool = {int(z) for z in level_zones.get(name, ()) if int(z) > 0}
+        base_shut = {int(z) for z in already_avoided.get(name, ()) if int(z) > 0}
+        shut = _cap_shut_zones(personal, member_guild, open_pool, base_shut)
+        if shut:
+            out[name] = shut
     return out
 
 
