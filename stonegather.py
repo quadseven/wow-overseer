@@ -73,6 +73,9 @@ FAMILY_STONE_MAX_YARDS = 200.0
 # (spirerun.with_reach), and one of them needs up to 20 minutes for its walk.
 PAIR_WAIT_SECONDS = 3600.0
 PAIR_WAITS = {raidrun.UPPER_SPIRE: 2400.0}
+# A pass comes about once a minute, and a refusal before the first step was a
+# minute lost (#2571): after one, so many more are asked than are missing.
+SPARE_WALKERS = 2
 # One seat is asked for again after this long.
 ASK_AGAIN_SECONDS = 60.0
 # So many stand at the stone before the leader is summoned, while others can still
@@ -138,6 +141,7 @@ class Seat:
     head: bool = False
     family: bool = False
     group: int = 0  # the guid that leads its group, 0 for none
+    flying: bool = False  # on a flight path: the module refuses it every walk
 
 
 @dataclass(frozen=True)
@@ -274,10 +278,17 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     return (
         free
         and seat.alive
+        and not seat.flying
         and not seat.in_combat
         and rested
         and yards(seat, stone) < math.inf
     )
+
+
+def _refused_lately(seats, walks: dict) -> bool:
+    """Whether one of `seats` was refused its walk within the refusal's rest."""
+    asked = [walks[s.name] for s in seats if s.name in walks]
+    return any(w.retryable_refusal and w.age < WALK_REFUSAL_REST_SECONDS for w in asked)
 
 
 def pair(
@@ -287,7 +298,8 @@ def pair(
 
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
     `waited` is how long the order has waited for the pair, `limit` the longest
-    it does (pair_wait).
+    it does (pair_wait). After a refusal before the first step SPARE_WALKERS
+    more are asked than are missing.
     """
     there = clickers(seats, stone)
     if len(there) >= 2:
@@ -305,6 +317,8 @@ def pair(
         and walks[s.name].age < WALK_SECONDS
     ]
     want = 2 - len(there) - len(coming)
+    if want > 0 and _refused_lately(seats, walks):
+        want += SPARE_WALKERS
     near = sorted(
         (s for s in seats if s.name not in there and _may_walk(s, stone, walks)),
         key=lambda s: (yards(s, stone), s.name),

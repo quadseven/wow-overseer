@@ -6918,6 +6918,8 @@ _RAID_STONE_BUSY: dict = {}
 # A wait nobody looked at for this long belongs to an order that is gone.
 _RAID_STONE_STALE_SECONDS = 600.0
 
+# One pass of a waiting raid reads who is in the air once.
+_RAID_FLYING_SECONDS = 45.0
 _RAID_STONE_SEATS_SQL = (
     "SELECT s.name, s.map_id, s.pos_x AS x, s.pos_y AS y, s.health, "
     "s.in_combat, s.group_leader FROM overseer_snapshot s "
@@ -6993,6 +6995,30 @@ def _with_ordered_extras(cur, keyword: str, family: str, members: list) -> tuple
     return members, extras
 
 
+# family -> (when, the names read, those of them on a flight path).
+_RAID_FLYING: dict = {}
+
+
+def _raid_flying(family: str, names) -> frozenset:
+    """Those of `names` on a flight path (standstill.flying), from two readings
+    FLIGHT_READ_SECONDS apart, for a raid that waits (#2571). One pass reads it
+    once. A failed read names nobody: the module still refuses. Blocking."""
+    want = frozenset(names)
+    when, read, flying = _RAID_FLYING.get(family, (-math.inf, frozenset(), frozenset()))
+    if time.monotonic() - when < _RAID_FLYING_SECONDS and want <= read:
+        return flying & want
+    try:
+        before = _fetch_spots(sorted(want))
+        time.sleep(FLIGHT_READ_SECONDS)
+        flying = frozenset(standstill.flying(before, _fetch_spots(sorted(want))))
+    except Exception:
+        log.exception("raid: %s: who is on a flight path could not be read",
+                      campaignqueue._family(family))
+        return frozenset()
+    _RAID_FLYING[family] = (time.monotonic(), want, flying)
+    return flying
+
+
 def _with_raid_reach(cur, keyword: str, family: str, members: list) -> list:
     """The members with `reach`, so an Upper Spire order seats who can get to the
     door (spirerun.with_reach). Another raid's seats are approved by name. A read
@@ -7013,7 +7039,8 @@ def _with_raid_reach(cur, keyword: str, family: str, members: list) -> list:
         return members
     return spirerun.with_reach(
         members, places, stone, _RAID_STONE_HELD.get(family, ()),
-        _errand_names() | _RAID_STONE_BUSY.get("names", frozenset()))
+        _errand_names() | _RAID_STONE_BUSY.get("names", frozenset())
+        | _raid_flying(family, found))
 
 
 def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
@@ -7268,8 +7295,12 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
             return ""
         roles = {str(seat[2]): str(seat[4]) for seat in seats}
         found = _raid_stone_seats(cur, roles, names)
-        step = stonegather.pair(found, stone, _raid_stone_walks(cur), now - since,
-                                stonegather.pair_wait(keyword))
+        walks, limit = _raid_stone_walks(cur), stonegather.pair_wait(keyword)
+        step = stonegather.pair(found, stone, walks, now - since, limit)
+        if step.walkers:
+            flying = _raid_flying(family, [s.name for s in found if not s.family])
+            found = [dataclasses.replace(s, flying=s.name in flying) for s in found]
+            step = stonegather.pair(found, stone, walks, now - since, limit)
     except Exception:
         log.exception("raid stone: %s: the seats could not be read; the order "
                       "does not wait", campaignqueue._family(family))
