@@ -12685,17 +12685,17 @@ def _moonglade_cast_row(m):
     )
 
 
-def _moonglade_step(m, step):
-    """Prepend Teleport: Moonglade (18960) before `step`'s walk and rows."""
-    cast = _moonglade_cast_row(m)
-    rows = (
-        (cast, step.walk, *step.rows) if step.walk is not None else (cast, *step.rows)
-    )
-    return replace(
-        step,
-        walk=None,
-        rows=rows,
-        said="%s teleports to Moonglade (%s)" % (m.name, step.said),
+def _moonglade_teleport_step(m, move, spot):
+    """A 1-row Teleport: Moonglade (18960) step; on the next pass the druid
+    stands in Nighthaven (< 500 yards) and walks to `spot` normally."""
+    said = "%s teleports to Moonglade (%s)" % (m.name, move.said)
+    return guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        int(move.quest),
+        said,
+        rows=(_moonglade_cast_row(m),),
+        goal=spot.name,
     )
 
 
@@ -12724,31 +12724,8 @@ def _moonglade_cross_step(m, move, book, recent, cap, kept, crafters, master):
     full = class_room_step(m, ashore, book, recent, cap, kept, crafters, master)
     if full is not None:
         return full
-    cast = _moonglade_cast_row(m)
-    if kind == classquest.HUNT:
-        tail = ()
-    elif use is not None:
-        tail = _use_rows(m, ashore, cap)
-    elif kind == classquest.TURN_IN and m.quest_withdrawals.get(quest.id):
-        tail = ()
-    else:
-        walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
-        tail = (
-            walk,
-            row,
-            *_rows_after_take(m, ashore, book, cap, recent),
-            *_rows_after_turnin(m, ashore),
-        )
-    said = "%s teleports to Moonglade (%s)" % (m.name, move.said)
-    step = guildcorps.Step(
-        m.name,
-        classquest.ACTION,
-        int(move.quest),
-        said,
-        rows=(cast, *tail),
-        goal=spot.name,
-    )
-    return step, said, ""
+    step = _moonglade_teleport_step(m, move, spot)
+    return step, step.said, ""
 
 
 def _class_move_step(
@@ -12849,19 +12826,19 @@ def _class_move_step(
             _join(note, "%s has no banker in reach for %s" % (m.name, move.why)),
         )
     spot = _class_spot(move)
-    wants_moonglade = _in_the_open(m) and classquest.may_teleport_moonglade(m, spot)
-    if wants_moonglade and _cooling(m, classquest.MOONGLADE_ACTION, recent):
-        return waiting(
-            None,
-            move.said,
-            _join(note, "%s waits to cast Teleport: Moonglade" % m.name),
-        )
-    moonglade = wants_moonglade
-    if not moonglade:
-        boat = class_boat_step(m, move, spot, recent, hunts, now)
-        if boat is not None:
-            step, said, why = boat
-            return waiting(step, said, _join(note, why))
+    if _in_the_open(m) and classquest.may_teleport_moonglade(m, spot):
+        if _cooling(m, classquest.MOONGLADE_ACTION, recent):
+            return waiting(
+                None,
+                move.said,
+                _join(note, "%s waits to cast Teleport: Moonglade" % m.name),
+            )
+        step = _moonglade_teleport_step(m, move, spot)
+        return step, step.said, note
+    boat = class_boat_step(m, move, spot, recent, hunts, now)
+    if boat is not None:
+        step, said, why = boat
+        return waiting(step, said, _join(note, why))
     # A pack tried without progress is left, so a member is "at" the next one
     # only within a pack's width, not the whole field's.
     tried = class_avoid(m, book, recent, hunts, now)[0].get(move.quest)
@@ -12870,10 +12847,9 @@ def _class_move_step(
     arrived = move.kind == classquest.HUNT and _near(m, spot, reach)
     if arrived and slots is None:
         return None, move.said, note
-    if not moonglade:
-        held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
-        if held is not None:
-            return waiting(None, move.said, _join(note, held))
+    held = _class_held(m, move, spot, cap, recent, hunts, now, far, book)
+    if held is not None:
+        return waiting(None, move.said, _join(note, held))
     if move.kind == classquest.HUNT:
         step, wait = _hunt_step(m, move, spot, book, cap, hunts, arrived)
         if step is None:
@@ -12881,14 +12857,9 @@ def _class_move_step(
                 hunts.pause(m.name, move.quest, now)
             # It is already at the pack and can hunt using its own AI.
             return None, move.said, _join(note, wait)
-        if moonglade:
-            step = _moonglade_step(m, step)
-        return step, step.said, note
+        return step, move.said, note
     if move.kind == classquest.USE:
-        step = _use_step(m, move, spot, cap)
-        if moonglade:
-            step = _moonglade_step(m, step)
-        return step, step.said, note
+        return _use_step(m, move, spot, cap), move.said, note
     if fetch:
         return _class_bank_step(m, move, spot, cap), move.said, note
     walk, row = _quest_rows(m, move, spot, cap)
@@ -12905,9 +12876,7 @@ def _class_move_step(
         walk=walk,
         goal=spot.name,
     )
-    if moonglade:
-        step = _moonglade_step(m, step)
-    return step, step.said, note
+    return step, move.said, note
 
 
 # A SPAWN ACROSS THE ISLAND'S SHORE IS REACHED BY THE BOAT (#2182). Teldrassil

@@ -80,32 +80,20 @@ def druid(**over):
 
 
 class MoongladeTeleportTests(unittest.TestCase):
-    def test_glob_in_silithus_teleports_to_moonglade_then_walks_and_takes(self):
+    def test_glob_in_silithus_teleports_to_moonglade_as_own_step(self):
         step, _doing, _note = guildjobs.class_step(druid(), moonglade_book(), [], 20000)
         self.assertIsNotNone(step)
         self.assertIsNone(step.walk)
-        self.assertEqual(
-            [r.kind for r in step.rows],
-            ["cast", "job", "quest"],
-        )
-        self.assertEqual(
-            [r.command for r in step.rows],
-            [
-                str(MOONGLADE_SPELL),
-                "walk-to-spawn creature:42334 max:20000",
-                "take quest:%d" % QUEST_6127,
-            ],
-        )
+        self.assertEqual([r.kind for r in step.rows], ["cast"])
+        self.assertEqual([r.command for r in step.rows], [str(MOONGLADE_SPELL)])
 
     def test_druid_on_eastern_kingdoms_teleports_instead_of_crossing(self):
         ek = druid(name="Hoofhearted", race=TAUREN, map_id=EASTERN, x=-8900.0, y=-150.0)
         step, _doing, _note = guildjobs.class_step(ek, moonglade_book(), [], 20000)
         self.assertIsNotNone(step)
         self.assertIsNone(step.walk)
-        self.assertEqual(step.rows[0].kind, "cast")
-        self.assertEqual(step.rows[0].command, str(MOONGLADE_SPELL))
-        self.assertEqual(step.rows[1].command, "walk-to-spawn creature:42334 max:20000")
-        self.assertEqual(step.rows[2].command, "take quest:%d" % QUEST_6127)
+        self.assertEqual([r.kind for r in step.rows], ["cast"])
+        self.assertEqual([r.command for r in step.rows], [str(MOONGLADE_SPELL)])
 
     def test_druid_already_within_500_yards_walks_without_teleporting(self):
         near = druid(map_id=KALIMDOR, x=7964.0, y=-2491.0, zone_id=493)
