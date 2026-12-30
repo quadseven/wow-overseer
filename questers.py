@@ -193,6 +193,7 @@ import classhunt
 import classic
 import bag_pressure
 import classquest
+import questworld
 import guildcorps
 import guildjobs
 import guildlevel
@@ -489,132 +490,21 @@ EXPLORE_MARGIN = 2 * EXPLORE_NEAR
 # The spawns nearest a trigger's centre that a quest keeps (`trigger_spots`).
 TRIGGER_SPOTS_KEPT = 5
 
-# The area triggers of exploration quests and the creature spawns inside them
-# (#4388). One row per trigger and spawn: a sphere trigger that is no teleport,
-# and a creature spawn on its map at least EXPLORE_MARGIN yards inside its
-# radius. `{quests}` is the quest ids, integers only, filled by the bridge.
-TRIGGER_SPOTS_SQL = (
-    # S608 is a false alarm here: only EXPLORE_MARGIN, an int constant, and
-    # the bridge's integer quest ids are formatted in; no text reaches it.
-    "SELECT r.quest AS quest, a.entry AS `trigger`, a.x AS tx, a.y AS ty, "  # noqa: S608
-    "a.z AS tz, a.radius AS radius, c.guid AS guid, c.id AS entry, "
-    "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name "
-    "FROM acore_world.areatrigger_involvedrelation r "
-    "JOIN acore_world.areatrigger a ON a.entry = r.id "
-    "JOIN acore_world.creature c ON c.map = a.map "
-    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
-    "WHERE r.quest IN ({quests}) AND a.radius > 0 "
-    "AND r.id NOT IN (SELECT id FROM acore_world.areatrigger_teleport) "
-    "AND SQRT(POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2)) <= a.radius - %d"
-    % EXPLORE_MARGIN
-)
-
 _FAILED = ("error", "failed", "refused", "expired")
 UNCHANGED = "unchanged"
 _WENT = ("applied", "delivered")
 _CHAIN_ROW = re.compile(r"^(take|turnin|abandon) quest:(\d+)")
 
-_NPCS = "".join(
-    "q.RequiredNpcOrGo%d AS npc%d, q.RequiredNpcOrGoCount%d AS npc_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 5)
-)
-_ITEMS = "".join(
-    "q.RequiredItemId%d AS item%d, q.RequiredItemCount%d AS item_count%d, "
-    % (i, i, i, i)
-    for i in range(1, 7)
-)
-_PROVIDED = "q.StartItem AS provided0, " + "".join(
-    "q.ItemDrop%d AS source%d, " % (i, i) for i in range(1, 5)
-)
-# The items a quest's reward hands over (RewardItem1-4): a required item of
-# another quest one of them hands over has a source (Quest.rewarded_by, #3469).
-_REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
 _ITEM_OBJECTIVES = "".join(
     "q.RequiredItemId%d AS item%d, s.itemcount%d, " % (i, i, i) for i in range(1, 7)
 )
 
-# A FOLLOW ESCORT (#3955). Some quests flagged as an exploration or event
-# (SpecialFlags 2) with no area trigger are escorts a lone quester drives: the
-# giver's smart script, on the take of the quest (event 19, SMART_EVENT_ACCEPTED_QUEST),
-# follows the taker (action 29, SMART_ACTION_FOLLOW) until it stands by a
-# creature of the end entry (action_param3), and then credits the quest as an
-# event (action_param4 the quest, action_param5 1). Mist (creature 3568) gives
-# Mist (quest 938) and follows the taker to Sentinel Arynia Cloudsbreak
-# (creature 3519), who is the quest's ender, inside its 540 seconds. The
-# quester walks to the ender and the follower comes along (`_escort`). One
-# uncorrelated set of the quests whose giver's script does that and whose end
-# entry is a creature that ends the quest; a constant string, no outside value.
-FOLLOW_ESCORTS_SQL = (
-    "SELECT s.event_param1 FROM acore_world.smart_scripts s "
-    "JOIN acore_world.creature_queststarter g "
-    "ON g.id = s.entryorguid AND g.quest = s.event_param1 "
-    "JOIN acore_world.creature_questender e "
-    "ON e.id = s.action_param3 AND e.quest = s.event_param1 "
-    "WHERE s.source_type = 0 AND s.event_type = 19 AND s.action_type = 29 "
-    "AND s.action_param4 = s.event_param1 AND s.action_param5 = 1"
+# Canonical acore_world text lives in questworld (#3768). These names are that text.
+FOLLOW_ESCORTS_SQL = questworld.FOLLOW_ESCORTS_SQL
+QUESTS_SQL, TRIGGER_SPOTS_SQL = questworld.bind_quester_range(
+    classic.MAX_LEVEL, OUT_OF_REACH_INFO, EXPLORE_MARGIN
 )
-
-# Every quest with a zone, of the classic level range, that a five may reach.
-# The world's quests, the same columns classquest.QUESTS_SQL reads and the
-# quest's own level, zone and type. Built from this module's integer constants
-# only, no outside value (S608 does not apply; ruff reports it on the first
-# string, so the noqa sits there).
-QUESTS_SQL = (
-    "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
-    "q.QuestSortID AS zone, q.QuestLevel AS level, q.QuestInfoID AS info, "
-    "q.MinLevel AS min_level, COALESCE(a.MaxLevel, 0) AS max_level, "
-    "COALESCE(a.SpecialFlags, 0) AS special, "
-    "q.ID IN (SELECT quest FROM acore_world.areatrigger_involvedrelation) AS area_trigger, "
-    "q.ID IN (" + FOLLOW_ESCORTS_SQL + ") AS follow_escort, "
-    "q.AllowableRaces AS races, "
-    "COALESCE(a.AllowableClasses, 0) AS classes, "
-    "COALESCE(a.PrevQuestID, 0) AS prev_signed, "
-    "COALESCE(a.PrevQuestID, 0) AS prev, "
-    "COALESCE(a.ExclusiveGroup, 0) AS exclusive, q.RewardSpell AS reward, "
-    "q.RewardDisplaySpell AS display, q.SuggestedGroupNum AS grp, "
-    "q.RewardNextQuest AS chain_next, "
-    "COALESCE(a.BreadcrumbForQuestId, 0) AS crumb_for, "
-    "COALESCE(a.RequiredMinRepFaction, 0) AS min_rep_faction, "
-    "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
-    "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
-    "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
-    "q.RequiredFactionId1 AS completion_faction_id1, "
-    "q.RequiredFactionValue1 AS completion_faction_value1, "
-    "q.RequiredFactionId2 AS completion_faction_id2, "
-    "q.RequiredFactionValue2 AS completion_faction_value2, "
-    "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
-    "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
-    + _NPCS
-    + _ITEMS
-    + _PROVIDED
-    + _REWARD_ITEMS
-    + "0 AS pad FROM acore_world.quest_template q "
-    "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
-    "WHERE q.QuestSortID > 0 AND q.MinLevel <= "
-    + str(classic.MAX_LEVEL)
-    + " AND q.QuestLevel <= "
-    + str(classic.MAX_LEVEL)
-    + " AND q.QuestInfoID NOT IN ("
-    + ", ".join(str(i) for i in sorted(OUT_OF_REACH_INFO))
-    + ") AND q.LogTitle NOT LIKE '<%%' AND q.LogTitle NOT LIKE 'NOT A QUEST%%'"
-)
-
-# The quest relations the world builds at load (ObjectMgr::LoadQuests) that a
-# quest's own row does not carry, over every quest and not only the ones a
-# quester may take: a quest whose NextQuestID names X is a quest before X, a
-# quest whose RewardNextQuest names X is X's previous quest in the chain, a
-# breadcrumb names its target, and a negative exclusive group is every-of-all
-# (#1732). One constant string, no outside value.
-LINKS_SQL = (
-    "SELECT a.ID AS id, a.NextQuestID AS next, a.BreadcrumbForQuestId AS crumb_for, "
-    "a.ExclusiveGroup AS exclusive, 0 AS chain_next "
-    "FROM acore_world.quest_template_addon a "
-    "WHERE a.NextQuestID <> 0 OR a.BreadcrumbForQuestId <> 0 OR a.ExclusiveGroup < 0 "
-    "UNION ALL "
-    "SELECT q.ID, 0, 0, 0, q.RewardNextQuest FROM acore_world.quest_template q "
-    "WHERE q.RewardNextQuest <> 0"
-)
+LINKS_SQL = questworld.LINKS_SQL
 
 # Each quester's standing with each faction it has met, for a quest's
 # reputation gate (#1732).
@@ -625,58 +515,9 @@ REPUTATION_SQL = (
 # The skill gates the world enforces when accepting a quest.
 SKILLS_SQL = "SELECT guid, skill, value FROM character_skills WHERE guid IN ({guids})"
 
-# What starts each quest besides a spawned creature (classquest.STARTERS_SQL),
-# and every creature named as a giver whether it is spawned or not, so a giver
-# that is named and not in the world is told from a quest nothing gives. Two
-# constant strings joined; `{quests}` is filled with integer ids only
-# (bridge._quester_catalogue), so S608 does not apply.
-STARTERS_SQL = (
-    classquest.STARTERS_SQL + " UNION ALL "  # noqa: S608
-    "SELECT s.quest, 'creature', s.id FROM acore_world.creature_queststarter s "
-    "WHERE s.quest IN ({quests})"
-)
-
-# A negative spawntimesecs is loaded by the core as "not spawned by default"
-# (GameObject::LoadFromDB, m_spawnedByDefault = false): the object is in the
-# world only after a script respawns it. Bitter Rivals (310) is handed in at
-# such a barrel, which Jarven Thunderbrew's script respawns after quest 308 is
-# finished, so a walk to its spawn arrives at nothing. `spawn_time` carries it.
-#
-# Everything named to hand each quest in to: a creature or a gameobject. A
-# gameobject comes with each of its spawns (guid 0 when it has none), since
-# classquest.GIVERS_SQL reads creature spawns only: a quest whose only ender is
-# a gameobject had nowhere to walk to and sat complete in the log (#1594).
-ENDERS_SQL = (
-    "SELECT e.quest AS quest, 'creature' AS kind, e.id AS entry, 0 AS guid, "
-    "0 AS map_id, 0 AS x, 0 AS y, '' AS name, 0 AS spawn_time "
-    "FROM acore_world.creature_questender e WHERE e.quest IN ({quests}) "
-    "UNION ALL "
-    "SELECT e.quest, 'gameobject', e.id, COALESCE(o.guid, 0), COALESCE(o.map, 0), "
-    "COALESCE(o.position_x, 0), COALESCE(o.position_y, 0), COALESCE(gt.name, ''), "
-    "COALESCE(o.spawntimesecs, 0) "
-    "FROM acore_world.gameobject_questender e "
-    "LEFT JOIN acore_world.gameobject o ON o.id = e.id "
-    "LEFT JOIN acore_world.gameobject_template gt ON gt.entry = e.id "
-    "WHERE e.quest IN ({quests})"
-)
-
-# A QUEST NPC A GAMEOBJECT SUMMONS (#3611). Some givers and enders have no
-# creature spawn by design: using a placed gameobject summons them. Sha'ni
-# Proudtusk (9136) takes 3821 and gives 3822, and only appears when Sha'ni
-# Proudtusk's Remains (gameobject 160445, spawn 4523) is used: its smart script
-# summons her on gossip hello (event 64, action 12) for 60 seconds. Each row is
-# one spawn of a gameobject whose gossip hello summons one of the creature
-# entries `{entries}` (integer ids only, filled by the bridge).
-SUMMONED_NPCS_SQL = (
-    "SELECT s.action_param1 AS creature, o.guid AS guid, o.id AS entry, "  # noqa: S608
-    "o.map AS map_id, o.position_x AS x, o.position_y AS y, gt.name AS name, "
-    "o.spawntimesecs AS spawn_time "
-    "FROM acore_world.smart_scripts s "
-    "JOIN acore_world.gameobject o ON o.id = s.entryorguid "
-    "JOIN acore_world.gameobject_template gt ON gt.entry = o.id "
-    "WHERE s.source_type = 1 AND s.event_type = 64 AND s.action_type = 12 "
-    "AND s.action_param1 IN ({entries})"
-)
+STARTERS_SQL = questworld.QUESTER_STARTERS_SQL
+ENDERS_SQL = questworld.ENDERS_SQL
+SUMMONED_NPCS_SQL = questworld.SUMMONED_NPCS_SQL
 
 # The questers: where each stands (the snapshot, fresh within two minutes),
 # its quest log with each quest's counters summed, and what it was rewarded.
