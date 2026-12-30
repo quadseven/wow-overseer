@@ -351,7 +351,18 @@ class TheRoute(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertEqual(
             payload["endpoints"],
-            ["/api/v3/attention", "/api/v3/clips", "/api/v3/feed", "/api/v3/now"],
+            [
+                "/api/v3/attention",
+                "/api/v3/chat",
+                "/api/v3/clips",
+                "/api/v3/council",
+                "/api/v3/economy",
+                "/api/v3/feed",
+                "/api/v3/guildbank",
+                "/api/v3/loot",
+                "/api/v3/map",
+                "/api/v3/now",
+            ],
         )
 
     def test_a_healthy_now_is_one_envelope_with_shell_facts(self):
@@ -1210,7 +1221,18 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(handler.codes, [404])
         self.assertEqual(
             json.loads(b"".join(handler.chunks))["endpoints"],
-            ["/api/v3/attention", "/api/v3/clips", "/api/v3/feed", "/api/v3/now"],
+            [
+                "/api/v3/attention",
+                "/api/v3/chat",
+                "/api/v3/clips",
+                "/api/v3/council",
+                "/api/v3/economy",
+                "/api/v3/feed",
+                "/api/v3/guildbank",
+                "/api/v3/loot",
+                "/api/v3/map",
+                "/api/v3/now",
+            ],
         )
 
     def test_the_shared_send_gives_an_etag_and_then_a_304(self):

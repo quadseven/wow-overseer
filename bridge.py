@@ -11201,6 +11201,20 @@ def _release_learn_aim(character: str) -> bool:
         return bool(cur.rowcount)
 
 
+def _is_way_out_of_run(character: str, aim: str) -> bool:
+    """Whether `aim` is a spot on the instance map `character` stands in.
+
+    No errand of the economy lies there. The module walks a party out of a
+    finished run by such an aim, and it has the form of a ground errand, so the
+    passes that hand errands back took the way out each minute. Blocking; the
+    map is read only for an aim on an instance map."""
+    ground = places.parse_ground_aim(aim)
+    if not ground or ground[0] not in (
+            set(dungeonpath.PORTAL_MAPS.values()) | set(raidrun.MAPS.values())):
+        return False
+    return (_fetch_live_maps([character]) or {}).get(character) == ground[0]
+
+
 def _release_trade_errand(character: str, travel_npc: str) -> bool:
     """Give an economy errand back, and only one this process could have written.
 
@@ -11250,6 +11264,10 @@ def _release_trade_errand(character: str, travel_npc: str) -> bool:
             "refusing to release travel_npc=%r for %s - only an economy errand "
             "may be handed back here", travel_npc, character,
         )
+        return False
+    # Looked up: the errand tests load this function alone.
+    way_out = globals().get("_is_way_out_of_run")
+    if way_out is not None and way_out(character, travel_npc):
         return False
     with _connect() as conn, conn.cursor() as cur:
         try:
@@ -15278,6 +15296,14 @@ class Bridge(discord.Client):
                         leader, claimant, aim, stranded)
                 return False
             _ERRAND_HOLD_SAID.pop(said, None)
+        # NOR WHILE ITS OWN STONE IS THE OTHERS' WAY OUT of a finished run
+        # (_heads_go_home_first): a walk would keep the stone from being cast.
+        if (not traveller and column != aim
+                and leader in getattr(self, "_heads_home", ())):
+            log.info("town slot: %s takes no new errand (%s asked for %s) until "
+                     "it has used its hearthstone; its family cannot leave a "
+                     "finished run before that", leader, claimant, aim)
+            return False
         # NOR A WALK THAT SERVES NOBODY WHO IS FULL (#2117). The run waits for
         # bag room, every member at the floor is far off, and a sale or a
         # mailbox serves only who stands there: the walk took the leader from
@@ -22749,6 +22775,7 @@ class Bridge(discord.Client):
         wanted = {}
         inside = set()
         homes: dict = {}
+        left: dict = {}
         leads = await asyncio.to_thread(_roster_leads)
         live = {}
         for leader, row in intents.items():
@@ -22791,11 +22818,14 @@ class Bridge(discord.Client):
                 if name not in wanted or home is not None:
                     wanted[name] = (leader, None)
                     inside.add(name)
+                    if leader_map not in dungeon_maps:
+                        left.setdefault(leader, []).append(name)
                     if home is not None:
                         homes[name] = {"map_id": home}
         skipped: list = []
         watching = sum(1 for k in watch if k and (k[0] == "inside" or len(k) == 2))
         if not wanted:
+            self._heads_home = set()
             log.info("%s", strandhearth.summary_line(len(live), watching, [], skipped))
             return 0
         names = sorted(set(wanted) | {leader for leader, _ in wanted.values()})
@@ -22804,10 +22834,12 @@ class Bridge(discord.Client):
         facts = await asyncio.to_thread(
             hearthcast_data.read_from, _connect, names, log)
         held = await asyncio.to_thread(
-            _hearth_backed_off_names, sorted(wanted), strandhearth.SOURCE,
+            _hearth_backed_off_names, names, strandhearth.SOURCE,
             guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
-        sent = 0
-        sent_names: list = []
+        sent_names, self._heads_home = await _heads_go_home_first(
+            watch, left, live, maps, dungeon_maps, now, positions, reads, facts,
+            held, skipped)
+        sent = len(sent_names)
         for member in hearthcast.members(
                 sorted(wanted), positions, reads["binds"], reads["hearthed"],
                 facts):
@@ -24993,6 +25025,12 @@ class Bridge(discord.Client):
             for qid in questers.lifted_unsourced(cat, m.name, ledger_reasons):
                 held.pop(qid, None)
                 ledger[(m.name, qid)] = questers.LEDGER_STALLED
+            # A no-objectives verdict the world rows no longer hold (a required
+            # gameobject, creature, or item, #4626) is taken again: no longer
+            # held broken.
+            for qid in questers.lifted_no_objectives(cat, m.name, ledger_reasons):
+                held.pop(qid, None)
+                ledger[(m.name, qid)] = questers.LEDGER_STALLED
             known = questers.known_broken(m.name, held, ledger)
             plan = questers.plan(
                 cat, m, self._quester_clock, now, known, tried,
@@ -26826,6 +26864,18 @@ class Bridge(discord.Client):
             return
         await self._start_guild_job_pass(cohort, facts, members)
 
+    async def _hold_called_raid_seats(self) -> None:
+        """Put the seats a raid has called into the register every guild walk
+        pass asks (Claims.guild_busy), so no errand takes a raider, or the
+        warlock who summons it, off the raid's way (#2571). A failed read keeps
+        the last one."""
+        try:
+            called = await asyncio.to_thread(_fetch_called_raid_seats)
+        except pymysql.err.MySQLError:
+            log.exception("raid order: the called seats could not be read")
+            return
+        self._claims.walks.register(claims.RAID_ORDER, called)
+
     async def _start_guild_job_pass(self, cohort, facts, members):
         for guild, (online, total) in sorted(_world_counts(members).items()):
             log.info("guild jobs: %s: %d of %d members in the world", guild, online, total)
@@ -26839,6 +26889,9 @@ class Bridge(discord.Client):
             self._guild_still_restored = True
         self._job_steps = guildroute.live_runs(
             self._job_steps, now, guildroute.GUILD_STEP_SECONDS)
+        hold_called = getattr(self, "_hold_called_raid_seats", None)
+        if hold_called is not None:
+            await hold_called()
         busy = self._claims.guild_busy(self)
         busy -= self._stranded_knights_freed(members)
         cap = self._guild_walk_cap()
@@ -27021,7 +27074,9 @@ class Bridge(discord.Client):
         # A carried weapon that waits on a weapon skill (#793).
         weapons = await self._job_weapon_offers(members, facts["recent"])
         mail = await asyncio.to_thread(_job_mail_commands, members)
-        pvp = await self._job_pvp_moves(members, facts["recent"], busy)
+        pvp = await self._job_pvp_moves(
+            members, facts["recent"], busy,
+            facts.get("class_book") if spawn_walks else None)
         # The level step is a spawn walk too (guildlevel.py).
         leveling = (await asyncio.to_thread(_job_leveling, facts)
                     if spawn_walks else None)
@@ -27162,7 +27217,7 @@ class Bridge(discord.Client):
             return book.plain()
         return book
 
-    async def _job_pvp_moves(self, members, recent, busy=()) -> dict:
+    async def _job_pvp_moves(self, members, recent, busy=(), classes=None) -> dict:
         """name -> (pvpgear.Aim, pvpgear.Move) for members playing PvP for an
         upgrade (#589). pvpgear decides; this reads.
 
@@ -27199,12 +27254,20 @@ class Bridge(discord.Client):
                                     facts["crossings"].get(name))
             for name, aim in aims.items()
         }
-        # A seat that owes the attunement stays free for the runs it needs.
-        owing = await asyncio.to_thread(
-            _unattuned, [m.name for m in wanted if seatbags.is_seat(m)])
+        # A seat that owes the attunement stays free for the runs it needs, and
+        # one with a class quest to work on (`classes`, the book) for its steps.
+        seats = [m for m in wanted if seatbags.is_seat(m)]
+        owing = await asyncio.to_thread(_unattuned, [m.name for m in seats])
+        # In a thread, so on a copy of the owing clock: the clock itself belongs
+        # to the event loop and saves every change (#833).
+        clock = getattr(self, "_class_owing", None)
+        questing = await asyncio.to_thread(
+            guildjobs.class_quest_first, seats, classes, recent, time.time(),
+            clock.copy() if clock is not None else None,
+            getattr(self, "_class_hunts", None))
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
-            owing)
+            owing, questing)
         aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
@@ -33585,6 +33648,9 @@ class Bridge(discord.Client):
             await note_stalls(pending, fams)
         timer.stage("stalls")
         await self._campaign_owns_travel(pending, fams)
+        hold_called = getattr(self, "_hold_called_raid_seats", None)
+        if hold_called is not None:
+            await hold_called()
         timer.stage("travel")
         dungeonquest_pass = getattr(self, "_dungeonquest_pass", None)
         held = (await dungeonquest_pass(pending, fams)
@@ -33706,8 +33772,17 @@ class Bridge(discord.Client):
             # lock only matters to a `town run` (other loops hold it too).
             self._town_errand_lock(names).locked())
 
-        async def default_job():
+        async def default_job(over_errand: bool = False):
+            # AN ERRAND THAT STARTED DURING THIS PASS OWNS THE JOB (#4679). The
+            # leader's job was read when the pass began; written over the
+            # errand's town run, the default sends the family out to quest
+            # while its errand waits in town for nobody. A lock alone is no
+            # errand, so the next pass writes the default if none started.
             for name in names:
+                if not over_errand and (
+                        _town_errand_active(names)
+                        or self._town_errand_lock(names).locked()):
+                    return
                 await asyncio.to_thread(_insert_job, name, jobs.DEFAULT,
                                         campaignqueue.SOURCE)
 
@@ -33735,7 +33810,7 @@ class Bridge(discord.Client):
                     _TOWN_ERRANDS[errand_key] = townerrand.State(
                         ended=errand.ended)
                 _TOWN_ERRAND_MARKS.pop(errand_key, None)
-                await default_job()
+                await default_job(over_errand=True)
                 log.info("trade turn: %s releases its town errand - the %d "
                          "second allowance for time off a trade job is spent",
                          label, town_setting)
@@ -40828,6 +40903,12 @@ def _raid_seated_names(cur) -> list:
     return list(cur.fetchall())
 
 
+def _fetch_called_raid_seats() -> frozenset:
+    """The seats a raid has called (guildrun.called_raid_seats). Blocking."""
+    with _connect() as conn, conn.cursor() as cur:
+        return guildrun.called_raid_seats(_raid_seated_names(cur))
+
+
 def _active_guild_run_names() -> list:
     with _connect() as conn, conn.cursor() as cur:
         try:
@@ -41038,6 +41119,54 @@ _GUILD_CLASS_WALKS = (
     "AND created_at > NOW() - INTERVAL "
     + str(guildrun.CLASS_WALK_WINDOW_SECONDS) + " SECOND "
     "AND target_name IN (%s) GROUP BY target_name")
+
+
+async def _heads_go_home_first(watch, left, live, maps, dungeon_maps, now,
+                               positions, reads, facts, held, skipped) -> tuple:
+    """The heads that use their own stone so that the others may leave a
+    finished run by theirs (strandhearth.head_first), as (names sent, heads that
+    are to go).
+
+    `left` is leader -> the members standing inside without it. A head that
+    cannot use its stone yet takes no new town errand meanwhile (the town slot
+    reads `_heads_home`). Both end when the others may use
+    a stone that lands anywhere (SEALED_INSIDE_SECONDS)."""
+    homes = {}
+    for leader, stranded in left.items():
+        stood = max(strandhearth.inside_seconds(
+            watch, leader, n, now) for n in stranded)
+        if stood >= strandhearth.SEALED_INSIDE_SECONDS:
+            continue
+        home = strandhearth.head_first(
+            leader, live[leader], stranded, maps, reads["binds"],
+            dungeon_maps, await asyncio.to_thread(_finished_run_map, leader))
+        if home is not None:
+            homes[leader] = home
+    sent = []
+    for head in hearthcast.members(
+            sorted(homes), positions, reads["binds"], reads["hearthed"], facts):
+        why = (
+            "its last row was refused, backing off" if head.name in held
+            else "hearthed within the last hour"
+            if head.name in reads["hearthed"]
+            else strandhearth.why_not_inside(head, homes[head.name]))
+        if why:
+            log.info("strand hearth: %s stands outside a finished run and %s "
+                     "cannot leave it until %s is at the inn they share, but "
+                     "its stone must wait (%s)", head.name,
+                     ", ".join(left[head.name]), head.name, why)
+            skipped.append((head.name, why))
+            continue
+        aim = await asyncio.to_thread(_current_travel_npc, head.name)
+        if _is_economy_aim(aim):
+            await asyncio.to_thread(_release_trade_errand, head.name, aim)
+        await asyncio.to_thread(_insert_hearth, head.name, strandhearth.SOURCE)
+        sent.append(head.name)
+        log.info("strand hearth: %s stands outside a finished run and %s "
+                 "cannot leave it; %s uses its own hearthstone first, to the "
+                 "inn they share", head.name, ", ".join(left[head.name]),
+                 head.name)
+    return sent, set(homes)
 
 
 def _hearth_backed_off_names(names, source: str, moving_seconds: int = 0) -> set:
@@ -42251,7 +42380,9 @@ def _raid_ferry_busy(owner) -> set:
     return owner._claims.guild_busy(
         owner,
         {name for name, held in getattr(owner, "_pvp_held", {}).items() if held},
-        getattr(owner, "_classquest_held", ())) | _errand_names()
+        getattr(owner, "_classquest_held", ()),
+        # The ferry brings the very seats the raid called.
+        exclude=(claims.RAID_ORDER,)) | _errand_names()
 
 
 def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
@@ -49229,40 +49360,49 @@ _CLASS_BOOK_NO_CONDITIONS = False
 
 def _class_book_reads(cur) -> tuple:
     """The rows classquest.build takes, or None when the realm has no quests."""
-    ids = lambda values: ",".join(str(int(v)) for v in values) or "0"  # noqa: E731
-    quests = _job_read(cur, "class quests", classquest.QUESTS_SQL)
-    if not quests:
+    loaded = questworld.load_class_book(
+        lambda what, sql, params=(): _job_read(cur, what, sql, params),
+        lambda what, sql, key, values: _class_rows(cur, what, sql, key, values),
+        quests_sql=classquest.QUESTS_SQL,
+        late_sql=classquest.LATE_QUESTS_SQL,
+        givers_sql=classquest.GIVERS_SQL,
+        gameobject_givers_sql=classquest.GAMEOBJECT_GIVERS_SQL,
+        drop_sql=questworld.DROP_SQL,
+        trained_sql=classquest.TRAINED_SQL,
+        spawns_sql=classquest.SPAWNS_SQL,
+        starters_sql=classquest.STARTERS_SQL,
+        conditions_sql=classquest.CONDITIONS_SQL,
+        isle_orb_sql=classquest.ISLE_ORB_SQL,
+        use_items_sql=classquest.USE_ITEMS_SQL,
+        object_loot_sql=questworld.OBJECT_LOOT_SQL,
+        focus_objects_sql=classquest.FOCUS_OBJECTS_SQL,
+        summoners_sql=classquest.SUMMONERS_SQL,
+        held_sql=classquest.HELD_SQL,
+        object_spawns_sql=classquest.OBJECT_SPAWNS_SQL,
+        focus_items=classquest.FOCUS_ITEMS,
+        mainhand_casts=classquest.MAINHAND_CASTS,
+        scripted_entries=lambda: classquest.scripted_entries(),
+        released_objects=classquest.released_objects,
+    )
+    if loaded is None:
         return None
-    # The quests past the classic cap a member may hold complete (#4400): their
-    # givers are read with the rest, but none of their loot, spawns or uses.
-    late = _job_read(cur, "late class quests", classquest.LATE_QUESTS_SQL)
-    givers = _job_read(cur, "class quest givers", classquest.GIVERS_SQL.format(
-        quests=ids(r["id"] for r in [*quests, *late])))
-    givers.extend(_job_read(
-        cur,
-        "class quest gameobject givers",
-        classquest.GAMEOBJECT_GIVERS_SQL.format(
-            quests=ids(r["id"] for r in quests)),
-    ))
-    items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
-    loot = _class_rows(cur, "class quest loot", questworld.DROP_SQL, "ids", items)
-    entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-               if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot}
-    spells = {int(r[k]) for r in quests for k in ("reward", "display") if r.get(k)}
-    trained = _class_rows(cur, "class quest spells trained", classquest.TRAINED_SQL,
-                          "spells", spells)
-    use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows = (
-        _class_use_reads(cur, quests, items, entries))
-    entries |= {int(r["target"]) for r in use_rows}
-    # The spawns that mark ground a script watches (The Affray's grate, the
-    # felhunter's summoning circle): classquest.SCRIPTED_KILLS, SCRIPTED_FOCI.
-    entries |= classquest.scripted_entries()
-    spawns = _class_rows(cur, "class quest spawns", classquest.SPAWNS_SQL, "entries", entries)
-    started = _job_read(cur, "class quest other starters", classquest.STARTERS_SQL.format(
-        quests=ids(r["id"] for r in quests)))
-    conditions = _job_read(cur, "class quest conditions", classquest.CONDITIONS_SQL.format(
-        quests=ids(r["id"] for r in quests)))
-    isle_orbs = _job_read(cur, "class quest Undercity orb", classquest.ISLE_ORB_SQL)
+    (
+        quests,
+        givers,
+        spawns,
+        loot,
+        trained,
+        use_rows,
+        chest_rows,
+        object_rows,
+        focus_rows,
+        started,
+        summon_rows,
+        held_rows,
+        conditions,
+        isle_orbs,
+        late,
+    ) = (list(part) for part in loaded.as_rows())
     return (
         quests,
         givers,
@@ -49289,35 +49429,21 @@ def _class_use_reads(cur, quests, items, objectives=()) -> tuple:
     take does not hand over, gameobject objectives, the gameobjects whose use summons an
     objective creature (classquest.SUMMONERS_SQL over `objectives`), and what the items
     the takes hand over hold (classquest.HELD_SQL)."""
-    # The take hands over the StartItem only; ItemDrop1-4 (source1-4) are the
-    # quest's source items, never given, so a chest is read for them (2026-10-09).
-    provided = {int(r["provided0"]) for r in quests if r.get("provided0")}
-    sources = {int(r[f"source{i}"]) for r in quests for i in range(1, 5)
-               if r.get(f"source{i}")}
-    used = items | provided | sources
-    use_rows = _class_rows(cur, "class quest use items", classquest.USE_ITEMS_SQL,
-                           "items", used)
-    chest_rows = _class_rows(cur, "class quest chests", questworld.OBJECT_LOOT_SQL,
-                             "ids", items | sources | set(classquest.FOCUS_ITEMS))
-    foci = {focus for item, focus in classquest.FOCUS_ITEMS.items() if item in used}
-    # A cast quest on the list needs its forge read too (classquest.MAINHAND_CASTS).
-    foci |= {focus for qid, (_spell, focus) in classquest.MAINHAND_CASTS.items()
-             if any(int(r["id"]) == qid for r in quests)}
-    focus_rows = _class_rows(cur, "class quest focus objects",
-                             classquest.FOCUS_OBJECTS_SQL, "focus", foci)
-    summon_rows = _class_rows(cur, "class quest summoners",
-                              classquest.SUMMONERS_SQL, "entries", objectives)
-    held_rows = _class_rows(cur, "class quest held items", classquest.HELD_SQL,
-                            "items", provided)
-    objects = ({int(r["entry"]) for r in chest_rows}
-               | {int(r["entry"]) for r in focus_rows}
-               | {int(r["entry"]) for r in summon_rows}
-               | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                  if (r.get(f"npc{i}") or 0) < 0}
-               | classquest.released_objects(objectives))
-    object_rows = _class_rows(cur, "class quest object spawns",
-                              classquest.OBJECT_SPAWNS_SQL, "entries", objects)
-    return use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows
+    return questworld.load_class_uses(
+        lambda what, sql, key, values: _class_rows(cur, what, sql, key, values),
+        quests,
+        items,
+        objectives,
+        use_items_sql=classquest.USE_ITEMS_SQL,
+        object_loot_sql=questworld.OBJECT_LOOT_SQL,
+        focus_objects_sql=classquest.FOCUS_OBJECTS_SQL,
+        summoners_sql=classquest.SUMMONERS_SQL,
+        held_sql=classquest.HELD_SQL,
+        object_spawns_sql=classquest.OBJECT_SPAWNS_SQL,
+        focus_items=classquest.FOCUS_ITEMS,
+        mainhand_casts=classquest.MAINHAND_CASTS,
+        released_objects=classquest.released_objects,
+    )
 
 
 def _class_rows(cur, what: str, sql: str, key: str, values) -> list:
@@ -52309,7 +52435,17 @@ _BANK_ITEMS_SQL = (
     "       ii.itemEntry AS entry, it.BagFamily AS bag_family, "
     "       it.RequiredSkill AS required_skill, "
     "       it.RequiredSkillRank AS required_rank, it.lockid AS lock_id, "
-    "       it.startquest AS start_quest, ii.flags AS instance_flags "
+    "       it.startquest AS start_quest, ii.flags AS instance_flags, "
+    # Whether an open quest of the holder starts from the stack or names it
+    # (bank._idle_starter).
+    "       EXISTS (SELECT 1 FROM character_queststatus qs "
+    "         JOIN acore_world.quest_template qt ON qt.ID = qs.quest "
+    "         WHERE qs.guid = ci.guid AND qs.status <> 0 "
+    "         AND (qs.quest = it.startquest OR ii.itemEntry IN ("
+    "         qt.RequiredItemId1, qt.RequiredItemId2, qt.RequiredItemId3, "
+    "         qt.RequiredItemId4, qt.RequiredItemId5, qt.RequiredItemId6, "
+    "         qt.ItemDrop1, qt.ItemDrop2, qt.ItemDrop3, qt.ItemDrop4, "
+    "         qt.StartItem))) AS quest_open "
     "FROM character_inventory ci "
     "JOIN characters c                  ON c.guid = ci.guid "
     "JOIN item_instance ii              ON ii.guid = ci.item "
@@ -52543,6 +52679,7 @@ def _bank_plan_leaves(names: list) -> tuple:
                 | {m[0] for m in (extras.guild_class_members or ())}
             )
             gift_books, stays = {}, frozenset()
+            judged = frozenset(int(r["item_guid"]) for r in banked_rows)
             leaves = itemplan_shadow.leaving(
                 report.plan, list(zip(stacks, rows, strict=True)), routes, key,
                 guild_names=guild_names)
@@ -52565,16 +52702,30 @@ def _bank_plan_leaves(names: list) -> tuple:
             log.exception("bank: the item plan could not be read; nothing new is "
                           "stored on the keeper rule's word this pass")
             leaves, unread, gift_books, stays = {}, True, {}, frozenset()
-        _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books, stays)
+            judged = None
+        _BANK_LEAVES_CACHE[key] = (
+            now, routes, leaves, unread, gift_books, stays, judged)
         return leaves, unread, gift_books
 
 
-def _bank_plan_stays(names: list) -> frozenset:
+def _bank_plan_stays(names: list, rows=()) -> frozenset:
     """Guids of banked stacks the item plan leaves in the bank, from the plan
     `_bank_plan_leaves` read last; empty when it read none, or while nothing
-    carries the plan's bank routes out (`itemplan_route.enabled`)."""
+    carries the plan's bank routes out (`itemplan_route.enabled`).
+
+    A STACK THAT PLAN DID NOT SEE IN THE BANK STAYS TOO (#4710). The world saves
+    a deposit some minutes after it is made, so a plan read just before the save
+    still has the stack in the bags and names nothing. `rows` are this visit's
+    fresh `_fetch_bank_items`: what they show banked and the plan never judged
+    waits for the next plan, a minute or two, instead of coming straight out."""
     hit = _BANK_LEAVES_CACHE.get(tuple(sorted(str(n) for n in names or ())))
-    return hit[5] if hit is not None and itemplan_route.enabled() else frozenset()
+    if hit is None or not itemplan_route.enabled():
+        return frozenset()
+    stays, judged = hit[5], hit[6]
+    if judged is None or not rows:
+        return stays
+    banked = {h.guid for m in bank.members_from_rows(rows, names) for h in m.banked}
+    return stays | (banked - judged)
 
 
 # Whether the item plan wants more guild bank slots than are free (#4485).
@@ -52715,7 +52866,7 @@ def _plan_bank(names: list) -> "bank.Plan":
             plan_leaves=plan_leaves, plan_unread=plan_unread,
             gift_books=gift_books,
             # WHAT THE ITEM PLAN LEAVES IN A BANK IS NOT FETCHED BACK OUT.
-            plan_stays=_bank_plan_stays(names),
+            plan_stays=_bank_plan_stays(names, rows),
         )
         # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
         # the resume floor puts its trade goods down, and nothing is fetched back
@@ -55704,48 +55855,61 @@ def _quester_catalogue():
     global _QUESTER_CATALOGUE
     if _QUESTER_CATALOGUE is not None:
         return _QUESTER_CATALOGUE
-    ids = lambda values: ",".join(str(int(v)) for v in values) or "0"  # noqa: E731
     with _connect() as conn, conn.cursor() as cur:
-        quests = _job_read(cur, "quester quests", questers.QUESTS_SQL)
-        if not quests:
-            return None
-        qids = ids(r["id"] for r in quests)
-        givers = _job_read(cur, "quester quest givers", classquest.GIVERS_SQL.format(quests=qids))
-        givers.extend(_job_read(
-            cur,
-            "quester quest gameobject givers",
-            classquest.GAMEOBJECT_GIVERS_SQL.format(quests=qids),
-        ))
-        items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
-        loot = _class_rows(cur, "quester quest loot", questworld.DROP_SQL, "ids", items)
-        entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                   if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot}
-        spawns = _class_rows(cur, "quester quest spawns", classquest.SPAWNS_SQL, "entries",
-                             entries)
-        starts = _job_read(cur, "quester quest starters", questers.STARTERS_SQL.format(quests=qids))
-        ends = _job_read(cur, "quester quest enders", questers.ENDERS_SQL.format(quests=qids))
-        summoners = _class_rows(cur, "quester summoned npcs", questers.SUMMONED_NPCS_SQL,
-                                "entries", questers.creature_npc_entries(starts, ends))
-        triggers = _job_read(cur, "quester quest triggers",
-                             questers.TRIGGER_SPOTS_SQL.format(quests=qids))
-        links = _job_read(cur, "quester quest links", questers.LINKS_SQL)
-        conditions = _job_read(cur, "quester quest conditions",
-                                classquest.CONDITIONS_SQL.format(quests=qids))
-        # An item no creature drops may sit in a chest: read the chests that
-        # hold a required item and where they stand, so the questers open them.
-        # An item no chest holds may be handed over by a gameobject whose use
-        # gives it (classquest.GIVING_OBJECTS): read those stones too.
-        chests = _class_rows(cur, "quester quest chests", questworld.OBJECT_LOOT_SQL, "ids", items)
-        objects = ({int(r["entry"]) for r in chests}
-                   | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                      if (r.get(f"npc{i}") or 0) < 0}
-                   | classquest.giving_objects(items))
-        object_rows = _class_rows(cur, "quester quest object spawns",
-                                  classquest.OBJECT_SPAWNS_SQL, "entries", objects)
-    _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
-                                            links, chests, object_rows, conditions,
-                                            summoner_rows=summoners,
-                                            trigger_rows=triggers)
+        loaded = questworld.load_quester_world(
+            lambda what, sql, params=(): _job_read(cur, what, sql, params),
+            lambda what, sql, key, values: _class_rows(cur, what, sql, key, values),
+            quests_sql=questers.QUESTS_SQL,
+            givers_sql=classquest.GIVERS_SQL,
+            gameobject_givers_sql=classquest.GAMEOBJECT_GIVERS_SQL,
+            drop_sql=questworld.DROP_SQL,
+            spawns_sql=classquest.SPAWNS_SQL,
+            starters_sql=questers.STARTERS_SQL,
+            enders_sql=questers.ENDERS_SQL,
+            summoned_sql=questers.SUMMONED_NPCS_SQL,
+            triggers_sql=questers.TRIGGER_SPOTS_SQL,
+            links_sql=questers.LINKS_SQL,
+            conditions_sql=classquest.CONDITIONS_SQL,
+            object_loot_sql=questworld.OBJECT_LOOT_SQL,
+            object_spawns_sql=classquest.OBJECT_SPAWNS_SQL,
+            creature_npc_entries=questers.creature_npc_entries,
+            giving_objects=classquest.giving_objects,
+        )
+    if loaded is None:
+        return None
+    (
+        quests,
+        givers,
+        spawns,
+        loot,
+        starts,
+        ends,
+        links,
+        chests,
+        object_rows,
+        conditions,
+        summoners,
+        triggers,
+    ) = (
+        list(loaded.quests),
+        list(loaded.givers),
+        list(loaded.spawns),
+        list(loaded.drops),
+        list(loaded.starters),
+        list(loaded.enders),
+        list(loaded.links),
+        list(loaded.chests),
+        list(loaded.objects),
+        list(loaded.conditions),
+        list(loaded.summoners),
+        list(loaded.triggers),
+    )
+    _QUESTER_CATALOGUE = questers.catalogue(
+        quests, givers, spawns, loot, starts, ends,
+        links, chests, object_rows, conditions,
+        summoner_rows=summoners,
+        trigger_rows=triggers,
+    )
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE
@@ -56487,7 +56651,9 @@ def _fetch_bag_weapons(names: list) -> list:
 # _VENDOR_SPAWN_SQL gives.
 _MOUNT_STOCK_SQL = (
     "SELECT DISTINCT v.entry AS vendor, v.item AS entry, it.name, "
-    "it.BuyPrice AS price, it.RequiredSkillRank AS required_rank, cr.map AS map_id "
+    "it.BuyPrice AS price, it.RequiredSkillRank AS required_rank, "
+    "it.AllowableRace AS races, it.RequiredReputationFaction AS reputation, "
+    "cr.map AS map_id, cr.position_x AS x, cr.position_y AS y "
     "FROM acore_world.npc_vendor v "
     "JOIN acore_world.item_template it ON it.entry = v.item "
     "JOIN acore_world.creature cr ON cr.id = v.entry "

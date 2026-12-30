@@ -351,6 +351,10 @@ def _names_of(source) -> set:
     return set(source.keys() if hasattr(source, "keys") else source)
 
 
+# The label of the seats a raid has called. They are on the raid's own way.
+RAID_ORDER = "raid order"
+
+
 class WalkLedger:
     """In-process ledger of active guild walks, keyed by pass label.
 
@@ -529,6 +533,8 @@ class Claims:
         self._slots: dict = {}
         self.members = MemberClaims()
         self.walks = WalkLedger()
+        # Who a raid has called (guildrun.called_raid_seats), empty until read.
+        self.walks.register(RAID_ORDER, frozenset())
 
     @staticmethod
     def _slot_key(cohort=None) -> str:

@@ -656,16 +656,25 @@ class SavedCopyHonesty(unittest.TestCase):
 @needs_node
 class MalformedPreview(unittest.TestCase):
     def test_a_string_section_is_open_like_a_null_section(self):
+        # 4171: a malformed whats_live or upstream section is
+        # open with its not measured body, exactly like a null section.
+        # A payload with an error field stays the refused read named in
+        # that ticket, not this not-measured section.
         null_read = _read(None)
-        bad_read = _read("nope")
         for module, fn in (
             ("views/whatslive.js", "whatsLiveSection"),
             ("views/upstream.js", "upstreamSection"),
         ):
             null_out = render_section(module, fn, null_read)
-            bad_out = render_section(module, fn, bad_read)
-            self.assertEqual(bad_out, null_out, module)
-            self.assertNotRegex(bad_out, r"<details(?![^>]*\bopen\b)")
+            for bad in ("nope", 42, []):
+                bad_out = render_section(module, fn, _read(bad))
+                self.assertEqual(bad_out, null_out, (module, bad))
+            self.assertRegex(null_out, r"<details[^>]*\bopen\b")
+            self.assertIn("not measured", null_out.lower())
+            self.assertNotRegex(null_out, r"<details(?![^>]*\bopen\b)")
+            refused = render_section(module, fn, _read({"error": "down"}))
+            self.assertNotEqual(refused, null_out, module)
+            self.assertIn('data-kind="error"', refused)
 
     def test_a_null_or_non_object_row_is_named_missing(self):
         eye = all_on_eye(iso_seconds_ago(10))

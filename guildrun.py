@@ -601,6 +601,31 @@ def _order_is_live(row) -> bool:
     return recent_seat or recent_progress
 
 
+# A raid that gathers: called, and not yet inside. The module gives a gathering
+# about 45 minutes before it starts anew or ends, longer than a seat row counts
+# as fresh, so the phase carries the call for this long.
+RAID_GATHER_PHASES = frozenset({"FORM", "ASSEMBLE", "RESTAGE"})
+RAID_GATHER_SECONDS = 60 * 60
+
+
+def called_raid_seats(rows) -> frozenset:
+    """The names a raid has called: the seats of every live order, and of one
+    whose raid still gathers. No guild errand takes one of them (#2571)."""
+    called = set()
+    for order in _group_seat_orders(rows).values():
+        row = order["row"]
+        phase = str(row.get("latest_phase") or "").upper()
+        age = row.get("phase_age_seconds")
+        gathers = (
+            phase in RAID_GATHER_PHASES
+            and age is not None
+            and int(age) < RAID_GATHER_SECONDS
+        )
+        if gathers or _order_is_live(row):
+            called.update(order["names"])
+    return frozenset(called)
+
+
 def _release_reason(row) -> str:
     """Why a stale order releases its seats."""
     seat_age = row.get("seat_age_seconds")

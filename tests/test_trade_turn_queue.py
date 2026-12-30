@@ -447,6 +447,40 @@ class TheTurnCountsTradeTimeInTheBridge(unittest.TestCase):
         self.assertFalse(w.turns["Zug"].over)
         self.assertEqual({"Zug"}, w.held)
 
+    def errand_starts_during_the_pass(self, w, active):
+        """The errand writes its town run after the pass read the jobs."""
+        read = w.fetch_skills
+
+        def skills(names):
+            for row in w.family("Zug"):
+                row["job"] = jobs.TOWN_RUN
+            w.errand = active
+            w.lock = types.SimpleNamespace(locked=lambda: not active)
+            return read(names)
+
+        w.fetch_skills = skills
+
+    def test_a_turn_that_starts_leaves_a_new_errands_town_run_alone(self):
+        # #4679: the turn wrote quest over the town run in the same second, and
+        # the leader walked off while the errand waited in town for nobody.
+        for active in (True, False):  # started, or mid start under its lock
+            with self.subTest(active=active):
+                w = started_world()
+                self.errand_starts_during_the_pass(w, active)
+                w.run_pass()
+                self.assertFalse(w.turns["Zug"].over)
+                self.assertEqual({jobs.TOWN_RUN}, {r["job"] for r in w.family("Zug")})
+
+    def test_a_lock_with_no_errand_only_delays_the_default_job(self):
+        w = started_world()
+        w.lock = types.SimpleNamespace(locked=lambda: True)
+        w.run_pass()
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        w.lock = types.SimpleNamespace(locked=lambda: False)
+        w.clock.now += 30
+        w.run_pass()
+        self.assertEqual({jobs.DEFAULT}, {r["job"] for r in w.family("Zug")})
+
     def test_a_locked_errand_loop_does_not_release_a_dungeon_job_family(self):
         # Other loops hold the errand lock too (weapon skill, errand ticks); a
         # family on a dungeon job must not read as on an errand (review of #2384).
