@@ -59,6 +59,11 @@ NOTABLE_QUALITY = 3
 # How many stories the page is handed. The event table keeps a fortnight.
 STORY_LIMIT = 150
 
+# Recorded story identity kinds: item_guid where the record carries one,
+# anchor event row id otherwise, never a hash of the sentence.
+ID_KIND_ITEM_GUID = "item_guid"
+ID_KIND_EVENT = "event"
+
 VIA_LOOT = "loot"
 VIA_NEED = "need"
 VIA_GREED = "greed"
@@ -311,13 +316,27 @@ def _council_for(story: dict, council: dict) -> dict | None:
     return None
 
 
+def _story_identity(story: dict) -> tuple[str | None, int | None]:
+    """Recorded identity of a story: item_guid where present, anchor event id
+    otherwise, never a hash of the sentence."""
+    for row in story["steps"]:
+        guid = _int(row.get("item_guid"))
+        if guid > 0:
+            return ID_KIND_ITEM_GUID, guid
+    for row in story["steps"]:
+        eid = _int(row.get("id"))
+        if eid > 0:
+            return ID_KIND_EVENT, eid
+    return None, None
+
+
 def build_loot(
     rows: list[dict],
     zones: dict,
     items: dict | None = None,
     icons: dict | None = None,
     book=None,
-    limit: int = STORY_LIMIT,
+    limit: int | None = STORY_LIMIT,
     council: dict | None = None,
     clips: dict | None = None,
 ) -> dict:
@@ -351,8 +370,11 @@ def build_loot(
         if award and award.get("reason"):
             line += " Loot council: %s" % award["reason"]
         latest = _latest(story)
+        id_kind, ident = _story_identity(story)
         out.append(
             {
+                "id": ident,
+                "id_kind": id_kind,
                 "item": item,
                 "guild": story["guild"],
                 "line": line,
@@ -365,6 +387,13 @@ def build_loot(
     out.sort(key=lambda s: s["_sort"], reverse=True)
     for s in out:
         del s["_sort"]
+    if limit is None:
+        return {
+            "stories": out,
+            "more": 0,
+            "empty": EMPTY,
+            "basis": BASIS,
+        }
     return {
         "stories": out[:limit],
         "more": max(0, len(out) - limit),

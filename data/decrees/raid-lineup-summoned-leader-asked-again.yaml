@@ -6,17 +6,21 @@
 # a portal or the long walk up the mountain. Every Upper Spire order so far ended with "the head did not reach
 # staging before the approach wait"; this shows whether the head and the seats reach staging from the stone.
 #
-# The start: 34 of the 36 seats in Ratchet on Kalimdor, two at the stone. The order starts at once, the summons
-# from one minute on, one each 20 seconds (a summon takes 13 seconds with both clickers at the stone and holds
-# them for 45), the head first, then tanks, healers and damage dealers. Each seat is summoned once: a second
-# summon would pull a seat that has walked to the door back up to the stone. The quorum is the live one.
+# The start: 34 of the 36 seats in Ratchet on Kalimdor, two at the stone, told to stay there. The two have more
+# than six free bag slots: the order takes a seat with fewer to a vendor first, the clickers too, and only forms
+# the raid when that wait of five minutes is over. So the order starts at once and the summons after six minutes,
+# one each 20 seconds (a summon takes 13 seconds with both clickers at the stone and holds the clickers, not the
+# stone, for 45), the head first, then tanks, healers and damage dealers. The head is asked for
+# five times, because one refusal (in flight, in combat) leaves the whole raid without its leader; the live
+# bridge asks again too. Every other seat is summoned once: a second summon would pull a seat that has walked
+# to the door back up to the stone. The quorum is the live one.
 # The bridge is off, so no other pass moves a seat. The repair floor is zero so no repair walk holds the order.
 #
 # Scope: gathering and entry. The fight is not asserted. The control image is expected to do the same, since
 # this asks what the realm's own verbs can do and not what one fix changed; then the batch says so and the
 # issue's boxes, which ask for the live realm, stay open.
 decree: v1
-id: raid-lineup-gathers-by-one-meeting-stone
+id: raid-lineup-summoned-leader-asked-again
 proves:
   - {repo: quadseven/wow-overseer, issue: 3734, criterion: "in a throwaway world the whole lineup, 34 of 36 seats on the other continent, is summoned by two seats at the Blackrock Mountain stone, walks to the door and enters Molten Core"}
 fix: {repo: quadseven/mod-overseer, commit: "e0bf7ba21d01a285e5442623e7832374deb91b35"}
@@ -97,7 +101,7 @@ cast:
     set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
     ceiling: "nothing granted but position"
   - who: Cooltusk
-    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
     ceiling: "nothing granted but position"
   - who: Cowpoke
     set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
@@ -112,7 +116,7 @@ cast:
     set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
     ceiling: "nothing granted but position"
   - who: Elbowbone
-    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
     ceiling: "nothing granted but position"
   - who: Elfabulous
     set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
@@ -130,13 +134,13 @@ cast:
     set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
     ceiling: "nothing granted but position"
   - who: Grumpzug
-    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
     ceiling: "nothing granted but position"
   - who: Highlights
     set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
     ceiling: "nothing granted but position"
   - who: Hungrygrunt
-    set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
     ceiling: "nothing granted but position"
   - who: Halfdead
     set: {alive: true, health_pct: 100, at: {creature: "Gazlowe"}}
@@ -184,6 +188,10 @@ arrange:
         - {who: Halfdead, role: dps}
 act:
   - at: 0s
+    command: {who: Elbowbone, kind: job, text: "walk-to-spawn gameobject:427 max:400 stay:2400"}
+  - at: 0s
+    command: {who: Hungrygrunt, kind: job, text: "walk-to-spawn gameobject:427 max:400 stay:2400"}
+  - at: 0s
     roster: {who: Zug, job: "raid:moltencore"}
   - at: 0s
     roster: {who: Uzza, job: "raid:moltencore"}
@@ -193,74 +201,82 @@ act:
     roster: {who: Zork, job: "raid:moltencore"}
   - at: 0s
     roster: {who: Zrog, job: "raid:moltencore"}
-  - at: 60s
-    command: {who: Grumpzug, kind: summon, text: "use Zug"}
-  - at: 80s
-    command: {who: Grumpzug, kind: summon, text: "use Bigzug"}
-  - at: 100s
-    command: {who: Grumpzug, kind: summon, text: "use Chillmon"}
-  - at: 120s
-    command: {who: Grumpzug, kind: summon, text: "use Dreadlox"}
-  - at: 140s
-    command: {who: Grumpzug, kind: summon, text: "use Eyesocket"}
-  - at: 160s
-    command: {who: Grumpzug, kind: summon, text: "use Fleshless"}
-  - at: 180s
-    command: {who: Grumpzug, kind: summon, text: "use Ghoulish"}
-  - at: 200s
-    command: {who: Grumpzug, kind: summon, text: "use Hairspray"}
-  - at: 220s
-    command: {who: Grumpzug, kind: summon, text: "use Uzza"}
-  - at: 240s
-    command: {who: Grumpzug, kind: summon, text: "use Bigmon"}
-  - at: 260s
-    command: {who: Grumpzug, kind: summon, text: "use Blingz"}
-  - at: 280s
-    command: {who: Grumpzug, kind: summon, text: "use Divalicious"}
-  - at: 300s
-    command: {who: Grumpzug, kind: summon, text: "use Eyeliner"}
-  - at: 320s
-    command: {who: Grumpzug, kind: summon, text: "use Femur"}
-  - at: 340s
-    command: {who: Grumpzug, kind: summon, text: "use Groovymon"}
   - at: 360s
-    command: {who: Grumpzug, kind: summon, text: "use Grassfed"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 380s
-    command: {who: Grumpzug, kind: summon, text: "use Hoofhearted"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 400s
-    command: {who: Grumpzug, kind: summon, text: "use Zork"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 420s
-    command: {who: Grumpzug, kind: summon, text: "use Zrog"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 440s
-    command: {who: Grumpzug, kind: summon, text: "use Oz"}
+    command: {who: Elbowbone, kind: summon, text: "use Zug"}
   - at: 460s
-    command: {who: Grumpzug, kind: summon, text: "use Bongo"}
+    command: {who: Elbowbone, kind: summon, text: "use Bigzug"}
   - at: 480s
-    command: {who: Grumpzug, kind: summon, text: "use Cowpoke"}
+    command: {who: Elbowbone, kind: summon, text: "use Chillmon"}
   - at: 500s
-    command: {who: Grumpzug, kind: summon, text: "use Coom"}
+    command: {who: Elbowbone, kind: summon, text: "use Dreadlox"}
   - at: 520s
-    command: {who: Grumpzug, kind: summon, text: "use Deadbeat"}
+    command: {who: Elbowbone, kind: summon, text: "use Eyesocket"}
   - at: 540s
-    command: {who: Grumpzug, kind: summon, text: "use Dazzlebow"}
+    command: {who: Elbowbone, kind: summon, text: "use Fleshless"}
   - at: 560s
-    command: {who: Grumpzug, kind: summon, text: "use Elbowbone"}
+    command: {who: Elbowbone, kind: summon, text: "use Ghoulish"}
   - at: 580s
-    command: {who: Grumpzug, kind: summon, text: "use Elfabulous"}
+    command: {who: Elbowbone, kind: summon, text: "use Hairspray"}
   - at: 600s
-    command: {who: Grumpzug, kind: summon, text: "use Fancyhair"}
+    command: {who: Elbowbone, kind: summon, text: "use Uzza"}
   - at: 620s
-    command: {who: Grumpzug, kind: summon, text: "use Funkymon"}
+    command: {who: Elbowbone, kind: summon, text: "use Bigmon"}
   - at: 640s
-    command: {who: Grumpzug, kind: summon, text: "use Frostymon"}
+    command: {who: Elbowbone, kind: summon, text: "use Blingz"}
   - at: 660s
-    command: {who: Grumpzug, kind: summon, text: "use Gnarlytusk"}
+    command: {who: Elbowbone, kind: summon, text: "use Divalicious"}
   - at: 680s
-    command: {who: Grumpzug, kind: summon, text: "use Highlights"}
+    command: {who: Elbowbone, kind: summon, text: "use Eyeliner"}
   - at: 700s
-    command: {who: Grumpzug, kind: summon, text: "use Hungrygrunt"}
+    command: {who: Elbowbone, kind: summon, text: "use Femur"}
   - at: 720s
-    command: {who: Grumpzug, kind: summon, text: "use Halfdead"}
+    command: {who: Elbowbone, kind: summon, text: "use Groovymon"}
+  - at: 740s
+    command: {who: Elbowbone, kind: summon, text: "use Grassfed"}
+  - at: 760s
+    command: {who: Elbowbone, kind: summon, text: "use Hoofhearted"}
+  - at: 780s
+    command: {who: Elbowbone, kind: summon, text: "use Zork"}
+  - at: 800s
+    command: {who: Elbowbone, kind: summon, text: "use Zrog"}
+  - at: 820s
+    command: {who: Elbowbone, kind: summon, text: "use Oz"}
+  - at: 840s
+    command: {who: Elbowbone, kind: summon, text: "use Bongo"}
+  - at: 860s
+    command: {who: Elbowbone, kind: summon, text: "use Cooltusk"}
+  - at: 880s
+    command: {who: Elbowbone, kind: summon, text: "use Cowpoke"}
+  - at: 900s
+    command: {who: Elbowbone, kind: summon, text: "use Coom"}
+  - at: 920s
+    command: {who: Elbowbone, kind: summon, text: "use Deadbeat"}
+  - at: 940s
+    command: {who: Elbowbone, kind: summon, text: "use Dazzlebow"}
+  - at: 960s
+    command: {who: Elbowbone, kind: summon, text: "use Elfabulous"}
+  - at: 980s
+    command: {who: Elbowbone, kind: summon, text: "use Fancyhair"}
+  - at: 1000s
+    command: {who: Elbowbone, kind: summon, text: "use Funkymon"}
+  - at: 1020s
+    command: {who: Elbowbone, kind: summon, text: "use Frostymon"}
+  - at: 1040s
+    command: {who: Elbowbone, kind: summon, text: "use Gnarlytusk"}
+  - at: 1060s
+    command: {who: Elbowbone, kind: summon, text: "use Grumpzug"}
+  - at: 1080s
+    command: {who: Elbowbone, kind: summon, text: "use Highlights"}
+  - at: 1100s
+    command: {who: Elbowbone, kind: summon, text: "use Halfdead"}
 observe:
   - name: cast-online
     role: precondition
@@ -289,12 +305,21 @@ observe:
         AND command = 'raid:moltencore' AND created_at >= @t0
         AND status IN ('applied', 'unchanged')
     expect: {scalar: ">= 1"}
+  - name: the-raid-stood-before-the-first-summon
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Zug' AND portal = 'moltencore' AND kind = 'phase'
+        AND phase = 'ASSEMBLE' AND created_at >= @t0
+        AND created_at <= @t0 + INTERVAL 360 SECOND
+    expect: {scalar: ">= 1"}
   - name: the-head-was-summoned
     role: check
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_command
-      WHERE kind = 'summon' AND target_name = 'Grumpzug' AND command = 'use Zug'
+      WHERE kind = 'summon' AND target_name = 'Elbowbone' AND command = 'use Zug'
         AND status = 'applied' AND created_at >= @t0
     expect: {scalar: ">= 1"}
   - name: at-least-28-seats-were-summoned

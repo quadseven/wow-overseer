@@ -242,6 +242,29 @@ def fetch_first(
     return ""
 
 
+# THE WALKS THAT WAIT WHILE EVERY FULL MEMBER IS FAR OFF (#2117), by claimant:
+# the sale, the letters, the clearance pass's mailbox, the auction house and the
+# craft supplies. Each serves whoever comes with the leader, so none makes the
+# room the family's run waits for.
+FULL_AWAY_WALKS = frozenset({"auction", "clearance", "craft_supply", "economy", "mail"})
+
+
+def full_away_hold(holds: dict, leader: str, full, away, now: float) -> bool:
+    """Whether `leader` leaves such a walk and goes back for a full member.
+
+    `full` are the members at the bag floor and `away` those of them out of the
+    leader's reach. The leader holds only while every one is away: one in reach
+    is reason enough to walk to a counter. `holds` is leader -> when the hold
+    began. It is one clock for the hold and not one for each member, because a
+    member's split starts again each time it is read near its leader, and a hold
+    on those clocks need not end. Past FETCH_FIRST_SECONDS the walks go on
+    until a pass finds a full member in reach, or nobody full."""
+    if not full or set(full) != set(away):
+        holds.pop(leader, None)
+        return False
+    return now - holds.setdefault(leader, now) < FETCH_FIRST_SECONDS
+
+
 def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
     """How long the watch has seen `name` not closing on `leader`; 0 when unwatched."""
     seen = watch.get((leader, name))
@@ -432,6 +455,44 @@ def why_not_inside(
         or hearthcast._alive_reason(member)
         or ""
     )
+
+
+def head_first(
+    leader, states, stranded, maps: dict, binds: dict, dungeon_maps, done_map
+):
+    """Where the head's own stone takes it before the others can leave a run that
+    is over, as {"map_id": map}, or None when the head stays.
+
+    The way out of some wings is the hearthstone, and mod-overseer withholds it
+    from a member whose stone would land far from its leader. A leader that died
+    and stood up outside then keeps the others in. When most of the family is
+    `stranded` (observe_inside()) on `done_map`, the head stands outside on
+    another map than their stones lead to, and its own stone lands within
+    MIN_YARDS of every one of theirs, the head goes there first and the others
+    follow by the rules that stand. A bind that was not read moves nobody.
+    """
+    here = maps.get(leader)
+    family = {leader, *states}
+    if (
+        done_map is None
+        or here is None
+        or here in dungeon_maps
+        or 2 * len(stranded) <= len(family)
+        or any(maps.get(n) != done_map for n in stranded)
+    ):
+        return None
+    home = binds.get(leader)
+    if home is None or home.map == here or home.map in dungeon_maps:
+        return None
+    for name in stranded:
+        bind = binds.get(name)
+        if (
+            bind is None
+            or bind.map != home.map
+            or math.hypot(bind.x - home.x, bind.y - home.y) > MIN_YARDS
+        ):
+            return None
+    return {"map_id": home.map}
 
 
 # HOW OFTEN THE PASS RUNS, on its own loop. It used to sit at the end of the

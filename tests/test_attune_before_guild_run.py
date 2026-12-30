@@ -119,7 +119,9 @@ def social_pass(this, rows=None, asks=None, due=()):
         "_guild_social_names": lambda: set(),
         "_guild_seat_gains": lambda names, levels: {},
     }
-    with mock.patch.multiple(bridge, **stubs):
+    # These pin the answered asks; seatlift forms its groups before them.
+    asks_only = mock.patch.object(bridge.seatlift, "enabled", lambda: False)
+    with mock.patch.multiple(bridge, **stubs), asks_only:
         asyncio.run(bridge.Bridge._guild_social_once(this))
     return written[0]
 

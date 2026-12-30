@@ -75,6 +75,17 @@ class TheSpokenFor(unittest.TestCase):
         self.assertEqual(bridge._spoken_for(alone), set())
         self.assertEqual(bridge._spoken_for(answered), {"Auren", "Tanky"})
 
+    def test_a_dungeon_ask_does_not_hold_a_member_in_a_death_loop(self):
+        """As the yes and as the asker; the other member of the ask is held."""
+        rows = [spoken_row("Auren", "Tanky")]
+        self.assertEqual(bridge._spoken_for(rows, {"Tanky"}), {"Auren"})
+        self.assertEqual(bridge._spoken_for(rows, {"Auren"}), {"Tanky"})
+        self.assertEqual(bridge._spoken_for(rows, {"Zappy"}), {"Auren", "Tanky"})
+
+    def test_a_quest_ask_holds_a_member_in_a_death_loop(self):
+        rows = [{"kind": "quest", "asker": "Auren", "member": "Tanky"}]
+        self.assertEqual(bridge._spoken_for(rows, {"Tanky"}), {"Auren", "Tanky"})
+
 
 class TheRead(unittest.TestCase):
     """bridge._guild_social_names over a stub of the realm read."""
@@ -126,6 +137,12 @@ class TheAskersWork(unittest.TestCase):
     def test_the_asker_of_an_unanswered_ask_takes_a_guild_job(self):
         result = self.jobs_plan_for([spoken_row("Auren")], ["Auren"])
         self.assertIsNotNone(only_step(result, "Auren"), result.notes)
+
+    def test_a_member_in_a_death_loop_takes_a_job_despite_its_yes(self):
+        busy = jobs_busy(bridge._spoken_for([spoken_row("Auren", "Tanky")], {"Tanky"}))
+        crew = [member("Auren"), member("Tanky")]
+        result = jobs_plan(crew, busy=busy, now=100.0)
+        self.assertEqual([s.holder for s in result.steps], ["Tanky"], result.notes)
 
     def test_an_asker_with_a_yes_and_the_yes_take_no_job(self):
         rows = [spoken_row("Auren"), spoken_row("Auren", "Tanky")]

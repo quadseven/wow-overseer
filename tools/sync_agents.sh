@@ -6,8 +6,9 @@
 # Usage: bash tools/sync_agents.sh [sha]
 #   sha   - infra-public commit SHA (default: c4c758b29f066db831d4133959cddc691f110f15)
 #
-# Writes AGENTS.md in place. Exits nonzero if the marker is missing or
-# the download fails.
+# Writes AGENTS.md in place. Exits nonzero if the marker is missing, the
+# marker is not one exact line, or the download fails. A marker with a
+# trailing space or a CR leaves AGENTS.md unchanged.
 
 set -euo pipefail
 
@@ -74,9 +75,18 @@ else
   exit 1
 fi
 
-# Keep everything from the FIRST exact marker line at column zero to EOF
-# as the repo part. Anchor to column zero (^ in the regex) so an indented
-# marker inside a code fence does not count.
+# The split below keeps the repo half only when one whole line is exactly
+# the marker. A trailing space or a CR still contains the marker text, so
+# the checks above accept it, the split keeps nothing, and the write would
+# delete the repo half. Refuse and leave the file unchanged.
+exact_count="$(grep -cxF "$MARKER" "$AGENTS" || true)"
+if [ "$exact_count" -ne 1 ]; then
+  echo "sync_agents: local $AGENTS marker is not one exact line; refusing to sync" >&2
+  exit 1
+fi
+
+# Keep everything after the exact marker line at column zero as the repo
+# part. The check above is what stops a dirty marker from matching nothing.
 repo_part="$(sed -n "/^${MARKER}$/,\$p" "$AGENTS" | tail -n +2)"
 
 if ! { printf '%s\n' "$synced"; printf '%s\n' "$repo_part"; } > "$AGENTS"; then

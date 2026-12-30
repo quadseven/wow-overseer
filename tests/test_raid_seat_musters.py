@@ -14,6 +14,8 @@ import classquest
 import deathloop
 import guildjobs
 import guildlevel
+import raidlineup
+import raidrun
 import test_classquest_isle_creature_giver as isle
 import weaponskill
 from test_attunestep import LOTHOS_SPOT
@@ -225,6 +227,197 @@ class ItStaysThere(unittest.TestCase):
         self.assertNotIn("dying", step.said)
         m = replace(m, raid_map=None)
         self.assertIsNone(guildjobs.inn_step(m, ground, (), 20000.0))
+
+
+class AFewLeaveForTheirClassQuest(unittest.TestCase):
+    """Each seat stands on its raid's continent, attuned, its class quest's
+    hand-in on Kalimdor."""
+
+    def owing(self, name="Brug", **over):
+        base = dict(
+            race=UNDEAD,
+            attune="",
+            quests_done=frozenset({1505, 1818}),
+            quest_log={1498: classquest.STATUS_COMPLETE},
+        )
+        return ashore(name, **{**base, **over})
+
+    def away(self, members, recent=()):
+        left = guildjobs.with_class_leave(members, book(), recent, 0.0)
+        return [m.name for m in left if m.raid_map is None]
+
+    def test_its_crossing_is_asked(self):
+        self.assertEqual(boats(plan([self.owing()], 1)), ["Brug"])
+
+    def test_no_more_than_the_bound_of_one_guild(self):
+        names = ["S%02d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 2)]
+        crew = [self.owing(n) for n in names]
+        self.assertEqual(self.away(crew), names[: guildjobs.RAID_CLASS_AWAY])
+        others = [replace(m, name=m.name + "b", guild="Oaks") for m in crew]
+        self.assertEqual(len(self.away(crew + others)), 2 * guildjobs.RAID_CLASS_AWAY)
+
+    def test_a_full_bound_leaves_the_quorum_of_a_first_kill(self):
+        ashore_still = raidlineup.RAIDERS - guildjobs.RAID_CLASS_AWAY
+        self.assertGreaterEqual(ashore_still, raidrun.FIRST_KILL_QUORUM[0])
+
+    def test_four_busy_over_there_leave_room_for_the_ones_that_wait(self):
+        busy = [
+            self.owing("K%d" % i, map_id=KALIMDOR, x=-600.0, y=-4200.0)
+            for i in range(4)
+        ]
+        waiting = [self.owing("W0"), self.owing("W1")]
+        away = self.away([*busy, *waiting])
+        self.assertEqual(away, ["K0", "K1", "K2", "K3", "W0", "W1"])
+
+    def test_a_seat_already_over_there_keeps_its_place(self):
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        away = self.away([*(self.owing(n) for n in names), there])
+        self.assertIn("Zz", away)
+        self.assertEqual(len(away), guildjobs.RAID_CLASS_AWAY)
+        self.assertEqual(boats(plan([there], 1)), [])
+
+    def test_a_seat_done_over_there_is_brought_back(self):
+        done = self.owing(
+            map_id=KALIMDOR, x=-600.0, y=-4200.0, quests_done=DONE, quest_log={}
+        )
+        self.assertEqual(self.away([done]), [])
+        self.assertEqual(boats(plan([done], 1)), ["Brug"])
+
+    def test_the_attunement_comes_first(self):
+        self.assertEqual(self.away([self.owing(attune="take quest:7848")]), [])
+
+    def test_a_crossing_just_turned_down_gives_the_place_to_another(self):
+        refused = row("Brug", 3, refusal="the character is in flight")
+        self.assertEqual(self.away([self.owing()], (refused,)), [])
+
+    def test_a_quest_on_its_raid_s_continent_is_no_reason(self):
+        here = self.owing(quests_done=DONE, quest_log={})
+        self.assertEqual(self.away([here]), [])
+
+    def test_the_orb_is_a_reason(self):
+        elf = replace(isle.paladin(isle.BLOOD_ELF), raid_map=EASTERN)
+        left = guildjobs.with_class_leave([elf], isle.book())
+        self.assertIsNone(left[0].raid_map)
+
+    def crossing(self, name, age, **over):
+        return row(name, age, **{**dict(refusal="", status="applied"), **over})
+
+    def test_one_on_its_way_to_the_boat_counts(self):
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 1)]
+        crew = [self.owing(n) for n in names]
+        out = tuple(self.crossing(n, 3, status="verifying") for n in names[1:])
+        self.assertEqual(self.away(crew, out), names[1:])
+
+    def test_the_one_that_went_longest_ago_goes_first(self):
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY + 1)]
+        went = (self.crossing("S0", 300),)
+        self.assertEqual(self.away([self.owing(n) for n in names], went), names[1:])
+
+    def test_a_place_is_lost_when_the_quest_makes_no_progress_for_hours(self):
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        crew = [*(self.owing(n) for n in names), there]
+        late = guildjobs.RAID_CLASS_AWAY_MINUTES * 60.0 + 1
+        for landed, stalled, stays in (
+            (400, True, False),
+            (30, True, True),
+            (400, False, True),
+        ):
+            clock = classquest.Owing()
+            clock.idle(
+                "Zz", guildjobs.progress_mark(there), 0.0 if stalled else late - 60
+            )
+            left = guildjobs.with_class_leave(
+                crew, book(), (self.crossing("Zz", landed),), late, clock
+            )
+            kept = next(m for m in left if m.name == "Zz").raid_map is None
+            self.assertEqual(kept, stays, (landed, stalled))
+
+    def test_the_bound_is_raiders_minus_first_kill_quorum_and_two_hours(self):
+        # Expected (wow-overseer#4431, lead 2026-12-30): RAID_CLASS_AWAY is the
+        # exact difference raidlineup.RAIDERS - raidrun.FIRST_KILL_QUORUM[0]
+        # (10) and RAID_CLASS_AWAY_MINUTES is 120 (2 hours without progress).
+        self.assertEqual(
+            guildjobs.RAID_CLASS_AWAY,
+            raidlineup.RAIDERS - raidrun.FIRST_KILL_QUORUM[0],
+        )
+        self.assertEqual(guildjobs.RAID_CLASS_AWAY_MINUTES, 120)
+
+    def test_a_return_crossing_to_raid_map_does_not_keep_a_stalled_place(self):
+        # Expected (live Cave Bluk/Cronk 2026-12-30): a recent failed return
+        # crossing (`level-cross` to raid_map 0) does not reset the away timer
+        # of a stalled seat on Kalimdor; it drops to turn 2 and loses its place.
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        names = ["S%d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        crew = [*(self.owing(n) for n in names), there]
+        late = guildjobs.RAID_CLASS_AWAY_MINUTES * 60.0 + 1
+        clock = classquest.Owing()
+        clock.idle("Zz", guildjobs.progress_mark(there), 0.0)
+        return_home = guildjobs.Recent(
+            name="Zz",
+            action=guildlevel.CROSS_ACTION,
+            age_minutes=30,
+            status="error",
+            refusal="the character died on the way",
+            dest=EASTERN,
+            command=classquest.cross_command(EASTERN),
+        )
+        left = guildjobs.with_class_leave(crew, book(), (return_home,), late, clock)
+        self.assertEqual(
+            next(m for m in left if m.name == "Zz").raid_map,
+            EASTERN,
+        )
+
+    def test_a_stalled_seat_that_loses_its_place_is_brought_home(self):
+        # Expected (wow-overseer#4431): a seat on Kalimdor with a taken class
+        # quest whose chain has made no progress past RAID_CLASS_AWAY_MINUTES
+        # loses its place in with_class_leave and is put on the boat back to
+        # its raid's continent by _raid_boat instead of _class_quest_under_way
+        # holding it over the sea.
+        there = self.owing("Zz", map_id=KALIMDOR, x=-600.0, y=-4200.0)
+        names = ["S%02d" % i for i in range(guildjobs.RAID_CLASS_AWAY)]
+        crew = [
+            *(self.owing(n, map_id=KALIMDOR, x=-600.0, y=-4200.0) for n in names),
+            there,
+        ]
+        late = guildjobs.RAID_CLASS_AWAY_MINUTES * 60.0 + 1
+        clock = classquest.Owing()
+        clock.idle("Zz", guildjobs.progress_mark(there), 0.0)
+        went = (self.crossing("Zz", guildjobs.RAID_CLASS_AWAY_MINUTES + 10),)
+        result = plan(crew, 1, went, now=late, owing=clock)
+        self.assertEqual(boats(result), ["Zz"])
+        step = step_of(result, "Zz")
+        self.assertEqual(
+            [r.command for r in step.rows],
+            [classquest.cross_command(EASTERN)],
+        )
+
+    def test_a_seat_that_just_landed_with_an_old_owing_clock_is_not_shuttled_home(self):
+        # Expected (lead review 2026-12-30): a seat whose owing clock is 200m
+        # old (from waiting at home for a boat) but whose outward crossing is
+        # only 45m old (past crossing_cooling, inside RAID_CLASS_AWAY_MINUTES)
+        # is NOT queued home by _raid_boat; once the outward crossing is 130m
+        # old with no progress, it IS queued home.
+        there = seat(
+            "Zz",
+            attune="take quest:7848",
+            map_id=KALIMDOR,
+            x=-600.0,
+            y=-4200.0,
+            quests_done=frozenset({1505}),
+            quest_log={1498: 3},
+        )
+        now = 200 * 60.0
+        clock = classquest.Owing()
+        clock.idle("Zz", guildjobs.progress_mark(there), 0.0)
+        just_landed = (self.crossing("Zz", 45),)
+        self.assertEqual(boats(plan([there], 1, just_landed, now=now, owing=clock)), [])
+        stalled_away = (self.crossing("Zz", 130),)
+        self.assertEqual(
+            boats(plan([there], 1, stalled_away, now=now, owing=clock)),
+            ["Zz"],
+        )
 
 
 class TheBridgeMusters(unittest.TestCase):

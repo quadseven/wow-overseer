@@ -336,6 +336,36 @@ function idleCard(sp, spRead, opRead, liveRead) {
 </div>`;
 }
 
+function watchCaption(confirmed, refused) {
+  if (confirmed) return html`<figcaption class="sp-cap sp-watch" data-spectate-caption data-spectate-watch>${confirmed}</figcaption>`;
+  if (refused) return html`<figcaption class="sp-cap muted sp-note" data-spectate-caption data-spectate-refusal>${refused}</figcaption>`;
+  return html`<figcaption class="sp-cap" data-spectate-caption></figcaption>`;
+}
+
+function stagePicture(sp, confirmed, refused) {
+  if (!sp.stream) return html`<p class="muted sp-note">The camera has no stream address yet.</p>`;
+  // Not the wall's `data-stream`: Now's wall moves a family picture into every
+  // slot carrying that, and one in here covered the whole page.
+  return html`<figure class="sp-figure"><div class="sp-slot" data-spectate-slot data-spectate-stream="${sp.stream}"><p class="muted sp-note" data-spectate-wait>Starting the Watcher's stream. If it stays dark, the Watcher's client may be off.</p></div>${watchCaption(confirmed, refused)}</figure>`;
+}
+
+// The director's latest word, which is the reason when the Watcher is not
+// moving (no target yet, or its moves are held). When the Watcher has a stream,
+// the refusal moves into the picture's figcaption so it is not printed twice.
+function stageNote(sp, on, arrived, refused) {
+  if (refused) return sp.stream ? "" : html`<p class="muted sp-note" data-spectate-refusal>${refused}</p>`;
+  if (!arrived && (sp.state === "failed" || sp.state === "refused") && sp.reason) {
+    return html`<p class="muted sp-note">Could not reach ${on}: ${sp.reason}</p>`;
+  }
+  if (!arrived && sp.character && sp.target && sp.state === "moving") {
+    return html`<p class="muted sp-note">The Watcher is on its way to ${sp.target}. Until it arrives the picture shows wherever it is now.</p>`;
+  }
+  if (!sp.note) return "";
+  return !sp.target
+    ? html`<p class="muted sp-note">Waiting: ${sp.note}</p>`
+    : html`<p class="muted sp-note">Latest from the camera: ${sp.note}</p>`;
+}
+
 // The camera's own card: what it is on, why it is not showing yet, the picture,
 // and (when `opRead` says operator actions are on) a Stop button. Always carries
 // the status line, so a refusal has somewhere to be read. With `idle` set, an
@@ -353,24 +383,11 @@ export function stage(spRead, runs, opRead, idle, liveRead) {
   const head = sp.state === "held" ? "Waiting to move to" : onWords(sp);
   const confirmed = watchLine(sp);
   const refused = refusalLine(sp);
-  const way = !arrived && sp.character && sp.target && sp.state === "moving" ? html`<p class="muted sp-note">The Watcher is on its way to ${sp.target}. Until it arrives the picture shows wherever it is now.</p>` : "";
-  // The director's latest word, which is the reason when the Watcher is not
-  // moving (no target yet, or its moves are held).
-  const reach = refused
-    ? html`<p class="muted sp-note" data-spectate-refusal>${refused}</p>`
-    : !arrived && (sp.state === "failed" || sp.state === "refused") && sp.reason
-      ? html`<p class="muted sp-note">Could not reach ${on}: ${sp.reason}</p>`
-      : "";
-  const why = !sp.note ? "" : !sp.target ? html`<p class="muted sp-note">Waiting: ${sp.note}</p>` : html`<p class="muted sp-note">Latest from the camera: ${sp.note}</p>`;
-  const confirmedLine = confirmed ? html`<p class="sp-watch" data-spectate-watch>${confirmed}</p>` : "";
-  const noteLine = reach || way || why;
+  const confirmedLine = !sp.stream && confirmed ? html`<p class="sp-watch" data-spectate-watch>${confirmed}</p>` : "";
+  const noteLine = stageNote(sp, on, arrived, refused);
   const stop = operatorOn(opRead) ? html`<button type="button" class="btn btn-secondary sp-btn sp-stop" data-spectate-stop><i class="ph ph-stop" aria-hidden="true"></i>Stop watching</button>` : "";
   const dwell = wait(sp);
-  // Not the wall's `data-stream`: Now's wall moves a family picture into every
-  // slot carrying that, and one in here covered the whole page.
-  const picture = sp.stream
-    ? html`<div class="sp-slot" data-spectate-slot data-spectate-stream="${sp.stream}"><p class="muted sp-note" data-spectate-wait>Starting the Watcher's stream. If it stays dark, the Watcher's client may be off.</p></div>`
-    : html`<p class="muted sp-note">The camera has no stream address yet.</p>`;
+  const picture = stagePicture(sp, confirmed, refused);
   return html`<div class="sp-region">${status}<div class="card sp-stage" aria-live="polite">
 <span class="g-name"><i class="ph-fill ph-video-camera" aria-hidden="true"></i> ${head} ${on}.${arrived ? who : ""}</span>
 ${confirmedLine}${noteLine}${picture}${stop}${dwell ? html`<span class="muted sp-note">${dwell.trim()}</span>` : ""}

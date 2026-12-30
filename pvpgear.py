@@ -115,6 +115,10 @@ the module refuses a whole dungeon run over one named member still waiting in
 one. It plays out a battleground it is already in, and still
 spends honor it has.
 
+SO DOES A CLASS QUEST. A raid seat with a class quest it can work on
+(guildjobs.class_quest_first) is kept out of the queue the same way. One whose
+quest can only wait queues as before.
+
 GUILD CHAT (`chat_lines`). A member starting a PvP session (no PvP row for
 CHAT_QUIET_MINUTES) says so in guild chat through the social layer's path
 ("Queueing AV for honor, anyone?"); a guildmate starting one for the same
@@ -1074,8 +1078,9 @@ def _ready_sides(cohorts: dict) -> dict:
 
 def attuned_first(aims: dict, moves: dict, seekers, owing, maps) -> tuple:
     """(aims, moves, seekers) without the battleground queue of each member in
-    `owing`, the raid seats that still owe the attunement (see the module
-    notes). One standing in a battleground keeps its place."""
+    `owing`, the raid seats that still owe the attunement or have a class quest
+    to work on (see the module notes). One standing in a battleground keeps its
+    place."""
     barred = {n for n in owing or () if _battleground_at(maps.get(n)) is None}
     queued = {n for n in barred if n in moves and moves[n].kind in (QUEUE, WAITING)}
     return (
@@ -1099,14 +1104,74 @@ def still_queued(name: str, recent) -> str | None:
     return None
 
 
-def leaves(seekers, owing, recent, maps) -> dict:
-    """name -> (Aim, LEAVE Move) for each member in `owing` still in a queue.
+def _queue_wait_minutes(name: str, recent) -> int | None:
+    """How many minutes `name` has been waiting in its current BG queue, or
+    None when it is not queued."""
+    if still_queued(name, recent) is None:
+        return None
+    for row in sorted(_pvp_rows(name, recent), key=lambda r: int(r.age_minutes)):
+        if _leave_accepted(row):
+            return None
+        if _queue_accepted(row):
+            return int(row.age_minutes)
+    return None
+
+
+def tank_releases(
+    seekers, tank_asks_by_guild: dict, recent, maps, tank_names
+) -> frozenset:
+    """Names of up to `tank_asks_by_guild[guild]` answerable tank-capable
+    members per guild to keep out of or release from a waiting BG queue (#4863).
+
+    Counts answerable tanks already out of a queue first so a tank already
+    released stays kept out while the ask lacks one instead of draining the
+    queue one per pass; only the remaining need is taken from queued tanks,
+    longest-waiting first, and never a tank already inside a battleground."""
+    if not tank_asks_by_guild or not tank_names:
+        return frozenset()
+    maps = maps or {}
+    by_guild: dict = {}
+    for s in seekers or ():
+        if s.name not in tank_names or _battleground_at(maps.get(s.name)) is not None:
+            continue
+        if int(tank_asks_by_guild.get(s.guild, 0)) <= 0:
+            continue
+        by_guild.setdefault(s.guild, []).append(s.name)
+    out = set()
+    for guild, names in by_guild.items():
+        need = int(tank_asks_by_guild.get(guild, 0))
+        queued = []
+        unqueued = []
+        for name in names:
+            wait = _queue_wait_minutes(name, recent)
+            if wait is not None:
+                queued.append((-wait, name))
+            else:
+                unqueued.append(name)
+        queued.sort()
+        unqueued.sort()
+        ordered = unqueued + [name for _, name in queued]
+        out.update(ordered[:need])
+    return frozenset(out)
+
+
+def leaves(seekers, owing, recent, maps, questing=(), tank_needed=()) -> dict:
+    """name -> (Aim, LEAVE Move) for each member in `owing`, `questing`, or
+    `tank_needed` still in a queue.
 
     One inside a battleground stays. A leave asked in the last QUEUE_MINUTES
     is not asked again, a failed one after LEAVE_RETRY_MINUTES."""
     out = {}
     for s in seekers or ():
-        if s.name not in (owing or ()) or _battleground_at(maps.get(s.name)):
+        if s.name in (owing or ()):
+            first = "the attunement"
+        elif s.name in (questing or ()):
+            first = "its class quest"
+        elif s.name in (tank_needed or ()):
+            first = "a guild dungeon ask needs a tank"
+        else:
+            continue
+        if _battleground_at(maps.get(s.name)):
             continue
         key = still_queued(s.name, recent)
         asked = any(
@@ -1118,12 +1183,22 @@ def leaves(seekers, owing, recent, maps) -> dict:
         if key is None or asked:
             continue
         bg = BATTLEGROUNDS[key]
-        said = "%s leaves the %s queue: the attunement comes first" % (s.name, bg.name)
+        said = "%s leaves the %s queue: %s comes first" % (s.name, bg.name, first)
         out[s.name] = (_filler(s, bg), Move(LEAVE, said))
     return out
 
 
-def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None, owing=()):
+def gate(
+    aims: dict,
+    moves: dict,
+    seekers,
+    minimums: dict,
+    recent,
+    maps=None,
+    owing=(),
+    questing=(),
+    tank_needed=(),
+):
     """(aims, moves, cohorts) once a battleground needs its cohort.
 
     `aims` and `moves` are plan_aims and next_move's; `seekers` every member
@@ -1132,12 +1207,19 @@ def gate(aims: dict, moves: dict, seekers, minimums: dict, recent, maps=None, ow
     every side the members fill reaches its minimum, fillers included; else
     it is GATHERING. A member whose leave the module accepted lately is
     COOLING. A queue that has not popped stays WAITING (see the module notes).
-    `owing` are the raid seats without the attunement (attuned_first); one
-    still in a queue gets the move out of it (leaves).
+    `owing` are the raid seats without the attunement, `questing` those with
+    a class quest to work on, and `tank_needed` the tanks needed for open
+    dungeon asks (#4863); one still in a queue gets the move out of it
+    (leaves).
     """
     maps = maps or {}
-    leaving = leaves(seekers, owing, recent, maps)
-    aims, moves, seekers = attuned_first(aims, moves, seekers, owing, maps)
+    leaving = leaves(seekers, owing, recent, maps, questing, tank_needed)
+    kept_out = (
+        frozenset(owing or ())
+        | frozenset(questing or ())
+        | frozenset(tank_needed or ())
+    )
+    aims, moves, seekers = attuned_first(aims, moves, seekers, kept_out, maps)
     by_name = {s.name: s for s in seekers or ()}
     aims, moves = dict(aims), dict(moves)
     cooling = {n for n in by_name if left_lately(n, recent)}

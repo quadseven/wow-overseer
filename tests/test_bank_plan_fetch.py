@@ -477,6 +477,8 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
         # Only the outside guildmate's book is a gift; the book Og learns
         # personally is never cleared for.
         self.assertEqual({41: "Glob"}, gift_books)
+        # Both were judged as banked stacks; one banked later was not (#4710).
+        self.assertEqual({41, 42}, b._BANK_LEAVES_CACHE[("Og",)][6])
 
     def test_banked_trade_recipe_for_holder_and_auction_joins_leaves(self):
         b = self.bridge

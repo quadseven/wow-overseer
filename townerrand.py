@@ -66,8 +66,12 @@ VENDOR = "vendor"
 BANK = "bank"
 HANDDOWN = "handdown"
 TIDY = "tidy"
+REAGENTS = "reagents"
 AUCTION = "auction"
-STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
+# `reagents` is the walk to one seller of class reagents (#2622), a step with its
+# own time: inside the vendor step the gear vendors spent the time it needed. It
+# comes once the bank, or for bag room the tidy, has emptied slots to buy into.
+STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, REAGENTS, HANDDOWN, TIDY)
 # AN ERRAND FOR BAG ROOM MAKES ROOM FIRST (#986). In STEP_ORDER the counters
 # that free a slot come after a mail step of up to fifteen minutes, so a
 # family sent to town because a member sat at the bag floor reached its vendor
@@ -75,17 +79,27 @@ STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
 # window. Measured 2026-10-14: the errand ended walking to the vendor and the
 # family was held 2.4 hours. Selling, banking and the tidy go first; the mail,
 # which only adds to the bags, goes last.
-ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM THE BANK BANKS FIRST. When no stack a
 # vendor would buy is left and the item plan routes stacks to the bank, the
 # vendor step has nothing to sell and its 480 seconds are spent before the bank
 # step is reached. Same steps, bank ahead of the vendor.
-BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM LISTING goes to an auctioneer (#1261):
 # no stack a vendor would buy is left, the recipes nobody can learn are decided
 # AUCTION, and a vendor aim drained nothing for hours. The auction step runs
 # the economy pass at the counter, which lists what the plan prices.
-AUCTION_ROOM_STEP_ORDER = (AUCTION, VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+AUCTION_ROOM_STEP_ORDER = (
+    AUCTION,
+    VENDOR,
+    BANK,
+    TIDY,
+    REAGENTS,
+    EQUIP,
+    HANDDOWN,
+    FUND,
+    MAIL,
+)
 # The routes a bag-room errand can take to make room, besides the default one
 # (a vendor): the personal bank, or the guild vault when no banker will do.
 ROUTE_BANKER = "banker"
@@ -105,6 +119,7 @@ STEP_SECONDS = {
     EQUIP: 120.0,
     VENDOR: 480.0,
     BANK: 300.0,
+    REAGENTS: 300.0,
     HANDDOWN: 120.0,
     TIDY: 180.0,
     AUCTION: 240.0,
@@ -177,6 +192,8 @@ RUN_WAIT_SECONDS = _env_seconds("TOWN_ERRAND_RUN_WAIT_SECONDS", 1800.0)
 # rather than imported, as TWO_HAND_SUBCLASSES is: this module imports nothing,
 # and test_profloop pins the two spellings equal.
 LOOP_WHY = "profession loop: "
+# The reason a letter of bought gear gives; the holders' names follow it.
+MAIL_WHY = "bought gear waits in the mailbox for "
 
 
 def room_errand(why: str) -> bool:
@@ -240,6 +257,16 @@ def watching_arrival(hub: dict, standing) -> bool:
 
 GATHER_YARDS = 12.0
 
+# THE FAMILY MAGE'S PORTAL TO THE BANK (bankportal.py). The module asks a mage
+# for a portal on a 15 second poll, up to three times, casts for ten seconds and
+# sends the leader through first. The aim itself is written one pass later. A
+# leader not at the landing after this long, or this far from home on foot, is on
+# no portal, and the errand goes on at home.
+PORTAL_SECONDS = 180.0
+PORTAL_STRAY_YARDS = 300.0
+# This near its banker the leader has landed; the rest is a walk in the city.
+LANDED_YARDS = 900.0
+
 # The entry test: gear in the post, or a member this short of slots (or with
 # no main hand) with at least this much of its own gold, or a sibling with
 # START_FAMILY_PURSE to fund it.
@@ -278,6 +305,10 @@ class State:
     # How a bag-room errand makes room: '' is the vendor, else ROUTE_BANKER or
     # ROUTE_VAULT (`bank_route`). The hub is then that counter, not a mailbox.
     route: str = ""
+    # The hub the family left, or is leaving, by its mage's portal (`cross`), and
+    # whether the leader is still to land. Empty for every other errand.
+    home: dict = field(default_factory=dict)
+    crossing: bool = False
     # What the errand went to town for, once it ended: `end` writes the
     # release over `why`.
     went_for: str = ""
@@ -473,7 +504,7 @@ def should_start(
         return ""
     waiting = sorted(n for n, count in (mail_gear or {}).items() if count > 0)
     if waiting:
-        return "bought gear waits in the mailbox for %s" % ", ".join(waiting)
+        return MAIL_WHY + ", ".join(waiting)
     short = short_of_gear(facts)
     if short:
         return "%s short of gear with gold to spend" % ", ".join(short)
@@ -883,6 +914,57 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
     )
 
 
+def out_of_reach(names, positions: dict, leader: str, brought=()) -> list:
+    """Those of `names` an errand's counter could not serve, sorted.
+
+    A member `with_leader` finds near the leader is in reach, and so is one
+    whose stone lands at the counter (`brought`). A leader or a member with no
+    reading holds nothing back, so it is never named.
+    """
+    if not (positions or {}).get(leader):
+        return []
+    reach = {*with_leader(names, positions, leader), *brought}
+    return sorted(n for n in names if n not in reach and positions.get(n))
+
+
+# Past this a member is not walked back to its leader: the module's catch-up
+# goes on foot no farther (CATCH_UP_FOOT_LIMIT_YARDS).
+SCATTERED_YARDS = 1500.0
+
+
+def gathers_at_home(why: str, home: dict, names, positions: dict, leader: str) -> tuple:
+    """The members a bag-room errand can only reach by going home, sorted.
+
+    A FAMILY SPREAD OVER TWO CONTINENTS HAS ONE PLACE IN COMMON (#2117). A
+    bag-room errand stays on the leader's continent (`choose_hub`), which is
+    right for a family that stands together. With members across the sea no
+    counter near the leader serves them, so the errand was refused each time it
+    was asked and the bags stayed full until the family had walked and sailed
+    together again. The inn they share is one cast away for each of them.
+
+    Empty unless this is the bag-room errand, `home` is the leader's own
+    hearthstone point, and somebody stands on another map than the leader or
+    past SCATTERED_YARDS of it. The caller still asks whether every stone casts.
+    """
+    at = (positions or {}).get(leader)
+    if why != BAG_PRESSURE_WHY or not at or not (home or {}).get("bind"):
+        return ()
+    here = {
+        "map_id": at.get("map_id"),
+        "x": at.get("pos_x"),
+        "y": at.get("pos_y"),
+    }
+    return tuple(
+        sorted(
+            n
+            for n in names
+            if n != leader
+            and positions.get(n)
+            and not in_range(here, positions[n], SCATTERED_YARDS)
+        )
+    )
+
+
 def floor_out_of_reach(
     why: str, floor, positions: dict, leader: str, brought=()
 ) -> list:
@@ -894,14 +976,13 @@ def floor_out_of_reach(
     again after every cooldown. One full member in reach, or one whose stone
     lands at the counter (`brought`), is reason enough to go. A leader or a
     member with no reading holds nothing back: [] then, and the errand starts.
-    An errand for any other reason is never judged here.
+    An errand for any other reason is never judged here; letters of bought gear
+    are judged before they become a reason (bridge._letters_the_errand_serves).
     """
-    if why != BAG_PRESSURE_WHY or not (positions or {}).get(leader):
+    if why != BAG_PRESSURE_WHY:
         return []
-    reach = {*with_leader(floor, positions, leader), *brought}
-    if any(name in reach or not positions.get(name) for name in floor):
-        return []
-    return sorted(floor)
+    away = out_of_reach(floor, positions, leader, brought)
+    return away if len(away) == len(floor) else []
 
 
 def bank_first(
@@ -1353,6 +1434,65 @@ def hearthing(state: State, now: float) -> State:
     return replace(state, hearth_until=now + HEARTH_SECONDS)
 
 
+def gather_over(state: State, now: float, gathered: bool) -> bool:
+    """Whether this pass ends the wait at the hub, whoever is there."""
+    return state.phase == GATHER and (
+        gathered or now - state.phase_since >= GATHER_SECONDS
+    )
+
+
+def cross(state: State, now: float, spot: dict) -> tuple:
+    """A family gathered at home goes on to `spot`, a capital's banker, by its
+    mage's portal. The errand's own start and ceiling stand."""
+    return (
+        replace(
+            state,
+            phase=GO,
+            phase_since=now,
+            hub=dict(spot),
+            route=ROUTE_BANKER,
+            home=dict(state.hub),
+            crossing=True,
+            go_best=-1.0,
+            go_best_at=0.0,
+            go_aimed=False,
+            go_restarts=0,
+        ),
+        "the family stands together; its mage opens the way to %s"
+        % spot.get("place", "the bank"),
+    )
+
+
+def _crossing(state: State, now: float, hub_yards, home_yards) -> tuple:
+    """A leader on its way through the portal: landed, not yet, or given up."""
+    if hub_yards is not None and hub_yards <= LANDED_YARDS:
+        return (
+            replace(state, crossing=False, phase_since=now),
+            "the leader is through the portal and walks to the banker",
+        )
+    strayed = home_yards is not None and home_yards > PORTAL_STRAY_YARDS
+    if not strayed and now - state.phase_since < PORTAL_SECONDS:
+        return state, ""
+    return (
+        replace(
+            state,
+            phase=STEPS,
+            phase_since=now,
+            step=0,
+            hub=dict(state.home),
+            route="",
+            home={},
+            crossing=False,
+        ),
+        "no portal took the leader (%s); the errands go on at home"
+        % (
+            "it set off on foot"
+            if strayed
+            else "not landed in %ds" % int(PORTAL_SECONDS)
+        ),
+    )
+
+
 def aim_now(state: State, now: float) -> bool:
     """Whether the leader may be aimed: not inside a hearth's cast window."""
     return now >= state.hearth_until
@@ -1418,6 +1558,7 @@ def advance(
     bag_pressure_needed: bool = False,
     bag_room_made: bool = False,
     hub_yards: float | None = None,
+    home_yards: float | None = None,
     aim_lost: bool = False,
 ) -> tuple:
     """The next state and one sentence about what changed ('' when nothing).
@@ -1463,9 +1604,11 @@ def advance(
         return end(state, now, "the errand's %ds ceiling" % int(TOTAL_SECONDS))
     held = now - state.phase_since
     if state.phase == GO:
+        if state.crossing and not leader_at_hub:
+            return _crossing(state, now, hub_yards, home_yards)
         if leader_at_hub:
             return (
-                replace(state, phase=GATHER, phase_since=now),
+                replace(state, phase=GATHER, phase_since=now, crossing=False),
                 "the leader stands at the mailbox; the family gathers",
             )
         if held >= GO_SECONDS:

@@ -18,16 +18,16 @@ WHAT JEV IS OFFERED. Only what can be carried out now (`options`):
   hearth_straggler  one member who is far from the leader and not moving
                     uses the hearthstone (kind='hearth'). Offered only when
                     that member stands still, is alive, is out of combat, has
-                    not hearthed in the last hour, and is bound somewhere on
+                    a stone that is not cooling, and is bound somewhere on
                     the leader's map that is nearer the leader than it is now.
   hearth_family     every member hearths, and the family meets at the inn.
                     Offered only when every member is bound within
                     INN_YARDS of one another, all are alive, out of combat,
-                    standing still, and none hearthed in the last hour.
+                    standing still, and no stone is cooling.
   hearth_to_leader  every member far from the leader whose hearthstone point
                     is within INN_YARDS of where the leader stands hearths,
                     walking or not (#297). Offered for those alive, out of
-                    combat, not in flight, and not hearthed in the last hour.
+                    combat, not in flight, with a stone that is not cooling.
                     A player bound at the inn the family waits at does not
                     walk 5,000 yards back to it.
   hearth_leader     the leader uses the hearthstone. Offered when it stands
@@ -101,8 +101,10 @@ BENEATH_YARDS = 40.0
 BESIDE_YARDS = 40.0
 # Deaths in the situation's window that make a family "dying".
 DYING_DEATHS = 2
-# The hearthstone's own cooldown in 3.3.5a.
-HEARTH_COOLDOWN_SECONDS = 3600
+# The hearthstone's own cooldown in 3.3.5a is 30 minutes, and one minute for
+# the cast and the row that ordered it. It stood at an hour, twice the stone's
+# own time, so a ready stone was called used (#2117).
+HEARTH_COOLDOWN_SECONDS = 31 * 60
 # At most one question per family this often, and after an act, nothing
 # again for this long, so a choice has time to play out.
 ASK_SECONDS = 300.0
@@ -178,7 +180,7 @@ class Facts:
 
     `where` is the family's situation.Situation. `binds` maps a member to its
     hearthstone point (character_homebind) as a situation.Point. `hearthed`
-    is the members that used a hearthstone in the last hour. `errand` is the
+    is the members whose hearthstone is still cooling. `errand` is the
     travel column holder's aim when this process wrote it, else "".
     `bind_zones` maps a member to its hearthstone point's zone id, so the
     question can name where the stone lands (#3303).
@@ -846,9 +848,7 @@ def hearth_rows(f: Facts) -> dict:
         }
         if goal is not None:
             row["bind_yards_from_goal"] = _yards_word(goal, bind)
-        row["hearthstone"] = (
-            "used in the last hour" if b.name in f.hearthed else "ready"
-        )
+        row["hearthstone"] = "still cooling" if b.name in f.hearthed else "ready"
         out[b.name] = row
     return out
 

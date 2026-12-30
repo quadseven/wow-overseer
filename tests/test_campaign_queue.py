@@ -438,7 +438,14 @@ class FakeWorld:
         return len(names), len(names)
 
     def drive_raid(
-        self, keyword, family, names, source="", withheld=None, first_kill=False
+        self,
+        keyword,
+        family,
+        names,
+        source="",
+        withheld=None,
+        first_kill=False,
+        gather=False,
     ):
         self.raid_orders = getattr(self, "raid_orders", []) + [(keyword, family)]
         for name in names:

@@ -75,7 +75,7 @@ class Verdict:
     banked: int = 0
 
 
-def _role(row) -> str:
+def role_of(row) -> str:
     if row.get("role") == "healer":
         return fireplan.HEALER
     if row.get("role") != "tank":
@@ -97,9 +97,9 @@ def seats(rows, orders: dict) -> list:
 
     `orders` is family -> seconds its Molten Core order has stood."""
     return [
-        Seat(row["family"], row["name"], _role(row), int(orders[row["family"]]))
+        Seat(row["family"], row["name"], role_of(row), int(orders[row["family"]]))
         for row in rows
-        if row["family"] in orders and _role(row) and _gathers(row)
+        if row["family"] in orders and role_of(row) and _gathers(row)
     ]
 
 
@@ -141,7 +141,7 @@ def _again(seat, rows, held):
     return None
 
 
-def _fits(seat, wearer, row) -> bool:
+def fits(role, wearer, row) -> bool:
     """What the planner, which counts fire resistance alone, must not trade
     away: a seat's weapon, for its healing or threat, and a tank's armour type
     (fireplan.wears). Shield, held off hand and wand are free."""
@@ -150,7 +150,7 @@ def _fits(seat, wearer, row) -> bool:
     if row["item_class"] != fireplan.ARMOUR:
         return row["inventory_type"] not in equipscore.HAND_TYPES
     return (
-        seat.role == fireplan.HEALER
+        role == fireplan.HEALER
         or row["inventory_type"] == BACK
         or row["item_subclass"] not in ARMOUR_TYPES
         or row["item_subclass"] == fireplan.ARMOUR_OF_CLASS.get(wearer.class_id)
@@ -170,8 +170,8 @@ def _judge(seat, wearer, owned, banked, held, asks) -> Verdict:
         return Verdict(seat.family, seat.name, WEARS)
     if wearer is None:
         return Verdict(seat.family, seat.name, REFUSED, why="its class is not readable")
-    owned = [row for row in owned if _fits(seat, wearer, row)]
-    banked = [row for row in banked if _fits(seat, wearer, row)]
+    owned = [row for row in owned if fits(seat.role, wearer, row)]
+    banked = [row for row in banked if fits(seat.role, wearer, row)]
     in_bank = {row["item_guid"] for row in banked}
     best = equipscore.mc_fire_set(seat.role, wearer, [*owned, *banked])
     better = sum(row["item_guid"] in in_bank for _slot, row in best)

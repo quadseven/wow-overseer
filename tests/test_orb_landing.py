@@ -41,12 +41,23 @@ class Plan(unittest.TestCase):
         )
         self.assertEqual([r.command for r in at_orb().rows], [CLICK, WALK, TAKE])
 
-    def test_take_needs_room_for_the_provided_item(self):
+    def full(self, **over):
         quests = book()
         quests.quests[RUNE_QUEST] = replace(quests.quests[RUNE_QUEST], provided=(123,))
-        member = blood_elf_warlock(free_slots=0)
-        step = guildjobs.class_step(member, quests, [], 5000)[0]
-        self.assertEqual([r.command for r in step.rows], [CLICK, WALK])
+        member = blood_elf_warlock(**over)
+        return guildjobs.class_step(member, quests, [], 5000)
+
+    def test_a_full_member_makes_room_before_the_orb(self):
+        step, _doing, note = self.full(free_slots=0)[:3]
+        self.assertIsNone(step)
+        self.assertIn("no room for its class quest", note)
+        grey = guildjobs.Carried(5, 9, quality=0, sell_price=7, name="Torn Bearskin")
+        step = self.full(free_slots=0, carried=(grey,))[0]
+        self.assertEqual(step.action, guildjobs.ROOM_ACTION)
+
+    def test_one_free_slot_is_enough_for_the_provided_item(self):
+        step = self.full(free_slots=1)[0]
+        self.assertEqual([r.command for r in step.rows], [CLICK, WALK, TAKE])
 
     def test_lethal_walk_is_held(self):
         m = paladin(BLOOD_ELF)

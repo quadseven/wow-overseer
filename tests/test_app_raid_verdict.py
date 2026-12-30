@@ -499,9 +499,19 @@ class TheAttunementCard(unittest.TestCase):
 
     def test_the_card_opens_with_its_verdict_before_any_chips(self):
         card = between(self.page, 'card-title">Attunement to the Core', "Every raider")
-        verdict = "0 of 6 attuned. Nobody can zone in."
+        verdict = "0 of 6 attuned. Each raider still owes the quest."
         self.assertIn(verdict, card)
         self.assertLess(card.index(verdict), card.index("Brun not attuned"))
+
+    def test_the_verdict_never_says_that_a_raider_cannot_enter(self):
+        lower = self.page.lower()
+        for phrase in (
+            "nobody can zone in",
+            "cannot enter",
+            "can't enter",
+            "cannot zone",
+        ):
+            self.assertNotIn(phrase, lower)
 
 
 class WhenTheGuildCanRaid(unittest.TestCase):
@@ -529,6 +539,7 @@ class WhenTheGuildCanRaid(unittest.TestCase):
         page = render(card=card, teams=teams, road=road)
         self.assertIn("Cave can raid", page)
         self.assertNotIn("Nobody can zone in.", page)
+        self.assertNotIn("Each raider still owes the quest.", page)
         self.assertIn("6 of 6 attuned.", page)
         self.assertNotIn("No Molten Core attempt yet", page)
 
