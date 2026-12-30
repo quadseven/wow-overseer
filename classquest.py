@@ -883,6 +883,69 @@ ISLE_ORB_RACE = 10
 # of them on the floor below, and every use was refused as too far.
 ISLE_ORB_NEAR = 3
 ISLE_ORB_SQL = questworld.isle_orb_sql(ISLE_ORB_ENTRY)
+
+# Druid Teleport: Moonglade (18960), learned at level 10. Lands in Nighthaven
+# (map 1, 7964 -2491), ~196 yards from Dendrite Starblaze (42334).
+MOONGLADE_SPELL = 18960
+MOONGLADE_MAP = 1
+MOONGLADE_X = 7964.0
+MOONGLADE_Y = -2491.0
+MOONGLADE_RADIUS = 900.0
+MOONGLADE_TELEPORT_MIN_YARDS = 500.0
+MOONGLADE_ACTION = "moonglade"
+
+
+def in_moonglade(map_id, x, y) -> bool:
+    """Whether (map_id, x, y) lies in Moonglade (Nighthaven, Lake Elune'ara,
+    Shrine of Remulos, Stormrage Barrow Dens)."""
+    if map_id is None or x is None or y is None:
+        return False
+    if int(map_id) != MOONGLADE_MAP:
+        return False
+    return (
+        math.hypot(float(x) - MOONGLADE_X, float(y) - MOONGLADE_Y) <= MOONGLADE_RADIUS
+    )
+
+
+def may_teleport_moonglade(member, spot) -> bool:
+    """Whether `member` can cast Teleport: Moonglade (18960) to reach `spot`:
+    online, alive, out of combat, knows 18960, `spot` is in Moonglade, and
+    `member` stands on another map or further than MOONGLADE_TELEPORT_MIN_YARDS
+    from `spot`."""
+    if spot is None or not in_moonglade(spot.map_id, spot.x, spot.y):
+        return False
+    if not (getattr(member, "online", False) and getattr(member, "alive", False)):
+        return False
+    if getattr(member, "in_combat", False):
+        return False
+    if MOONGLADE_SPELL not in (getattr(member, "known", None) or ()):
+        return False
+    m_map = getattr(member, "map_id", None)
+    if m_map is None or int(m_map) != MOONGLADE_MAP:
+        return True
+    mx, my = getattr(member, "x", None), getattr(member, "y", None)
+    if mx is None or my is None:
+        return False
+    return (
+        math.hypot(float(mx) - float(spot.x), float(my) - float(spot.y))
+        > MOONGLADE_TELEPORT_MIN_YARDS
+    )
+
+
+def moonglade_spawns(book) -> frozenset:
+    """Spawn guids in `book` whose coordinates lie in Moonglade."""
+    out = set()
+    for q in book.quests.values():
+        for s in (*q.starters, *q.enders, *q.fields):
+            if in_moonglade(s.map_id, s.x, s.y):
+                out.add(int(s.guid))
+        for u in q.uses:
+            for s in u.spots:
+                if in_moonglade(s.map_id, s.x, s.y):
+                    out.add(int(s.guid))
+    return frozenset(out)
+
+
 SPAWNS_SQL = questworld.SPAWNS_SQL
 
 # What one member holds: the quests in its log, the quests it has been

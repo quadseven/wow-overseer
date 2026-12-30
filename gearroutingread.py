@@ -90,7 +90,7 @@ BANKED_FIRE = GEAR.replace(
     "((ci.bag = 0 AND ci.slot < 19) OR (ci.bag = 0 AND ci.slot BETWEEN 19 AND 38) ",
     "((ci.bag = 0 AND ci.slot BETWEEN 39 AND 66) ",
 ).replace("bag.slot BETWEEN 19 AND 22", "bag.slot BETWEEN 67 AND 73") + (
-    " AND it.fire_res > 0"
+    " AND (it.fire_res > 0 OR ii.randomPropertyId <> 0)"
 )
 
 # The owner's never-dispose marks, from the same environment variable the

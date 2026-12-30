@@ -962,6 +962,47 @@ def _random_property(row: dict, book: ItemBook) -> tuple[str, dict[int, int]]:
     return "", {}
 
 
+def _enchant_fire_res(
+    enchant_id: int, row: dict, book: ItemBook, pct: int | None
+) -> int:
+    """Fire (school 2) or All (school 0) resistance points from one enchant."""
+    entry = book.enchants.get(enchant_id)
+    if entry is None:
+        return 0
+    total = 0
+    for kind, amount, arg in entry[1]:
+        if kind == ENCHANT_RESIST and arg in (0, 2):
+            total += _scaled(amount, pct, row, book)
+    return total
+
+
+def fire_resistance(row: dict | None, book: ItemBook | None = None) -> int:
+    """Total fire resistance of an item row: template fire_res plus any
+    permanent enchant or random property/suffix ('of Fire Resistance') bonus."""
+    if not row:
+        return 0
+    total = int(row.get("fire_res") or 0)
+    if book is None:
+        return total
+    _suffix, allocs = _random_property(row, book)
+    slots = parse_enchantments(row.get("enchantments"))
+    perm_id = slots[PERMANENT_ENCHANT_SLOT] if slots else 0
+    if perm_id:
+        total += _enchant_fire_res(perm_id, row, book, None)
+    prop_ids = [slots[s] for s in PROPERTY_ENCHANT_SLOTS if slots and slots[s]]
+    if not prop_ids:
+        random_id = int(row.get("random_property_id") or 0)
+        if random_id > 0:
+            prop = book.properties.get(random_id)
+            prop_ids = [e for e in (prop[1] if prop else ()) if e]
+        elif random_id < 0:
+            suffix = book.suffixes.get(-random_id)
+            prop_ids = [e for e, _pct in (suffix[1] if suffix else ()) if e]
+    for eid in prop_ids:
+        total += _enchant_fire_res(eid, row, book, allocs.get(eid))
+    return total
+
+
 def _template_stats(row: dict) -> tuple[dict[int, int], list[str], list[str]]:
     """The template's ten stat slots -> (sums, white lines, green lines)."""
     stats: dict[int, int] = {}

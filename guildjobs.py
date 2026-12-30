@@ -499,12 +499,16 @@ SEAT_BAG_STEPS_PER_GUILD = 6
 SEAT_BANK_VISIT = 12
 # Free slots a member keeps when it takes a gift out of its bank.
 GIFT_FETCH_FREE = 2
+# Free slots a mustering Molten Core seat keeps when taking its own fire gear
+# out of its personal bank (#4750).
+MUSTER_FIRE_FREE = 8
 LEVEL_TRANSIENT_RETRY_MINUTES = 5
 COOLDOWN_MINUTES = {
     BAG_ACTION: 20,
     "gear": 60,
     "collect": 60,
     "hearth": 60,
+    classquest.MOONGLADE_ACTION: 5,
     "train": 60,
     "tool": 60,
     "post": 60,
@@ -798,6 +802,9 @@ class Member:
     banker: object = None  # a Spot
     # Item guids in its own bank that a raid seat is to get (firegift.py, #4768).
     banked_gifts: tuple = ()
+    # Item guids in its own bank that a mustering Molten Core seat takes out
+    # for its own fire resistance set when a banker is on its way (#4750).
+    muster_fire_banked: tuple = ()
     # What the item plan routes to the auction house (auction.Sale) and the
     # auctioneer the seat walks to for it (a Spot), set by seatbags (#2611).
     plan_auctions: tuple = ()
@@ -1025,10 +1032,12 @@ def _cooling(member: Member, action: str, recent) -> bool:
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     elif action == classreagents.ACTION and reagent_walk_passed(member.name, recent):
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
+    room_back = _room_refusals_end_wait(member, action, recent)
     return any(
         r.name == member.name
         and r.action == action
         and int(r.age_minutes) < _step_row_wait(r, minutes)
+        and not (room_back and _buy_room_refusal(r))
         for r in recent or ()
     )
 
@@ -1205,6 +1214,21 @@ FULL_REALM = frozenset({classquest.CROSS_AT_ONCE_PREFIX + " (Overseer.Cross.AtOn
 WALK_WALL_PASSING = frozenset({classquest.REALM_FULL_REASON})
 
 
+# Refusals of Teleport: Moonglade (18960) that end by themselves: animal form
+# before mod-overseer#2031 rolls, combat, moving, casting, or flight (#4431).
+PASSING_MOONGLADE_REASONS = frozenset(
+    {
+        "the cast did not start: the core answered SPELL_FAILED_NOT_SHAPESHIFT",
+        "the cast did not start: the core answered NOT_SHAPESHIFT",
+        "character is in combat",
+        "character is moving",
+        "character is already casting",
+        "character is on a flight path",
+        "the character is in flight",
+    }
+)
+
+
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
     step whose first row is `source`: this pass's hearth asks again on the
@@ -1213,6 +1237,8 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
+    if action_of(source) == classquest.MOONGLADE_ACTION:
+        return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
         # A full realm is no failure of the member's crossing (#4400): five
         # refusals at the ceiling held a finished quest for three hours.
@@ -1300,6 +1326,38 @@ def _refused_for_room(r) -> bool:
     """Whether the module refused this row for bag room."""
     said = "%s %s %s" % (r.result, r.reason, r.refusal)
     return any(w in said for w in corpstickets.BAG_REASONS)
+
+
+def _buy_room_refusal(r) -> bool:
+    """Whether this is a supply or gear buy refused for bag room (#4615, #4638)."""
+    return (
+        r.action in ("gear", restsupply.ACTION) and not r.walk and _refused_for_room(r)
+    )
+
+
+ROOM_REFUSALS_BEFORE_ORDINARY = 3
+
+
+def _room_refusals_end_wait(member, action, recent) -> bool:
+    """Whether gear or supply room refusals stop holding the walk (#4615, #4638).
+
+    They stop holding only when a free slot is read and
+    LEVEL_TRANSIENT_RETRY_MINUTES have passed since the newest room refusal.
+    After three room refusals with a slot read as free, the ordinary cooldown
+    of the action applies again.
+    """
+    if action not in ("gear", restsupply.ACTION):
+        return False
+    if member.free_slots is None or int(member.free_slots) < 1:
+        return False
+    rows = [
+        r
+        for r in recent or ()
+        if r.name == member.name and r.action == action and _buy_room_refusal(r)
+    ]
+    if not rows or len(rows) >= ROOM_REFUSALS_BEFORE_ORDINARY:
+        return False
+    return min(int(r.age_minutes) for r in rows) >= LEVEL_TRANSIENT_RETRY_MINUTES
 
 
 def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
@@ -4788,13 +4846,34 @@ def pet_step(m, beasts, recent, cap, far=None):
     return step, said, ""
 
 
-def _supply_first(m, offer, recent, cap, kept=None, book=None):
+def _supply_first(
+    m, offer, recent, cap, kept=None, book=None, crafters=None, master=""
+):
     """A member with no food or drink buys some before any other job but the
     class quest and the stood-still hearth: a member that cannot rest between
-    fights dies in them (restsupply.py)."""
+    fights dies in them (restsupply.py). With no bag room for the buy it makes
+    room through the existing bag-room step or holds the walk with the reason
+    (buy_room_short, #4615)."""
     if not offer or not m.online or not m.alive or m.in_combat:
         return None, "", ""
-    if not restsupply.wanted(m) or _cooling(m, restsupply.ACTION, recent):
+    if not restsupply.wanted(m):
+        return None, "", ""
+    if buy_room_short(m, restsupply.ACTION, recent):
+        step, note = _buy_room(
+            m,
+            restsupply.ACTION,
+            "food and drink",
+            recent,
+            cap,
+            kept,
+            book,
+            crafters,
+            master,
+        )
+        if step is not None:
+            return step, step.said, ""
+        return None, "", note
+    if _cooling(m, restsupply.ACTION, recent):
         return None, "", ""
     step, why = supply_step(m, offer, cap, kept, book)
     if step is None:
@@ -5527,6 +5606,47 @@ def _gift_fetch_step(m, cap):
         ),
         goal=m.banker.name or "a banker",
     )
+
+
+def muster_fire_steps(members, recent, busy, cap) -> list:
+    """Personal-bank withdrawal steps for mustering Molten Core seats whose
+    banker is on their way and who keep MUSTER_FIRE_FREE (8) bag slots free
+    (#4750)."""
+    steps = []
+    for m in members:
+        if not m.muster_fire_banked or m.name in busy or not _can_go_to_town(m):
+            continue
+        if _cooling(m, SEAT_BANK_ACTION, recent):
+            continue
+        guids = m.muster_fire_banked[: max(0, int(m.free_slots) - MUSTER_FIRE_FREE)]
+        if not guids or m.banker is None:
+            continue
+        steps.append(
+            guildcorps.Step(
+                m.name,
+                SEAT_BANK_ACTION,
+                int(m.banker.spawn),
+                "%s walks to a banker to take out %d fire resistance piece(s) for Molten Core"
+                % (m.name, len(guids)),
+                rows=tuple(
+                    guildcorps.Row(
+                        "bank",
+                        "withdraw guid:%d" % guid,
+                        "",
+                        source_for(SEAT_BANK_ACTION, m.name),
+                    )
+                    for guid in guids
+                ),
+                walk=guildcorps.Row(
+                    "job",
+                    m.banker.command + _cap_word(cap),
+                    "",
+                    source_for(SEAT_BANK_ACTION + "-walk", m.name),
+                ),
+                goal=m.banker.name or "a banker",
+            )
+        )
+    return steps
 
 
 # The world's word for a refusal it will not lift (SellRetryWord in the module).
@@ -8610,7 +8730,18 @@ def _bags_below_room_floor(m) -> bool:
     return m.free_slots is not None and int(m.free_slots) < guildrun.BAG_ROOM_FREE_SLOTS
 
 
-def _levelling_upkeep(m, offer, recent, cap, kept, quest_note, supply_note):
+def _levelling_upkeep(
+    m,
+    offer,
+    recent,
+    cap,
+    kept,
+    quest_note,
+    supply_note,
+    book=None,
+    crafters=None,
+    master="",
+):
     """_upkeep_first's answer for a seat levelling first: the bags sold when
     below the room floor, then gear; the riding, mount, weapon-master and
     food-in-the-purchase-order walks wait (levelling_first)."""
@@ -8620,7 +8751,9 @@ def _levelling_upkeep(m, offer, recent, cap, kept, quest_note, supply_note):
             step = _sell_step(m, kept, cap, recent)
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
-    step, doing, gear_note = _gear_first(m, offer, recent, cap, kept)
+    step, doing, gear_note = _gear_first(
+        m, offer, recent, cap, kept, book, crafters, master
+    )
     if step is not None:
         return (step, doing, "", ""), supply_note, gear_note
     return None, supply_note, gear_note
@@ -8686,7 +8819,9 @@ def _upkeep_first(
     hungry = restsupply.empty(m)
     supply_note = ""
     if hungry:
-        step, doing, supply_note = _supply_first(m, supply, recent, cap, kept, book)
+        step, doing, supply_note = _supply_first(
+            m, supply, recent, cap, kept, book, crafters, master
+        )
         if step is not None:
             return (step, doing, quest_note, ""), supply_note, ""
     step = (
@@ -8696,7 +8831,9 @@ def _upkeep_first(
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
     if levelling:
-        return _levelling_upkeep(m, offer, recent, cap, kept, quest_note, supply_note)
+        return _levelling_upkeep(
+            m, offer, recent, cap, kept, quest_note, supply_note, book, crafters, master
+        )
     step, riding_note = riding_step(m, recent)
     if step is not None:
         return (step, step.said, quest_note, ""), supply_note, ""
@@ -8709,7 +8846,9 @@ def _upkeep_first(
         return (step, step.said, quest_note, ""), supply_note, ""
     riding_note = _join(riding_note, weapon_note)
     if not hungry:
-        step, doing, supply_note = _supply_first(m, supply, recent, cap, kept, book)
+        step, doing, supply_note = _supply_first(
+            m, supply, recent, cap, kept, book, crafters, master
+        )
         if step is not None:
             return (step, doing, quest_note, ""), supply_note, ""
     step, doing, reagent_note = _class_reagent_first(
@@ -8722,7 +8861,9 @@ def _upkeep_first(
             "",
         )
     riding_note = _join(riding_note, reagent_note)
-    step, doing, gear_note = _gear_first(m, offer, recent, cap, kept)
+    step, doing, gear_note = _gear_first(
+        m, offer, recent, cap, kept, book, crafters, master
+    )
     if step is not None:
         return (step, doing, "", ""), supply_note, gear_note
     return None, _join(supply_note, riding_note), gear_note
@@ -11168,6 +11309,20 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
             for g, age in marks.items()
             if not (entries.get(g) in killed and killed[entries[g]] <= age)
         }
+        # A druid outside Moonglade who may cast Teleport: Moonglade (18960) now
+        # does not walk the overland road from Silithus or Felwood, so a prior
+        # road refusal must not keep it from Moonglade spawns (#4431). While the
+        # teleport is cooling, keep the marks so the planner does not fall back
+        # to the refused overland road.
+        if (
+            marks
+            and _in_the_open(m)
+            and classquest.MOONGLADE_SPELL in (m.known or ())
+            and not classquest.in_moonglade(m.map_id, m.x, m.y)
+            and not _cooling(m, classquest.MOONGLADE_ACTION, recent)
+        ):
+            mg = classquest.moonglade_spawns(book)
+            marks = {g: age for g, age in marks.items() if g not in mg}
     marked = classquest.marked_places(book, marks) if marks and book else {}
     rollable = (
         classquest.marked_places(
@@ -12202,9 +12357,10 @@ def _no_walk_step(m, move, book, recent, cap, kept, crafters, master):
     (class_room_step); None when the move walks to its spot."""
     if move.kind == classquest.CROSS:
         return _cross_step(m, move, recent, book, cap)
-    deadly = deadly_way_note(m, move, recent)
-    if deadly:
-        return None, "", deadly
+    if not (move.spot is not None and _can_teleport_moonglade(m, move.spot, recent)):
+        deadly = deadly_way_note(m, move, recent)
+        if deadly:
+            return None, "", deadly
     return class_room_step(m, move, book, recent, cap, kept, crafters, master)
 
 
@@ -12846,6 +13002,69 @@ def _class_bank_step(m, move, spot, cap):
     )
 
 
+def _can_teleport_moonglade(m, spot, recent) -> bool:
+    """Whether `m` may cast Teleport: Moonglade (18960) to reach `spot`: in the
+    open (out of a run), online, alive, out of combat, knows 18960, `spot` is
+    in Moonglade, > 500 yards away (or on another map), and not cooling."""
+    if not _in_the_open(m):
+        return False
+    if not classquest.may_teleport_moonglade(m, spot):
+        return False
+    return not _cooling(m, classquest.MOONGLADE_ACTION, recent)
+
+
+def _moonglade_cast_row(m):
+    return guildcorps.Row(
+        "cast",
+        str(classquest.MOONGLADE_SPELL),
+        "",
+        source_for(classquest.MOONGLADE_ACTION, m.name),
+    )
+
+
+def _moonglade_teleport_step(m, move, spot):
+    """A 1-row Teleport: Moonglade (18960) step; on the next pass the druid
+    stands in Nighthaven (< 500 yards) and walks to `spot` normally."""
+    said = "%s teleports to Moonglade (%s)" % (m.name, move.said)
+    return guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        int(move.quest),
+        said,
+        rows=(_moonglade_cast_row(m),),
+        goal=spot.name,
+    )
+
+
+def _moonglade_cross_step(m, move, book, recent, cap, kept, crafters, master):
+    """(step, doing, why) when a druid's CROSS move to map 1 targets a spot in
+    Moonglade and it can cast Teleport: Moonglade (18960) instead of crossing
+    by boat/zeppelin; None otherwise."""
+    if move.kind != classquest.CROSS or int(move.to_map) != classquest.MOONGLADE_MAP:
+        return None
+    quest = book.quest(move.quest) if book is not None else None
+    if quest is None:
+        return None
+    kind, spawns, use = classquest.next_work(quest, m)
+    spots = spawns if use is not None else classquest.own_side(m, spawns)
+    spot = next(
+        (s for s in spots if classquest.in_moonglade(s.map_id, s.x, s.y)),
+        None,
+    )
+    if spot is None or not (
+        _in_the_open(m) and classquest.may_teleport_moonglade(m, spot)
+    ):
+        return None
+    if _cooling(m, classquest.MOONGLADE_ACTION, recent):
+        return None, move.said, "%s waits to cast Teleport: Moonglade" % m.name
+    ashore = replace(move, kind=kind, spot=spot, use=use)
+    full = class_room_step(m, ashore, book, recent, cap, kept, crafters, master)
+    if full is not None:
+        return full
+    step = _moonglade_teleport_step(m, move, spot)
+    return step, step.said, ""
+
+
 def _class_move_step(
     m,
     move,
@@ -12917,6 +13136,10 @@ def _class_move_step(
             goal=spot.name,
         )
         return step, move.said, note
+    mg_cross = _moonglade_cross_step(m, move, book, recent, cap, kept, crafters, master)
+    if mg_cross is not None:
+        step, doing, why = mg_cross
+        return waiting(step, doing, _join(note, why))
     first = _no_walk_step(m, move, book, recent, cap, kept, crafters, master)
     if first is not None:
         step, doing, why = first
@@ -12940,6 +13163,15 @@ def _class_move_step(
             _join(note, "%s has no banker in reach for %s" % (m.name, move.why)),
         )
     spot = _class_spot(move)
+    if _in_the_open(m) and classquest.may_teleport_moonglade(m, spot):
+        if _cooling(m, classquest.MOONGLADE_ACTION, recent):
+            return waiting(
+                None,
+                move.said,
+                _join(note, "%s waits to cast Teleport: Moonglade" % m.name),
+            )
+        step = _moonglade_teleport_step(m, move, spot)
+        return step, step.said, note
     boat = class_boat_step(m, move, spot, recent, hunts, now)
     if boat is not None:
         step, said, why = boat
@@ -14212,13 +14444,15 @@ def gear_candidates(members, recent) -> list:
     ]
 
 
-def _gear_first(m, offer, recent, cap, kept=None):
+def _gear_first(m, offer, recent, cap, kept=None, book=None, crafters=None, master=""):
     """(step, doing, why not): a guild member short of gear walks to a vendor
     before any other job.
 
     Every early return says why, in one line, so a member that does not shop
     is never silent: offline, in combat, cooling down, not read this pass, or
-    not short of anything it can buy.
+    not short of anything it can buy. With no bag room for the buy it makes
+    room through the existing bag-room step or holds the walk with the reason
+    (buy_room_short, #4638).
     """
     if not m.online:
         return None, "", "%s waits for gear: it is offline" % m.name
@@ -14243,6 +14477,13 @@ def _gear_first(m, offer, recent, cap, kept=None):
                 "(not short, unplaced, or past the pass's reads)" % m.name
             ),
         )
+    if m.alive and buy_room_short(m, "gear", recent):
+        step, note = _buy_room(
+            m, "gear", "gear", recent, cap, kept, book, crafters, master
+        )
+        if step is not None:
+            return step, step.said, ""
+        return None, "", note
     character, vendor_rows = offer
     step, why = gear_step(m, character, vendor_rows, cap, kept)
     if step is None:
