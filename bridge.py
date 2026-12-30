@@ -100,6 +100,7 @@ import deathparty
 import craftpug
 import raidferry
 import raidmuster
+import raidnext
 import flasktrip
 import classtrain
 import healerrespec
@@ -43018,6 +43019,21 @@ def _raid_seated_names(cur) -> list:
     return list(cur.fetchall())
 
 
+def _next_raids(cur) -> dict:
+    """family -> the raid that is next in its queue and keeps its people
+    (raidnext.holding, #2571). A parked Molten Core order is next for nobody.
+    An unread queue holds nobody."""
+    try:
+        cur.execute(raidnext.ORDERS_SQL)
+        rows = list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        log.warning("raid next: the queue could not be read (%s); no raid keeps "
+                    "its people this pass", exc)
+        return {}
+    return raidnext.holding(
+        [r for r in rows if not mcorder.held(r, _MC_PARKED, _MC_HOLD_READ[0])])
+
+
 def _fetch_called_raid_seats() -> frozenset:
     """The seats a raid has called (guildrun.called_raid_seats) plus seats in a
     pre-start Molten Core muster (_mustering_raid_seats). Blocking."""
@@ -43149,7 +43165,10 @@ def _fetch_guild_run_facts(bounds) -> dict:
         recipes = _guild_raid_recipes(cur, guilds)
         seat_rows = _raid_seated_names(cur)
         live_seated, released_orders = guildrun.live_raid_seats(seat_rows)
-        seated = set(guildrun.raid_hold(live_seated, rows))
+        next_raids = _next_raids(cur)
+        _log_changed("raid next", raidnext.lines(next_raids, seat_rows), capped=False)
+        seated = set(guildrun.raid_hold(
+            live_seated | raidnext.seats(next_raids, seat_rows), rows))
         for order in released_orders:
             log.info("guild runs: released raid order %s/%s: %d seat(s); %s",
                      order["family"], order["keyword"], order["count"],
@@ -43176,7 +43195,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      "level in the dungeons: %s", len(all_seated - seated),
                      guildrun.SEAT_HOLD_LEVEL, ", ".join(sorted(all_seated - seated)))
     return {"rows": rows, "family": family, "busy": busy | seated | set(crafting), "in_runs": in_runs,
-            "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
+            "seated": seated, "next_raids": next_raids, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "queued_seats": queued, "family_benched": family_benched,
             "wipe_barred_doors": wipe_barred_doors,
@@ -44091,7 +44110,8 @@ def _fetch_guild_social_facts(bounds) -> dict:
                 campaigns=(familyseat.campaign_families(campaigns)
                            if guarded else ()),
                 seats=familyseat.seats_played(facts["rows"]), guard=guarded,
-                holds=lend_held, crafting=crafting)
+                holds=lend_held, crafting=crafting,
+                next_raids=facts.get("next_raids", ()))
         fire_seats, fire_seat_guilds, fire_owned, fire_asks_today, fire_askers_today = (
             _fetch_fire_social(cur)
         )
