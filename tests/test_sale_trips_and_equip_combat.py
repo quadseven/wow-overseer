@@ -127,10 +127,8 @@ class FairSaleOrderAndDueFloorTests(unittest.TestCase):
         # Source: #1813 -- S-Z seats are never starved behind A-F seats that
         # already arrived at a vendor more recently.
         sales = (_sale_item(1), _sale_item(2), _sale_item(3))
-        early = [
-            _raider(n, free=0, plan_sales=sales)
-            for n in ("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot")
-        ]
+        limit = guildjobs.SEAT_SELL_STEPS_PER_GUILD
+        early = [_raider("Alpha%d" % i, free=0, plan_sales=sales) for i in range(limit)]
         late_never = _raider("Zeta", free=0, plan_sales=sales)
         recent = [
             guildjobs.Recent(m.name, guildjobs.SEAT_SELL_ACTION, 30, status="applied")
@@ -140,7 +138,7 @@ class FairSaleOrderAndDueFloorTests(unittest.TestCase):
         holders = [
             s.holder for s in result.steps if s.action == guildjobs.SEAT_SELL_ACTION
         ]
-        self.assertEqual(6, len(holders))
+        self.assertEqual(limit, len(holders))
         self.assertEqual("Zeta", holders[0])
 
     def test_refused_sale_walk_does_not_reset_arrived_sale_turn_order(self):
@@ -174,16 +172,12 @@ class FairSaleOrderAndDueFloorTests(unittest.TestCase):
 
     def test_seat_under_bag_floor_with_three_planned_sales_counts_as_due(self):
         # Source: #1813 -- free < BAG_FLOOR (8) with >= 3 planned sales reserves
-        # one of the six turns ahead of non-due seats, just like free == 0.
+        # one of the guild's sale turns ahead of non-due seats, just like
+        # free == 0.
+        limit = guildjobs.SEAT_SELL_STEPS_PER_GUILD
         filler = [
-            _raider(
-                "Seat%d" % i,
-                free=2,
-                plan_destroy=(
-                    guildjobs.Carried(guid=10 + i, entry=2000 + i, name="Trash"),
-                ),
-            )
-            for i in range(6)
+            _raider("Seat%d" % i, free=2, plan_sales=(_sale_item(1), _sale_item(2)))
+            for i in range(limit)
         ]
         due_three = _raider(
             "Zeta", free=1, plan_sales=(_sale_item(1), _sale_item(2), _sale_item(3))
@@ -193,9 +187,9 @@ class FairSaleOrderAndDueFloorTests(unittest.TestCase):
             s.holder for s in result.steps if s.action in guildjobs.SEAT_BAG_ACTIONS
         ]
         self.assertIn("Zeta", holders)
-        self.assertEqual(6, len(holders))
+        self.assertEqual(limit, len(holders))
 
-        # Under floor with only 2 planned sales does NOT reserve a slot ahead of 6 fillers.
+        # Under floor with only 2 planned sales does NOT reserve a slot ahead of the fillers.
         only_two = replace(due_three, plan_sales=(_sale_item(1), _sale_item(2)))
         result_two = guildjobs.plan(filler + [only_two])
         holders_two = [
