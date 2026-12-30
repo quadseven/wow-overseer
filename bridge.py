@@ -47814,8 +47814,16 @@ def _alch_brew_candidates(busy_slots: frozenset = frozenset()) -> list:
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] in (1054, 1146)):
                     raise
+                log.warning(
+                    "alch brew: raid seat table/column unreadable (%s); "
+                    "treating raid_called as empty",
+                    exc,
+                )
     except pymysql.err.MySQLError as exc:
         if exc.args and exc.args[0] in (1054, 1146):
+            log.warning(
+                "alch brew: unreadable schema table/column (%s); skipping cycle", exc
+            )
             return []
         raise
 

@@ -288,6 +288,15 @@ class TestBridgeAlchBrewPass(unittest.TestCase):
         self.assertEqual(count, 0)
         mock_insert.assert_not_called()
 
+    def test_bridge_alch_brew_once_is_sync_for_to_thread(self):
+        import inspect
+
+        from test_class_reagents import _load_bridge
+
+        bridge = _load_bridge()
+        self.assertFalse(inspect.iscoroutinefunction(bridge._alch_brew_once))
+        self.assertTrue(inspect.iscoroutinefunction(bridge.Bridge._alch_brew_loop))
+
 
 if __name__ == "__main__":
     unittest.main()
