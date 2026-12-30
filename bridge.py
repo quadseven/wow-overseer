@@ -43324,8 +43324,8 @@ def _follow_guild_runs() -> int:
             if seen["state"] == guildrun.INSIDE:
                 cur.execute(
                     "UPDATE overseer_guild_run SET state = 'inside', "
-                    "last_boss_at = CASE WHEN keyword = 'blackfathom' "
-                    "AND %s > bosses_done THEN NOW() ELSE last_boss_at END, deaths = %s, "
+                    "last_boss_at = CASE WHEN %s > bosses_done "
+                    "THEN NOW() ELSE last_boss_at END, deaths = %s, "
                     "seconds_inside = %s, bosses_done = %s, bosses_total = %s, "
                     "why = %s WHERE id = %s",
                     (seen["bosses_done"], seen["deaths"], seen["seconds_inside"], seen["bosses_done"],
@@ -43375,7 +43375,8 @@ def _run_wipe_read_runs(cur) -> list[dict]:
             "SELECT r.id, r.keyword, r.members, r.created_at, c.status, c.detail, "
             "c.result, c.updated_at, TIMESTAMPDIFF(SECOND, r.created_at, NOW()) "
             "AS created_age, TIMESTAMPDIFF(SECOND, c.updated_at, NOW()) "
-            "AS command_age FROM overseer_guild_run r "
+            "AS command_age, TIMESTAMPDIFF(SECOND, r.last_boss_at, NOW()) "
+            "AS last_boss_age FROM overseer_guild_run r "
             "LEFT JOIN overseer_command c ON c.id = r.command_id "
             "WHERE r.state = 'inside'"
         )
@@ -43412,6 +43413,7 @@ def _run_wipe_context(runs: list[dict]) -> dict:
     levels: dict = {}
     all_names: list[str] = []
     run_started_age: dict = {}
+    run_last_boss_age: dict = {}
     run_member_names: dict = {}
     for row in runs:
         keyword = str(row.get("keyword") or "")
@@ -43441,7 +43443,11 @@ def _run_wipe_context(runs: list[dict]) -> dict:
         run_map[run_id] = observed_map
         # The command age measures from its observation. Add the positive
         # inside duration to recover the run's entry age at the DB's NOW.
-        run_started_age[run_id] = command_age + seconds_inside
+        started_age = command_age + seconds_inside
+        run_started_age[run_id] = started_age
+        last_boss_age = _run_wipe_int(row.get("last_boss_age"))
+        if last_boss_age is not None and 0 <= last_boss_age < started_age:
+            run_last_boss_age[run_id] = last_boss_age
         names: list[str] = []
         for member in guildrun._member_list(row.get("members") or ""):
             name = str(member["name"])
@@ -43456,6 +43462,7 @@ def _run_wipe_context(runs: list[dict]) -> dict:
         "levels": levels,
         "all_names": all_names,
         "run_started_age": run_started_age,
+        "run_last_boss_age": run_last_boss_age,
         "run_member_names": run_member_names,
     }
 
@@ -43530,9 +43537,13 @@ def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]
 
 
 def _run_wipe_step_downs(death_rows: list[dict], context: dict) -> dict:
-    """Find live guild runs that crossed two wipe waves or the loop threshold."""
+    """Find live guild runs that crossed two wipe waves, lone-member deaths,
+    or the loop threshold."""
     scoped = _run_wipe_scoped_deaths(death_rows, context)
     wave_downs = deathloop.run_wipe_wave_step_downs(scoped, context["run_of"])
+    lone_downs = deathloop.run_lone_member_step_downs(
+        scoped, context["run_of"], since_age=context.get("run_last_boss_age")
+    )
     loops = deathloop.loops(scoped, context["levels"], slow=True)
     tagged = deathloop.tag_runs(loops, context["run_of"])
     in_map = {
@@ -43540,7 +43551,7 @@ def _run_wipe_step_downs(death_rows: list[dict], context: dict) -> dict:
         for name, loop in (tagged or {}).items()
         if loop.run and loop.map_id == context["run_map"].get(loop.run, -1)
     }
-    return {**deathloop.run_step_downs(in_map), **wave_downs}
+    return {**lone_downs, **deathloop.run_step_downs(in_map), **wave_downs}
 
 
 def _run_wipe_persist(cur, step_downs: dict, context: dict) -> tuple[int, list[str]]:
