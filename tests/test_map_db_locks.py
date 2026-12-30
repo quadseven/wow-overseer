@@ -487,7 +487,7 @@ class BackgroundTimersOnOneDatabase(unittest.TestCase):
                 release_a.wait(timeout=5)
             return {"written": 1, "expired": 0, "timed_out": 0}
 
-        def sweep_clips():
+        def sweep_clips(*, sweep_partials=True):
             sweep_callers.append(threading.current_thread().name)
             return {"timed_out": 0, "deleted": 1, "partial": 0}
 
@@ -524,7 +524,7 @@ class BackgroundTimersOnOneDatabase(unittest.TestCase):
         db = FakeSharedMySQL()
         swept = []
 
-        def sweep_clips():
+        def sweep_clips(*, sweep_partials=True):
             swept.append(db.owner(map_server._CLIP_SCAN_DB_LOCK))
             return {"timed_out": 0, "deleted": 0, "partial": 0}
 
@@ -541,6 +541,50 @@ class BackgroundTimersOnOneDatabase(unittest.TestCase):
         self.assertEqual(swept, [1])
         self.assertIsNone(db.owner(map_server._CLIP_SCAN_DB_LOCK))
         self.assertTrue(db.connections[0].closed)
+
+    def test_clip_tick_sweeps_partial_uploads_when_database_is_down(self):
+        calls = []
+
+        def sweep_partials(root):
+            calls.append(root)
+            return 2
+
+        with (
+            mock.patch.object(
+                map_server, "_connect", side_effect=RuntimeError("db down")
+            ),
+            mock.patch.object(map_server, "_clips_root", return_value="/clips"),
+            mock.patch.object(
+                map_server.clipcutter, "sweep_partials", side_effect=sweep_partials
+            ),
+            self.assertLogs(map_server.log, level="INFO") as seen,
+            self.assertRaises(RuntimeError),
+        ):
+            map_server.clip_tick()
+
+        self.assertEqual(calls, ["/clips"])
+        self.assertEqual(
+            [r.getMessage() for r in seen.records],
+            [
+                "clip sweep after a failed scan: timed out 0, files deleted 0, "
+                "partial uploads removed 2"
+            ],
+        )
+
+    def test_mysql_lock_logs_warning_when_get_lock_returns_null(self):
+        conn = _StaticLockConn({"acquired": None})
+        with (
+            self.assertLogs(map_server.log, level="WARNING") as seen,
+            self.assertRaises(map_server.LockNotAcquiredError),
+        ):
+            with map_server._mysql_lock(
+                "wow_map_clip_scan", timeout=0, connect=lambda: conn
+            ):
+                pass
+        self.assertTrue(
+            any("wow_map_clip_scan" in r.getMessage() for r in seen.records),
+            [r.getMessage() for r in seen.records],
+        )
 
 
 if __name__ == "__main__":
