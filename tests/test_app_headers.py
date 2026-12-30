@@ -84,6 +84,7 @@ SURFACES = [
     ("economy", "#/economy/bank"),
     ("nexteconomy", "#/next/economy"),
     ("nexteconomy", "#/next/economy/cave"),
+    ("nextloot", "#/next/loot"),
     ("gaming", "#/gaming"),
     ("operator", "#/operator"),
 ]
@@ -639,6 +640,43 @@ def _populated_reads():
         },
         "/api/v2/operator": {"enabled": True},
         "/api/decree": {"recent": [], "pending": []},
+        "/api/v3/loot?limit=30": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"loot": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "stories": [
+                    {
+                        "id": 101,
+                        "id_kind": "item_guid",
+                        "item": {
+                            "entry": 19019,
+                            "name": "Azure Blade",
+                            "quality": 4,
+                            "quality_name": "epic",
+                        },
+                        "guild": "Cave",
+                        "line": "Grug won Azure Blade in Molten Core.",
+                        "at": "2026-12-13T11:55:00Z",
+                        "since": "2026-12-13T11:50:00Z",
+                    }
+                ],
+                "empty": "Nothing notable in the last fortnight.",
+                "basis": "notable drops from the last 14 days",
+                "page": {
+                    "limit": 30,
+                    "returned": 1,
+                    "next_cursor": None,
+                    "more_in_window": False,
+                    "source_limit": 2000,
+                    "source_rows": 1,
+                    "source_stories": 1,
+                    "source_at_limit": False,
+                },
+            },
+        },
         "/api/v3/economy": {
             "generated_at": 1700000000,
             "version": "x",
@@ -923,9 +961,9 @@ class HeaderStructureContract(unittest.TestCase):
 
     def test_every_routed_view_imports_and_calls_page_head(self):
         views = _routed_views()
-        # Acceptance criterion (#748): all 16 routed dashboard views (+ notfound)
+        # Acceptance criterion (#748): all routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 20, views)
+        self.assertEqual(len(views), 21, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -954,7 +992,7 @@ class HeaderStructureContract(unittest.TestCase):
     )
     def test_surface_matrix_covers_every_dashboard_view(self):
         # Acceptance criterion (#748): every routed dashboard view, 27 routed surfaces.
-        self.assertEqual(len(SURFACES), 29)
+        self.assertEqual(len(SURFACES), 30)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)

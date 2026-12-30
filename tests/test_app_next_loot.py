@@ -76,7 +76,7 @@ def page_data(stories=_UNSET, **over):
     return data
 
 
-def render(query=None, payloads=None, now_ms=NOW_MS, **read_over):
+def render(query=None, payloads=None, now_ms=NOW_MS, setup="", **read_over):
     reads = {}
     default_payloads = (
         payloads
@@ -103,7 +103,7 @@ def render(query=None, payloads=None, now_ms=NOW_MS, **read_over):
         "console.log(JSON.stringify({ declared, asked, markup, css: M.default.css, title: M.default.title() }));"
         % (json.dumps(reads), json.dumps(query or {}), json.dumps(now_ms))
     )
-    return node_module("views/nextloot.js", script)
+    return node_module("views/nextloot.js", script, setup=setup)
 
 
 @needs_node
@@ -130,7 +130,7 @@ class NextLootRoute(unittest.TestCase):
         out = render()
         self.assertEqual(out["declared"], ["/api/v3/loot?limit=30"])
         self.assertEqual(out["asked"], ["/api/v3/loot?limit=30"])
-        self.assertEqual(out["css"], ["views/nextloot.css"])
+        self.assertEqual(out["css"], ["views/nextloot.css", "views/clips.css"])
         css = (HERE / "app/views/nextloot.css").read_text(encoding="utf-8")
         self.assertIn("min-height: 44px", css)
         self.assertIn("overflow-wrap: anywhere", css)
@@ -228,6 +228,54 @@ class NextLootPagingAndIdentity(unittest.TestCase):
             keys, ["item_guid:10", "item_guid:20", "item_guid:15", "event:5"]
         )
 
+    def test_load_more_uses_site_prefix_and_loaded_pages_survive_refresh_with_new_stories_on_top(
+        self,
+    ):
+        cursor1 = "cursor_page_2"
+        s0 = story(99, "item_guid", at="2031-03-10T12:10:00Z", line="New drop on top.")
+        s1 = story(10, "item_guid", at="2031-03-10T12:05:00Z")
+        s2 = story(20, "item_guid", at="2031-03-10T12:00:00Z")
+        s3 = story(15, "item_guid", at="2031-03-10T11:55:00Z", line="Page 2 story A.")
+        s4 = story(5, "event", at="2031-03-10T11:50:00Z", line="Page 2 story B.")
+        p1 = envelope(page_data([s1, s2], page={"next_cursor": cursor1}))
+        p1_refresh = envelope(page_data([s0, s1, s2], page={"next_cursor": cursor1}))
+        p2 = envelope(page_data([s3, s4], page={"next_cursor": None}))
+        base_setup = (
+            "globalThis.document = { addEventListener() {}, querySelector(sel) { "
+            "return sel.includes('overseer-base') ? { getAttribute(k) { return k === 'content' ? '/overseer' : null; } } : null; "
+            "} };\n"
+        )
+        script = (
+            "const p1 = %s; const p1r = %s; const p2 = %s;\n"
+            "const fetched = [];\n"
+            "const makeCtx = (payload) => ({ params: {}, query: {}, now: %s, "
+            "get() { return { data: payload, at: %s, error: null, failures: 0, loading: false, saved: false }; } });\n"
+            "const before = String(M.default.render(makeCtx(p1)));\n"
+            "const res = await M.loadNextPage(%s, async (url) => { fetched.push(url); return { ok: true, status: 200, async json() { return p2; } }; });\n"
+            "const afterRefresh = String(M.default.render(makeCtx(p1r)));\n"
+            'const keys = [...afterRefresh.matchAll(/data-story-key="([^"]+)"/g)].map((m) => m[1]);\n'
+            "console.log(JSON.stringify({ fetched, res, keys, hasMoreBefore: before.includes('id=\"nl-more\"'), hasMoreAfter: afterRefresh.includes('id=\"nl-more\"') }));"
+            % (
+                json.dumps(p1),
+                json.dumps(p1_refresh),
+                json.dumps(p2),
+                json.dumps(NOW_MS),
+                json.dumps(AT_SEC * 1000),
+                json.dumps(cursor1),
+            )
+        )
+        out = node_module("views/nextloot.js", script, setup=base_setup)
+        self.assertEqual(
+            out["fetched"], [f"/overseer/api/v3/loot?limit=30&cursor={cursor1}"]
+        )
+        self.assertEqual(out["res"], {"count": 2, "nextCursor": None})
+        self.assertTrue(out["hasMoreBefore"])
+        self.assertFalse(out["hasMoreAfter"])
+        self.assertEqual(
+            out["keys"],
+            ["item_guid:99", "item_guid:10", "item_guid:20", "item_guid:15", "event:5"],
+        )
+
 
 @needs_node
 class NextLootStatesAndSafety(unittest.TestCase):
@@ -253,6 +301,10 @@ class NextLootStatesAndSafety(unittest.TestCase):
         html = out["markup"]
         self.assertIn("Older stories are", html)
         self.assertIn("2000 of 2000 source rows read", html)
+        self.assertIn('<p class="nl-meta nl-cap">', html)
+        self.assertGreater(
+            html.index('<p class="nl-meta nl-cap">'), html.index("</ul>")
+        )
         self.assertIn("Council reasons are", html)
         self.assertIn("Some data is missing.", html)
         self.assertIn("Some unreadable stories were skipped.", html)
@@ -306,21 +358,46 @@ class NextLootStatesAndSafety(unittest.TestCase):
             story(
                 3,
                 line="HTTPS clip object is allowed.",
-                clip={"url": "https://clips.example.test/watch/3", "kind": "mp4"},
+                clip={
+                    "url": "https://clips.example.test/watch/3",
+                    "kind": "mp4",
+                    "view_note": "from guild POV",
+                },
             ),
             story(
                 4,
-                line="Same-origin /clips/ object is allowed.",
-                clip={"url": "/clips/clip-4.mp4", "kind": "mp4"},
+                line="Same-origin /clips/ object uses prefix and clip shelf.",
+                at="2026-12-30T04:56:25",
+                clip={
+                    "url": "/clips/clip-4.mp4",
+                    "kind": "mp4",
+                    "view_note": "from raid POV",
+                },
             ),
             story(
                 5,
                 line="Protocol-relative clip is refused.",
                 clip={"url": "//evil.example.test/clip", "kind": "mp4"},
             ),
+            story(
+                6,
+                line="Clip note without URL still renders.",
+                clip_note="Clip expires soon",
+            ),
         ]
+        base_setup = (
+            "globalThis.document = { addEventListener() {}, querySelector(sel) { "
+            "return sel.includes('overseer-base') ? { getAttribute(k) { return k === 'content' ? '/overseer' : null; } } : null; "
+            "} };\n"
+        )
+        # 2026-12-30T05:01:25Z is 5 minutes after 2026-12-30T04:56:25 (bare UTC)
+        now_ms = 1798606885000
         payload = envelope(page_data(stories, basis=evil))
-        out = render(payloads={"/api/v3/loot?limit=30": payload})
+        out = render(
+            payloads={"/api/v3/loot?limit=30": payload},
+            now_ms=now_ms,
+            setup=base_setup,
+        )
         html = out["markup"]
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;", html)
@@ -328,7 +405,16 @@ class NextLootStatesAndSafety(unittest.TestCase):
         self.assertNotIn("http://clips.example.test/watch/2", html)
         self.assertNotIn("//evil.example.test/clip", html)
         self.assertIn('href="https://clips.example.test/watch/3"', html)
-        self.assertIn('href="/clips/clip-4.mp4"', html)
+        self.assertNotIn("/overseerhttps://", html)
+        self.assertIn("from guild POV", html)
+        self.assertIn('href="/overseer/clips/clip-4.mp4"', html)
+        self.assertIn('data-clip="/clips/clip-4.mp4"', html)
+        self.assertIn("from raid POV", html)
+        self.assertIn("Clip expires soon", html)
+        self.assertIn(
+            '<time datetime="2026-12-30T04:56:25" title="2026-12-30T04:56:25">5m ago</time>',
+            html,
+        )
         self.assertIn('rel="noopener noreferrer"', html)
 
 
