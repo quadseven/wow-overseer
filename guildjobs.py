@@ -1291,9 +1291,14 @@ def retry_passing(source) -> frozenset:
                 guildroute.CROSS_ALREADY_THERE_REASON,
             }
         )
-    if action_of(source) == classquest.ACTION + "-walk":
+    if action_of(source) in (
+        classquest.ACTION + "-walk",
+        pvpgear.ACTION + "-walk",
+        HONOR_POTION_ACTION + "-walk",
+    ):
         # A class-quest walk refused in flight waits for landing inside the
-        # step (#4431), so in-flight refusals do not trip the retry gate.
+        # step (#4431), so in-flight refusals do not trip the retry gate. A walk
+        # to an honor vendor waits the same way (#2425).
         return frozenset({guildroute.WALK_IN_FLIGHT_REASON})
     if action_of(source) == classquest.ACTION:
         # A duplicate take refused "already in the quest log" feeds its live
@@ -14773,16 +14778,34 @@ PVP_STEPS_PER_GUILD = 10
 # failed walk in a row (newest first, until one that did not fail) doubles the
 # wait from the module's far-walk budget window, up to the trainer walks' cap.
 PVP_WALK_BACKOFF_MINUTES = 60
+# Refusals that say nothing of the road to an honor vendor (#2425): the member
+# was in the air, or the realm had no far walk free. The step asks up to eleven
+# times until the landing, and each one had doubled the wait.
+UNJUDGED_WALK_REASONS = frozenset(
+    {guildroute.WALK_IN_FLIGHT_REASON, classquest.REALM_FULL_REASON}
+)
+
+
+def _honor_walks(name, recent, action) -> list:
+    """This member's walk rows to an honor vendor for `action`, without the
+    ones refused before the road was judged (UNJUDGED_WALK_REASONS)."""
+    return [
+        r
+        for r in recent or ()
+        if r.name == name
+        and r.action == action
+        and r.walk
+        and not (
+            r.status in TRAIN_FAILED
+            and (r.refusal or r.reason) in UNJUDGED_WALK_REASONS
+        )
+    ]
 
 
 def pvp_walk_cooldown(name, recent, action=pvpgear.ACTION) -> int:
     """Minutes to wait after this member's failed walks to an honor vendor for
     `action`, 0 when its newest such walk did not fail."""
-    rows = sorted(
-        (r for r in recent or () if r.name == name and r.action == action
-         and r.walk),
-        key=lambda r: int(r.age_minutes),
-    )  # fmt: skip
+    rows = sorted(_honor_walks(name, recent, action), key=lambda r: int(r.age_minutes))
     failed = 0
     for r in rows:
         if r.status not in TRAIN_FAILED:
@@ -14795,11 +14818,7 @@ def pvp_walk_cooldown(name, recent, action=pvpgear.ACTION) -> int:
 
 def _walk_cooling(name, recent, action=pvpgear.ACTION) -> bool:
     minutes = pvp_walk_cooldown(name, recent, action)
-    return any(
-        r.name == name and r.action == action and r.walk
-        and int(r.age_minutes) < minutes
-        for r in recent or ()
-    )  # fmt: skip
+    return any(int(r.age_minutes) < minutes for r in _honor_walks(name, recent, action))
 
 
 def _pvp_cross_step(m, aim, move, recent):
