@@ -23,6 +23,7 @@ import { post, refreshNow } from "../api.js";
 // inputs, named exactly as the handler reads them. `header` sends one field as
 // a request header instead of in the body. tests/test_operator_view.py checks
 // every path and name here against map_server.py and decree.py.
+const RUN_ORDERS = "/api/v2/run-orders";
 const FAMILY = { name: "family", label: "Family", choices: "families", typed: "the family key", hint: "Needed when the realm runs more than one family.", need: "Pick which family this is for." };
 export const ACTIONS = {
   job: {
@@ -38,6 +39,10 @@ export const ACTIONS = {
     path: "/api/decree", fixed: { section: "guildrun" }, submit: "Form the run",
     fields: [{ name: "guild", label: "Guild name", typed: "a guild name", need: "Name the guild." },
       { name: "keyword", label: "Dungeon keyword", typed: "a dungeon keyword such as scarlet-armory", need: "Type a dungeon keyword." }],
+  },
+  talk: {
+    path: "/api/decree", fixed: { section: "talk" }, submit: "Order the run",
+    fields: [{ name: "text", label: "Say it in one sentence", typed: "run UBRS with Grug's family", need: "Type the run, for example: run UBRS with Grug's family." }],
   },
   cap: {
     path: "/api/decree", fixed: { section: "campaign" }, submit: "Set the run cap",
@@ -360,6 +365,11 @@ function confirmSpec(id, st, dec) {
       return { heading: "Send to the guild", lines: [["Guild", b.guild], ["Order", quoted(b.command)]] };
     case "guildrun":
       return { heading: "Form the run", lines: [["Guild", b.guild], ["Dungeon", b.keyword]] };
+    case "talk":
+      return {
+        heading: "Order the run", lines: [quoted(b.text)],
+        note: "The family drops what it is doing, and the runs waiting in its queue are replaced by this one.",
+      };
     case "cap":
       if (Number(b.wanted) === 0) {
         return {
@@ -525,6 +535,21 @@ function consoleState(read) {
   return html`${stale}<div class="card op-console">${famRows}${travel}${recent}</div>`;
 }
 
+// ---- the runs ordered in a sentence (GET /api/v2/run-orders, #4623) -------------------
+//
+// The server says where each order stands and why it ended; this only draws it.
+
+const RUN_STATES = { accepted: "Accepted", grouping: "Grouping", traveling: "Traveling", inside: "Inside", finished: "Finished", failed: "Failed" };
+
+function orderedRuns(read) {
+  if (!read || read.data === undefined) {
+    return read && read.error ? html`<p class="op-hint">The ordered runs could not be read.</p>` : "";
+  }
+  const orders = (read.data.orders || []).slice(0, 5);
+  if (!orders.length) return "";
+  return html`<ul class="op-lines">${orders.map((o) => html`<li data-run-state="${o.state}"><span class="op-k">${RUN_STATES[o.state] || o.state}</span> ${o.dungeon}, ${o.family}'s family. <span class="muted">${o.detail}</span></li>`)}</ul>`;
+}
+
 // ---- the Watcher (GET /api/director) ------------------------------------------------
 
 function watcherState(read) {
@@ -625,7 +650,7 @@ function lockedView(op, dec) {
   return html`${pageHead({ title: "Operator actions", aside, ...operatorSummary(false, dec) })}${lockCard(op)}${dec.error && dec.data ? state("stale", "Showing the last answer", "The decree read failed; the cards below are from earlier.") : ""}${cards}`;
 }
 
-function onView(dec, dirRead, agendaRead) {
+function onView(dec, dirRead, agendaRead, runsRead) {
   const d = dec.data;
   const dir = dirRead.data;
   const willReady = audience(d).length > 0;
@@ -641,6 +666,7 @@ ${prioritiesCard(d, agendaRead)}
 <div class="card op-card">${formOf("job", "Standing job", sectionDoes(d, "job"), d)}</div>
 <div class="card op-card">${formOf("muster", "Guild muster", sectionDoes(d, "muster"), d)}</div>
 <div class="card op-card">${formOf("guildrun", "Guild finder run", sectionDoes(d, "guildrun"), d)}</div>
+<div class="card op-card">${formOf("talk", "Order a run", "One dungeon and one family, and for Upper Blackrock Spire up to five more members by name.", d)}${orderedRuns(runsRead)}</div>
 <div class="card op-card">${formOf("cap", "Campaign counter", sectionDoes(d, "campaign"), d)}${formOf("restart", "Start the count again", "Sets the runs done back to the start on every member of the family.", d)}</div>
 <div class="card op-card">${formOf("queue", "Dungeon queue", sectionDoes(d, "queue"), d)}${formOf("unqueue", "Clear the queue", "", d)}</div>
 <div class="card op-card">${willReady ? formOf("will", "Speak to the family", "Every one of them hears it and answers in their own words, oldest first.", d) : html`${cardHead("Speak to the family", 3, "op-form-title")}${state("unmeasured", "Waiting for the console", "Who hears the decree comes from the decree console read, which has not answered.")}`}</div>
@@ -940,7 +966,7 @@ export default {
   reads: (ctx) => {
     const op = ctx.get("/api/v2/operator");
     const on = !!(op.data && op.data.enabled);
-    return on ? ["/api/v2/operator", "/api/decree", "/api/director", "/api/agenda"] : ["/api/v2/operator", "/api/decree"];
+    return on ? ["/api/v2/operator", "/api/decree", "/api/director", "/api/agenda", RUN_ORDERS] : ["/api/v2/operator", "/api/decree"];
   },
   every: 30000,
   title: () => "Operator actions",
@@ -955,7 +981,7 @@ export default {
     lastOn = !!(op.data && op.data.enabled);
     const dec = ctx.get("/api/decree");
     if (!lastOn) return lockedView(op, dec);
-    return onView(dec, ctx.get("/api/director"), ctx.get("/api/agenda"));
+    return onView(dec, ctx.get("/api/director"), ctx.get("/api/agenda"), ctx.get(RUN_ORDERS));
   },
   after(main) {
     if (!lastOn) return;
@@ -966,4 +992,3 @@ export default {
     });
   },
 };
-

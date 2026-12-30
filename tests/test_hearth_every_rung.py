@@ -77,12 +77,34 @@ def by_the_stand(m):
     return guildjobs.stood_still_step(m, STILL, ())
 
 
+def by_the_sale_vendor_fallback(m):
+    refused = guildjobs.recent_from_rows(
+        [
+            {
+                "id": 1,
+                "target_name": m.name,
+                "command": "walk-to-vendor any max:20000",
+                "source": guildjobs.source_for("sell-walk", m.name),
+                "status": "error",
+                "age": 5,
+                "result": (
+                    '{"outcome":"refused","reason":"%s"}'
+                    % guildjobs.VENDOR_OTHER_SIDE_REFUSAL
+                ),
+            }
+        ]
+    )
+    step = guildjobs.guildcorps.Step(m.name, "sell", 1, "sell")
+    return guildjobs._sale_vendor_fallback(m, "sell", step, refused, 1500.0)
+
+
 RUNGS = {
     "death_loop_hearth": by_the_death_loop,
     "hearth_step": by_the_failed_gear_walk,
     "_banker_home_step": by_the_banker,
     "island_hearth_step": by_the_island,
     "stood_still_step": by_the_stand,
+    "_sale_vendor_fallback": by_the_sale_vendor_fallback,
 }
 
 

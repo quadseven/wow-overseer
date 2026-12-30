@@ -11,20 +11,21 @@ sold. Fewer than `RECENT` finished lots is not enough to judge, and a house
 with no history at all stays open: a new house has not failed yet.
 """
 
-RECENT = 20
-SOLD = "sold"
-EXPIRED = "expired"
+import auction
+
+RECENT = auction.HOUSE_CLOSED_MIN_OUTCOMES
+SOLD = auction.OUTCOME_SOLD
+EXPIRED = auction.OUTCOME_EXPIRED
 
 
 def closed(outcomes, recent: int = RECENT) -> tuple:
     """(closed, sold, total) for `outcomes`, the newest finished lots first.
 
     Only `sold` and `expired` lots count; anything else is not a verdict.
+    Delegates to `auction.house_state` so the whole service shares one rule.
     """
-    verdicts = [str(o) for o in outcomes or () if str(o) in (SOLD, EXPIRED)]
-    window = verdicts[: max(1, int(recent))]
-    sold = sum(1 for o in window if o == SOLD)
-    return (len(window) >= recent and sold == 0), sold, len(window)
+    state = auction.house_state(outcomes, min_outcomes=recent)
+    return state.closed, state.sold, state.total
 
 
 def closed_line(house: int, total: int) -> str:

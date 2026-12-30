@@ -272,6 +272,7 @@ class FormsPostWhereTheHandlersRead(unittest.TestCase):
             decree.TRAVEL,
             decree.PRIORITIES,
             decree.GUILDRUN,
+            decree.TALK,
         }
         for aid, action in self.actions.items():
             fixed = action.get("fixed", {})
@@ -583,6 +584,7 @@ class PlainWordConfirms(unittest.TestCase):
             (("guild", "Cave"), ("keyword", "scarlet-armory")),
             "Form the run",
         ),
+        ("talk", (("text", "run UBRS with Grug family"),), "Order the run"),
         ("cap", (("family", "Zug"), ("wanted", "3")), "Set the run cap"),
         ("queue", (("family", "Grug"), ("entries", "ragefire 50")), "Set the queue"),
         ("aim", (("name", "Grug"), ("role", "vendor")), "Send them"),
@@ -611,6 +613,11 @@ class PlainWordConfirms(unittest.TestCase):
                     '<span class="op-k">reset</span>',
                 ):
                     self.assertNotIn(wire, chunk, aid)
+
+    def test_ordering_a_run_says_what_it_replaces(self):
+        chunk = confirm_of("talk", (("text", "run UBRS with Grug family"),))
+        self.assertIn("&quot;run UBRS with Grug family&quot;", chunk)
+        self.assertIn("replaced by this one", chunk)
 
     def test_the_family_is_named_by_its_label_not_its_key(self):
         chunk = confirm_of("job", (("family", "Zug"), ("mode", "quest")))
@@ -773,6 +780,7 @@ class RequiredFieldsBlockTheConfirm(unittest.TestCase):
             ("job", (("mode", "quest"),), "Pick which family this is for."),
             ("muster", (("guild", "Cave"),), "Type the order."),
             ("cap", (("family", "Grug"),), "Type how many runs are wanted."),
+            ("talk", (), "Type the run, for example"),
             ("will", (), "Type the decree."),
             ("director", (("watch", "watch Grug"),), "Type the director token."),
         )

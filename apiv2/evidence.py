@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import realmread
+import talkorder
 
 MAX_ROWS = 200
 DEFAULT_ROWS = 50
@@ -306,6 +307,19 @@ QUERIES = {
             "per class, deaths at or after `since`, members, deaths per member, "
             "and the share of deaths whose member now has no current pet and "
             "carries no Soul Shard (state as last saved, not at the death)"
+        ),
+    ),
+    "ordered_runs": Query(
+        sql=talkorder.EVIDENCE_SQL,
+        params=("since", "limit"),
+        takes={
+            "since": Param(_since),
+            "limit": Param(_int_in(1, MAX_ROWS), str(DEFAULT_ROWS)),
+        },
+        what=talkorder.TABLE,
+        about=(
+            "natural-language ordered runs created at or after `since`, newest "
+            "first, with party, dungeon, state, outcome, and failure point"
         ),
     ),
 }
