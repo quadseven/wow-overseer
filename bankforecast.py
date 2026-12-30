@@ -79,6 +79,7 @@ import guildbank
 import guildjobs
 import guildshare
 import itemplan
+import raidsupply
 
 # How far ahead the bank keeps. Two weeks of measured eating: long enough to
 # ride out a day the crew is away, short enough that a trade the guild has
@@ -104,6 +105,7 @@ ITEM_CLASS_GEM = 3
 ITEM_CLASS_TRADE_GOODS = 7
 ITEM_CLASS_RECIPE = 9
 POOR = 0
+QUEST_BONDING = 4
 
 JEWELCRAFTING = guildshare.SKILL_LINES["jewelcrafting"]
 
@@ -131,18 +133,27 @@ RAID_ENTRIES = frozenset(bankpolicy.RAID_REAGENTS) | frozenset(
 
 @dataclass(frozen=True)
 class Member:
-    """One guild member: level, skill line id -> value, and whether it is family."""
+    """One guild member: level, skill line id -> value, known recipe spells,
+    and whether it is family."""
 
     name: str
     level: int
     skills: dict = field(default_factory=dict)
     family: bool = False
+    spells: frozenset = frozenset()
 
     def skill(self, skill_id) -> int:
         try:
             return int((self.skills or {}).get(int(skill_id), 0) or 0)
         except (TypeError, ValueError):
             return 0
+
+    def knows(self, spell_id) -> bool:
+        try:
+            sid = int(spell_id or 0)
+        except (TypeError, ValueError):
+            return False
+        return sid > 0 and sid in (self.spells or ())
 
 
 @dataclass(frozen=True)
@@ -158,6 +169,10 @@ class Item:
     sell_price: int = 0
     required_skill: int = 0
     required_rank: int = 0
+    spell_id: int = 0
+    required_reputation: int = 0
+    start_quest: int = 0
+    bonding: int = 0
 
 
 @dataclass(frozen=True)
@@ -541,18 +556,58 @@ def _int(value, default=0) -> int:
 # THE VAULT, ITEM BY ITEM
 
 
+def _recipe_protected(item: Item) -> str:
+    """Why a recipe is never marked surplus or vendored, or ''."""
+    if item.quality >= 3:
+        return "quality %d recipe, never sold" % item.quality
+    if item.required_reputation > 0:
+        return "reputation-bound recipe, never sold"
+    if item.start_quest > 0 or item.bonding == QUEST_BONDING:
+        return "quest-bound recipe, never sold"
+    return ""
+
+
 def _recipe_users(item: Item, members) -> tuple:
-    """(names who can learn it now, names whose trade reaches it later)."""
+    """(unlearned members who can learn it now, unlearned members holding the
+    trade at any lower skill)."""
     now, later = [], []
     for m in members:
         value = m.skill(item.required_skill)
-        if value <= 0:
+        if value <= 0 or m.knows(item.spell_id):
             continue
         if value >= item.required_rank:
             now.append(m.name)
-        elif skill_ceiling(item.required_skill, m.level) >= item.required_rank:
+        else:
             later.append(m.name)
     return tuple(sorted(now)), tuple(sorted(later))
+
+
+def _recipe_outside(item: Item, members, carried: dict) -> int:
+    """Same-guild carried copies of `item` not reserved by their holder.
+
+    A guildmate who holds the recipe's trade and has not learned it reserves
+    one carried copy for itself; only copies held by same-guild members who do
+    not reserve them count toward the guild's kept copy.
+    """
+    by_name = {m.name: m for m in members}
+    unreserved = 0
+    for name, bag in (carried or {}).items():
+        member = by_name.get(name)
+        if member is None:
+            continue
+        units = _int((bag or {}).get(item.entry))
+        if units <= 0:
+            continue
+        reserves = (
+            1
+            if (
+                member.skill(item.required_skill) > 0
+                and not member.knows(item.spell_id)
+            )
+            else 0
+        )
+        unreserved += max(0, units - reserves)
+    return unreserved
 
 
 # THE TRADE GOODS guildshare.FEEDS DOES NOT MAP, by item_template.subclass:
@@ -612,25 +667,37 @@ def _judge_ladder(item: Item, held: int, need: Need) -> tuple:
     )
 
 
-def _judge_recipe(item: Item, members) -> tuple:
-    """(kind, target, why) for a recipe: one copy per member who can learn it."""
+def _judge_recipe(item: Item, held: int, members) -> tuple:
+    """(kind, target, why) for a profession recipe.
+
+    Protected recipes (rare/epic, reputation-bound, quest-bound) and recipes
+    somebody can learn right now keep every copy. Otherwise one copy stays
+    while any unlearned guild member holds the trade at any skill, and none
+    when nobody does.
+    """
+    protected = _recipe_protected(item)
+    if protected:
+        return UNJUDGED, held, protected
     now, later = _recipe_users(item, members)
-    users = now + later
-    if not users:
-        return (
-            SURPLUS,
-            0,
-            "nobody in the guild works the trade it teaches to rank %d"
-            % item.required_rank,
-        )
-    named = ", ".join(users[:4]) + (" and more" if len(users) > 4 else "")
     if now:
-        return NOW, len(users), "%d member(s) can learn it: %s" % (len(users), named)
+        named = ", ".join(now[:4]) + (" and more" if len(now) > 4 else "")
+        return (
+            NOW,
+            held,
+            "%d member(s) can learn it now: %s" % (len(now), named),
+        )
+    if later:
+        named = ", ".join(later[:4]) + (" and more" if len(later) > 4 else "")
+        return (
+            LATER,
+            1,
+            "%d member(s) can learn it once their trade reaches %d: %s"
+            % (len(later), item.required_rank, named),
+        )
     return (
-        LATER,
-        len(users),
-        "%d member(s) can learn it once their trade reaches %d: %s"
-        % (len(users), item.required_rank, named),
+        SURPLUS,
+        0,
+        "no unlearned member in the guild works the trade it teaches",
     )
 
 
@@ -681,7 +748,7 @@ def judge(item: Item, held: int, members, need: Need | None) -> tuple:
     UNJUDGED and a ladder's LATER keep everything, which is a target of
     `held`; a trade good or gem no rung eats keeps its safety stock.
     """
-    if item.entry in RAID_ENTRIES:
+    if item.entry in RAID_ENTRIES or item.entry in raidsupply.DROP_RECIPES:
         return RAID, held, "a Molten Core supply or its reagent, never sold"
     if item.quality <= POOR:
         return JUNK, 0, "grey, and nothing uses it"
@@ -692,7 +759,7 @@ def judge(item: Item, held: int, members, need: Need | None) -> tuple:
         # member climbs a trade whose rungs eat it.
         return SURPLUS, 0, "no member still climbs a rung that eats it"
     if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
-        return _judge_recipe(item, members)
+        return _judge_recipe(item, held, members)
     if item.item_class == ITEM_CLASS_GEM:
         return _judge_gem(item, held, members)
     if item.item_class == ITEM_CLASS_TRADE_GOODS:
@@ -854,7 +921,12 @@ def _release(entry, outside, target, need, carried) -> dict:
 def _plan_item(acc, item, mine, outside, members, need, history, house, carried):
     """Judge one item, record its target, and decide each of its vault stacks."""
     vault = sum(s.count for s in mine)
-    total = vault + outside
+    effective_outside = (
+        _recipe_outside(item, members, carried)
+        if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0
+        else outside
+    )
+    total = vault + effective_outside
     kind, target, why = judge(item, total, members, need)
     surplus = max(0, total - target)
     if kind == NOW and target > total:
@@ -868,7 +940,7 @@ def _plan_item(acc, item, mine, outside, members, need, history, house, carried)
         )
         if price:
             acc.fair[item.entry] = price
-        release = _release(item.entry, outside, target, need, carried)
+        release = _release(item.entry, effective_outside, target, need, carried)
         if release:
             acc.release[item.entry] = release
     if not mine:
@@ -878,7 +950,7 @@ def _plan_item(acc, item, mine, outside, members, need, history, house, carried)
             )
         return
     decisions, keep_stacks = _vault_decisions(
-        mine, item, kind, target, why, outside, price, price_why
+        mine, item, kind, target, why, effective_outside, price, price_why
     )
     gives = {}
     if need is not None and kind == NOW:
@@ -958,7 +1030,9 @@ _TEMPLATE_COLUMNS = (
     "it.entry AS entry, it.name AS name, it.class AS item_class, "
     "it.subclass AS subclass, it.Quality AS quality, it.stackable AS max_stack, "
     "it.SellPrice AS sell_price, it.RequiredSkill AS required_skill, "
-    "it.RequiredSkillRank AS required_rank"
+    "it.RequiredSkillRank AS required_rank, it.spellid_2 AS spell_id, "
+    "it.RequiredReputationFaction AS required_reputation, "
+    "it.startquest AS start_quest, it.bonding AS bonding"
 )
 
 # S608: every piece of these strings is a module constant or a run of `%s`
@@ -1044,6 +1118,13 @@ TEMPLATES_SQL = (
     + " FROM acore_world.item_template it WHERE it.entry IN (%s)"
 )
 
+SPELLS_SQL = (
+    "SELECT c.name AS name, cs.spell AS spell "
+    "FROM guild_member gm JOIN characters c ON c.guid = gm.guid "
+    "JOIN character_spell cs ON cs.guid = gm.guid "
+    "WHERE gm.guildid = %%s AND cs.spell IN (%s)"
+)
+
 
 def item_from_row(row) -> Item:
     return Item(
@@ -1056,11 +1137,16 @@ def item_from_row(row) -> Item:
         sell_price=_int(row.get("sell_price")),
         required_skill=_int(row.get("required_skill")),
         required_rank=_int(row.get("required_rank")),
+        spell_id=_int(row.get("spell_id")),
+        required_reputation=_int(row.get("required_reputation")),
+        start_quest=_int(row.get("start_quest")),
+        bonding=_int(row.get("bonding")),
     )
 
 
-def members_from_rows(rows, family=()) -> tuple:
+def members_from_rows(rows, family=(), spells_by_member=None) -> tuple:
     family = {str(n) for n in family}
+    known = spells_by_member or {}
     levels: dict = {}
     skills: dict = {}
     for row in rows:
@@ -1072,7 +1158,13 @@ def members_from_rows(rows, family=()) -> tuple:
         if row.get("skill") is not None:
             skills[name][_int(row.get("skill"))] = _int(row.get("value"))
     return tuple(
-        Member(name, levels[name], skills[name], name in family)
+        Member(
+            name,
+            levels[name],
+            skills[name],
+            name in family,
+            frozenset(known.get(name, ())),
+        )
         for name in sorted(levels)
     )
 
@@ -1152,6 +1244,26 @@ def _read_held(cur, guild_id, entries) -> tuple:
     return held, carried
 
 
+def _read_spells(cur, guild_id, items: dict) -> dict:
+    """name -> set of known recipe spell ids for `guild_id`."""
+    spells = sorted(
+        {
+            i.spell_id
+            for i in items.values()
+            if i.item_class == ITEM_CLASS_RECIPE and i.spell_id > 0
+        }
+    )
+    if not spells:
+        return {}
+    cur.execute(SPELLS_SQL % _marks(spells), (guild_id, *spells))
+    out: dict = {}
+    for r in cur.fetchall():
+        name = str(r.get("name") or "")
+        if name:
+            out.setdefault(name, set()).add(_int(r.get("spell")))
+    return out
+
+
 def read(cur, names) -> Facts:
     """Every fact `plan` needs for the guild of `names`, over `cur`."""
     names = [str(n) for n in names or () if n]
@@ -1164,11 +1276,13 @@ def read(cur, names) -> Facts:
     guild_id = _int(row["guildid"])
     stacks, items = _read_vault(cur, guild_id)
     cur.execute(MEMBERS_SQL, (guild_id,))
-    members = members_from_rows([dict(r) for r in cur.fetchall()], names)
+    member_rows = [dict(r) for r in cur.fetchall()]
     cur.execute(CARRIED_ENTRIES_SQL, (guild_id,))
     extra = frozenset(_int(r["entry"]) for r in cur.fetchall()) - LADDER_ENTRIES
     entries = sorted(set(items) | LADDER_ENTRIES | extra)
     items.update(_read_templates(cur, [e for e in entries if e not in items]))
+    spells_by_member = _read_spells(cur, guild_id, items)
+    members = members_from_rows(member_rows, names, spells_by_member)
     held, carried = _read_held(cur, guild_id, entries)
     cur.execute(CASTS_SQL, (guild_id, PACE_DAYS, PACE_DAYS))
     casts = tuple(
@@ -1367,16 +1481,18 @@ def room_after(order, planned, visit, keep_free):
 
 
 def _may_vendor(decision) -> bool:
-    """Is a VENDOR decision one the vault may fetch out to be sold (#2602)?
+    """Is a VENDOR decision one the vault may fetch out to be sold (#2602, #2261)?
 
-    Never a recipe (a crafter may yet reach it, and recipes have their own
-    route), never quality 3 or better, and never a stack worth the item plan's
-    confirm value (1 gold) or more: those wait for a person's release.
+    Never a kept/raid/unjudged stack, never a raid drop recipe, never quality 3
+    or better, and never a stack worth the item plan's confirm value (1 gold)
+    or more: those wait for a person's release. Surplus uncommon recipes past
+    the guild's kept copy are allowed here.
     """
     return (
         decision.action == VENDOR
         and decision.kind not in (RAID, UNJUDGED, NOW, LATER)
-        and decision.item_class not in (-1, ITEM_CLASS_RECIPE)
+        and decision.item_class != -1
+        and decision.stack.entry not in raidsupply.DROP_RECIPES
         and decision.quality < 3
         and 0 < decision.worth < itemplan.CONFIRM_VALUE
     )

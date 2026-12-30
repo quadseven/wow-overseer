@@ -143,9 +143,13 @@ class WhatIsNeverTakenOut(unittest.TestCase):
         )
         self.assertEqual((), bf.plan_surplus_withdrawals(kept, takers()))
 
-    def test_a_recipe_is_never_taken_out_to_be_sold(self):
-        recipe = forecast(vendor(1, item_class=bf.ITEM_CLASS_RECIPE))
-        self.assertEqual((), bf.plan_surplus_withdrawals(recipe, takers()))
+    def test_a_surplus_uncommon_recipe_under_confirm_value_is_withdrawn(self):
+        recipe = forecast(vendor(1, item_class=bf.ITEM_CLASS_RECIPE, quality=2))
+        self.assertEqual([1], guids(bf.plan_surplus_withdrawals(recipe, takers())))
+
+    def test_a_rare_recipe_is_never_taken_out_to_be_sold(self):
+        rare_recipe = forecast(vendor(1, item_class=bf.ITEM_CLASS_RECIPE, quality=3))
+        self.assertEqual((), bf.plan_surplus_withdrawals(rare_recipe, takers()))
 
     def test_a_raid_reserve_marked_vendor_is_still_left_alone(self):
         raid = forecast(vendor(1, kind=bf.RAID))
