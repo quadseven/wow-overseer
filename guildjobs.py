@@ -10804,18 +10804,20 @@ def _class_spot(move) -> Spot:
         classquest.USE_OBJECT,
         classquest.USE_HERE,
         classquest.CAST_MAINHAND,
+        classquest.FLY_EYE,
     )
     # Scripted ground is a creature spawn even for a use beside a focus
     # (classquest.SCRIPTED_FOCI), and its walk ends near it.
     creature = bool(getattr(s, "creature", False))
     near = int(getattr(s, "near", 0) or 0)
-    # use-gameobject and plain-focus use-item-here require standing inside
+    # use-gameobject, fly-eye and plain-focus use-item-here require standing inside
     # object interaction reach (classquest.USE_NEAR); without `near:`,
     # walk-to-spawn stops at SPAWN_WALK_ARRIVE_YARDS (20 yards).
     if (
         not near
         and move.kind == classquest.USE
-        and move.use.verb in (classquest.USE_OBJECT, classquest.USE_HERE)
+        and move.use.verb
+        in (classquest.USE_OBJECT, classquest.USE_HERE, classquest.FLY_EYE)
     ):
         near = int(classquest.USE_NEAR)
     return Spot(

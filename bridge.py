@@ -29335,7 +29335,7 @@ class Bridge(discord.Client):
             answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS) or {}
             verdict = classuse.judge(
                 step.holder, answer.get("status"), answer.get("detail"),
-                answer.get("result"))
+                answer.get("result"), command=row.command)
             if (circle and verdict.state == classuse.PROGRESSED
                     and classuse.only_a_pet(answer.get("result"))):
                 verdict = classuse.UseAnswer(
