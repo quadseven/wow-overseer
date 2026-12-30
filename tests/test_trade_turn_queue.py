@@ -186,6 +186,21 @@ class TheQueueYieldsForATurn(unittest.TestCase):
         self.assertEqual([], w.saved)
         self.assertEqual(["active", "queued"], [r["status"] for r in w.queue])
 
+    def test_live_upper_spire_order_keeps_raid_job_after_prior_run_end(self):
+        # #3743, 2026-12-20: the order started at 23:12:11 and the turn owed for
+        # the run before it wrote quest over raid:ubrs at 23:15:54.
+        w = TurnWorld()
+        w.queue = [_q(1, "ubrs", 1, "active", 0)]
+        for row in w.family("Zug"):
+            row["job"] = "raid:ubrs"
+        w.last_end = RUN_END
+
+        w.run_pass()
+
+        self.assertEqual({"raid:ubrs"}, {r["job"] for r in w.family("Zug")})
+        self.assertEqual([], w.saved)
+        self.assertEqual("active", w.queue[0]["status"])
+
     def test_finished_molten_core_order_gives_back_to_back_order_a_craft_turn(self):
         w = TurnWorld()
         w.queue = [
@@ -431,6 +446,40 @@ class TheTurnCountsTradeTimeInTheBridge(unittest.TestCase):
         w.run_pass()
         self.assertFalse(w.turns["Zug"].over)
         self.assertEqual({"Zug"}, w.held)
+
+    def errand_starts_during_the_pass(self, w, active):
+        """The errand writes its town run after the pass read the jobs."""
+        read = w.fetch_skills
+
+        def skills(names):
+            for row in w.family("Zug"):
+                row["job"] = jobs.TOWN_RUN
+            w.errand = active
+            w.lock = types.SimpleNamespace(locked=lambda: not active)
+            return read(names)
+
+        w.fetch_skills = skills
+
+    def test_a_turn_that_starts_leaves_a_new_errands_town_run_alone(self):
+        # #4679: the turn wrote quest over the town run in the same second, and
+        # the leader walked off while the errand waited in town for nobody.
+        for active in (True, False):  # started, or mid start under its lock
+            with self.subTest(active=active):
+                w = started_world()
+                self.errand_starts_during_the_pass(w, active)
+                w.run_pass()
+                self.assertFalse(w.turns["Zug"].over)
+                self.assertEqual({jobs.TOWN_RUN}, {r["job"] for r in w.family("Zug")})
+
+    def test_a_lock_with_no_errand_only_delays_the_default_job(self):
+        w = started_world()
+        w.lock = types.SimpleNamespace(locked=lambda: True)
+        w.run_pass()
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        w.lock = types.SimpleNamespace(locked=lambda: False)
+        w.clock.now += 30
+        w.run_pass()
+        self.assertEqual({jobs.DEFAULT}, {r["job"] for r in w.family("Zug")})
 
     def test_a_locked_errand_loop_does_not_release_a_dungeon_job_family(self):
         # Other loops hold the errand lock too (weapon skill, errand ticks); a

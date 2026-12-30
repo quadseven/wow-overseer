@@ -41,6 +41,7 @@ import logging
 import auction
 import bank
 import bankforecast
+import classreagents
 import guildbank
 import guildledger
 import itemplan
@@ -136,8 +137,29 @@ def _failed_listings(cur, rows) -> dict:
     return itemplan_data.failed_listings(history, rows)
 
 
-def _prices(cur, names, entries) -> tuple:
-    """(prices, why empty): live buyouts first, then history, no price invented."""
+class _PriceRead(tuple):
+    """(prices, absent), plus whether the history read itself failed.
+
+    Two-value unpacking is unchanged. A non-strict history failure keeps the
+    live listings and sets `history_unread`. Strict still raises, so a shared
+    plan can retry entries without caching an incomplete price map.
+    """
+
+    history_unread = False
+
+    def __new__(cls, prices, absent, history_unread=False):
+        self = super().__new__(cls, (prices, absent))
+        self.history_unread = bool(history_unread)
+        return self
+
+
+def _prices(cur, names, entries, *, strict=False) -> tuple:
+    """(prices, why empty): live buyouts first, then history, no price invented.
+
+    Strict reads propagate history failures so a shared plan can retry entries
+    individually without caching an incomplete price map. A non-strict history
+    failure keeps the live listings and marks the pair history_unread.
+    """
     races = _fetch(
         cur,
         "SELECT race FROM characters WHERE name IN (%s) ORDER BY name LIMIT 1"  # noqa: S608 - placeholders from a COUNT, values still bound
@@ -155,6 +177,7 @@ def _prices(cur, names, entries) -> tuple:
             if _int(r.get("entry")) in wanted
         ]
     history: list = []
+    history_unread = False
     if entries:
         try:
             history = _fetch(
@@ -163,9 +186,14 @@ def _prices(cur, names, entries) -> tuple:
                 list(entries),
             )
         except Exception:
+            if strict:
+                raise
             history = []  # no history table is not a failed live read
+            history_unread = True
     prices = itemplan_data.auction_prices(listings, history, house)
-    return prices, itemplan_data.absent_reason(listings, history)
+    return _PriceRead(
+        prices, itemplan_data.absent_reason(listings, history), history_unread
+    )
 
 
 def _bank_free(names, bank_rows) -> dict:
@@ -226,6 +254,17 @@ def _known_spells(cur, names, spell_ids):
     return itemplan_data.known_spells_by_member(rows)
 
 
+def _class_reagents(cur, names, spell_reagents) -> dict:
+    """name -> {entry: units} each member's class spells need (#2622)."""
+    table = spell_reagents(cur)
+    spells = sorted(classreagents.relevant_spells(table))
+    if not names or not spells:
+        return {name: {} for name in names}
+    sql = itemplan_data.MEMBER_SPELLS_SQL % (_marks(names), _marks(spells))
+    known = itemplan_data.known_spells_by_member(_fetch(cur, sql, [*names, *spells]))
+    return {name: classreagents.targets(known.get(name), table) for name in names}
+
+
 def _roster_and_crafters(names, roster) -> tuple | None:
     """Return outside roster skills, usable crafters, family skills, guild
     classes, and the family members who fish."""
@@ -271,7 +310,7 @@ def _roster_and_crafters(names, roster) -> tuple | None:
     )
 
 
-def _read_cursor_inputs(connect, names, entries, rows):
+def _read_cursor_inputs(connect, names, entries, rows, spell_reagents=None):
     reads = _Reads()
     got: dict = {}
     cursor_inputs = (
@@ -307,6 +346,11 @@ def _read_cursor_inputs(connect, names, entries, rows):
             got[shadow.WORN_BAGS] = reads.attempt(
                 shadow.WORN_BAGS, lambda: _worn_bags(cur, names)
             )
+            if spell_reagents is not None:
+                got["class_reagents"] = reads.attempt(
+                    "class reagents",
+                    lambda: _class_reagents(cur, names, spell_reagents),
+                )
             # Not a named input: without it no stack has failed to sell, which
             # is the safe answer (nothing is vendored on a guess).
             got["listings"] = reads.attempt(
@@ -423,19 +467,24 @@ def read(
     bank_rows,
     guild_setup,
     roster,
+    spell_reagents=None,
 ):
     """Every input the plan can use, read now. Never raises.
 
     `connect` returns a DB-API connection whose cursor yields dict rows;
     `bank_rows(names)`, `guild_setup(names)` and `roster(names)` are the bank
-    pass's and the guild pass's own reads.
+    pass's and the guild pass's own reads. `spell_reagents(cur)` is the class
+    reagent buyer's read, spell -> ((entry, count), ...).
     """
     names = sorted(str(n) for n in names)
     entries = sorted({_int(r.get("entry")) for r in rows} - {0})
-    got, reads = _read_cursor_inputs(connect, names, entries, rows)
+    got, reads = _read_cursor_inputs(connect, names, entries, rows, spell_reagents)
     quest, templates = got.get(shadow.QUEST_LOG), got.get(shadow.BINDING)
     worn, priced = got.get(shadow.WORN_GEAR), got.get(shadow.AUCTION_PRICES)
     market = _market_input(priced, reads)
+    # A failed history keeps the live prices. The whole price read failing is
+    # the same fact: an entry with no quote is not destroyed either.
+    history_unread = priced is None or bool(getattr(priced, "history_unread", False))
     if templates is None and worn is not None:
         reads.unread.setdefault(
             shadow.WORN_GEAR, "needs the binding read, which failed"
@@ -458,6 +507,7 @@ def read(
         open_quest_items=quest,
         worn=worn,
         market=market,
+        history_unread=history_unread,
         guild_free=guild_free,
         guild_crafters=guild_crafters,
         guild_roster=guild_roster,
@@ -470,6 +520,7 @@ def read(
         fire_gear=fire_gear,
         failed_listings=got.get("listings"),
         known_spells=got.get("known_spells"),
+        class_reagents=got.get("class_reagents"),
         worn_bags=got.get(shadow.WORN_BAGS),
         fishers=fishers,
         unread=dict(reads.unread),

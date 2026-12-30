@@ -468,6 +468,7 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
                 "_fetch_family_equipped",
                 return_value=[{"name": "Og", "class_id": 5, "level": 60}],
             ),
+            mock.patch.object(b, "_fetch_epic_facts", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
             leaves, unread, gift_books = b._bank_plan_leaves(["Og"])
@@ -476,6 +477,8 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
         # Only the outside guildmate's book is a gift; the book Og learns
         # personally is never cleared for.
         self.assertEqual({41: "Glob"}, gift_books)
+        # Both were judged as banked stacks; one banked later was not (#4710).
+        self.assertEqual({41, 42}, b._BANK_LEAVES_CACHE[("Og",)][6])
 
     def test_banked_trade_recipe_for_holder_and_auction_joins_leaves(self):
         b = self.bridge
@@ -553,6 +556,7 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
                 "_fetch_family_equipped",
                 return_value=[{"name": "Oz", "class_id": 8, "level": 60}],
             ),
+            mock.patch.object(b, "_fetch_epic_facts", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
             leaves, unread, _gifts = b._bank_plan_leaves(["Oz"])
@@ -600,6 +604,7 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
             mock.patch.object(b, "_fetch_free_slots", return_value={"Ugga": 16}),
             mock.patch.object(b, "_fetch_surplus_gear", return_value=[]),
             mock.patch.object(b, "_fetch_family_equipped", return_value=[]),
+            mock.patch.object(b, "_fetch_epic_facts", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
             leaves, unread, gift_books = b._bank_plan_leaves(["Ugga"])

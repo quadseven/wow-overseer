@@ -14,6 +14,7 @@ from unittest import mock
 import classquest
 import guildcorps
 import guildjobs
+import jobwalks
 from test_classquest import EASTERN, KALIMDOR, book
 from test_classquest_crossing import eastern
 from test_guildsocial_bridge import bridge
@@ -28,6 +29,8 @@ from test_job_walks_resume import (  # noqa: F401 - unittest calls the last two
 
 COMPLETE = classquest.STATUS_COMPLETE
 WALK, HAND_IN = "walk-to-spawn creature:36094 max:20000", "turnin quest:8254"
+ISLE = "cross-to-map map:530"
+_REAL_SLEEP = asyncio.sleep
 
 
 def crossing(*after):
@@ -35,9 +38,11 @@ def crossing(*after):
     rows = [("job", "cross-to-map map:1", classquest.CROSS_ACTION)]
     rows += [
         (
-            "job" if c.startswith("walk") else "quest",
+            "quest" if c.startswith("turnin") else "job",
             c,
-            classquest.ACTION + ("-walk" if c.startswith("walk") else ""),
+            classquest.CROSS_ACTION
+            if c.startswith("cross")
+            else classquest.ACTION + ("-walk" if c.startswith("walk") else ""),
         )
         for c in after
     ]
@@ -69,6 +74,73 @@ class Sea(Realm):
         self.end_walk(status, body or landed(), detail)
 
 
+class Timeline:
+    """A fake monotonic clock: polls advance it, and the sea acts on schedule."""
+
+    def __init__(self, sea, land_at=None, walk_ends_after=None):
+        self.sea = sea
+        self.t = 0.0
+        self.land_at = land_at
+        self.walk_ends_after = walk_ends_after
+        self.walk_started = None
+
+    def time(self):
+        return self.sea.now
+
+    def monotonic(self):
+        return self.t
+
+    async def sleep(self, seconds):
+        self.t += float(seconds)
+        self.tick()
+        await _REAL_SLEEP(0)
+
+    def rows(self):
+        return [
+            dict(row)
+            for row in self.sea.db.execute(
+                "SELECT command, status FROM overseer_command ORDER BY id"
+            )
+        ]
+
+    def tick(self):
+        rows = self.rows()
+        if not rows:
+            return
+        first = rows[0]
+        if (
+            self.land_at is not None
+            and len(rows) == 1
+            and first["command"].startswith("cross-to-map")
+            and first["status"] == "verifying"
+            and self.t >= self.land_at
+        ):
+            self.sea.land()
+            rows = self.rows()
+        if self.walk_ends_after is None or len(rows) < 2:
+            return
+        walking = [
+            row
+            for row in rows[1:]
+            if row["command"].startswith("walk-to-") and row["status"] == "verifying"
+        ]
+        if not walking:
+            return
+        if self.walk_started is None:
+            self.walk_started = self.t
+        if self.t - self.walk_started >= self.walk_ends_after:
+            self.sea.end_walk()
+
+
+def run_with_clock(process, clock, coroutine):
+    with (
+        process.patched(),
+        mock.patch.object(bridge, "time", clock),
+        mock.patch.object(bridge.asyncio, "sleep", clock.sleep),
+    ):
+        return asyncio.run(asyncio.wait_for(coroutine, 20))
+
+
 class ThePlan(unittest.TestCase):
     def step(self, **over):
         m = eastern(quest_log={1498: COMPLETE}, quests_done=frozenset({1505}), **over)
@@ -85,6 +157,12 @@ class ThePlan(unittest.TestCase):
         ashore = guildjobs.landing_step(step, step.rows[1:])
         self.assertEqual(ashore.walk, step.rows[1])
         self.assertEqual([r.command for r in ashore.rows], ["turnin quest:1498"])
+
+    def test_a_second_boat_is_a_crossing_and_takes_its_turn_like_one(self):
+        step = crossing(ISLE)
+        ashore = guildjobs.landing_step(step, step.rows[1:])
+        self.assertIsNone(ashore.walk)
+        self.assertTrue(bridge._is_crossing(ashore))
 
     def test_without_the_room_the_reward_needs_it_only_walks(self):
         b = book()
@@ -136,6 +214,32 @@ class TheBridge(unittest.TestCase):
         self.assertEqual(process.bridge._job_steps, {})
         self.assertEqual(self.sea.memos, {})
 
+    def test_the_second_boat_is_asked_for_once_where_the_first_lands(self):
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                self.sea = sea = Sea(self)
+                end = (ENDED, landed(outcome="refused"), "no route") if refused else ()
+                process = self.run_through(
+                    crossing(ISLE), sea.land, lambda s=sea, e=end: s.land(*e)
+                )
+                self.assertEqual(self.sea.commands(), ["cross-to-map map:1", ISLE])
+                self.assertEqual(process.bridge._job_steps, {})
+                self.assertEqual(self.sea.memos, {})
+
+    def test_a_restart_on_the_first_boat_still_asks_for_the_second(self):
+        self.cut(crossing(ISLE))
+        process = Process(self.sea)
+
+        async def life():
+            await process.bridge._resume_job_walks_once()
+            self.sea.land()
+            await process._until(lambda: len(self.sea.commands()) == 2)
+            self.sea.land()
+            await asyncio.gather(*process.bridge._mail_walk_tasks)
+
+        run(process, life())
+        self.assertEqual(self.sea.commands(), ["cross-to-map map:1", ISLE])
+
     def test_a_crossing_that_ends_without_landing_writes_nothing_more(self):
         self.run_through(
             self.full(),
@@ -176,6 +280,86 @@ class TheBridge(unittest.TestCase):
         self.assertEqual(self.sea.commands(), ["cross-to-map map:1", WALK, HAND_IN])
         # The crossing itself still asks the gate.
         self.assertEqual(asked, [guildjobs.source_for(classquest.CROSS_ACTION, NAME)])
+
+    def test_a_landed_walk_taking_twenty_minutes_gets_its_hand_in(self):
+        timeline = Timeline(self.sea, land_at=10.0, walk_ends_after=1200.0)
+        process = Process(self.sea)
+
+        async def life():
+            await process.bridge._run_job_step(self.full(), 600.0)
+
+        run_with_clock(process, timeline, life())
+        self.assertEqual(self.sea.commands(), ["cross-to-map map:1", WALK, HAND_IN])
+        self.assertEqual(self.sea.memos, {})
+
+    def test_a_near_walk_without_a_max_stays_on_the_near_clock(self):
+        near = "walk-to-spawn creature:36094"
+        for ends_after, handed_in in ((300.0, True), (400.0, False)):
+            with self.subTest(ends_after=ends_after):
+                sea = Sea(self)
+                timeline = Timeline(sea, land_at=10.0, walk_ends_after=ends_after)
+                process = Process(sea)
+
+                async def life(process=process, near=near):
+                    await process.bridge._run_job_step(crossing(near, HAND_IN), 600.0)
+
+                run_with_clock(process, timeline, life())
+                expected = ["cross-to-map map:1", near]
+                if handed_in:
+                    expected.append(HAND_IN)
+                self.assertEqual(sea.commands(), expected)
+
+    def test_a_restart_in_the_middle_keeps_the_walks_own_cap(self):
+        process = Process(self.sea)
+
+        async def first():
+            task = asyncio.create_task(process.bridge._run_job_step(self.full(), 600.0))
+            await process._until(lambda: len(self.sea.commands()) >= 1)
+            self.sea.land()
+            await process._until(
+                lambda: (
+                    (self.sea.read(jobwalks.KIND).get(NAME) or ({},))[0]
+                    .get("walk", {})
+                    .get("command")
+                    == WALK
+                )
+            )
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        with process.patched():
+            asyncio.run(asyncio.wait_for(first(), 20))
+        memo = self.sea.read(jobwalks.KIND)[NAME][0]
+        timeline = Timeline(self.sea, walk_ends_after=1200.0)
+        resumed = Process(self.sea)
+
+        async def second():
+            await resumed.bridge._resume_job_walks_once()
+            await asyncio.gather(*resumed.bridge._mail_walk_tasks)
+
+        run_with_clock(resumed, timeline, second())
+        self.assertEqual(
+            (float(memo["cap"]), self.sea.commands()),
+            (20000.0, ["cross-to-map map:1", WALK, HAND_IN]),
+        )
+
+    def test_a_broken_max_changes_nothing(self):
+        for walk in (
+            "walk-to-spawn creature:36094 max:",
+            "walk-to-spawn creature:36094 max: ",
+            "walk-to-spawn creature:36094 max:-5",
+            "walk-to-spawn creature:36094 max:abc",
+        ):
+            with self.subTest(walk=walk):
+                sea = Sea(self)
+                timeline = Timeline(sea, land_at=10.0, walk_ends_after=400.0)
+                process = Process(sea)
+
+                async def life(process=process, walk=walk):
+                    await process.bridge._run_job_step(crossing(walk, HAND_IN), 600.0)
+
+                run_with_clock(process, timeline, life())
+                self.assertEqual(sea.commands(), ["cross-to-map map:1", walk])
 
     def test_a_restart_at_sea_carries_it_on(self):
         self.cut(self.full())

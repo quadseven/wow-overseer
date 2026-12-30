@@ -45,6 +45,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
+import flightlearn
+import places
 import situation
 
 IDLE = "idle"
@@ -64,8 +66,12 @@ VENDOR = "vendor"
 BANK = "bank"
 HANDDOWN = "handdown"
 TIDY = "tidy"
+REAGENTS = "reagents"
 AUCTION = "auction"
-STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
+# `reagents` is the walk to one seller of class reagents (#2622), a step with its
+# own time: inside the vendor step the gear vendors spent the time it needed. It
+# comes once the bank, or for bag room the tidy, has emptied slots to buy into.
+STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, REAGENTS, HANDDOWN, TIDY)
 # AN ERRAND FOR BAG ROOM MAKES ROOM FIRST (#986). In STEP_ORDER the counters
 # that free a slot come after a mail step of up to fifteen minutes, so a
 # family sent to town because a member sat at the bag floor reached its vendor
@@ -73,17 +79,27 @@ STEP_ORDER = (FUND, MAIL, EQUIP, VENDOR, BANK, HANDDOWN, TIDY)
 # window. Measured 2026-10-14: the errand ended walking to the vendor and the
 # family was held 2.4 hours. Selling, banking and the tidy go first; the mail,
 # which only adds to the bags, goes last.
-ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+ROOM_STEP_ORDER = (VENDOR, BANK, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM THE BANK BANKS FIRST. When no stack a
 # vendor would buy is left and the item plan routes stacks to the bank, the
 # vendor step has nothing to sell and its 480 seconds are spent before the bank
 # step is reached. Same steps, bank ahead of the vendor.
-BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+BANK_ROOM_STEP_ORDER = (BANK, VENDOR, TIDY, REAGENTS, EQUIP, HANDDOWN, FUND, MAIL)
 # A BAG-ROOM ERRAND WHOSE ROOM COMES FROM LISTING goes to an auctioneer (#1261):
 # no stack a vendor would buy is left, the recipes nobody can learn are decided
 # AUCTION, and a vendor aim drained nothing for hours. The auction step runs
 # the economy pass at the counter, which lists what the plan prices.
-AUCTION_ROOM_STEP_ORDER = (AUCTION, VENDOR, BANK, TIDY, EQUIP, HANDDOWN, FUND, MAIL)
+AUCTION_ROOM_STEP_ORDER = (
+    AUCTION,
+    VENDOR,
+    BANK,
+    TIDY,
+    REAGENTS,
+    EQUIP,
+    HANDDOWN,
+    FUND,
+    MAIL,
+)
 # The routes a bag-room errand can take to make room, besides the default one
 # (a vendor): the personal bank, or the guild vault when no banker will do.
 ROUTE_BANKER = "banker"
@@ -103,6 +119,7 @@ STEP_SECONDS = {
     EQUIP: 120.0,
     VENDOR: 480.0,
     BANK: 300.0,
+    REAGENTS: 300.0,
     HANDDOWN: 120.0,
     TIDY: 180.0,
     AUCTION: 240.0,
@@ -110,6 +127,10 @@ STEP_SECONDS = {
 # The walk to the capital. A family on the same continent flies or rides; one
 # that has not arrived in twenty minutes is not arriving.
 GO_SECONDS = 1200.0
+# The measured pace is for one traveller. Reserve half the clock for the
+# family to regroup and clear obstacles. The 4,874-yard walk recorded by
+# DID_NOT_LAND timed out inside a solo traveller's nominal range.
+BANK_WALK_YARDS = flightlearn.WALK_YARDS_PER_MINUTE * (GO_SECONDS / 60.0) / 2
 # The wait for the rest of the family once the leader is at the mailbox.
 GATHER_SECONDS = 300.0
 # The whole errand, start to release. The sum of the windows above is longer on
@@ -127,6 +148,14 @@ FLOOR_SALE_COOLDOWN_SECONDS = 1800.0
 # which the gear gate and the town-first gate already use; kept as its own
 # constant so this pure module imports nothing, and pinned equal by a test.
 HOLD_CEILING_SECONDS = 45 * 60.0
+# The bag floor a vendor trip has to lift a member past to free the family:
+# the same 3 free slots as bag_pressure.TOWN_RUN_FREE_SLOTS, kept as its own
+# constant so this pure module imports nothing, and pinned equal by a test.
+FLOOR_FREE_SLOTS = 3
+# The bags an errand noted when it reached its first counter. A walk that
+# never arrives writes no note. A note this old no longer blocks another
+# start on the same bags.
+ERRAND_BAG_NOTE_SECONDS = 3 * 60 * 60
 BAG_PRESSURE_WHY = "campaign held at the dungeon door for bag room"
 
 
@@ -163,6 +192,8 @@ RUN_WAIT_SECONDS = _env_seconds("TOWN_ERRAND_RUN_WAIT_SECONDS", 1800.0)
 # rather than imported, as TWO_HAND_SUBCLASSES is: this module imports nothing,
 # and test_profloop pins the two spellings equal.
 LOOP_WHY = "profession loop: "
+# The reason a letter of bought gear gives; the holders' names follow it.
+MAIL_WHY = "bought gear waits in the mailbox for "
 
 
 def room_errand(why: str) -> bool:
@@ -226,6 +257,16 @@ def watching_arrival(hub: dict, standing) -> bool:
 
 GATHER_YARDS = 12.0
 
+# THE FAMILY MAGE'S PORTAL TO THE BANK (bankportal.py). The module asks a mage
+# for a portal on a 15 second poll, up to three times, casts for ten seconds and
+# sends the leader through first. The aim itself is written one pass later. A
+# leader not at the landing after this long, or this far from home on foot, is on
+# no portal, and the errand goes on at home.
+PORTAL_SECONDS = 180.0
+PORTAL_STRAY_YARDS = 300.0
+# This near its banker the leader has landed; the rest is a walk in the city.
+LANDED_YARDS = 900.0
+
 # The entry test: gear in the post, or a member this short of slots (or with
 # no main hand) with at least this much of its own gold, or a sibling with
 # START_FAMILY_PURSE to fund it.
@@ -267,6 +308,18 @@ class State:
     # How a bag-room errand makes room: '' is the vendor, else ROUTE_BANKER or
     # ROUTE_VAULT (`bank_route`). The hub is then that counter, not a mailbox.
     route: str = ""
+    # The hub the family left, or is leaving, by its mage's portal (`cross`), and
+    # whether the leader is still to land. Empty for every other errand.
+    home: dict = field(default_factory=dict)
+    crossing: bool = False
+    # What the errand went to town for, once it ended: `end` writes the
+    # release over `why`.
+    went_for: str = ""
+
+    @property
+    def sought(self) -> str:
+        """What the errand is or was for, whether it still runs or ended."""
+        return self.went_for or self.why
 
     @property
     def active(self) -> bool:
@@ -281,6 +334,31 @@ class State:
         if self.phase != STEPS or self.step >= len(self.steps):
             return ""
         return self.steps[self.step]
+
+
+def solo_bank_due(since: dict, state: State, floor, now: float) -> tuple:
+    """Wait a full errand cooldown at the floor after the family missed (#3731).
+
+    One clock per member: a newly full bag cannot inherit a sibling's wait.
+    A run or reaching a banker together gives the family first choice again.
+    An errand for something else made no room and tried to make none, so it
+    starts no wait and ends none.
+    """
+    if (
+        not state.ended
+        or state.ran_since
+        or (state.route == ROUTE_BANKER and not state.unlanded)
+    ):
+        since.clear()
+        return ()
+    for name in since.keys() - set(floor):
+        del since[name]
+    if state.sought == BAG_PRESSURE_WHY:
+        for name in floor:
+            since.setdefault(name, now)
+    return tuple(
+        name for name in floor if now - since.get(name, now) >= COOLDOWN_SECONDS
+    )
 
 
 def note_run(state: State) -> State:
@@ -429,7 +507,7 @@ def should_start(
         return ""
     waiting = sorted(n for n, count in (mail_gear or {}).items() if count > 0)
     if waiting:
-        return "bought gear waits in the mailbox for %s" % ", ".join(waiting)
+        return MAIL_WHY + ", ".join(waiting)
     short = short_of_gear(facts)
     if short:
         return "%s short of gear with gold to spend" % ", ".join(short)
@@ -839,20 +917,254 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
     )
 
 
-def bank_first(why: str, sellable, bank_routed: int) -> bool:
+def out_of_reach(names, positions: dict, leader: str, brought=()) -> list:
+    """Those of `names` an errand's counter could not serve, sorted.
+
+    A member `with_leader` finds near the leader is in reach, and so is one
+    whose stone lands at the counter (`brought`). A leader or a member with no
+    reading holds nothing back, so it is never named.
+    """
+    if not (positions or {}).get(leader):
+        return []
+    reach = {*with_leader(names, positions, leader), *brought}
+    return sorted(n for n in names if n not in reach and positions.get(n))
+
+
+# Past this a member is not walked back to its leader: the module's catch-up
+# goes on foot no farther (CATCH_UP_FOOT_LIMIT_YARDS).
+SCATTERED_YARDS = 1500.0
+
+
+def gathers_at_home(why: str, home: dict, names, positions: dict, leader: str) -> tuple:
+    """The members a bag-room errand can only reach by going home, sorted.
+
+    A FAMILY SPREAD OVER TWO CONTINENTS HAS ONE PLACE IN COMMON (#2117). A
+    bag-room errand stays on the leader's continent (`choose_hub`), which is
+    right for a family that stands together. With members across the sea no
+    counter near the leader serves them, so the errand was refused each time it
+    was asked and the bags stayed full until the family had walked and sailed
+    together again. The inn they share is one cast away for each of them.
+
+    Empty unless this is the bag-room errand, `home` is the leader's own
+    hearthstone point, and somebody stands on another map than the leader or
+    past SCATTERED_YARDS of it. The caller still asks whether every stone casts.
+    """
+    at = (positions or {}).get(leader)
+    if why != BAG_PRESSURE_WHY or not at or not (home or {}).get("bind"):
+        return ()
+    here = {
+        "map_id": at.get("map_id"),
+        "x": at.get("pos_x"),
+        "y": at.get("pos_y"),
+    }
+    return tuple(
+        sorted(
+            n
+            for n in names
+            if n != leader
+            and positions.get(n)
+            and not in_range(here, positions[n], SCATTERED_YARDS)
+        )
+    )
+
+
+def floor_out_of_reach(
+    why: str, floor, positions: dict, leader: str, brought=()
+) -> list:
+    """The members at the bag floor, when an errand could serve none of them.
+
+    THE START ASKS WHAT THE COUNTER ASKS (#4106). The counter is chosen by the
+    members `with_leader`, but the errand started on the whole family's bags,
+    so one full member a continent away sent the leader to town for nothing,
+    again after every cooldown. One full member in reach, or one whose stone
+    lands at the counter (`brought`), is reason enough to go. A leader or a
+    member with no reading holds nothing back: [] then, and the errand starts.
+    An errand for any other reason is never judged here; letters of bought gear
+    are judged before they become a reason (bridge._letters_the_errand_serves).
+    """
+    if why != BAG_PRESSURE_WHY:
+        return []
+    away = out_of_reach(floor, positions, leader, brought)
+    return away if len(away) == len(floor) else []
+
+
+def bank_first(
+    why: str,
+    sellable,
+    bank_routed: int,
+    free_slots=None,
+    deposits=None,
+    *,
+    deposit_start=False,
+) -> bool:
     """Whether a bag-room errand should make its room at the bank, not a vendor.
 
     True for the bag-room errand when every member's sellable count is read and
     their sum is zero (a vendor would buy nothing) while the item plan routes
     at least one stack to the bank. An unread member keeps the vendor, as an
     unread count always has. `sellable` is {member: count or None}.
+
+    With `free_slots` read too ({member: free slots}), the bank also goes
+    first when a vendor cannot free the floor: no member at or under
+    FLOOR_FREE_SLOTS would be lifted past it by selling everything a vendor
+    would take (free + sellable stays at or under the floor). One sellable
+    stack anywhere used to veto the bank for ever, even the leader's own
+    stacks when he had room to spare, while the plan routed the family's
+    room to the bank: the errands walked to a vendor, sold a few of his
+    stacks, and the bank step ran at a hub with no banker (#3805). On this
+    judgement a member carrying a stack a vendor would buy, with no
+    free-slot reading, keeps the vendor, as an unread count always has; a
+    member with nothing to sell cannot be lifted whatever his free count,
+    so his reading is not needed. A member a vendor CAN lift past the
+    floor keeps the vendor when no deposit is read for a member at the
+    floor whom that sale cannot lift. `deposits` is {member: count} of the
+    plan's bank moves, beside the family total. A mixed family (one member
+    liftable, one not) banks first only for a deposit of a member at the
+    floor a sale cannot lift, and the vendor is the second step. Counts
+    that were not read (`deposits` left out) keep the vendor for that mixed
+    case. A floor deposit can exist even when the item plan has no bank
+    moves. A campaign hold reopened by that deposit remembers its reason
+    (`deposit_start`) even if the cached plan expires on the way to this
+    choice. The lift test is
+    bag_pressure's own (family_sale_slots): only a reading inside
+    0..FLOOR_FREE_SLOTS can be lifted past it.
     """
-    if not room_errand(why) or int(bank_routed or 0) <= 0:
+    if deposit_start and why == BAG_PRESSURE_WHY:
+        return True
+    if not room_errand(why):
         return False
     counts = list((sellable or {}).values())
     if not counts or any(c is None for c in counts):
         return False
-    return sum(int(c) for c in counts) == 0
+    if int(bank_routed or 0) <= 0:
+        return _deposit_for_a_member_the_sale_cannot_lift(
+            sellable, free_slots, deposits
+        )
+    if sum(int(c) for c in counts) == 0:
+        return True
+    if free_slots is None:
+        return False
+    if _vendor_cannot_free_the_floor(sellable, free_slots):
+        return True
+    return _deposit_for_a_member_the_sale_cannot_lift(sellable, free_slots, deposits)
+
+
+def _vendor_cannot_free_the_floor(sellable, free_slots) -> bool:
+    """Whether no member's vendor sale lifts them past the bag floor.
+
+    A member carrying nothing a vendor would buy cannot be lifted, so his
+    free-slot reading is not needed. A member carrying a stack with no
+    free-slot reading keeps the vendor. The lift test is
+    bag_pressure.family_sale_slots' own: only a reading inside
+    0..FLOOR_FREE_SLOTS can be lifted past the floor, so a reading outside
+    that range is not a member the vendor frees.
+    """
+    for name, count in (sellable or {}).items():
+        if int(count) == 0:
+            continue
+        free = free_slots.get(name)
+        if not isinstance(free, int):
+            return False
+        if 0 <= free <= FLOOR_FREE_SLOTS and free + int(count) > FLOOR_FREE_SLOTS:
+            return False
+    return True
+
+
+def deposit_only_at_floor(sellable, free_slots) -> bool:
+    """Whether any member at the floor can only be helped by a deposit.
+
+    A reading inside 0..FLOOR_FREE_SLOTS whose sale cannot lift it past the
+    floor (free + sellable stays at or under it, including nothing to sell).
+    An unread sellable count is not that member. A free count outside the
+    floor is not at the floor.
+    """
+    for name, count in (sellable or {}).items():
+        if count is None:
+            continue
+        try:
+            count = int(count)
+        except (TypeError, ValueError):
+            continue
+        free = (free_slots or {}).get(name)
+        if (
+            isinstance(free, int)
+            and 0 <= free <= FLOOR_FREE_SLOTS
+            and free + count <= FLOOR_FREE_SLOTS
+        ):
+            return True
+    return False
+
+
+def bag_reading(names, free_slots, sellable=None) -> tuple:
+    """A comparable reading of these bags: name, free slots, sellable count.
+
+    Unread counts stay None, so a later read is a different reading.
+    """
+    sellable = sellable or {}
+    free_slots = free_slots or {}
+    return tuple(
+        sorted((str(name), free_slots.get(name), sellable.get(name)) for name in names)
+    )
+
+
+def errand_note_holds(noted_at, now) -> bool:
+    """Whether a bag note taken at `noted_at` still blocks a start at `now`.
+
+    A note is taken when the errand reaches its first counter. It holds for
+    ERRAND_BAG_NOTE_SECONDS and then the same bags may start again.
+    """
+    if noted_at is None:
+        return False
+    try:
+        age = float(now) - float(noted_at)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age < ERRAND_BAG_NOTE_SECONDS
+
+
+def stuck_hold_may_start(prior, reading, *, deposit: bool, sale: bool) -> bool:
+    """Whether a stuck hold may start an errand on this bag reading.
+
+    One start when a member at the floor can only be helped by a deposit,
+    or when a sale would make room. The reading the last errand noted, once
+    it had reached its first counter, does not start another. A changed
+    free slot or sellable count may start again. `prior` is that earlier
+    reading, or None when no note holds. A sale that reopens does not ask
+    this: the start path leaves that sale alone.
+    """
+    if prior is not None and prior == reading:
+        return False
+    return bool(deposit or sale)
+
+
+def _deposit_for_a_member_the_sale_cannot_lift(sellable, free_slots, deposits) -> bool:
+    """Whether a stuck floor member has a deposit of their own.
+
+    Counts that were not read (`deposits` not a dict)
+    keep the vendor. A seller with no free-slot reading keeps the vendor.
+    A deposit counts only for a member at the floor whose sale cannot lift
+    them past it.
+    """
+    if not isinstance(deposits, dict):
+        return False
+    slots = free_slots or {}
+    for name, count in (sellable or {}).items():
+        if int(count) > 0 and not isinstance(slots.get(name), int):
+            return False
+    for name, count in (sellable or {}).items():
+        free = slots.get(name)
+        if not (isinstance(free, int) and 0 <= free <= FLOOR_FREE_SLOTS):
+            continue
+        if free + int(count) > FLOOR_FREE_SLOTS:
+            continue
+        owned = deposits.get(name, deposits.get(str(name), 0))
+        try:
+            owned = int(owned or 0)
+        except (TypeError, ValueError):
+            continue
+        if owned > 0:
+            return True
+    return False
 
 
 def auction_first(why: str, sellable, auction_routed: int) -> bool:
@@ -924,10 +1236,8 @@ def auction_route(
 BANKER_AT_HUB_YARDS = 120.0
 
 
-# The module walks a character to a town counter only within this many yards
-# (mod-overseer TOWN_COUNTER_MAX_WALK_YARDS). A banker or vault further off can
-# never be reached by the bank step, so aiming at it only re-issues a hub the
-# errand cannot finish (the Kargath hub, nearest banker 2119 yards, #1261).
+# The module limits counter keywords to this range. An errand walks to a
+# banker's ground aim first and asks for the keyword only after arrival.
 TOWN_SERVICE_YARDS = 1500.0
 
 
@@ -941,6 +1251,15 @@ def banker_at_hub(hub: dict, bankers) -> bool:
         and _planar(b, hub) <= BANKER_AT_HUB_YARDS
         for b in (bankers or ())
     )
+
+
+def _bank_detour_fits(here, spot, waypoint: str) -> bool:
+    """Both legs of the surveyed ground aim share the same GO clock."""
+    point = places.parse_ground_aim(waypoint)
+    if not point:
+        return False
+    via = {"map_id": point[0], "x": point[1], "y": point[2]}
+    return _planar(here, via) + _planar(via, spot) <= BANK_WALK_YARDS
 
 
 def bank_route(
@@ -957,6 +1276,10 @@ def bank_route(
     hearth_reaches: bool = False,
     walled=None,
     hub_has_banker: bool = True,
+    free_slots=None,
+    deposits=None,
+    deposit_start=False,
+    detour=None,
 ) -> tuple:
     """(route, spot, line): where a bag-room errand aims to make room at the bank.
 
@@ -966,14 +1289,19 @@ def bank_route(
     that keep the vendor aim off ground the family died on apply to both: a
     stop is passed over when it was released unlanded lately, lies along ground
     the family died on (`lethal_stop`), or the town slot would refuse the walk
-    (`walled`). With the head's stone reaching a bind hub the family casts
-    there in one go, and that town's banker serves (#2329), when one stands
-    there: `hub_has_banker` is False for a bind town that has none (a camp with
+    (`walled`). The nearest otherwise usable banker can also serve when
+    `detour` returns a surveyed ground aim and both legs together fit the
+    same walk budget as a direct banker trip. With the head's stone
+    reaching a bind hub the family casts there in one go, and that town's
+    banker serves (#2329), when one stands there: `hub_has_banker` is False
+    for a bind town that has none (a camp with
     a mailbox and vendors), and the stone then keeps no hub, so the nearest
     banker, then the vault, is the aim. Measured 2026-11-17: a family hearthed to
     such a camp and spent 48 minutes at counters that took nothing.
     """
-    if not bank_first(why, sellable, bank_routed):
+    if not bank_first(
+        why, sellable, bank_routed, free_slots, deposits, deposit_start=deposit_start
+    ):
         return "", {}, ""
     if not leader_at:
         return "", {}, "the leader's position is unread, so the vendor stands"
@@ -992,23 +1320,26 @@ def bank_route(
     ):
         return ROUTE_BANKER, dict(hub), "the head's stone reaches its bind town"
 
-    def usable(spot) -> bool:
+    def usable(spot, limit) -> bool:
         return (
             _same_map(spot, leader_at)
+            and _planar(spot, here) <= limit
             and not _was_released(spot, released, now)
             and not lethal_stop(spot, here, deaths)
-            and not walled(spot)
-            and _planar(spot, here) <= TOWN_SERVICE_YARDS
         )
 
-    near = [(_planar(s, here), i, s) for i, s in enumerate(bankers or ()) if usable(s)]
-    if near:
-        _d, _i, spot = min(near, key=lambda t: (t[0], t[1]))
-        return ROUTE_BANKER, dict(spot), "the nearest reachable banker"
-    refused = (
-        "no banker is reachable (passed over, released, on other ground "
-        "or past the town-service limit)"
+    near = sorted(
+        (s for s in bankers or () if usable(s, BANK_WALK_YARDS)),
+        key=lambda s: _planar(s, here),
     )
+    for index, spot in enumerate(near):
+        if not walled(spot):
+            return ROUTE_BANKER, dict(spot), "the nearest reachable banker"
+        # Each survey reads the world. Try it once for the nearest banker
+        # before sending the family on a longer direct walk.
+        if index == 0 and detour and _bank_detour_fits(here, spot, detour(spot)):
+            return ROUTE_BANKER, dict(spot), "a surveyed detour to the banker"
+    refused = "no safe banker route within the walk budget"
     if vault:
         spot = {
             "map_id": vault.get("map_id"),
@@ -1017,7 +1348,7 @@ def bank_route(
             "z": float(vault.get("z") or 0.0),
             "place": "the guild vault",
         }
-        if usable(spot):
+        if usable(spot, TOWN_SERVICE_YARDS) and not walled(spot):
             return ROUTE_VAULT, spot, refused + "; the guild vault serves"
     return "", {}, refused + " and no guild vault serves; the vendor stands"
 
@@ -1110,6 +1441,65 @@ def hearthing(state: State, now: float) -> State:
     return replace(state, hearth_until=now + HEARTH_SECONDS)
 
 
+def gather_over(state: State, now: float, gathered: bool) -> bool:
+    """Whether this pass ends the wait at the hub, whoever is there."""
+    return state.phase == GATHER and (
+        gathered or now - state.phase_since >= GATHER_SECONDS
+    )
+
+
+def cross(state: State, now: float, spot: dict) -> tuple:
+    """A family gathered at home goes on to `spot`, a capital's banker, by its
+    mage's portal. The errand's own start and ceiling stand."""
+    return (
+        replace(
+            state,
+            phase=GO,
+            phase_since=now,
+            hub=dict(spot),
+            route=ROUTE_BANKER,
+            home=dict(state.hub),
+            crossing=True,
+            go_best=-1.0,
+            go_best_at=0.0,
+            go_aimed=False,
+            go_restarts=0,
+        ),
+        "the family stands together; its mage opens the way to %s"
+        % spot.get("place", "the bank"),
+    )
+
+
+def _crossing(state: State, now: float, hub_yards, home_yards) -> tuple:
+    """A leader on its way through the portal: landed, not yet, or given up."""
+    if hub_yards is not None and hub_yards <= LANDED_YARDS:
+        return (
+            replace(state, crossing=False, phase_since=now),
+            "the leader is through the portal and walks to the banker",
+        )
+    strayed = home_yards is not None and home_yards > PORTAL_STRAY_YARDS
+    if not strayed and now - state.phase_since < PORTAL_SECONDS:
+        return state, ""
+    return (
+        replace(
+            state,
+            phase=STEPS,
+            phase_since=now,
+            step=0,
+            hub=dict(state.home),
+            route="",
+            home={},
+            crossing=False,
+        ),
+        "no portal took the leader (%s); the errands go on at home"
+        % (
+            "it set off on foot"
+            if strayed
+            else "not landed in %ds" % int(PORTAL_SECONDS)
+        ),
+    )
+
+
 def aim_now(state: State, now: float) -> bool:
     """Whether the leader may be aimed: not inside a hearth's cast window."""
     return now >= state.hearth_until
@@ -1178,6 +1568,7 @@ def end(state: State, now: float, why: str) -> tuple:
             phase=DONE,
             ended=now,
             why=why,
+            went_for=state.why,
             ran_since=False,
             unlanded=state.phase == GO and DID_NOT_LAND in why,
         ),
@@ -1197,6 +1588,7 @@ def advance(
     bag_pressure_needed: bool = False,
     bag_room_made: bool = False,
     hub_yards: float | None = None,
+    home_yards: float | None = None,
     aim_lost: bool = False,
 ) -> tuple:
     """The next state and one sentence about what changed ('' when nothing).
@@ -1220,7 +1612,7 @@ def advance(
     if not state.active:
         return state, ""
     if in_run:
-        return end(state, now, "a dungeon run started")
+        return end(state, now, "a dungeon or raid run started")
     if bag_room_made and state.why == BAG_PRESSURE_WHY:
         return end(
             state, now, "bag room is made, so the campaign takes the family back"
@@ -1242,9 +1634,11 @@ def advance(
         return end(state, now, "the errand's %ds ceiling" % int(TOTAL_SECONDS))
     held = now - state.phase_since
     if state.phase == GO:
+        if state.crossing and not leader_at_hub:
+            return _crossing(state, now, hub_yards, home_yards)
         if leader_at_hub:
             return (
-                replace(state, phase=GATHER, phase_since=now),
+                replace(state, phase=GATHER, phase_since=now, crossing=False),
                 "the leader stands at the mailbox; the family gathers",
             )
         if held >= GO_SECONDS:

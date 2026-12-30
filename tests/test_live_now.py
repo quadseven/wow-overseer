@@ -166,26 +166,31 @@ console.log(JSON.stringify({hidden, asked, paces: pending()}));""",
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class TheNowView(unittest.TestCase):
-    def test_report_reads_each_guild_without_series_every_thirty_seconds(self):
+    def test_the_port_reads_the_payload_wall_map_and_agendas(self):
+        # The Stitch port's reads: the one /api/v3/now payload (the guild
+        # progress foot rides it, so no per-guild reads), the wall for the
+        # stream tiles, the map for positions, and one agenda per family.
         got = run(
             "views/now.js",
             "const V = M.default; console.log(JSON.stringify({reads: V.reads({}), every: V.every}));",
             learn_realm=True,
         )
         self.assertEqual(got["every"], 30000)
-        self.assertIn("/api/v2/guild?guild=cave", got["reads"])
-        self.assertIn("/api/v2/guild?guild=bonkers", got["reads"])
-        self.assertNotIn("/api/v2/series?guild=cave", got["reads"])
-        self.assertNotIn("/api/v2/series?guild=bonkers", got["reads"])
+        self.assertIn("/api/v3/now", got["reads"])
+        self.assertIn("/api/wall", got["reads"])
+        self.assertIn("/api/map", got["reads"])
+        self.assertFalse([r for r in got["reads"] if r.startswith("/api/v2/guild?")])
+        self.assertFalse([r for r in got["reads"] if r.startswith("/api/v2/series?")])
+        self.assertFalse([r for r in got["reads"] if r.startswith("/api/v2/roster")])
 
-    def test_the_realm_strip_is_polled_faster_than_the_rest(self):
+    def test_the_v3_payload_is_polled_faster_than_the_rest(self):
         got = run(
             "views/now.js",
             "const V = M.default;\n"
             "console.log(JSON.stringify({reads: V.reads({}), every: V.every, quick: V.quick}));",
         )
         quick = got["quick"]
-        self.assertEqual(sorted(quick["reads"]), ["/api/eye", "/api/v2/roll"])
+        self.assertEqual(sorted(quick["reads"]), ["/api/v3/now"])
         self.assertLessEqual(quick["every"], 5000)
         self.assertLess(quick["every"], got["every"])
         self.assertTrue(set(quick["reads"]) <= set(got["reads"]))

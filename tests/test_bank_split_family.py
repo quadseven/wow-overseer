@@ -122,6 +122,7 @@ class _Run:
                     n: self.positions[n] for n in names if n in self.positions
                 },
                 _fetch_bank_bag_facts=lambda names: list(self.bag_facts),
+                _own_bank_places=lambda names: {},
                 _fetch_town=lambda name: types.SimpleNamespace(
                     banker=name in self.counter
                 ),

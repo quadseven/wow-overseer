@@ -52,8 +52,9 @@ class _MySQLError(Exception):
 _PYMYSQL = types.SimpleNamespace(err=types.SimpleNamespace(MySQLError=_MySQLError))
 
 
-def _drive(holders, present, quest_id=14, beneficiary="Hero"):
-    """Run _goal_drive_quest once; (aim calls, log lines)."""
+def _drive(holders, present, quest_id=14, beneficiary="Hero", clears=None):
+    """Run _goal_drive_quest once; (aim calls, log lines). `clears` stands in
+    for `_pass_over_deadly_quests`: the walk is clear unless it says 0."""
     aims, log = [], _Log()
     ns = _load(
         ["_goal_drive_quest"],
@@ -68,6 +69,8 @@ def _drive(holders, present, quest_id=14, beneficiary="Hero"):
             "_holders_of": lambda qid: set(holders),
             "_in_world_of": lambda names: present,
             "_aim_traveller": lambda qid: aims.append(qid) or len(holders),
+            "_pass_over_deadly_quests": clears or (lambda _who, _more, qid: qid),
+            "bonds": types.SimpleNamespace(head_of_family=lambda: "Hero"),
             "log": log,
         },
     )
@@ -111,6 +114,44 @@ class AQuestGoalAimsOnlyAFamilyThatIsHere(unittest.TestCase):
         # _aim_traveller already clears everyone when nobody holds the quest.
         aims, _ = _drive(set(), present=set())
         self.assertEqual([14], aims)
+
+
+class AStandingQuestGoalIsJudgedFromWhereTheLeaderIsNow(unittest.TestCase):
+    """wow-overseer#2584: the council passes over a quest whose walk crosses
+    ground the family died on, but only when it chooses. A quest chosen in one
+    zone stayed aimed when the family came to another, from which its walk
+    does cross that ground, until the council sat again within the hour."""
+
+    HOLDERS = {"Hero", "Sidekick"}
+
+    def test_a_walk_that_now_crosses_deadly_ground_is_not_aimed(self):
+        asked = []
+
+        def clears(leader, others, quest):
+            asked.append((leader, tuple(others), quest))
+            return 0
+
+        aims, lines = _drive(self.HOLDERS, present={"Hero"}, clears=clears)
+        self.assertEqual([("Hero", (), 14)], asked)
+        self.assertEqual([0], aims, "the old aim is cleared, nothing else is written")
+        self.assertTrue(any("stands down" in line for line in lines), lines)
+
+    def test_the_next_renewal_aims_it_again_once_the_walk_is_clear(self):
+        answers = iter((0, 14))
+        aims = []
+        for _ in range(2):
+            got, _lines = _drive(
+                self.HOLDERS, present={"Hero"}, clears=lambda *_a: next(answers)
+            )
+            aims += got
+        self.assertEqual([0, 14], aims)
+
+    def test_a_family_that_is_not_here_is_not_judged(self):
+        def clears(*_a):
+            raise AssertionError("nobody walks, so no walk is judged")
+
+        aims, _lines = _drive(self.HOLDERS, present=set(), clears=clears)
+        self.assertEqual([0], aims)
 
 
 class _Cursor:

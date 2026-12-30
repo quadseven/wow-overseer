@@ -214,7 +214,7 @@ class TheSharedGateDoesNotGiveUpOnAStoppedHearth(unittest.TestCase):
         )
         start = bridge.index("async def _retry_held(")
         body = bridge[start : bridge.index("\n    async def ", start + 1)]
-        self.assertIn("passing=guildjobs.retry_passing(source)", body)
+        self.assertIn("guildjobs.retry_hold(source, command, rows)", body)
 
 
 if __name__ == "__main__":

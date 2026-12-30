@@ -134,7 +134,7 @@ class Plan:
     """
 
     skill_name: str
-    beneficiary: str
+    character: str
     shape: str
     mode: str = ""
     blocked: str = ""
@@ -243,8 +243,8 @@ def _no_bracket_refusal(skill_name: str, skill_id: int, observed: int) -> str:
     return said
 
 
-def _unassigned_refusal(beneficiary: str, skill_name: str) -> str:
-    held = professions.assigned(beneficiary)
+def _unassigned_refusal(character: str, skill_name: str) -> str:
+    held = professions.assigned(character)
     return (
         "%s is not assigned %s - professions.assigned(%r) is %s - so no craft "
         "errand for it will ever be written. craft.craft_errand walks that "
@@ -252,12 +252,12 @@ def _unassigned_refusal(beneficiary: str, skill_name: str) -> str:
         "permission rule that keeps two miners from having their crafting "
         "trades stopped dead (see craft.smelt_errand). The fix is a roster "
         "change in professions.ROSTER, not a goal."
-        % (beneficiary, skill_name, beneficiary, list(held) or "empty")
+        % (character, skill_name, character, list(held) or "empty")
     )
 
 
 def _stalled_sentence(
-    skill_name: str, beneficiary: str, shape: str, observed: int, stalls: int
+    skill_name: str, character: str, shape: str, observed: int, stalls: int
 ) -> str:
     """What a goal says when the drive is right and the number is not moving.
 
@@ -270,7 +270,7 @@ def _stalled_sentence(
     said = (
         "%s's %s has not moved off %d in %d supervision cycles. The drive is "
         "the right one and it is standing; something it needs is missing."
-        % (beneficiary, skill_name, observed, stalls)
+        % (character, skill_name, observed, stalls)
     )
     if shape == CRAFTED:
         said += (
@@ -301,7 +301,7 @@ def plan(
     target: int,
     observed: int,
     cap: int,
-    beneficiary: str,
+    character: str,
     standing: str,
     stalls: int = 0,
     destination=None,
@@ -342,7 +342,7 @@ def plan(
     if cap > 0 and observed >= cap and target > cap:
         return Plan(
             skill_name=skill_name,
-            beneficiary=beneficiary,
+            character=character,
             shape=shape,
             blocked=_rank_cap_refusal(skill_name, observed, cap, target),
             why="%s is capped at %d and the goal wants %d; no order helps."
@@ -352,7 +352,7 @@ def plan(
     if shape == FISHING:
         return Plan(
             skill_name=skill_name,
-            beneficiary=beneficiary,
+            character=character,
             shape=shape,
             blocked=FISHING_REFUSAL,
             why="fishing has no drive in this system at all.",
@@ -377,7 +377,7 @@ def plan(
                 refusal += SMELT_CAVEAT
             return Plan(
                 skill_name=skill_name,
-                beneficiary=beneficiary,
+                character=character,
                 shape=shape,
                 blocked=refusal,
                 why="no destination was surveyed for %s this pass." % skill_name,
@@ -386,7 +386,7 @@ def plan(
         if getattr(destination, "refused", ""):
             return Plan(
                 skill_name=skill_name,
-                beneficiary=beneficiary,
+                character=character,
                 shape=shape,
                 blocked=destination.refused,
                 why=getattr(destination, "why", "")
@@ -400,7 +400,7 @@ def plan(
         got = destination.chosen
         return Plan(
             skill_name=skill_name,
-            beneficiary=beneficiary,
+            character=character,
             shape=shape,
             mode=MODE_GATHER,
             why="zone %d on map %d holds %d %s node(s) the weakest gatherer "
@@ -410,13 +410,13 @@ def plan(
 
     # --- CRAFTED from here down ------------------------------------------
     if skill_name not in professions.SECONDARY:
-        if skill_name not in professions.assigned(beneficiary):
+        if skill_name not in professions.assigned(character):
             return Plan(
                 skill_name=skill_name,
-                beneficiary=beneficiary,
+                character=character,
                 shape=shape,
-                blocked=_unassigned_refusal(beneficiary, skill_name),
-                why="%s holds no assignment for %s." % (beneficiary, skill_name),
+                blocked=_unassigned_refusal(character, skill_name),
+                why="%s holds no assignment for %s." % (character, skill_name),
             )
 
     recipe = craft.recipe_for(skill_id, observed)
@@ -429,7 +429,7 @@ def plan(
         # cannot (craft.SECONDARY_AUTO_LEARNED); craft_errand never names it.
         return Plan(
             skill_name=skill_name,
-            beneficiary=beneficiary,
+            character=character,
             shape=shape,
             blocked="%s's rung at %d is %s (spell %d), a trainer purchase %s "
             "cannot make: %s."
@@ -438,7 +438,7 @@ def plan(
                 observed,
                 recipe.name,
                 recipe.spell_id,
-                beneficiary,
+                character,
                 professions.SECONDARY_BLOCKED[skill_name],
             ),
             why="the %s rung at %d is trainer-taught." % (skill_name, observed),
@@ -446,7 +446,7 @@ def plan(
     if recipe is None:
         return Plan(
             skill_name=skill_name,
-            beneficiary=beneficiary,
+            character=character,
             shape=shape,
             blocked=_no_bracket_refusal(skill_name, skill_id, observed),
             why="no craft.RECIPES bracket covers %s at %d." % (skill_name, observed),
@@ -454,7 +454,7 @@ def plan(
 
     stalled = ""
     if stalls >= goals.SKILL_BARREN_CYCLES:
-        stalled = _stalled_sentence(skill_name, beneficiary, shape, observed, stalls)
+        stalled = _stalled_sentence(skill_name, character, shape, observed, stalls)
 
     # THE HANDOVER, AND IT IS THE WHOLE REASON THIS RETURNS '' SO OFTEN.
     #
@@ -479,18 +479,18 @@ def plan(
         # up split across two modes; asking again next cycle costs one minute.
         return Plan(
             skill_name=skill_name,
-            beneficiary=beneficiary,
+            character=character,
             shape=shape,
             stalled=stalled,
             why="the family's job column does not agree yet, so nothing is "
             "written this cycle - %s would cast spell %d (%s) once they do."
-            % (beneficiary, recipe.spell_id, recipe.name),
+            % (character, recipe.spell_id, recipe.name),
         )
 
     if standing in RHYTHM_MODES:
         return Plan(
             skill_name=skill_name,
-            beneficiary=beneficiary,
+            character=character,
             shape=shape,
             stalled=stalled,
             why="the family is already inside the profession rhythm (job=%s), "
@@ -498,7 +498,7 @@ def plan(
             "for %s %d is spell %d (%s)."
             % (
                 standing,
-                beneficiary,
+                character,
                 skill_name,
                 observed,
                 recipe.spell_id,
@@ -508,7 +508,7 @@ def plan(
 
     return Plan(
         skill_name=skill_name,
-        beneficiary=beneficiary,
+        character=character,
         shape=shape,
         mode=MODE_CRAFT,
         stalled=stalled,
@@ -517,7 +517,7 @@ def plan(
         "- asking for job=%s is what lets craft_rhythm take over next pass."
         % (
             standing,
-            beneficiary,
+            character,
             skill_name,
             observed,
             recipe.spell_id,
@@ -537,7 +537,7 @@ def report(skill_plan: Plan) -> str:
     """
     head = "skill goal %s for %s (%s)" % (
         skill_plan.skill_name,
-        skill_plan.beneficiary,
+        skill_plan.character,
         skill_plan.shape,
     )
     if skill_plan.blocked:

@@ -14,6 +14,7 @@ own item; nothing here grants or moves anything.
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 import hearthcast
 
@@ -82,6 +83,27 @@ SPLIT = "split"
 # long into one split, so a member nothing can bring back cannot stop the
 # family's errands for good.
 FETCH_FIRST_SECONDS = 2 * LONG_STRAND_SECONDS
+# A STONE BOUND ON THE OTHER CONTINENT, FOR A SPLIT OF HOURS (#3581). It was
+# refused at every age, so a member that stands where no walk starts, with its
+# inn across the ocean, had no way out at all and kept its family split. The
+# module's catch-up does sail a member back to a leader on the other continent,
+# so the far landing is a detour and not a loss. It is read on the split clock,
+# and only after the leader's own fetch has had its turn (FETCH_FIRST_SECONDS).
+ACROSS_SECONDS = 2 * FETCH_FIRST_SECONDS
+# A MEMBER THAT WALKS BACK AND NEVER MOVES CANNOT WALK (#4431). Set down where the
+# server has no walking mesh, every walk it starts ends on the spot it began, and
+# the game's own way out there takes a stone only to the member's own continent.
+# Nothing is gained by the hours above: no fetch frees its feet. So a member read
+# "walking back to the leader" that still stands within STILL_YARDS of the same
+# spot this long after may use a stone bound across the sea. Only WALKING_BACK
+# starts the clock: a member told to stand still is not one that cannot walk.
+# Longer than the module's longest hold for a walk back (1200 seconds), so one
+# walk that ended early is not enough.
+STILL = "still"
+STILL_SECONDS = 1800.0
+STILL_YARDS = 5.0
+# The two maps that boats and zeppelins join for every member.
+SAILED_MAPS = frozenset({0, 1})
 
 
 # A module row older than this is a leader that no longer leads.
@@ -158,25 +180,89 @@ def apart_seconds(watch: dict, leader: str, name: str, now: float) -> float:
     return max(split, stranded_seconds(watch, leader, name, now))
 
 
+def observe_still(
+    watch: dict, leader: str, states: dict, places: dict, now: float
+) -> None:
+    """Update how long each member has stood on one spot while told to walk back.
+
+    `places` is name -> its position row; a member not read this pass keeps its
+    clock. `watch` maps (STILL, leader, name) -> (map, x, y, since)."""
+    for name, (state, _yards) in states.items():
+        key = (STILL, leader, name)
+        at = places.get(name) or {}
+        if None in (at.get("map_id"), at.get("pos_x"), at.get("pos_y")):
+            continue
+        spot = (int(at["map_id"]), float(at["pos_x"]), float(at["pos_y"]))
+        seen = watch.get(key)
+        if seen and (
+            seen[0] != spot[0]
+            or math.hypot(seen[1] - spot[1], seen[2] - spot[2]) > STILL_YARDS
+        ):
+            watch.pop(key, None)
+            seen = None
+        if seen is None and state == WALKING_BACK:
+            watch[key] = (*spot, now)
+    for key in [
+        k for k in watch if k[0] == STILL and k[1] == leader and k[2] not in states
+    ]:
+        watch.pop(key, None)
+
+
+def still_seconds(watch: dict, leader: str, name: str, now: float) -> float:
+    """How long observe_still() has seen this member not move from one spot."""
+    seen = watch.get((STILL, leader, name))
+    return max(0.0, now - seen[3]) if seen else 0.0
+
+
 def forget(watch: dict, leader: str, name: str) -> None:
     """A member that used its stone starts a new watch and a new split."""
+    watch.pop((STILL, leader, name), None)
     watch.pop((leader, name), None)
     watch.pop((SPLIT, leader, name), None)
 
 
-def fetch_first(watch: dict, leader: str, now: float) -> str:
+def fetch_first(
+    watch: dict, leader: str, now: float, to_go: float | None = None
+) -> str:
     """The member this leader should go back for before any town errand, or "".
 
     One that has not closed for STRAND_SECONDS, inside the first
     FETCH_FIRST_SECONDS of its split. The first by name, so two passes in one
-    cycle name the same member."""
+    cycle name the same member. With `to_go`, the yards left of a walk that
+    nobody cuts short (townslot.KEEPS_WHILE_CLOSING), a member farther back than
+    that waits: the leader finishes the walk first and then goes back."""
     for key in sorted(k for k in watch if len(k) == 2 and k[0] == leader):
         name = key[1]
+        if to_go is not None and watch[key][0] > to_go:
+            continue
         if stranded_seconds(watch, leader, name, now) < STRAND_SECONDS:
             continue
         if apart_seconds(watch, leader, name, now) < FETCH_FIRST_SECONDS:
             return name
     return ""
+
+
+# THE WALKS THAT WAIT WHILE EVERY FULL MEMBER IS FAR OFF (#2117), by claimant:
+# the sale, the letters, the clearance pass's mailbox, the auction house and the
+# craft supplies. Each serves whoever comes with the leader, so none makes the
+# room the family's run waits for.
+FULL_AWAY_WALKS = frozenset({"auction", "clearance", "craft_supply", "economy", "mail"})
+
+
+def full_away_hold(holds: dict, leader: str, full, away, now: float) -> bool:
+    """Whether `leader` leaves such a walk and goes back for a full member.
+
+    `full` are the members at the bag floor and `away` those of them out of the
+    leader's reach. The leader holds only while every one is away: one in reach
+    is reason enough to walk to a counter. `holds` is leader -> when the hold
+    began. It is one clock for the hold and not one for each member, because a
+    member's split starts again each time it is read near its leader, and a hold
+    on those clocks need not end. Past FETCH_FIRST_SECONDS the walks go on
+    until a pass finds a full member in reach, or nobody full."""
+    if not full or set(full) != set(away):
+        holds.pop(leader, None)
+        return False
+    return now - holds.setdefault(leader, now) < FETCH_FIRST_SECONDS
 
 
 def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
@@ -187,12 +273,28 @@ def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
     return max(0.0, now - seen[1])
 
 
+def _across(bind, leader_map, apart: float, still: float) -> bool:
+    """Whether a stone bound on the other continent may be used for this split."""
+    return (
+        (apart >= ACROSS_SECONDS or still >= STILL_SECONDS)
+        and bind.map != leader_map
+        and {bind.map, leader_map} <= SAILED_MAPS
+    )
+
+
 def why_not(
-    member: hearthcast.Member, leader_at: dict, yards: float, stranded: float = 0.0
+    member: hearthcast.Member,
+    leader_at: dict,
+    yards: float,
+    stranded: float = 0.0,
+    still: float = 0.0,
 ) -> str:
     """Why this member's stone is no way back to the leader, or "".
 
-    `stranded` is how long it has not closed (stranded_seconds). A bind that
+    `stranded` is how long the split has lasted (apart_seconds). A bind on the
+    other continent is refused until ACROSS_SECONDS of it, or until the member has
+    not moved for STILL_SECONDS (`still`, still_seconds()), and has no distance to
+    the leader to compare. A bind on the leader's map that
     lands farther from the leader than the member stands refuses at every age:
     the stone would make the split worse, and read live on 2026-12-12 the
     catch-up it was trusted to hand the member to refused the walk back ("past
@@ -200,7 +302,11 @@ def why_not(
     the same at any age.
     """
     bind = member.bind
-    if bind is None or bind.map != (leader_at or {}).get("map_id"):
+    leader_map = (leader_at or {}).get("map_id")
+    if bind is None:
+        return hearthcast.BOUND_ELSEWHERE
+    across = _across(bind, leader_map, stranded, still)
+    if bind.map != leader_map and not across:
         return hearthcast.BOUND_ELSEWHERE
     if member.alive is False:
         return hearthcast.DEAD
@@ -215,7 +321,7 @@ def why_not(
         or hearthcast._cooldown_reason(member)
         or hearthcast._alive_reason(member)
     )
-    if reason:
+    if reason or across:
         return reason
     away = math.hypot(
         float(bind.x) - float(leader_at["pos_x"]),
@@ -233,6 +339,42 @@ def why_not(
 # by where it is: on a dungeon map while the leader is on a different, ordinary
 # map, for as long as a stranded follower is given.
 INSIDE_SECONDS = 600.0
+# HOW LONG A STONE BOUND ON ANOTHER CONTINENT IS KEPT BACK FROM A MEMBER INSIDE
+# (#4642).
+# The module withholds it so that a failed walk out does not split the family
+# across the ocean, and lets it through once that walk has failed for its
+# SEALED_WALK_HEARTH_AFTER_SECONDS. It counts that only over repeated EXITs. A run
+# whose one EXIT failed and whose job then changed never reaches the count, and
+# this pass refused the stone every minute, for as long as the member stood there
+# and the family waited for it.
+SEALED_INSIDE_SECONDS = 1800.0
+
+
+def left_after_run(leader, states, maps: dict, dungeon_maps, done_map):
+    """The ordinary map most of the family stands on while its leader is still
+    inside a run that is over, or None when that is not so (#4500).
+
+    A leader inside means a run is on, so observe_inside() strands nobody then.
+    Read live on 2026-12-23: every boss was dead, three of five came out, and
+    the leader and one more stood inside for more than half an hour, because no
+    rule looked at them. `done_map` is the map of the family's own active run
+    once all its encounters are credited (the bridge's _finished_run_map), else
+    None: a party that walks out in the middle of a run never comes here. More
+    than half of the family must stand on the one map, and a member that was
+    not read counts as not there.
+    """
+    if done_map is None or maps.get(leader) != done_map or done_map not in dungeon_maps:
+        return None
+    family = {leader, *states}
+    out = Counter(
+        maps[n]
+        for n in family
+        if maps.get(n) is not None and maps[n] not in dungeon_maps
+    )
+    if not out:
+        return None
+    ((home, count),) = out.most_common(1)
+    return home if 2 * count > len(family) else None
 
 
 def observe_inside(
@@ -244,26 +386,30 @@ def observe_inside(
     dungeon_maps,
     now: float,
     lent=(),
+    run_over: bool = False,
 ) -> list:
     """The members that have stood inside a dungeon, apart from their leader,
     for INSIDE_SECONDS.
 
     `maps` is name -> the map each was last read on; a name not in it is not a
     reading. A leader that is itself on a dungeon map means a run is on, or
-    about to be, and nobody is stranded. `lent` names members out in a guild
-    run, which are inside a dungeon on purpose. `watch` maps
-    ("inside", leader, name) -> since.
+    about to be, and nobody is stranded, unless `run_over` (left_after_run()
+    found the family's place): then whoever still stands on the leader's map is.
+    `lent` names members out in a guild run, which are inside a dungeon on
+    purpose. `watch` maps ("inside", leader, name) -> since.
     """
     stranded = []
     leader_inside = leader_map is None or leader_map in dungeon_maps
+    # After a finished run only its own map counts, not another dungeon.
+    inside_maps = {leader_map} if run_over else dungeon_maps
     for name in sorted(states):
         key = ("inside", leader, name)
         mapped = maps.get(name)
         if (
-            leader_inside
+            (leader_inside and not run_over)
             or name in lent
             or mapped is None
-            or mapped not in dungeon_maps
+            or mapped not in inside_maps
         ):
             watch.pop(key, None)
             continue
@@ -277,16 +423,29 @@ def observe_inside(
     return stranded
 
 
-def why_not_inside(member: hearthcast.Member, leader_at: dict) -> str:
+def inside_seconds(watch: dict, leader: str, name: str, now: float) -> float:
+    """How long observe_inside() has seen this member left inside."""
+    return now - watch.get(("inside", leader, name), now)
+
+
+def why_not_inside(
+    member: hearthcast.Member, leader_at: dict, inside: float = 0.0
+) -> str:
     """Why this member's stone is no way out of the instance, or "".
 
     The stone must land on the leader's own map, so the member comes out where
-    the family is. There is no distance rule: the member stands on another map,
-    so there is no distance to compare, and a stone is the way out of an
+    the family is; after a finished run `leader_at` is where most of the family
+    stands (left_after_run()), because the leader is inside too. A member left
+    `inside` for SEALED_INSIDE_SECONDS takes a stone that lands anywhere: out of
+    the instance it can travel, and inside it holds the family. There is no
+    distance rule: the member stands on another map, so there is no distance to
+    compare, and a stone is the way out of an
     instance whatever it lands near.
     """
     bind = member.bind
-    if bind is None or bind.map != (leader_at or {}).get("map_id"):
+    if bind is None or (
+        bind.map != (leader_at or {}).get("map_id") and inside < SEALED_INSIDE_SECONDS
+    ):
         return hearthcast.BOUND_ELSEWHERE
     if member.alive is False:
         return hearthcast.DEAD
@@ -296,6 +455,44 @@ def why_not_inside(member: hearthcast.Member, leader_at: dict) -> str:
         or hearthcast._alive_reason(member)
         or ""
     )
+
+
+def head_first(
+    leader, states, stranded, maps: dict, binds: dict, dungeon_maps, done_map
+):
+    """Where the head's own stone takes it before the others can leave a run that
+    is over, as {"map_id": map}, or None when the head stays.
+
+    The way out of some wings is the hearthstone, and mod-overseer withholds it
+    from a member whose stone would land far from its leader. A leader that died
+    and stood up outside then keeps the others in. When most of the family is
+    `stranded` (observe_inside()) on `done_map`, the head stands outside on
+    another map than their stones lead to, and its own stone lands within
+    MIN_YARDS of every one of theirs, the head goes there first and the others
+    follow by the rules that stand. A bind that was not read moves nobody.
+    """
+    here = maps.get(leader)
+    family = {leader, *states}
+    if (
+        done_map is None
+        or here is None
+        or here in dungeon_maps
+        or 2 * len(stranded) <= len(family)
+        or any(maps.get(n) != done_map for n in stranded)
+    ):
+        return None
+    home = binds.get(leader)
+    if home is None or home.map == here or home.map in dungeon_maps:
+        return None
+    for name in stranded:
+        bind = binds.get(name)
+        if (
+            bind is None
+            or bind.map != home.map
+            or math.hypot(bind.x - home.x, bind.y - home.y) > MIN_YARDS
+        ):
+            return None
+    return {"map_id": home.map}
 
 
 # HOW OFTEN THE PASS RUNS, on its own loop. It used to sit at the end of the

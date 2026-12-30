@@ -217,6 +217,56 @@ class TheStepASeatTakes(unittest.TestCase):
         self.assertEqual(len(step.rows), guildjobs.SEAT_BANK_VISIT)
 
 
+class TheAllowanceOfItsOwn(unittest.TestCase):
+    """The bag loop shared STEPS_PER_GUILD with every other job of the guild, and
+    a refused seat writes no row, so it was refused again each pass: Eyeliner 48
+    times in 23 hours of 2026-12-21 and 22, with no step at all (#2611)."""
+
+    PLANS = (
+        (guildjobs.SEAT_DESTROY_ACTION, dict(plan_destroy=(carried(1),))),
+        (guildjobs.SEAT_SELL_ACTION, dict(plan_sales=(carried(1, sell_price=40),))),
+        (
+            guildjobs.SEAT_BANK_ACTION,
+            dict(plan_bank=(carried(1, item_class=12),), banker=BANKER),
+        ),
+    )
+
+    def seats(self, count, guild="Cave"):
+        return [
+            replace(seat(**self.PLANS[i % 3][1]), name="%s%d" % (guild, i), guild=guild)
+            for i in range(count)
+        ]
+
+    def bag_steps(self, result):
+        return [s for s in result.steps if s.action in guildjobs.SEAT_BAG_ACTIONS]
+
+    def test_each_bag_step_starts_with_the_shared_steps_used(self):
+        for action, planned in self.PLANS:
+            with self.subTest(action=action):
+                step = only_step(plan([seat(**planned)], per_guild=0), SEAT)
+                self.assertEqual(getattr(step, "action", ""), action)
+
+    def test_a_guild_starts_no_more_than_the_allowance(self):
+        limit = guildjobs.SEAT_BAG_STEPS_PER_GUILD
+        result = plan(self.seats(limit + 3))
+        self.assertEqual(len(self.bag_steps(result)), limit)
+        waits = "waits: %d guild job steps per guild per pass" % limit
+        self.assertTrue(any(waits in n for n in result.notes), result.notes)
+
+    def test_each_guild_has_its_own(self):
+        limit = guildjobs.SEAT_BAG_STEPS_PER_GUILD
+        both = self.seats(limit + 1) + self.seats(limit + 1, "Bonkers")
+        self.assertEqual(len(self.bag_steps(plan(both))), 2 * limit)
+
+    def test_the_bag_loop_uses_none_of_the_shared_steps(self):
+        counters = guildjobs._plan_counters()
+        for action, planned in self.PLANS:
+            step = only_step(plan([seat(**planned)]), SEAT)
+            started, allowed = guildjobs._allowance(step, counters, 4)
+            self.assertIs(started, counters["seatbag"], action)
+            self.assertEqual(allowed, guildjobs.SEAT_BAG_STEPS_PER_GUILD)
+
+
 class TheBankerNearestASeat(unittest.TestCase):
     def test_the_nearest_banker_on_the_map_within_the_cap(self):
         near = guildjobs.Spot("creature", 1, 0, -9010.0, 110.0)

@@ -298,7 +298,7 @@ if __name__ == "__main__":
 
 class ASeatWhoseBagTripWaits(unittest.TestCase):
     """A seat at 0 free bag slots with a bank plan gets its bag trip as its
-    first rung. Past the job allowance the trip is refused and no row is
+    first rung. Past the bag loop's allowance the trip is refused and no row is
     written, so it is refused again every pass; the seat must still reach
     its profession errand, which has an allowance of its own."""
 
@@ -321,10 +321,11 @@ class ASeatWhoseBagTripWaits(unittest.TestCase):
         )
 
     def test_a_seat_refused_its_bag_trip_on_the_allowance_learns_its_trade(self):
-        members = [self.full(s) for s in SEATS[:6]]
+        limit = guildjobs.SEAT_BAG_STEPS_PER_GUILD
+        members = [self.full(s) for s in SEATS[: limit + 2]]
         result = guildjobs.plan(members, focus=FOCUS_DUNGEON)
         banking = {s.holder for s in result.steps if s.action == "seat-bank"}
-        self.assertEqual(guildjobs.STEPS_PER_GUILD, len(banking))
+        self.assertEqual(limit, len(banking))
         learning = {s.holder for s in errands(result)}
         left = {m.name for m in members} - banking
         self.assertEqual(left, learning, result.notes)
@@ -340,11 +341,12 @@ class ASeatWhoseBagTripWaits(unittest.TestCase):
     def test_a_refused_seat_with_its_pair_whole_still_just_waits(self):
         # Two crafts is a complete pair by the plan's own rule (guildtrades).
         crafts = {guildtrades.TAILORING: (1, 75), guildtrades.ENCHANTING: (1, 75)}
-        members = [self.full(s) for s in SEATS[:4]] + [
-            replace(self.full(s), skills=crafts) for s in SEATS[4:6]
+        limit = guildjobs.SEAT_BAG_STEPS_PER_GUILD
+        members = [self.full(s) for s in SEATS[:limit]] + [
+            replace(self.full(s), skills=crafts) for s in SEATS[limit : limit + 2]
         ]
         result = guildjobs.plan(members, focus=FOCUS_DUNGEON)
-        for m in members[4:]:
+        for m in members[limit:]:
             self.assertEqual([], errands(result, m.name))
 
     def test_a_seat_refused_for_a_fight_is_not_sent_instead(self):

@@ -24,10 +24,12 @@ import crossing  # noqa: E402
 import decree  # noqa: E402
 import jobs  # noqa: E402
 import map_server  # noqa: E402
+import mcorder  # noqa: E402
 import orderrecord  # noqa: E402
 import passwatch  # noqa: E402
 import profloop  # noqa: E402
 import raidrun  # noqa: E402
+import spirerun  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
@@ -436,7 +438,15 @@ class FakeWorld:
         return len(names), len(names)
 
     def drive_raid(
-        self, keyword, family, names, source="", withheld=None, first_kill=False
+        self,
+        keyword,
+        family,
+        names,
+        source="",
+        withheld=None,
+        first_kill=False,
+        gather=False,
+        queue_id=0,
     ):
         self.raid_orders = getattr(self, "raid_orders", []) + [(keyword, family)]
         for name in names:
@@ -642,6 +652,66 @@ class TheFinishedOrderGivesItsJobBack(unittest.TestCase):
     def test_a_finished_last_row_returns_the_family_to_quest(self):
         world = self.zug_job([_q(1, "moltencore", 2, "active", 0)], runs_done=2)
         self.assertEqual("quest", world.row("Zug")["job"])
+
+    def test_a_finished_upper_spire_row_returns_the_family_to_quest(self):
+        world = self.zug_job(
+            [_q(1, "ubrs", 1, "active", 0)], runs_done=1, job="raid:ubrs"
+        )
+        self.assertEqual("done", world.queue[0]["status"])
+        self.assertEqual({"quest"}, {r["job"] for r in world.family("Zug")})
+
+    def test_an_ended_molten_core_self_order_returns_the_family_to_quest(self):
+        world = FakeWorld([_q(1, "moltencore", 1, "active", 1)])
+        world.queue[0]["source"] = campaignqueue.MC_FIRST_KILL_SOURCE
+        for row in world.family("Zug"):
+            row["job"] = "raid:moltencore"
+        ns = _load(
+            ["_apply_queue_move"],
+            {
+                "campaignqueue": campaignqueue,
+                "jobs": jobs,
+                "_mark_queue": world.mark,
+                "_jobs_of": lambda names: {n: world.row(n)["job"] for n in names},
+                "_insert_job": world.insert_job,
+            },
+        )
+        names = [r["name"] for r in world.family("Zug")]
+        move = mcorder.ending(world.queue, {"cleared": 1, "age": 60, "restages": 0})
+        ns["_apply_queue_move"](move, names, "Zug")
+        self.assertEqual("done", world.queue[0]["status"])
+        self.assertEqual({"quest"}, {world.row(n)["job"] for n in names})
+
+    def test_an_ended_upper_spire_run_returns_the_family_to_quest(self):
+        # 2026-12-22: order 346 was done at 20:59:24 and the five members kept
+        # raid:ubrs until 22:12:49, with the raid still forming (#3743).
+        world = FakeWorld([_q(346, "ubrs", 1, "active", 1)])
+        world.queue[0]["source"] = spirerun.SOURCE
+        for row in world.family("Zug"):
+            row["job"] = "raid:ubrs"
+        ns = _load(
+            ["_apply_queue_move"],
+            {
+                "campaignqueue": campaignqueue,
+                "jobs": jobs,
+                "_mark_queue": world.mark,
+                "_jobs_of": lambda names: {n: world.row(n)["job"] for n in names},
+                "_insert_job": world.insert_job,
+            },
+        )
+        names = [r["name"] for r in world.family("Zug")]
+        for ends in (
+            dict(cleared=True, age_seconds=60),
+            dict(cleared=False, age_seconds=60, restages=spirerun.RESTAGES_TO_END),
+            dict(cleared=False, age_seconds=spirerun.CEILING_SECONDS),
+        ):
+            with self.subTest(ends=ends):
+                world.queue[0]["status"] = "active"
+                for name in names:
+                    world.row(name)["job"] = "raid:ubrs"
+                move = spirerun.ending(world.queue, **ends)
+                ns["_apply_queue_move"](move, names, "Zug")
+                self.assertEqual("done", world.queue[0]["status"])
+                self.assertEqual({"quest"}, {world.row(n)["job"] for n in names})
 
     def test_a_finished_order_gives_a_successor_its_craft_turn(self):
         world = self.zug_job(

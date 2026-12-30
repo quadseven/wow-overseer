@@ -15,9 +15,11 @@ and timing are the live measurement in the PR.
 """
 
 import logging
+import types
 import unittest
 from unittest import mock
 
+import questshare
 import readtimeout
 from test_guildsocial_bridge import bridge
 
@@ -129,21 +131,123 @@ class TheReadNamesTheRefusedTriples(unittest.TestCase):
         )
 
 
-class TheShareAsksAboutItsOwnHolders(unittest.TestCase):
-    def test_the_family_names_reach_the_read(self):
-        asked = []
-        with mock.patch.multiple(
-            bridge,
-            _fetch_family_quests=lambda names: ([], {}),
-            _fetch_parties=lambda names: None,
-            _recent_share_keys=lambda minutes: set(),
-            _answered_share_rows=lambda days, depth, recent_hours, holders: (
-                asked.append(list(holders)) or []
+def _grant(holder, taker, quest_id=1):
+    return questshare.Grant(
+        holder=holder,
+        taker=taker,
+        quest_id=quest_id,
+        title="A Quest",
+    )
+
+
+class TheShareAsksOnlyAboutItsGrants(unittest.TestCase):
+    """A share pass reads the command log for the holders of the shares it is
+    about to make, and not at all when there are none (#4473)."""
+
+    NAMES = ["Bromli", "Dorn", "Velo"]
+
+    def run_pass(self, grants, history=()):
+        """The pass over a plan with `grants`; the history read answers, as
+        its SQL does, with the rows of the holders it is asked about."""
+        run = types.SimpleNamespace(asked=[], recent=0, inserted=[])
+        plan = questshare.Plan(grants=tuple(grants))
+
+        def recent(minutes):
+            run.recent += 1
+            return set()
+
+        def answered(days, depth, recent_hours, holders):
+            run.asked.append(list(holders))
+            return [row for row in history if row[0] in holders]
+
+        with (
+            mock.patch.multiple(
+                bridge,
+                _fetch_family_quests=lambda names: ([], {}),
+                _fetch_parties=lambda names: None,
+                _recent_share_keys=recent,
+                _answered_share_rows=answered,
+                _insert_share=lambda grant: run.inserted.append(grant) or 1,
             ),
-            _insert_share=lambda grant: 1,
+            mock.patch.object(bridge.questshare, "plan", lambda *a: plan),
+            self.assertLogs(bridge.log, logging.INFO) as logs,
         ):
-            bridge._share_family_quests(["Bromli", "Velo"])
-        self.assertEqual(asked, [["Bromli", "Velo"]])
+            run.plan = bridge._share_family_quests(self.NAMES, 0, "questers: ")
+        run.lines = [r.getMessage() for r in logs.records]
+        run.expected = plan
+        return run
+
+    def test_no_grant_opens_no_connection(self):
+        def connect():
+            raise AssertionError("a pass with nothing to share must not read")
+
+        plan = questshare.Plan()
+        with (
+            mock.patch.object(bridge, "_connect", connect),
+            mock.patch.multiple(
+                bridge,
+                _fetch_family_quests=lambda names: ([], {}),
+                _fetch_parties=lambda names: None,
+            ),
+            mock.patch.object(bridge.questshare, "plan", lambda *a: plan),
+            self.assertLogs(bridge.log, logging.INFO) as logs,
+        ):
+            got = bridge._share_family_quests(self.NAMES, 0, "questers: ")
+        self.assertIs(got, plan)
+        (record,) = logs.records
+        self.assertTrue(record.getMessage().startswith("questers: "))
+        self.assertTrue(record.getMessage().endswith("; 0 command(s) inserted"))
+
+    def test_only_the_holders_of_the_grants_are_asked_each_once(self):
+        run = self.run_pass(
+            [_grant("Velo", "Dorn"), _grant("Bromli", "Dorn"), _grant("Velo", "Bromli")]
+        )
+        self.assertEqual(run.asked, [["Bromli", "Velo"]])
+        self.assertEqual(run.recent, 1)
+        self.assertEqual(len(run.inserted), 3)
+
+    def test_the_shares_held_back_are_those_of_a_read_over_every_name(self):
+        """The same rows, once over all names as before and once as the pass
+        reads them now: what is held back for a grant does not change."""
+        refused = '{"reason":"quest is not sharable"}'
+        away = '{"reason":"taker offline"}'
+        grants = [
+            _grant("Velo", "Dorn", 1),
+            _grant("Velo", "Dorn", 2),
+            _grant("Bromli", "Dorn", 1),
+        ]
+        first, second, third = [(g.holder, g.taker, g.command) for g in grants]
+        history = [
+            (*first, "error", refused, 60),
+            (*second, "error", away, 60),
+            (*third, "delivered", "{}", 30),
+            (*third, "error", refused, 60),
+            ("Dorn", "Velo", first[2], "error", refused, 60),
+        ]
+        before = questshare.backed_off(
+            history, bridge.SHARE_RETRY_MINUTES, bridge.SHARE_BACKOFF_CAP_HOURS
+        )
+        self.assertIn(first, before)
+        run = self.run_pass(grants, history)
+        self.assertEqual(run.inserted, [grants[1], grants[2]])
+        self.assertEqual(
+            run.inserted,
+            [g for g in grants if (g.holder, g.taker, g.command) not in before],
+        )
+
+    def test_a_grant_without_a_holder_is_said_and_not_asked_about(self):
+        run = self.run_pass([_grant("", "Dorn", 7), _grant("Velo", "Dorn")])
+        self.assertEqual(run.asked, [["Velo"]])
+        self.assertEqual([g.holder for g in run.inserted], ["Velo"])
+        self.assertIn("questshare: no holder for quest 7, skipping", run.lines)
+
+    def test_the_plan_and_the_closing_line_stay(self):
+        run = self.run_pass([_grant("Velo", "Dorn")])
+        self.assertIs(run.plan, run.expected)
+        self.assertEqual(
+            run.lines[-1],
+            "questers: %s; 1 command(s) inserted" % questshare.say(run.expected),
+        )
 
 
 class AFailedShareLeavesTheQuesterPassStanding(unittest.TestCase):

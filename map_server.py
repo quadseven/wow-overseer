@@ -1,6 +1,6 @@
 """HTTP adapter for the live map: serves the page and /api/map JSON.
 
-Thin by design (the infra#2597 seam rule): MySQL rows in, build_payload
+Thin by design (the tracker-f9005601 seam rule): MySQL rows in, build_payload
 out, bytes over HTTP. No logic here that tests would want to reach.
 """
 from __future__ import annotations
@@ -317,6 +317,64 @@ def _connect() -> pymysql.connections.Connection:
     )
 
 
+_DECREE_DB_LOCK = "wow_map_decree"
+_SPECTATE_RECOVER_DB_LOCK = "wow_map_spectate_recover"
+_STREAM_SWEEP_DB_LOCK = "wow_map_stream_sweep"
+_CLIP_SCAN_DB_LOCK = "wow_map_clip_scan"
+# Strictly below _connect()'s read_timeout (10 s) so MySQL returns 0 cleanly
+# before the socket read timeout fires; a wait that cannot acquire the lock
+# within 8 s refuses the request with 503 rather than running unlocked.
+_DB_LOCK_TIMEOUT_SECONDS = 8
+
+
+class LockNotAcquiredError(RuntimeError):
+    """A MySQL advisory lock was not acquired within its timeout."""
+
+
+@contextlib.contextmanager
+def _mysql_lock(name: str, timeout: int = _DB_LOCK_TIMEOUT_SECONDS, connect=None):
+    """Hold a MySQL GET_LOCK on one dedicated connection for the block.
+
+    The connection stays open across the entire critical section because MySQL
+    ties an advisory lock to the session that acquired it. If GET_LOCK does not
+    return 1 (0 on timeout, None on error), the connection is closed without
+    RELEASE_LOCK and LockNotAcquiredError is raised so the caller never runs
+    unlocked.
+    """
+    conn = (connect or _connect)()
+    acquired = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT GET_LOCK(%s, %s) AS acquired", (name, timeout))
+            row = cur.fetchone()
+        val = (
+            row.get("acquired")
+            if isinstance(row, dict)
+            else (row[0] if row else None)
+        )
+        if val != 1:
+            if val is None:
+                log.warning(
+                    "MySQL GET_LOCK(%r, %s) returned NULL (server error)",
+                    name,
+                    timeout,
+                )
+            raise LockNotAcquiredError(
+                f"could not acquire MySQL lock {name!r} within {timeout}s (got {val!r})"
+            )
+        acquired = True
+        yield
+    finally:
+        try:
+            if acquired:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT RELEASE_LOCK(%s)", (name,))
+        except Exception:
+            log.exception("failed to release MySQL lock %r", name)
+        finally:
+            conn.close()
+
+
 # WHO THE FAMILIES ARE, their guilds, and who a read may answer about
 # (families.py). Read at most once per GET: do_GET opens FAMILIES.request()
 # around every handler. The lambda keeps _connect late-bound.
@@ -358,7 +416,7 @@ def _bridge_started() -> float | None:
     return float(rows[0]["since"]) if rows else None
 
 
-# --- which realm this is (quadseven/mod-overseer#184) ------------------------
+# --- which realm this is (tracker-996c0da9) ------------------------
 #
 # FIRST AMONG THE FETCHES ON PURPOSE, and the handler is likewise first among
 # the routes. Every other read on this page answers a question about the world;
@@ -901,7 +959,7 @@ def _fetch_family(names=None, rd: realmread.Reader | None = None) -> list[dict]:
         conn.close()
 
 
-# --- the Wealth and Bags view (quadseven/mod-overseer#88) -----------------
+# --- the Wealth and Bags view (tracker-5627fe5d) -----------------
 # Everything wealth.py reads off an item, which is a far shorter list than a
 # tooltip needs: a bag grid wants the picture, the colour, the price and how
 # big the bag is, and nothing else. Listed once, here, so the query and the
@@ -1563,7 +1621,7 @@ def _fetch_armory(names: list[str] | None = None) -> dict:
         # are core tables that are always there, and overseer_event is
         # written by the in-world module, so a realm whose schema predates
         # it must still get a paper doll. A grid with no provenance is a
-        # thinner tab; a 503 is a blank one (infra#3172).
+        # thinner tab; a 503 is a blank one (tracker-ad69e9f0).
         equip_event_rows = rd.rows(
             _RECAP_EQUIPS.format(holes=holes), tuple(names), what="overseer_event")
         # The set a piece belongs to lists its other pieces by entry, and
@@ -1791,7 +1849,7 @@ def _fetch_questlog(names=None) -> dict:
             )
             rewarded_rows = list(cur.fetchall())
             # WHO HAS ALREADY TURNED IN what somebody else still holds
-            # (infra#88): the board dims those portraits so "everyone else
+            # (tracker-5259177c): the board dims those portraits so "everyone else
             # did this one" is visible. Restricted to quests in a live log
             # by the subquery, so this stays a few dozen rows rather than
             # every turn-in the realm has ever recorded.
@@ -1977,7 +2035,7 @@ def _fetch_achievements(names=None, maps=None) -> dict:
         items = {}
         if entries:
             iholes = ", ".join(["%s"] * len(entries))
-            # READ WIDE ENOUGH FOR A TOOLTIP (infra#3501). This used to
+            # READ WIDE ENOUGH FOR A TOOLTIP (tracker-62d60d99). This used to
             # select five columns, which is a name in a colour and
             # nothing a reader could act on; the Chronicle's gear names
             # now open the item's own lines in place, and those lines are
@@ -1999,9 +2057,12 @@ def _fetch_achievements(names=None, maps=None) -> dict:
             "quest_rewards": quest_rewards, "roster": names, "now": db_now}
 
 
+LOOT_EVENT_LIMIT = 2000
+
+
 def _fetch_loot() -> dict:
     """Every notable item the families' guilds looted, handed over or put on
-    (mod-overseer#567), as rows for lootstory.build_loot.
+    (tracker-0bb456fa), as rows for lootstory.build_loot.
 
     NO NAMES FROM THE ROSTER HERE, AND THAT IS DELIBERATE. The module decides
     who these rows are about when it writes them: members of the guilds roster
@@ -2027,7 +2088,7 @@ def _fetch_loot() -> dict:
             "WHERE e.kind IN ('item_loot', 'item_given', 'item_equip') "
             "AND e.subject_quality >= %s "
             "AND e.last_seen >= NOW() - INTERVAL 14 DAY "
-            "ORDER BY e.last_seen DESC LIMIT 2000"
+            f"ORDER BY e.last_seen DESC LIMIT {LOOT_EVENT_LIMIT}"
         )
         rows = rd.rows(
             base.format(story="e.item_guid, e.counterpart, e.via, e.source, "),
@@ -2058,6 +2119,33 @@ def _fetch_loot() -> dict:
             "clips": {r["event_key"]: r for r in clip_rows}}
 
 
+def loot_read(
+    ctx=None,
+    *,
+    limit: int | None = lootstory.STORY_LIMIT,
+    include_council: bool = False,
+) -> dict:
+    """The notable loot stories /api/loot and /api/v3/loot share.
+
+    One public read seam over _fetch_loot and lootstory.build_loot so no
+    query or sentence is copied. The council board is attached only when
+    the legacy /api/loot route asks for it.
+    """
+    fetched = _fetch_loot()
+    council = fetched.get("council_rows") or []
+    payload = lootstory.build_loot(
+        fetched["rows"], ZONE_NAMES,
+        items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
+        limit=limit,
+        council=lootcouncil.by_item_guid(council),
+        clips=fetched.get("clips"))
+    payload["source_rows"] = len(fetched["rows"])
+    payload["source_limit"] = LOOT_EVENT_LIMIT
+    if include_council:
+        payload["council"] = lootcouncil.board(council)
+    return payload
+
+
 # THE LOOT COUNCIL'S ROWS (#194), newest first, for the Chronicle and Bags.
 # mod-overseer writes them (its #642); the bridge answers them. A realm that
 # has not applied the table (1146) reads as no rows through the reader's rows().
@@ -2085,7 +2173,7 @@ def _fetch_loot_council_view() -> dict:
         return lootcouncil.view([])
 
 
-# --- the Family view's needs, handovers and bonds (infra#2597) ------------
+# --- the Family view's needs, handovers and bonds (tracker-f9005601) ------------
 #
 # WHERE THIS SITS AND WHY. Below every other fetch and above
 # _ensure_stream_store, which puts it inside the Armory's fetch window and
@@ -2107,7 +2195,7 @@ def _fetch_loot_council_view() -> dict:
 def _fetch_needs(names=None) -> dict:
     """The bags, gear, purse, trades, give attempts and thoughts of the five.
 
-    Fetches rows and does nothing else (infra#2597). Which slot is a bag,
+    Fetches rows and does nothing else (tracker-f9005601). Which slot is a bag,
     which skill is a profession, which thought was said out loud, what counts
     as "no room" and when the family has given up are all decisions, and every
     one of them lives in needs.py where the stdlib suite can reach it.
@@ -2426,7 +2514,7 @@ def _fetch_jev_openai(cur) -> list:
     return [jev_openai.summary_line(k, v) for k, v in report.items()]
 
 
-# --- the Council and the Eye (infra#2597) -----------------------------------
+# --- the Council and the Eye (tracker-f9005601) -----------------------------------
 #
 # TWO FETCHES AND NO JUDGEMENT. Both hand their rows straight to a pure module
 # (council.build_council, eye.build_eye) and neither decides anything: not the
@@ -2444,7 +2532,7 @@ def _fetch_jev_openai(cur) -> list:
 # suite's window up here by saying where it started.
 #
 # EVERY OVERSEER TABLE GOES THROUGH THE REALM READER'S rows() (realmread.py):
-# infra#3172 turned a whole tab into a 503 on the live realm over one
+# tracker-ad69e9f0 turned a whole tab into a 503 on the live realm over one
 # unguarded read of a table that world does not have.
 
 # Nobody reads a transcript longer than this, and a council is a handful of
@@ -2487,7 +2575,7 @@ def _fetch_council() -> dict:
         # S608: `holes` is a run of placeholders sized by the roster, and
         # every VALUE is bound by the driver on the line below.
         thought_rows = rd.rows(
-            "SELECT character_name, text, created_at "  # noqa: S608
+            "SELECT id, character_name, text, created_at "  # noqa: S608
             "FROM overseer_thought "
             f"WHERE source = %s AND character_name IN ({holes}) "
             f"ORDER BY id DESC LIMIT {_COUNCIL_LINES}",
@@ -2519,7 +2607,34 @@ def _fetch_council() -> dict:
         db_now = rd.db_now()
     return {"thought_rows": thought_rows, "goal_rows": goal_rows,
             "level_rows": level_rows, "quest_titles": quest_titles,
-            "roster_rows": roster_rows, "now": db_now}
+            "roster_rows": roster_rows, "now": db_now,
+            "thought_limit": _COUNCIL_LINES}
+
+
+def council_read() -> dict:
+    """Every family's sitting and consensus, with the source cap said.
+
+    The public seam a transcript read composes: the same fetch and the
+    same council judgement /api/council serves, without the Chronicle
+    cards or the prospects a sitting page never draws. The thought
+    read's rows, cap and whether it arrived at that cap ride along, so
+    a caller can name earlier lines unknown rather than absent.
+    """
+    rows = _fetch_council()
+    limit = rows.get("thought_limit") or _COUNCIL_LINES
+    at_limit = len(rows["thought_rows"]) >= limit
+    # No db_now: naive UTC, exactly as build_council stands in for it.
+    now = rows["now"] or datetime.now(timezone.utc).replace(tzinfo=None)
+    return {
+        "families": [
+            council.family_sitting(
+                fam, names, rows["thought_rows"], rows["goal_rows"],
+                rows["level_rows"], rows["quest_titles"],
+                rows["roster_rows"], now, thought_at_limit=at_limit)
+            for fam, names in council.families_of(rows["roster_rows"])],
+        "source_rows": len(rows["thought_rows"]),
+        "source_limit": limit,
+        "source_at_limit": at_limit}
 
 
 # THE CHRONICLE RUN CARDS FOR THE COUNCIL (#2051). The council reads one
@@ -2582,6 +2697,16 @@ def _fetch_eye(rd: realmread.Reader | None = None) -> dict:
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
 
 
+def map_read() -> dict:
+    """Every fresh snapshot row as placed dots, as one public read.
+
+    The route and the v3 map share this read, so the snapshot window,
+    geometry, placement kinds and named unplaced members are decided
+    once and no caller reaches into a private handler or copies a query.
+    """
+    return build_payload(_fetch_rows(), GEO)
+
+
 def eye_reading(rd: realmread.Reader | None = None) -> dict:
     """The eye's rollup, for a read that composes it in process (apiv3).
 
@@ -2592,7 +2717,7 @@ def eye_reading(rd: realmread.Reader | None = None) -> dict:
     return eye.build_eye(**_fetch_eye(rd=rd))
 
 
-# --- what the guild still needs before it can raid (infra#3508) --------------
+# --- what the guild still needs before it can raid (tracker-ef047d93) --------------
 #
 # TEN READS, NONE OF THEM PER GOAL AND NONE OF THEM WHOLE-WORLD. This view
 # crosses a roster against a plan, and the shape that kills it is a query per
@@ -2610,8 +2735,8 @@ def eye_reading(rd: realmread.Reader | None = None) -> dict:
 #
 # GUARDED FOR BOTH 1146 AND 1054 like every other read in this file. Two of
 # these tables are ones nothing else here has ever read - `trainer_spell` and
-# `gameobject_loot_template` - so they are exactly the shape of risk infra#3172
-# and infra#2846 were: the two realms this image serves run different
+# `gameobject_loot_template` - so they are exactly the shape of risk tracker-ad69e9f0
+# and tracker-fe6d9b7e were: the two realms this image serves run different
 # worldserver builds, and a missing table must thin this view rather than 503
 # a tab that has nothing to do with it.
 #
@@ -3330,7 +3455,7 @@ def _fetch_raidgoals() -> dict:
             "families": families, "supply": supply, "preraid": prep,
             "min_level": (int(access[0]["min_level"])
                           if access and access[0].get("min_level") else None)}
-# --- what the guild can make, and what it cannot (infra#3507) ---------------
+# --- what the guild can make, and what it cannot (tracker-476358ca) ---------------
 #
 # TEN WHOLE-SET READS IN TWO PHASES, AND THAT IS THE WHOLE COST STORY. This
 # view is a cross product - every covered character against every trade against
@@ -3349,7 +3474,7 @@ def _fetch_raidgoals() -> dict:
 # Guarded for both 1146 and 1054 like every other read in this file. A world
 # without `guild_member` gets an empty guild and a page covering the family,
 # rather than a 503 on a tab that has nothing to do with the missing table
-# (infra#3172). This section sits above the recap's reads for the same reason
+# (tracker-ad69e9f0). This section sits above the recap's reads for the same reason
 # `fetch_dungeonplan` below does: it must stay OUTSIDE the recap suite's fetch
 # window.
 
@@ -3577,7 +3702,7 @@ def _fetch_guildcraft(groups: list[tuple[str, list[str]]] | None = None) -> dict
             "roster_read": bool(roster_rows)}
 
 
-# --- which dungeon is worth running next (infra#3500) ------------------------
+# --- which dungeon is worth running next (tracker-592dc6a5) ------------------------
 #
 # THREE WHOLE-WORLD READS, AND THAT IS THE WHOLE COST STORY. This view is a
 # cross product - every dungeon's boss loot against all five characters - and
@@ -3596,7 +3721,7 @@ def _fetch_guildcraft(groups: list[tuple[str, list[str]]] | None = None) -> dict
 # Guarded for both 1146 and 1054 like every other read in this file. A world
 # without dungeon_access_template gets an empty catalogue and a page that says
 # so, rather than a 503 on a tab that has nothing to do with the missing
-# table (infra#3172).
+# table (tracker-ad69e9f0).
 PLAN_CATALOGUE = (
     "SELECT map_id, difficulty, min_level, max_level, comment "
     "FROM acore_world.dungeon_access_template ORDER BY map_id, difficulty"
@@ -3952,7 +4077,7 @@ def _fetch_levelroute(names: list, key: str) -> dict:
     return view
 
 
-# --- the run timeline (mod-overseer#616) -----------------------------------
+# --- the run timeline (tracker-9a5a98e0) -----------------------------------
 #
 # The worldserver writes each dungeon run's phase changes and decisions to
 # overseer_dungeon_run_event, because its container log rotates within
@@ -4033,7 +4158,7 @@ _LOOT_CLIPS_SQL = (
 
 
 def _run_reports(rd, rows: list, limit: int) -> dict:
-    """Each recent run's post-run report (mod-overseer#152), by run id: the
+    """Each recent run's post-run report (tracker-7f29c893), by run id: the
     newest `limit` run ids in the timeline rows, read in batch through
     runreport.read_many, the same builder the bridge posts to Discord. A realm
     without the summary view shows no report rather than one that says nothing
@@ -4048,7 +4173,7 @@ def _run_reports(rd, rows: list, limit: int) -> dict:
         return {}
 
 
-# --- the live dungeon recap and the loot board (infra#2597) ------------------
+# --- the live dungeon recap and the loot board (tracker-f9005601) ------------------
 #
 # EVERY READ BELOW IS GUARDED FOR BOTH 1146 AND 1054, and this endpoint is the
 # one most exposed to the pair. It joins five overseer_* tables written by the
@@ -4057,10 +4182,10 @@ def _run_reports(rd, rows: list, limit: int) -> dict:
 # builds. The failures are the ones this file has already been bitten by:
 #
 #   1146 missing TABLE   turned the whole Achievements tab into a 503 on the
-#                        live realm (infra#3172): it had overseer_event and no
+#                        live realm (tracker-ad69e9f0): it had overseer_event and no
 #                        overseer_death.
 #   1054 missing COLUMN  is the nastier one, because MySQL fails a SELECT
-#                        naming an absent column WHOLE. infra#2846 is the
+#                        naming an absent column WHOLE. tracker-fe6d9b7e is the
 #                        worked example.
 #
 # `overseer_dungeon_run.outcome` arrived on 2026-09-02 and is exactly that
@@ -4098,7 +4223,7 @@ _RECAP_SNAPSHOT = (
 )
 # The lockout the family is bound to. Every join is on an integer or on
 # characters.name, which is utf8mb4_bin and outranks any collation it meets,
-# so the 1267 trap infra#3173 documents cannot bite here.
+# so the 1267 trap tracker-9441cf48 documents cannot bite here.
 _RECAP_INSTANCE = (
     "SELECT DISTINCT i.id, i.map, i.completedEncounters FROM instance i "
     "JOIN character_instance ci ON ci.instance = i.id "
@@ -4121,7 +4246,7 @@ _RECAP_ENCOUNTERS = (
 )
 _RECAP_LOOT = (
     # The item half of this list is _ITEM_TEMPLATE_COLUMNS, which is every
-    # column a tooltip draws (infra#3501). It was eight of them, enough for a
+    # column a tooltip draws (tracker-62d60d99). It was eight of them, enough for a
     # name, a level and the class gate; a drop on this board opens its own
     # lines now, and they come from here rather than from wowhead. The rows
     # the PAYLOAD carries are narrowed by build_lootboard to the drops that
@@ -4154,12 +4279,12 @@ RECAP_WORN = (
     "WHERE c.name IN ({holes})"
 )
 _RECAP_ITEMS = (
-    # Same widening, same reason (infra#3501). Bounded by recap.wanted_items,
+    # Same widening, same reason (tracker-62d60d99). Bounded by recap.wanted_items,
     # which is already "only the items somebody has actually worn".
     "SELECT it.entry, " + _ITEM_TEMPLATE_COLUMNS + " "
     "FROM acore_world.item_template it WHERE it.entry IN ({holes})"
 )
-# WHAT EACH CHARACTER MAY ACTUALLY HOLD (mod-overseer#411). The loot board
+# WHAT EACH CHARACTER MAY ACTUALLY HOLD (tracker-5ed0815c). The loot board
 # offered a staff to a rogue, because `item_template.allowable_class` was the
 # only class gate it had and that column restricts nobody on a staff. Whether a
 # character may hold a weapon is not on the item at all; it is one of these
@@ -4250,7 +4375,7 @@ def _fetch_recap(map_id: int | None, names: list[str] | None = None) -> dict:
             "item_rows": items, "board_map": board, "now": db_now}
 
 
-# --- the current-goal banner (infra#3205) -----------------------------------
+# --- the current-goal banner (tracker-8787de2d) -----------------------------------
 #
 # WHY THIS FETCH IS ALL GUARDS. Every table below except `instance` and
 # `characters` is created by the in-world module, across migrations that land
@@ -4259,11 +4384,11 @@ def _fetch_recap(map_id: int | None, names: list[str] | None = None) -> dict:
 # down in production:
 #
 #   1146 missing TABLE   - what turned the whole Achievements tab into a 503
-#                          on the live realm (infra#3172): it has overseer_event
+#                          on the live realm (tracker-ad69e9f0): it has overseer_event
 #                          but no overseer_death.
 #   1054 missing COLUMN  - the same class of failure one level down, and the
 #                          nastier one, because MySQL fails a SELECT naming an
-#                          absent column WHOLE. infra#2846 is the worked
+#                          absent column WHOLE. tracker-fe6d9b7e is the worked
 #                          example: adding `travel_npc` to one query stopped
 #                          the family questing on every older world, silently,
 #                          for a feature they had nothing to do with.
@@ -4297,7 +4422,7 @@ _RUNS_OLD = (
 # `instance` row: several may exist for one map, and the bind is what says
 # which one is theirs. Every join here is on an integer or on characters.name,
 # which is utf8mb4_bin and so outranks any collation it meets - the 1267 trap
-# infra#3173 documents needs two overseer tables to bite, and there are none
+# tracker-9441cf48 documents needs two overseer tables to bite, and there are none
 # in this statement.
 _INSTANCE_SQL = (
     "SELECT DISTINCT i.id, i.map, i.completedEncounters, i.resettime "
@@ -4563,13 +4688,18 @@ def sweep_quiet_streams(clock=time.time) -> list:
     """Expire every stream nobody is watching. Returns the names expired.
 
     The same read and the same write GET /api/watch makes on every read, run
-    by the server itself, because nothing polls that endpoint any more.
+    by the server itself, because nothing polls that endpoint any more. Holds a
+    non-blocking MySQL GET_LOCK so only one replica sweeps at a time.
     """
-    expired = stream_expire(_fetch_streams(), clock())
-    if expired:
-        log.info("stream: expiring %d stale row(s): %s",
-                 len(expired), ", ".join(expired))
-    return expired
+    try:
+        with _mysql_lock(_STREAM_SWEEP_DB_LOCK, timeout=0):
+            expired = stream_expire(_fetch_streams(), clock())
+            if expired:
+                log.info("stream: expiring %d stale row(s): %s",
+                         len(expired), ", ".join(expired))
+            return expired
+    except LockNotAcquiredError:
+        return []
 
 
 def _sweep_until(stop: threading.Event, every: float, sweep,
@@ -4816,11 +4946,52 @@ _CLIP_CLEAR_SQL = (
 )
 
 
+# The completed run records its door; open runs and older rows name it in
+# their timeline (campaignplan.RUNS_SQL_TIMELINE, bridge._DOOR_RUN_SQL).
+_CLIP_CLEAR_PORTAL_EVENT = (
+    "(SELECT e.portal FROM overseer_dungeon_run_event e WHERE e.run_id = r.id "
+    "AND e.portal <> _utf8mb4'' COLLATE utf8mb4_unicode_ci ORDER BY e.id LIMIT 1)"
+)
+_CLIP_CLEAR_PORTALS_SQL = (
+    "SELECT r.id, COALESCE(NULLIF(r.portal_keyword COLLATE utf8mb4_unicode_ci, "  # noqa: S608 - markers contain no user input
+    "_utf8mb4'' COLLATE utf8mb4_unicode_ci), " + _CLIP_CLEAR_PORTAL_EVENT
+    + ") AS portal_keyword FROM overseer_dungeon_run r WHERE r.id IN ({ids})"
+)
+_CLIP_CLEAR_PORTALS_TIMELINE_SQL = (
+    "SELECT r.id, " + _CLIP_CLEAR_PORTAL_EVENT  # noqa: S608 - markers contain no user input
+    + " AS portal_keyword FROM overseer_dungeon_run r WHERE r.id IN ({ids})"
+)
+
+
+def _clip_clear_portals(rd, rows) -> dict:
+    run_ids = sorted({int(row["run_id"]) for row in rows
+                      if int(row["map_id"]) in v2_run.WING_ENCOUNTERS})
+    if not run_ids:
+        return {}
+    ids = ", ".join(["%s"] * len(run_ids))
+    portals = rd.rows(
+        _CLIP_CLEAR_PORTALS_SQL.format(ids=ids), tuple(run_ids),
+        fallback=_CLIP_CLEAR_PORTALS_TIMELINE_SQL.format(ids=ids),
+        what="clip clear run portals",
+    )
+    return {int(row["id"]): str(row.get("portal_keyword") or "") for row in portals}
+
+
+def _clip_clear_matches_wing(row, portals) -> bool:
+    map_id = int(row["map_id"])
+    if map_id not in v2_run.WING_ENCOUNTERS:
+        return True
+    keyword = portals.get(int(row["run_id"]), "")
+    _ids, final = v2_run.wing_encounters(map_id, keyword)
+    return final is not None and final == int(row["subject_id"])
+
+
 def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
     """All credited final-boss kills matched to same-family runs.
 
     None means the deciding read filled its cap, so this scan must write no
-    clear. Final bosses reuse the encounter order already used by run cards.
+    clear. Shared-map kills must match the recorded door's final boss; other
+    final bosses reuse the encounter order already used by run cards.
     """
     maps = sorted({int(map_id) for map_id in maps})
     if not maps:
@@ -4833,30 +5004,36 @@ def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
     final_bosses = {}
     with realmread.Session(_connect) as rd:
         for map_id in maps:
+            wings = v2_run.WING_ENCOUNTERS.get(map_id)
+            if wings:
+                final_bosses[map_id] = {final for _ids, final in wings.values()}
+                continue
             bosses = v2_run._boss_creatures(rd, map_id)
             if bosses:
-                final_bosses[map_id] = int(bosses[-1][0])
+                final_bosses[map_id] = {int(bosses[-1][0])}
         if not final_bosses:
             return []
+        subjects = sorted({entry for bosses in final_bosses.values() for entry in bosses})
         sql = _CLIP_CLEAR_SQL.format(
             members=", ".join(["%s"] * len(roster)),
             leaders=", ".join(["%s"] * len(roster)),
             maps=", ".join(["%s"] * len(final_bosses)),
-            bosses=", ".join(["%s"] * len(final_bosses)),
+            bosses=", ".join(["%s"] * len(subjects)),
         )
         rows = rd.rows(
             sql,
             (*roster, *roster, *sorted(final_bosses),
-             *[final_bosses[m] for m in sorted(final_bosses)], _CLIP_CLEAR_CAP),
+             *subjects, _CLIP_CLEAR_CAP),
             what="clip final-boss clears",
         )
-    if len(rows) >= _CLIP_CLEAR_CAP:
-        log.error(
-            "clip final-boss clears read hit its cap of %d rows; "
-            "no clear is written on this pass",
-            _CLIP_CLEAR_CAP,
-        )
-        return None
+        if len(rows) >= _CLIP_CLEAR_CAP:
+            log.error(
+                "clip final-boss clears read hit its cap of %d rows; "
+                "no clear is written on this pass",
+                _CLIP_CLEAR_CAP,
+            )
+            return None
+        portals = _clip_clear_portals(rd, rows)
     return [
         {
             "map_id": int(row["map_id"]),
@@ -4865,7 +5042,9 @@ def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
             "dungeon": "",
         }
         for row in rows
-        if family_of.get(str(row["character_name"]))
+        if int(row["subject_id"]) in final_bosses.get(int(row["map_id"]), ())
+        and _clip_clear_matches_wing(row, portals)
+        and family_of.get(str(row["character_name"]))
         and family_of.get(str(row["character_name"]))
         == family_of.get(str(row["leader"]))
     ]
@@ -5104,14 +5283,19 @@ def _clip_cursor():
         yield cur
 
 
-def sweep_clips() -> dict:
+def _sweep_partial_uploads() -> int:
+    root = _clips_root()
+    return clipcutter.sweep_partials(root) if root else 0
+
+
+def sweep_clips(*, sweep_partials: bool = True) -> dict:
     """The sweeps that hold whether or not any stream is live: a cutting row
     whose cutter went silent fails, and an expired row loses its file. Without
     a clip folder nothing is deleted and no row is marked. The partial uploads
     a dead process left are removed first: they need no database, so a
     database that is down does not keep them."""
     root = _clips_root()
-    partial = clipcutter.sweep_partials(root) if root else 0
+    partial = clipcutter.sweep_partials(root) if (root and sweep_partials) else 0
     with _connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT NOW() AS now")
         timed_out = clipledger.time_out(cur, now=cur.fetchone()["now"])
@@ -5121,18 +5305,41 @@ def sweep_clips() -> dict:
 
 
 def clip_tick() -> dict:
-    """One timer pass: the scan, then the sweeps, even when the scan fails.
+    """One timer pass: partial uploads first (needs no database), then the
+    DB-locked scan and DB sweeps, even when the scan fails.
 
     A pass that planned, expired, timed out or removed anything logs one line
-    with its counts; a pass that did nothing logs nothing."""
-    scan = None
+    with its counts; a pass that did nothing logs nothing. Holds a non-blocking
+    MySQL GET_LOCK so two replicas starting or ticking together never double-scan
+    or double-delete clips.
+    """
+    partial = _sweep_partial_uploads()
+    logged = False
     try:
-        scan = scan_clips()
-        return scan
-    finally:
-        line = clipledger.tick_line(scan, sweep_clips())
+        with _mysql_lock(_CLIP_SCAN_DB_LOCK, timeout=0):
+            scan = None
+            try:
+                scan = scan_clips()
+                return scan
+            finally:
+                raw = sweep_clips(sweep_partials=False)
+                swept = dict(raw) if isinstance(raw, dict) else {}
+                swept["partial"] = int(swept.get("partial") or 0) + partial
+                logged = True
+                line = clipledger.tick_line(scan, swept)
+                if line:
+                    log.info(line)
+    except LockNotAcquiredError:
+        line = clipledger.tick_line(None, {"partial": partial})
         if line:
             log.info(line)
+        return {}
+    except Exception:
+        if not logged:
+            line = clipledger.tick_line(None, {"partial": partial})
+            if line:
+                log.info(line)
+        raise
 
 
 def start_clip_scanner(every: float = CLIP_SCAN_SECONDS, scan=None,
@@ -6051,7 +6258,7 @@ def _apply_priorities(cur, order: tuple) -> int:
 
 
 
-# --- the console's write path (infra#3345) -----------------------------------
+# --- the console's write path (tracker-b8102c35) -----------------------------------
 #
 # ONE STATEMENT PER COLUMN, LOOKED UP BY NAME. decree.plan_order decides which
 # column and what value; these two tables are the only place a column name
@@ -6290,7 +6497,9 @@ def _apply_order(order) -> int:
 _CLIENT_INVENTORY = (
     "SELECT ci.bag, ci.slot, ci.item AS item_guid, ii.itemEntry AS entry, "
     "ii.count, it.name AS item_name, it.Quality AS quality, it.displayid, "
-    "it.ContainerSlots AS container_slots "
+    "it.ContainerSlots AS container_slots, "
+    # What the page groups the stacks by (vclient.item_category).
+    "it.class AS item_class, it.subclass AS item_subclass "
     "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -6477,7 +6686,7 @@ class Handler(BaseHTTPRequestHandler):
         # query and owns its own method, so adding one is a row in the table
         # at the foot of this class - not another branch here. The chain this
         # replaced had reached eight and tripped the complexity cap when
-        # /api/watch landed (infra#2663).
+        # /api/watch landed (tracker-875b3bee).
         path = self.path.split("?", 1)[0]
         handler = self.GET_ROUTES.get(path)
         if handler is None:
@@ -6496,7 +6705,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
-                    self._v2(path, parse_qs(urlsplit(self.path).query))
+                    # Keep explicit empty v3 filters so validation can
+                    # refuse them before a scoped request widens.
+                    self._v2(path, parse_qs(urlsplit(self.path).query,
+                                            keep_blank_values=path in (
+                                                "/api/v3/chat",
+                                                "/api/v3/council",
+                                                "/api/v3/feed")))
                 return
             self._send(404, "text/plain", b"not found")
             return
@@ -6539,7 +6754,7 @@ class Handler(BaseHTTPRequestHandler):
         if r.status == 502:
             log.warning("model viewer: upstream failed for %s", path)
         elif r.status == 404:
-            # THE FAILURE THAT HIDES (infra#3510), and the reason this line
+            # THE FAILURE THAT HIDES (tracker-be9bde81), and the reason this line
             # exists at all. The viewer asks for one metadata file per worn
             # piece and, when it does not get one, drops that piece and draws
             # the rest without raising anything: a character whose legs and
@@ -6743,7 +6958,7 @@ class Handler(BaseHTTPRequestHandler):
         A failed read is _answer's 503: the page shows its stale banner on
         failed polls, so a dead database reads as "stale", never a blank page.
         """
-        return 200, build_payload(_fetch_rows(), GEO)
+        return 200, map_read()
 
     @_get_route("family query failed")
     def _family(query: dict, ctx) -> tuple[int, dict]:
@@ -6956,15 +7171,7 @@ class Handler(BaseHTTPRequestHandler):
         # A failed read answers 503 (_answer).
         # The Chronicle keeps the list it has drawn and says it may be
         # stale, like every other poll on the page.
-        fetched = _fetch_loot()
-        council = fetched.get("council_rows") or []
-        payload = lootstory.build_loot(
-            fetched["rows"], ZONE_NAMES,
-            items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
-            council=lootcouncil.by_item_guid(council),
-            clips=fetched.get("clips"))
-        payload["council"] = lootcouncil.board(council)
-        return 200, payload
+        return 200, loot_read(_ctx, include_council=True)
 
     @_get_route("thought query failed")
     def _thoughts(query: dict, _ctx) -> tuple[int, dict]:
@@ -7503,7 +7710,7 @@ class Handler(BaseHTTPRequestHandler):
             # THE ROW ID, so a caller can follow what became of the order
             # instead of assuming. Queued is not delivered, and delivered is
             # not applied; the decree console reads all three off the row
-            # this names (infra#2819).
+            # this names (tracker-87655cde).
             "command_id": row_id,
         }).encode())
 
@@ -7554,21 +7761,22 @@ class Handler(BaseHTTPRequestHandler):
             # socket, which is a queue nobody asked for on a page polled every
             # ten seconds.
             with _DECREE_LOCK:
-                _note_module_crossing()
-                roster_rows = _fetch_roster_rows()
-                members, guild_names = (
-                    _fetch_guild_members(request.get("guild"))
-                    if request.get("section") == decree.MUSTER
-                    else ([], {})
-                )
-                facts = (
-                    _fetch_guildrun_facts(request.get("guild"))
-                    if request.get("section") == decree.GUILDRUN
-                    else {}
-                )
-                order = decree.plan_order(request, roster_rows, members, guild_names,
-                                          guild_facts=facts)
-                changed = 0 if order.refusal else _apply_order(order)
+                with _mysql_lock(_DECREE_DB_LOCK, _DB_LOCK_TIMEOUT_SECONDS):
+                    _note_module_crossing()
+                    roster_rows = _fetch_roster_rows()
+                    members, guild_names = (
+                        _fetch_guild_members(request.get("guild"))
+                        if request.get("section") == decree.MUSTER
+                        else ([], {})
+                    )
+                    facts = (
+                        _fetch_guildrun_facts(request.get("guild"))
+                        if request.get("section") == decree.GUILDRUN
+                        else {}
+                    )
+                    order = decree.plan_order(request, roster_rows, members, guild_names,
+                                              guild_facts=facts)
+                    changed = 0 if order.refusal else _apply_order(order)
             if order.refusal:
                 log.info("decree: refused section=%r", order.section)
                 self._send(400, "application/json", json.dumps({
@@ -7583,6 +7791,9 @@ class Handler(BaseHTTPRequestHandler):
                      order.section, order.asked, changed)
             self._send(200, "application/json",
                        json.dumps(decree.order_result(order, changed)).encode())
+        except LockNotAcquiredError:
+            log.warning("decree order refused: lock %r busy", _DECREE_DB_LOCK)
+            self._send(503, "application/json", b'{"error": "order busy, retry"}')
         except Exception:
             # Same contract as every other endpoint, and it matters on a write
             # more than on a read: a console that reported an order it could
@@ -7832,7 +8043,7 @@ class Handler(BaseHTTPRequestHandler):
     def _party_status(_query: dict, _ctx) -> tuple[int, dict]:
         """GET /api/party-status - one line the in-game addon can render.
 
-        infra#3334. The party frames in five game clients say who the family
+        tracker-3c663ece. The party frames in five game clients say who the family
         are and nothing about what they are doing. This is the half of that
         answer no client can see for itself; the other half - dead, offline,
         out of sight, fighting, out of range - the addon observes and needs
@@ -8215,10 +8426,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 with _SPECTATE_RECOVER_LOCK:
-                    row = _watcher_stream_row(_fetch_streams())
-                    verdict = director.recovery_verdict(row, time.time())
-                    if verdict.queue:
-                        _request_stream(director.WATCHER_NAME, stream.CAM)
+                    with _mysql_lock(
+                        _SPECTATE_RECOVER_DB_LOCK, _DB_LOCK_TIMEOUT_SECONDS
+                    ):
+                        row = _watcher_stream_row(_fetch_streams())
+                        verdict = director.recovery_verdict(row, time.time())
+                        if verdict.queue:
+                            _request_stream(director.WATCHER_NAME, stream.CAM)
                 self._send(200, "application/json", json.dumps({
                     "ok": True,
                     "recovering": True,
@@ -8226,6 +8440,14 @@ class Handler(BaseHTTPRequestHandler):
                     "retry_in": verdict.retry_in,
                     "estimate_seconds": verdict.estimate_seconds,
                 }).encode())
+            except LockNotAcquiredError:
+                log.warning(
+                    "spectate recovery refused: lock %r busy",
+                    _SPECTATE_RECOVER_DB_LOCK,
+                )
+                self._send(
+                    503, "application/json", b'{"error": "recovery busy, retry"}'
+                )
             except Exception:
                 log.exception("spectate recovery failed")
                 self._send(503, "application/json", b'{"error": "world unreachable"}')
@@ -8651,7 +8873,7 @@ class Handler(BaseHTTPRequestHandler):
 
     GET_ROUTES = {
         # First, because it is the question every other row here answers
-        # inside of (quadseven/mod-overseer#184).
+        # inside of (tracker-996c0da9).
         "/api/realm": _realm,
         "/api/map": _map,
         "/api/family": _family,

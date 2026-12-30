@@ -484,7 +484,9 @@ class TheTakeQueueWaitsForTheWalk(unittest.TestCase):
         is worth here, because a reader who finds it and stops reading would
         conclude the rows recover on their own."""
         self.assertIn("MailRefusalRetryable", self.doc)
-        self.assertIn("mod-overseer#230", self.doc)
+        # The recorded private work item's provenance token; the docstring it
+        # pins was scrubbed (#4055 chunk 3), and the token is stable.
+        self.assertIn("tracker-f0240794", self.doc)
         self.assertIn("GIVE_RETRY_MINUTES", self.doc)
 
     def test_a_lost_town_slot_does_not_starve_takers_already_at_a_mailbox(self):

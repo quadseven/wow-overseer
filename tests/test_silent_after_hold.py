@@ -11,6 +11,9 @@ The silence clock must restart when a family comes back from a hold, and still
 fire when a family is genuinely on the job and nothing happens.
 """
 
+import calendar
+import re
+import sqlite3
 import types
 import unittest
 
@@ -215,7 +218,7 @@ class ARestartDoesNotForgetTheHold(unittest.TestCase):
         self.assertIsNone(check(HEAD, NAMES))
 
 
-class TheLastOrderOffTheDoorQuery(unittest.TestCase):
+class TheHoldOffTheDoorQuery(unittest.TestCase):
     def setUp(self):
         self.seen = []
         test = self
@@ -251,16 +254,180 @@ class TheLastOrderOffTheDoorQuery(unittest.TestCase):
             {"_connect": Conn, "pymysql": driver, "log": None},
         )["_off_dungeon_job_seconds"]
 
-    def test_it_reads_applied_job_orders_that_are_not_a_dungeon_job(self):
+    def test_it_reads_applied_job_orders_and_the_dungeon_orders_that_end_a_hold(self):
         self.assertEqual(1920, self.fn(["Tug", "Ot"]))
         ((sql, args),) = self.seen
-        self.assertEqual(["Tug", "Ot"], args)
+        self.assertEqual(["Tug", "Ot", "Tug", "Ot"], args)
+        self.assertEqual(4, sql.count("%s"))
         self.assertIn("kind = 'job'", sql)
         self.assertIn("status = 'applied'", sql)
         self.assertIn("command <> 'dungeon'", sql)
         self.assertIn("command NOT LIKE 'dungeon:%%'", sql)
-        self.assertEqual(2, sql.count("%s"))
+        self.assertIn("command = 'dungeon' OR command LIKE 'dungeon:%%'", sql)
 
     def test_no_names_reads_nothing(self):
         self.assertIsNone(self.fn([]))
         self.assertEqual([], self.seen)
+
+
+# The ticket's example clock times, on an invented day: the hold starts at
+# 18:10:35 with the family's orders off the door, ends at 19:25:57 with the
+# orders back on it, and a pass reading at 20:20:44 -- right after a bridge
+# restart, when the orders in the table are the only memory left -- has seen
+# the family on the job for 54 min 47 s, not the 2 h 10 min 9 s the off order
+# spans.
+HOLD_DAY = (2027, 2, 3)
+
+
+def _at(hour, minute, second=0):
+    return calendar.timegm(HOLD_DAY + (hour, minute, second))
+
+
+class HoldCursor:
+    """The reader reads one dict per fetchone, or None. The cursor takes the
+    reader's MySQL in SQLite's words, as test_command_log_reads.as_sqlite
+    does: TIMESTAMPDIFF to the day's seconds, and the driver's placeholders."""
+
+    def __init__(self, db):
+        self.cur = db.cursor()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, args):
+        sql = re.sub(r"TIMESTAMPDIFF\(SECOND, (.+?), NOW\(\)\)", r"NOW() - \1", sql)
+        self.cur.execute(sql.replace("%s", "?"), tuple(args))
+
+    def fetchone(self):
+        row = self.cur.fetchone()
+        if row is None:
+            return None
+        return {key: row[i] for i, key in enumerate(row.keys())}
+
+
+class HoldLog:
+    """overseer_command in memory, as the hold reader sees it: the reader's
+    own index, and MySQL's clock functions answered locally."""
+
+    def __init__(self, now):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(
+            "CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, "
+            "command DEFAULT '', kind DEFAULT '', status DEFAULT '', "
+            "created_at INTEGER);"
+            "CREATE INDEX idx_target_created "
+            "ON overseer_command (target_name, created_at);"
+        )
+        self.db.create_function("NOW", 0, lambda: now)
+
+    def add(self, name, command, status, at):
+        self.db.execute(
+            "INSERT INTO overseer_command (target_name, command, kind, status, "
+            "created_at) VALUES (?, ?, 'job', ?, ?)",
+            (name, command, status, at),
+        )
+
+    def hold_seconds(self, names):
+        # Only err.MySQLError is read; a stub keeps the driver out of this test.
+        driver = types.SimpleNamespace(err=types.SimpleNamespace(MySQLError=Exception))
+
+        class Conn:
+            def __init__(self, db):
+                self.db = db
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def cursor(self):
+                return HoldCursor(self.db)
+
+        return _load(
+            ["_off_dungeon_job_seconds"],
+            {"_connect": lambda: Conn(self.db), "pymysql": driver, "log": None},
+        )["_off_dungeon_job_seconds"](names)
+
+
+class TheHoldEndsWhereTheFamilyComesBackOn(unittest.TestCase):
+    """#2210: the reader took the newest order OFF the dungeon job as the end
+    of the family's time off it, so a family taken off at 18:10:35 and put
+    back on at 19:25:57 read -- after a restart at 20:20:44, when the job
+    orders in the table are the only memory left -- as 2 h 10 min off the
+    door, and the door was left about an hour into its time back on. The hold
+    ends with the first applied dungeon order after the last off order: the
+    order that put the family back ON, not the one that took it OFF."""
+
+    def setUp(self):
+        self.log = HoldLog(_at(20, 20, 44))
+        self.addCleanup(self.log.db.close)
+
+    def held_off(self, when=None):
+        for name in NAMES:
+            self.log.add(name, "town run", "applied", when or _at(18, 10, 35))
+
+    def test_the_order_that_put_the_family_back_on_ends_the_hold(self):
+        self.held_off()
+        for name in NAMES:
+            self.log.add(name, "dungeon:example-door", "applied", _at(19, 25, 57))
+        self.assertEqual(3287, self.log.hold_seconds(NAMES))  # 19:25:57 -> 20:20:44
+
+    def test_an_on_order_written_just_before_the_off_order_in_the_same_second(
+        self,
+    ):
+        # created_at holds whole seconds. The put-back written just before
+        # the off order in that second did not end the hold that the off
+        # order started: the bound is the off order's id, and ids grow.
+        for name in NAMES:
+            self.log.add(name, "dungeon:example-door", "applied", _at(18, 10, 35))
+            self.log.add(name, "town run", "applied", _at(18, 10, 35))
+            self.log.add(name, "dungeon:example-door", "applied", _at(19, 25, 57))
+        self.assertEqual(3287, self.log.hold_seconds(NAMES))  # 19:25:57 -> 20:20:44
+
+    def test_with_no_off_order_there_is_no_hold(self):
+        # Old dungeon orders alone give None: the bound looks for the newest
+        # off order's id and finds none, so no row passes and the aggregate
+        # is empty. The bound compares id with id on both sides, the same
+        # whole numbers in every engine, with no date standing in for NULL.
+        for name in NAMES:
+            self.log.add(name, "dungeon:example-door", "applied", _at(9, 0, 0))
+        self.assertIsNone(self.log.hold_seconds(NAMES))
+
+    def test_an_empty_table_reads_no_hold(self):
+        self.assertIsNone(self.log.hold_seconds(NAMES))
+
+    def test_an_off_order_with_no_dungeon_order_after_it_is_still_the_hold(self):
+        self.held_off()
+        self.assertEqual(7809, self.log.hold_seconds(NAMES))  # 18:10:35 -> 20:20:44
+
+    def test_several_off_and_on_orders_in_turn_read_from_the_last_put_back(self):
+        story = (
+            ("town run", "applied", _at(15, 0, 0)),
+            ("quest", "applied", _at(15, 5, 0)),
+            ("dungeon:example-door", "applied", _at(16, 0, 0)),
+            ("town run", "applied", _at(17, 0, 0)),
+            ("dungeon", "applied", _at(19, 25, 57)),
+        )
+        for name in NAMES:
+            for command, status, when in story:
+                self.log.add(name, command, status, when)
+        self.assertEqual(3287, self.log.hold_seconds(NAMES))  # 19:25:57 -> 20:20:44
+
+    def test_a_put_back_refused_or_never_delivered_does_not_end_the_hold(self):
+        self.held_off()
+        for name in NAMES:
+            self.log.add(name, "dungeon:example-door", "error", _at(18, 40, 0))
+            self.log.add(name, "dungeon:example-door", "pending", _at(19, 0, 0))
+        self.assertEqual(7809, self.log.hold_seconds(NAMES))  # still off at 20:20:44
+
+    def test_a_refused_put_back_then_a_delivered_one_ends_at_the_delivered_one(self):
+        self.held_off()
+        for name in NAMES:
+            self.log.add(name, "dungeon:example-door", "error", _at(18, 40, 0))
+            self.log.add(name, "dungeon:example-door", "applied", _at(19, 25, 57))
+        self.assertEqual(3287, self.log.hold_seconds(NAMES))  # 19:25:57 -> 20:20:44

@@ -16,7 +16,7 @@ import unittest
 import classquest
 import guildjobs
 import questers
-from test_questers import giver, mirra, quest, world
+from test_questers import giver, mirra, quest, spawn, world
 
 DARKSHORE = 148
 WALL = "no transport the module knows sails from this map to that map for this faction"
@@ -127,6 +127,27 @@ class TheRefusalBackoff(unittest.TestCase):
         self.assertIsNotNone(plan(walks=[walk_refused(2)]).boat)
 
 
+def across_the_shore():
+    """(world, a quester on the island whose held quest is on the mainland)."""
+    cat = world(
+        extra_quests=[
+            quest(40, DARKSHORE, 4, kill=140, count=1, title="Darkshore Fish")
+        ],
+        extra_givers=[
+            giver(40, "start", 1040, 140, *MAINLAND_GIVER, map_id=1),
+            giver(40, "end", 1040, 140, *MAINLAND_GIVER, map_id=1),
+        ],
+        extra_spawns=[spawn(2040, 140, *MAINLAND_GIVER, level=4, map_id=1)],
+    )
+    member = isle(
+        zone_id=DARKSHORE,
+        quest_log={40: questers.STATUS_INCOMPLETE},
+        quest_progress={40: 0},
+        quest_objectives={40: {}},
+    )
+    return cat, member
+
+
 class TheHold(unittest.TestCase):
     def test_a_boat_the_module_refused_for_good_holds_the_move_with_a_name(self):
         p = plan(boats=[boat_refused(30)])
@@ -153,6 +174,121 @@ class TheHold(unittest.TestCase):
         p = plan(boats=[young])
         self.assertIsNone(p.boat)
         self.assertIsNone(p.move)
+
+    def test_a_long_boat_hold_does_not_count_toward_the_quest_stall(self):
+        cat, member = across_the_shore()
+        clock = questers.Clock()
+
+        for minute in range(0, questers.STALL_SECONDS // 60 + 1, 5):
+            crossings = guildjobs.recent_from_rows([boat_refused(30 + minute)])
+            p = questers.plan(
+                cat,
+                member,
+                clock,
+                minute * 60.0,
+                last_quest=40,
+                crossings=crossings,
+            )
+            self.assertEqual(p.broken, (), minute)
+
+        self.assertLess(clock.played("Mirra", 40), questers.STALL_SECONDS)
+
+        first_hold = questers.Clock()
+        almost_stalled = {
+            "Mirra:40": [
+                [questers.STATUS_INCOMPLETE, 0],
+                questers.STALL_SECONDS - 30,
+                0,
+            ]
+        }
+        first_hold.load(almost_stalled)
+        p = questers.plan(
+            cat,
+            member,
+            first_hold,
+            60.0,
+            last_quest=40,
+            crossings=guildjobs.recent_from_rows([boat_refused(30)]),
+        )
+        self.assertEqual(p.broken, ())
+        self.assertIn("no boat step available", p.line)
+        self.assertEqual(first_hold.played("Mirra", 40), questers.STALL_SECONDS - 30)
+
+        clock_without_hold = questers.Clock()
+        clock_without_hold.load(almost_stalled)
+        p = questers.plan(cat, member, clock_without_hold, 60.0, last_quest=40)
+        self.assertEqual([row.quest for row in p.broken], [40])
+
+    def almost_stalled(self, **over):
+        """A plan whose pass takes the clock past the stall limit, and the clock."""
+        cat, member = across_the_shore()
+        clock = questers.Clock()
+        value = [questers.STATUS_INCOMPLETE, 0]
+        clock.load({"Mirra:40": [value, questers.STALL_SECONDS - 30, 0]})
+        p = questers.plan(cat, member, clock, 60.0, last_quest=40, **over)
+        return p, clock
+
+    def test_a_boat_held_for_a_free_crossing_or_a_wait_pauses_the_clock(self):
+        ride = classquest.ride_command(1, *classquest.ISLAND_BOAT_STOP)
+        holds = {
+            "no crossing free": {"no_boat": True},
+            "ran out of time": {"waits": {ride: "waits after a failed ride"}},
+        }
+        for name, over in holds.items():
+            with self.subTest(hold=name):
+                p, clock = self.almost_stalled(**over)
+                self.assertEqual(p.broken, ())
+                self.assertIsNone(p.boat)
+                self.assertEqual(clock.played("Mirra", 40), questers.STALL_SECONDS - 30)
+
+    def test_a_stalled_quest_whose_boat_can_sail_is_still_abandoned(self):
+        p, clock = self.almost_stalled()
+        self.assertEqual([row.quest for row in p.broken], [40])
+        self.assertEqual(p.move.kind, classquest.ABANDON)
+        self.assertEqual(clock.played("Mirra", 40), questers.STALL_SECONDS + 30)
+
+    def test_play_between_two_boat_holds_counts_toward_the_quest_stall(self):
+        """The boat is held on every second pass. The time after a held pass
+        is a hold, the time after a free one is play, and the play alone
+        reaches the limit."""
+        cat, member = across_the_shore()
+        clock = questers.Clock()
+        step = 300
+        free_passes = questers.STALL_SECONDS // step
+        first_broken = None
+        for n in range(4 * free_passes):
+            p = questers.plan(
+                cat,
+                member,
+                clock,
+                float(n * step),
+                last_quest=40,
+                no_boat=n % 2 == 1,
+            )
+            self.assertEqual(p.boat is None, n % 2 == 1 or bool(p.broken), n)
+            if p.broken:
+                first_broken = n
+                break
+        self.assertEqual(first_broken, 2 * free_passes - 1)
+        self.assertEqual(clock.played("Mirra", 40), questers.STALL_SECONDS)
+
+    def test_a_hold_keeps_the_play_before_it_on_the_clock(self):
+        clock = questers.Clock()
+        for now in (0.0, 60.0, 120.0):
+            clock.observe("Mirra", 40, (1, 0), now, True)
+        clock.pause("Mirra", 40, 120.0)
+        self.assertEqual(clock.played("Mirra", 40), 120.0)
+        clock.observe("Mirra", 40, (1, 0), 500.0, True)
+        self.assertEqual(clock.played("Mirra", 40), 120.0)
+        clock.observe("Mirra", 40, (1, 0), 560.0, True)
+        self.assertEqual(clock.played("Mirra", 40), 180.0)
+
+    def test_a_boat_hold_on_an_unobserved_quest_leaves_the_clock_empty(self):
+        clock = questers.Clock()
+        clock.pause("Mirra", 40, 60.0)
+        self.assertEqual(clock.dump(), {})
+        self.assertEqual(clock.played("Mirra", 40), 0.0)
+        self.assertEqual(clock.observe("Mirra", 40, (1, 0), 120.0, True), 0.0)
 
 
 if __name__ == "__main__":

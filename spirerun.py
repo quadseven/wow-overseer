@@ -24,10 +24,12 @@ talks to MySQL. bridge.py runs the statements named here.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import campaignplan
 import campaignqueue
+import jobs
 import raidroles
 import raidrun
 
@@ -51,6 +53,14 @@ DEATH_KNIGHT = 6
 CEILING_SECONDS = 4 * 3600
 AFTER_CLEAR_SECONDS = 7 * 86400
 AFTER_FAILURE_SECONDS = 86400
+# A RAID THAT NEVER GOT IN HAS NOTHING TO REST FROM (#2571). The day's rest is
+# for a night of wipes. A raid whose head missed the door only walked, and a
+# day's wait per missed walk left a whole guild with one try a day. Three hours
+# leave the family its trip to town between two tries.
+AFTER_NO_ENTRY_SECONDS = 3 * 3600
+# A missed quorum waits 90 minutes counted from when the module ended the order
+# (quorum_ended_at), keeping AFTER_NO_ENTRY_SECONDS for other no-entry ends.
+AFTER_NO_QUORUM_SECONDS = 90 * 60
 # A PERSON'S STOP STICKS. The run starts itself while nobody is watching, so a
 # cancelled entry holds the family's next order for a week from the cancel.
 AFTER_CANCEL_SECONDS = 7 * 86400
@@ -70,6 +80,15 @@ _CLEARED = (
     "AND e.kind = 'cleared' AND e.created_at >= q.started_at"
 )
 
+# Whether the raid went in at all: the module writes one ENTER phase row.
+_ENTERED = (
+    "EXISTS(SELECT 1 FROM overseer_dungeon_run_event i WHERE "
+    "i.family = q.family COLLATE utf8mb4_unicode_ci "
+    "AND i.kind = 'phase' AND i.phase = 'ENTER' "
+    "AND i.created_at >= q.started_at "
+    "AND i.created_at <= q.finished_at) AS entered, "
+)
+
 # A CANCEL THAT CAME WITH A PERSON'S NEW QUEUE IS A REPLACE, NOT A STOP. A
 # person's queue order replaces the family's whole pending queue
 # (campaignqueue.CANCEL_SQL, then the new entries, in one bridge call), so the
@@ -86,12 +105,33 @@ _REPLACED = (
     "AND q.finished_at + INTERVAL 10 SECOND) AS replaced"
 )
 
+# WHEN THE MODULE ENDS AN ORDER FOR NO QUORUM (#2571). mod-overseer writes a
+# phase=IDLE event whose detail ends with this phrase (overseer_decisions.cpp)
+# and holds IDLE permanently until a new order is given. A wipe also returns to
+# IDLE, without this suffix, because the module re-forms after sickness.
+ORDER_ENDED = "the order ends"
+_QUORUM_ENDED_AT = (
+    "(SELECT UNIX_TIMESTAMP(e.created_at) FROM overseer_dungeon_run_event e WHERE "  # noqa: S608 - constant fragments only
+    "e.family = q.family COLLATE utf8mb4_unicode_ci "
+    "AND e.kind = 'phase' AND e.phase = 'IDLE' "
+    "AND SUBSTR(e.detail, -%d) = '%s' "
+    "AND e.created_at >= q.started_at "
+    "AND e.created_at <= q.finished_at "
+    "AND NOT EXISTS (SELECT 1 FROM overseer_dungeon_run_event a WHERE "
+    "a.family = e.family AND a.id > e.id AND a.created_at <= q.finished_at "
+    "AND a.kind = 'phase' AND a.phase IN ('FORM', 'ENTER')) "
+    "ORDER BY e.id DESC LIMIT 1) AS quorum_ended_at" % (len(ORDER_ENDED), ORDER_ENDED)
+)
+
 # The last entry this module wrote and did not take back itself, newest first.
 LAST_SQL = (
     "SELECT q.id, q.status, UNIX_TIMESTAMP(q.finished_at) AS finished_at, "  # noqa: S608 - constant fragments only
     + _CLEARED
     + " AND e.created_at <= q.finished_at) AS cleared, "
+    + _ENTERED
     + _REPLACED
+    + ", "
+    + _QUORUM_ENDED_AT
     + " FROM overseer_dungeon_queue q WHERE q.family = %s AND q.keyword = %s "
     "AND q.source = %s AND q.status IN ('done', 'cancelled') "
     "ORDER BY q.id DESC LIMIT 1"
@@ -101,21 +141,45 @@ LAST_SQL = (
 # head cannot reach held both families for a whole ceiling on 2026-12-06, with
 # the run walking back and forth at Blackrock Mountain (#3805).
 RESTAGES_TO_END = 2
+# ONLY THE MISSES SINCE THE HEAD WAS LAST AT THE DOOR (#2571). A late head still
+# arrives while the raid rests, and counting the walks it missed before ended
+# the order with the raid's head at staging. The module says the arrival in this
+# phase row, or goes straight in with an ENTER row.
+HEAD_ARRIVED = "RESTAGE -> ASSEMBLE: the head reached staging"
 _RESTAGES = (
-    "(SELECT COUNT(*) FROM overseer_dungeon_run_event e WHERE "
+    "(SELECT COUNT(*) FROM overseer_dungeon_run_event e WHERE "  # noqa: S608 - constant fragments only
     "e.family = q.family COLLATE utf8mb4_unicode_ci "
     "AND e.kind = 'phase' AND e.phase = 'RESTAGE' "
-    "AND e.created_at >= q.started_at)"
+    "AND e.created_at >= q.started_at "
+    "AND NOT EXISTS (SELECT 1 FROM overseer_dungeon_run_event a WHERE "
+    "a.family = e.family AND a.id > e.id AND a.kind = 'phase' "
+    "AND (a.phase = 'ENTER' OR SUBSTR(a.detail, 1, %d) = '%s')))"
+    % (len(HEAD_ARRIVED), HEAD_ARRIVED)
+)
+_QUORUM_ENDED = (
+    "EXISTS(SELECT 1 FROM overseer_dungeon_run_event e WHERE "  # noqa: S608 - constant fragments only
+    "e.family = q.family COLLATE utf8mb4_unicode_ci "
+    "AND e.kind = 'phase' AND e.phase = 'IDLE' "
+    "AND SUBSTR(e.detail, -%d) = '%s' "
+    "AND e.created_at >= q.started_at "
+    "AND NOT EXISTS (SELECT 1 FROM overseer_dungeon_run_event a WHERE "
+    "a.family = e.family AND a.id > e.id "
+    "AND a.kind = 'phase' AND a.phase IN ('FORM', 'ENTER')))"
+    % (len(ORDER_ENDED), ORDER_ENDED)
 )
 # The standing entry: how long it has run, how long since it was written,
-# whether it has a clear, and how often its head failed the door walk.
+# whether it has a clear, how often its head failed the door walk since it
+# last stood at the door, and whether the module already ended the order for
+# want of a quorum.
 STANDING_SQL = (
     "SELECT TIMESTAMPDIFF(SECOND, q.started_at, NOW()) AS age, "  # noqa: S608 - constant fragments only
     "TIMESTAMPDIFF(SECOND, q.created_at, NOW()) AS queued_age, "
     + _CLEARED
     + ") AS cleared, "
     + _RESTAGES
-    + " AS restages FROM overseer_dungeon_queue q WHERE q.id = %s"
+    + " AS restages, "
+    + _QUORUM_ENDED
+    + " AS quorum_ended FROM overseer_dungeon_queue q WHERE q.id = %s"
 )
 SHIFT_SQL = (
     "UPDATE overseer_dungeon_queue SET position = position + 1 "
@@ -163,11 +227,62 @@ class Last:
     cancelled: bool = False
     # Cancelled by a person's queue order that wrote new entries with it.
     replaced: bool = False
+    # Whether the raid went through its door. True when nobody read it, so a
+    # read without the answer keeps the longer wait.
+    entered: bool = True
+    # When the module ended the order for want of a quorum (epoch seconds), or None.
+    quorum_ended_at: float | None = None
 
     @property
     def stopped(self) -> bool:
         """A person's stop: cancelled, and no new queue came with the cancel."""
         return self.cancelled and not self.replaced
+
+    @property
+    def _missed_quorum(self) -> bool:
+        return (
+            not self.stopped
+            and not self.cleared
+            and not self.entered
+            and self.quorum_ended_at is not None
+        )
+
+    @property
+    def wait_since(self) -> float:
+        """Epoch seconds the cooldown counts from (module end on missed quorum)."""
+        if self._missed_quorum and self.quorum_ended_at is not None:
+            return self.quorum_ended_at
+        return self.finished_at
+
+    @property
+    def wait(self) -> int:
+        """Seconds from its end until the next order may be written.
+
+        A replace waits out the run's own outcome: the person's new entries
+        already stand in front of this order (_stands_ahead).
+        """
+        if self.stopped:
+            return AFTER_CANCEL_SECONDS
+        if self.cleared:
+            return AFTER_CLEAR_SECONDS
+        if self._missed_quorum:
+            return AFTER_NO_QUORUM_SECONDS
+        return AFTER_FAILURE_SECONDS if self.entered else AFTER_NO_ENTRY_SECONDS
+
+
+def last_of(done: dict | None) -> Last | None:
+    """The Last of a LAST_SQL row, or None when there is no such row."""
+    if not done:
+        return None
+    q_at = done.get("quorum_ended_at")
+    return Last(
+        float(done["finished_at"] or 0),
+        bool(done["cleared"]),
+        done["status"] == "cancelled",
+        bool(done.get("replaced")),
+        bool(done.get("entered", True)),
+        float(q_at) if q_at is not None else None,
+    )
 
 
 def _seat_of(member: dict) -> str:
@@ -213,7 +328,8 @@ def _class(member: dict) -> int:
 
 
 def _pool(rows: list, family: list) -> list:
-    """The guild's natural members at the floor, highest level first."""
+    """The guild's natural members at the floor: who can reach the door first
+    (`with_reach`), then the highest level, then the nearest."""
     fits = [
         m
         for m in rows
@@ -221,7 +337,50 @@ def _pool(rows: list, family: list) -> list:
         and _level(m) >= FLOOR
         and _class(m) != DEATH_KNIGHT
     ]
-    return sorted(fits, key=lambda m: (-_level(m), str(m.get("name"))))
+
+    def key(member: dict) -> tuple:
+        rank, yards = member.get("reach") or (0, 0.0)
+        return rank, -_level(member), yards, str(member.get("name"))
+
+    return sorted(fits, key=key)
+
+
+# How well a member can get to the door, best first. The raid needs all ten, so
+# a member inside another run is a seat that stays empty.
+COMING, FREE_THERE, BUSY_THERE, OVERSEAS, IN_A_RUN, UNSEEN = range(6)
+_CONTINENTS = frozenset({0, 1, 530, 571})
+
+
+def _reach(place: dict | None, door, coming, busy) -> tuple:
+    """(rank, yards to the door's stone) of one member's snapshot row."""
+    if place is None or place.get("map_id") is None:
+        return UNSEEN, math.inf
+    name, map_id = str(place["name"]), int(place["map_id"])
+    if map_id not in _CONTINENTS or int(place.get("group_leader") or 0):
+        return IN_A_RUN, math.inf
+    if map_id != int(door.map_id):
+        return OVERSEAS, math.inf
+    yards = math.hypot(
+        float(place.get("x") or 0) - float(door.x),
+        float(place.get("y") or 0) - float(door.y),
+    )
+    if name in coming:
+        return COMING, yards
+    return (BUSY_THERE if name in busy else FREE_THERE), yards
+
+
+def with_reach(members: list, places: list, door, coming=(), busy=()) -> list:
+    """The members, each with `reach`, which `_pool` picks by.
+
+    `places` are the fresh snapshot rows, `door` the meeting stone beside the
+    raid's door, `coming` who already walks to that stone for this order or
+    stands there, `busy` who another errand holds.
+    """
+    at = {str(row["name"]): row for row in places}
+    return [
+        dict(m, reach=_reach(at.get(str(m.get("name"))), door, coming, busy))
+        for m in members
+    ]
 
 
 def _fill_role(placed: list, pool: list, seat: str, wanted: int) -> str:
@@ -293,7 +452,9 @@ def order_slot(
 
     NEVER OVER A RUNNING CAMPAIGN OR A PERSON'S ORDER. Those keep their turn
     and this sits behind them, in front of what a planner queued, which only
-    waits a turn. Nothing is cancelled either way.
+    waits a turn. A running planner campaign without a goal item (and not a
+    step-down) yields to the queued raid once its current run ends
+    (campaignqueue.step); a person's order keeps its full turn.
     """
     if any(
         str(r.get("keyword")) == keyword
@@ -301,15 +462,8 @@ def order_slot(
         for r in rows
     ):
         return None
-    if last is not None:
-        # A replace waits out the run's own outcome: the person's new entries
-        # already stand in front of this order (_stands_ahead).
-        if last.stopped:
-            wait = AFTER_CANCEL_SECONDS
-        else:
-            wait = AFTER_CLEAR_SECONDS if last.cleared else AFTER_FAILURE_SECONDS
-        if now - last.finished_at < wait:
-            return None
+    if last is not None and now - last.wait_since < last.wait:
+        return None
     ahead = _stands_ahead(rows)
     behind = [r for r in rows if r not in ahead]
     if ahead:
@@ -346,15 +500,16 @@ def held_line(reason: str) -> str:
 def wait_line(last: Last, now: float) -> str:
     """Why the order waits out the family's last entry, and for how long."""
     if last.stopped:
-        what, wait = "its last order was cancelled by a person", AFTER_CANCEL_SECONDS
+        what = "its last order was cancelled by a person"
     elif last.replaced and not last.cleared:
         what = "its last order was replaced by a person's queue and did not clear"
-        wait = AFTER_FAILURE_SECONDS
     elif last.cleared:
-        what, wait = "its last run cleared", AFTER_CLEAR_SECONDS
+        what = "its last run cleared"
+    elif last.entered:
+        what = "its last run did not clear"
     else:
-        what, wait = "its last run did not clear", AFTER_FAILURE_SECONDS
-    return "waits: %s, %s left" % (what, _span(wait - (now - last.finished_at)))
+        what = "its last raid never went in"
+    return "waits: %s, %s left" % (what, _span(last.wait - (now - last.wait_since)))
 
 
 def behind_line(rows: list, slot: Slot) -> str:
@@ -384,22 +539,37 @@ def withdrawal(rows: list, short: str, queued_age_seconds: float) -> int | None:
     return None
 
 
-def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
-    """The campaignqueue.Move that ends this module's standing entry, or None.
+def ending(
+    rows: list,
+    cleared: bool,
+    age_seconds: float,
+    restages: int = 0,
+    keyword: str = KEYWORD,
+    source: str = SOURCE,
+    quorum_ended: bool = False,
+):
+    """The campaignqueue.Move that ends a raid's own standing entry, or None.
 
-    It ends on a clear, at the night's ceiling, or once the head has failed
-    the door walk RESTAGES_TO_END times. An operator's own order is left to
-    the operator. The next pass starts the family's next entry, because the
-    head row has moved on. Ended without a clear, the next order waits out
-    AFTER_FAILURE_SECONDS.
+    `keyword` and `source` name the raid and the self-order's writer: this
+    module's, or mcorder's for Molten Core.
+
+    It ends on a clear, when the module ended the order for want of a quorum
+    (IDLE with ORDER_ENDED), at the night's ceiling, or once the head has
+    failed the door walk RESTAGES_TO_END times without arriving. An operator's
+    own order is left to the operator. The next pass starts the family's next
+    entry, because the head row has moved on. Ended without a clear, the next
+    order waits out AFTER_FAILURE_SECONDS, or AFTER_NO_ENTRY_SECONDS when the
+    raid never went in.
     """
-    if not rows or str(rows[0].get("keyword")) != KEYWORD:
+    if not rows or str(rows[0].get("keyword")) != keyword:
         return None
     head = rows[0]
-    if head.get("status") != campaignqueue.ACTIVE or head.get("source") != SOURCE:
+    if head.get("status") != campaignqueue.ACTIVE or head.get("source") != source:
         return None
     if cleared:
         why = "cleared"
+    elif quorum_ended:
+        why = "the module ended the order for want of a quorum at the door"
     elif int(restages) >= RESTAGES_TO_END:
         why = "the head failed the door walk %d times" % int(restages)
     elif age_seconds >= CEILING_SECONDS:
@@ -409,5 +579,6 @@ def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
     return campaignqueue.Move(
         finish=int(head["id"]),
         quest=True,
-        why="the Upper Spire run is over: %s" % why,
+        released_raid_job=jobs.raid_job(keyword),
+        why="the %s run is over: %s" % (raidrun.place(keyword), why),
     )

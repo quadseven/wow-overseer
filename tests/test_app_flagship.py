@@ -562,7 +562,7 @@ class TheRunSeats(unittest.TestCase):
         now = app_file("views/now.js")
         now_live = app_file("views/now/live.js")
         guild = app_file("views/guild.js")
-        self.assertIn("seatChips(r)", now_live)
+        self.assertIn("seatChips({ members: r.party })", now_live)
         self.assertIn("${seatChips(r)}", guild)
         self.assertNotIn(
             '(r.members || []).map((m) => m.name).join(", ")', now + now_live + guild

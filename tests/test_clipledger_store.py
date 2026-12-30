@@ -887,6 +887,79 @@ class TheClipClearFirstness(unittest.TestCase):
         self.assertIn("r.leader_name COLLATE utf8mb4_unicode_ci IN ({leaders})", sql)
         self.assertIn("ORDER BY e.first_seen ASC LIMIT %s", sql)
 
+    def test_shared_map_clear_requires_the_actual_wings_final_boss(self):
+        # World encounter rows 445 and 447 are the graveyard and library
+        # finishes respectively. Only the library kill in its own run counts.
+        at = NOW - timedelta(minutes=3)
+        kills = [
+            {
+                "map_id": 189,
+                "character_name": "Alder",
+                "leader": "Alder",
+                "subject_id": 6487,
+                "run_id": 1,
+                "at": at,
+            },
+            {
+                "map_id": 189,
+                "character_name": "Alder",
+                "leader": "Alder",
+                "subject_id": 4543,
+                "run_id": 2,
+                "at": at + timedelta(seconds=10),
+            },
+            {
+                "map_id": 189,
+                "character_name": "Alder",
+                "leader": "Alder",
+                "subject_id": 6487,
+                "run_id": 3,
+                "at": at + timedelta(seconds=20),
+            },
+        ]
+        portals = [
+            {"id": 1, "portal_keyword": "scarlet-library"},
+            {"id": 2, "portal_keyword": "scarlet-library"},
+            {"id": 3, "portal_keyword": ""},
+        ]
+
+        class Reader:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def rows(self, sql, params, **kwargs):
+                if "JOIN overseer_dungeon_run r" in sql:
+                    return kills
+                if "portal_keyword" in sql:
+                    return portals
+                return []
+
+        with mock.patch.object(map_server.realmread, "Session", return_value=Reader()):
+            result = map_server._read_clip_clears(["Alder"], {189}, {"one": ["Alder"]})
+        self.assertEqual(
+            result, [{"map_id": 189, "leader": "Alder", "at": at, "dungeon": ""}]
+        )
+
+    def test_shared_map_portal_read_falls_back_to_the_run_timeline(self):
+        # Older run rows lack portal_keyword; the timeline is the same run's
+        # door source (campaignplan.RUNS_SQL_TIMELINE).
+        rd = map_server.realmread.Memory(
+            {
+                map_server._CLIP_CLEAR_PORTALS_SQL: map_server.realmread.MISSING_COLUMN,
+                map_server._CLIP_CLEAR_PORTALS_TIMELINE_SQL: [
+                    {"id": 7, "portal_keyword": "dire-maul-east-west"}
+                ],
+            }
+        )
+        rows = [{"run_id": 7, "map_id": 429}, {"run_id": 8, "map_id": 36}]
+        self.assertEqual(
+            map_server._clip_clear_portals(rd, rows), {7: "dire-maul-east-west"}
+        )
+        self.assertEqual([params for _sql, params in rd.asked], [(7,), (7,)])
+
     def test_a_clear_read_at_its_cap_fails_closed_and_logs_the_read(self):
         rows = [
             {

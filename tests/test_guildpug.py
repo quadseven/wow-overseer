@@ -39,7 +39,11 @@ with stub_modules(pymysql=PYMYSQL):
 
 ORC = 2
 SHADOW = "15392"  # Shadow Weaving: a priest who plays damage
+DEATH_KNIGHT = 6
+BLOOD = "48979"  # Blood: the death knight's tank tree
+DK_REASON = "the finder locks a death knight out until its starting quests are done"
 DOORS_BY_KEY = {d.keyword: d for d in DOORS}
+BRD = DOORS_BY_KEY["blackrock-depths"]
 
 
 def pug(name, level=20, class_id=PRIEST, **kw):
@@ -572,6 +576,102 @@ class TheSeatsThatCarryStandAtTheBossesLevel(unittest.TestCase):
         answers = four_yeses() + [yes(2, 7, "Healy", "healer")]
         out = carry_pug_plan(crowd, [old_ask()], answers)
         self.assertEqual([c.seats for c in out.calls], [("healer",)])
+
+
+class TheDeathKnightLock(unittest.TestCase):
+    """A random death knight without its starting quests (13188, 13189) is no
+    answer to a guild run: the finder locks it out at the door."""
+
+    def why(self, who):
+        return gp.why_not_pug(who, "tank", BRD, 58, "Alliance", "Cave", ENTRANCES)
+
+    def knight(self, name="Knight", **kw):
+        kw.setdefault("talent_spells", BLOOD)
+        return pug(name, 58, DEATH_KNIGHT, **kw)
+
+    def warrior(self, name="Bulwark", **kw):
+        kw.setdefault("talent_spells", PROTECTION)
+        kw.setdefault("has_shield", 1)
+        return pug(name, 58, WARRIOR, **kw)
+
+    def brd_group(self):
+        return [
+            mate("Auren", 58, ROGUE),
+            mate("Healy", 58, PRIEST, talent_spells=HOLY),
+            mate("Zappy", 58, MAGE),
+            mate("Locky", 58, WARLOCK),
+        ]
+
+    def brd_answers(self):
+        return [
+            yes(2, 7, "Healy", "healer"),
+            yes(3, 7, "Zappy", "dps"),
+            yes(4, 7, "Locky", "dps"),
+        ]
+
+    def test_a_death_knight_tank_is_not_taken_for_blackrock_depths(self):
+        self.assertEqual(self.why(self.knight()), DK_REASON)
+
+    def test_a_warrior_tank_is_taken_for_blackrock_depths(self):
+        self.assertEqual(self.why(self.warrior()), "")
+
+    def test_the_warrior_is_taken_whichever_is_nearer_or_better(self):
+        entrances = {"230": {"map": 0, "x": 0.0, "y": 0.0}}
+        nearer = self.knight(at=(0.0, 0.0))
+        farther = self.warrior(at=(9000.0, 0.0))
+        self.assertEqual(
+            gp.best_pug(
+                [nearer, farther], "tank", BRD, 58, "Alliance", "Cave", entrances
+            ).name,
+            "Bulwark",
+        )
+        better = self.knight(zone_id=1519)
+        questing = self.warrior(zone_id=40)
+        self.assertEqual(
+            gp.best_pug(
+                [better, questing], "tank", BRD, 58, "Alliance", "Cave", entrances
+            ).name,
+            "Bulwark",
+        )
+
+    def test_only_death_knights_free_leaves_the_seat_open_and_counts_the_reason(self):
+        out = pug_plan(
+            self.brd_group(),
+            [old_ask(target="blackrock-depths", target_label="Blackrock Depths")],
+            self.brd_answers(),
+            calls={7: call(seats=("tank",))},
+            pugs=[self.knight("Knight"), self.knight("Other")],
+        )
+        self.assertEqual(out.joins, ())
+        (s,) = out.silences
+        self.assertEqual(("tank", ((DK_REASON, 2),)), (s.seat, s.reasons))
+        self.assertIn("2 %s" % DK_REASON, s.line)
+
+    def test_a_death_knight_with_13189_rewarded_is_taken(self):
+        self.assertEqual(self.why(self.knight(first_quests_done=1)), "")
+
+    def test_the_pug_read_adds_the_first_quests_column(self):
+        sql = bridge._GUILD_PUGS_SQL
+        self.assertIn("character_queststatus_rewarded", sql)
+        self.assertIn("r.quest IN (13188, 13189)", sql)
+        self.assertIn("AS first_quests_done", sql)
+
+    def test_a_missing_column_locks_a_death_knight_without_error(self):
+        raw = row("Knight", 58, DEATH_KNIGHT, guild_name="", talent_spells=BLOOD)
+        self.assertNotIn("first_quests_done", raw)
+        self.assertEqual(self.why(gs.mate_from_row(raw)), DK_REASON)
+
+    def test_a_warrior_with_the_column_null_is_taken(self):
+        raw = row(
+            "Bulwark",
+            58,
+            WARRIOR,
+            guild_name="",
+            talent_spells=PROTECTION,
+            has_shield=1,
+            first_quests_done=None,
+        )
+        self.assertEqual(self.why(gs.mate_from_row(raw)), "")
 
 
 if __name__ == "__main__":

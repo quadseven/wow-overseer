@@ -5,8 +5,8 @@ No pymysql, no network, no clock reads except the one the caller passes in.
 map_server.py runs the queries; the Windows box that owns the WoW client polls
 the same table and never talks to this process at all.
 
-WHY A TABLE RATHER THAN AN API. The box that renders the game
-(usr-unraid-gpu-w11) already reaches MySQL and nothing else; giving it an
+WHY A TABLE RATHER THAN AN API. The Windows box that renders
+the game already reaches MySQL and nothing else; giving it an
 inbound port would be a second network surface for one button. The database is
 the interface everywhere else in this system - overseer_command for bots,
 overseer_goal for the supervisor - and a stream request is the same shape: a

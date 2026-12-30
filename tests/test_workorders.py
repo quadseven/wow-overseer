@@ -144,6 +144,17 @@ class PlanAssignsTest(unittest.TestCase):
         self.assertEqual(plan.assignments[0].order.status, workorders.ASSIGNED)
         self.assertEqual(plan.assignments[0].order.assigned_to, "Ugga")
 
+    def test_the_stand_in_potion_order_goes_to_the_online_alchemist(self):
+        # The raid supply asks for the stand-in while no guild crafter knows
+        # the Greater recipe (#486): the order needs the same trade the
+        # Greater's does, or no taker could ever be found for it.
+        order = _order(workorders.CONSUMABLE, "Fire Protection Potion", 96)
+        plan = workorders.plan([order], [_member("Ugga", skills={ALCHEMY: 200})])
+        self.assertEqual(len(plan.assignments), 1)
+        self.assertEqual(plan.assignments[0].taker, "Ugga")
+        self.assertEqual(plan.assignments[0].order.item, "Fire Protection Potion")
+        self.assertEqual(plan.assignments[0].order.status, workorders.ASSIGNED)
+
     def test_only_the_assignee_can_complete_an_order(self):
         order = _order(
             workorders.COOLDOWN,
@@ -425,7 +436,7 @@ class BridgeWiringTest(unittest.TestCase):
         with (
             mock.patch.object(bridge, "_connect", _store_connection()),
             mock.patch.object(
-                bridge.raidsupply, "fire_potion_order", return_value=order
+                bridge.raidsupply, "fire_potion_orders", return_value=[order]
             ),
             mock.patch.object(bridge.workorderstore, "request") as request,
         ):
@@ -440,7 +451,7 @@ class BridgeWiringTest(unittest.TestCase):
         with (
             mock.patch.object(bridge, "_connect", _store_connection()),
             mock.patch.object(
-                bridge.raidsupply, "fire_potion_order", return_value=order
+                bridge.raidsupply, "fire_potion_orders", return_value=[order]
             ),
             mock.patch.object(
                 bridge.workorderstore,
@@ -462,7 +473,7 @@ class BridgeWiringTest(unittest.TestCase):
         with (
             mock.patch.object(bridge, "_connect", _store_connection()),
             mock.patch.object(
-                bridge.raidsupply, "fire_potion_order", return_value=order
+                bridge.raidsupply, "fire_potion_orders", return_value=[order]
             ),
             mock.patch.object(
                 bridge.workorderstore, "request", side_effect=ValueError("bad order")

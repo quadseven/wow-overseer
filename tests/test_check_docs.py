@@ -61,5 +61,76 @@ class CheckDocsTest(unittest.TestCase):
             self.assertIn("H1", result.stderr)
 
 
+SIX = (
+    "This repo",
+    "Read this before changing bot behaviour",
+    "Build, test, lint",
+    "Checks on a pull request",
+    "How it ships",
+    "How work moves here",
+)
+BEGIN = "<!-- BEGIN fleet-rules v0.0.0 (managed by Pulumi): replaced. -->\n"
+END = "<!-- END fleet-rules -->\n"
+BLOCK = "## Fleet rules\n\ntext\n"
+REPO_END = "<!-- repo-specific end -->\n"
+
+
+def headings(*names):
+    return "".join(f"## {name}\n\ntext\n\n" for name in names)
+
+
+class TheGeneratedFleetBlock(unittest.TestCase):
+    """The provisioning run puts a block with its own H2 above the repo's text
+    and a Pitfalls heading below it; neither is a drifted outline."""
+
+    def check(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "CLAUDE.md").write_text("Read AGENTS.md.\n")
+            (root / "AGENTS.md").write_text(
+                "# Shared\n\n<!-- repo-specific below -->\n" + body
+            )
+            return subprocess.run(
+                ["bash", str(SCRIPT)],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+    def test_the_block_and_the_pitfalls_heading_pass(self):
+        got = self.check(
+            BEGIN + BLOCK + END + headings(*SIX) + REPO_END + headings("Pitfalls")
+        )
+        self.assertEqual(got.returncode, 0, got.stderr)
+
+    def test_the_six_headings_alone_still_pass(self):
+        got = self.check(headings(*SIX) + REPO_END)
+        self.assertEqual(got.returncode, 0, got.stderr)
+
+    def test_a_drifted_outline_below_the_block_fails(self):
+        outlines = {
+            "extra": (*SIX, "Another"),
+            "missing": SIX[:-1],
+            "order": (SIX[1], SIX[0], *SIX[2:]),
+            "pitfalls first": ("Pitfalls", *SIX),
+            "pitfalls twice": (*SIX, "Pitfalls", "Pitfalls"),
+        }
+        for name, outline in outlines.items():
+            with self.subTest(outline=name):
+                got = self.check(BEGIN + BLOCK + END + headings(*outline) + REPO_END)
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn("six expected headings", got.stderr)
+
+    def test_the_blocks_heading_outside_the_markers_fails(self):
+        got = self.check(BLOCK + headings(*SIX) + REPO_END)
+        self.assertNotEqual(got.returncode, 0)
+
+    def test_a_block_that_never_ends_fails(self):
+        got = self.check(BEGIN + BLOCK + headings(*SIX) + REPO_END)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("six expected headings", got.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

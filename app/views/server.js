@@ -26,6 +26,16 @@ const STALE_AFTER = 120;
 // stays, labelled as the named count it is.
 const STRIP_TWIN = { FAMILY: "FAMILIES", GUILD: "GUILDS", REALM: "IN WORLD" };
 
+// A saved copy, or the last good answer after a failed refresh, is not a
+// live verdict. Ages still use the render clock. Ok tones do not.
+function heldCopy(read) {
+  return !!(read && (read.saved || read.failures || (read.error && read.data != null)));
+}
+
+function isRow(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
 function tierName(t) {
   return t.tier ? t.tier.charAt(0) + t.tier.slice(1).toLowerCase() : "";
 }
@@ -45,29 +55,38 @@ function headlineText(t) {
   return String(t.headline || "").replace(/\bbehind (\d+)\b/g, "behind group $1");
 }
 
-function tierRow(t, strip) {
+function tierRow(t, strip, held) {
+  if (!isRow(t)) {
+    return html`<div class="tier"><span class="b">Missing tier</span><span class="tier-state" style="color:var(--warn)">not measured</span></div>`;
+  }
   // An unrecognised hue is a reading the page does not understand, so it
   // warns; it never falls back to a neutral grey beside a word like "Up".
-  const color = HUE[t.hue] || "var(--warn)";
+  // A held copy keeps the word and drops the ok tone.
+  let color = HUE[t.hue] || "var(--warn)";
+  if (held && color === "var(--ok)") color = "var(--warn)";
   const word = WORD[t.state] || t.state || "not measured";
   const value = tierValue(t, strip);
   return html`<div class="tier"><span class="b">${tierName(t)}</span><span class="tier-state" style="color:${color}"><span class="rdot" style="background:${color}" aria-hidden="true"></span>${word}${value ? html` <span class="dim num">${value}</span>` : ""}</span><div class="tier-text"><details class="tier-detail"><summary class="muted">${headlineText(t)}</summary></details>${t.switch ? html`<span class="warn">${t.switch}</span>` : ""}</div></div>`;
 }
 
-function verdictState(e, now) {
+function offenderLabel(t) {
+  if (!isRow(t)) return "Missing tier";
+  return tierName(t) + (t.state === "OFF" ? " off" : t.state === "PARTIAL" ? " partial" : " " + String(t.state || "").toLowerCase());
+}
+
+function verdictState(e, now, held) {
   const tiers = e.tiers || [];
   const age = ageOf(e.generated_at, now);
   const stale = age === null || age > STALE_AFTER;
-  const offenders = tiers.filter((t) => t.state !== "ON");
-  const anyOff = offenders.some((t) => t.state === "OFF");
-  const tone = anyOff ? "bad" : offenders.length || stale ? "warn" : "ok";
+  const offenders = tiers.filter((t) => !isRow(t) || t.state !== "ON");
+  const anyOff = offenders.some((t) => isRow(t) && t.state === "OFF");
+  let tone = anyOff ? "bad" : offenders.length || stale ? "warn" : "ok";
+  if (held && tone === "ok") tone = "warn";
   let line;
   if (!offenders.length) {
     line = "Realm up";
   } else {
-    const names = offenders.map(
-      (t) => tierName(t) + (t.state === "OFF" ? " off" : t.state === "PARTIAL" ? " partial" : " " + String(t.state || "").toLowerCase()),
-    );
+    const names = offenders.map(offenderLabel);
     line = (offenders.length === tiers.length ? "Realm down: " : "Realm partial: ") + names.join(", ");
   }
   return { tiers, age, stale, offenders, tone, line };
@@ -75,7 +94,7 @@ function verdictState(e, now) {
 
 function serverSummary(read, now) {
   if (D.ok(read)) {
-    const v = verdictState(read.data, now);
+    const v = verdictState(read.data, now, heldCopy(read));
     if (!v.tiers.length) return { summary: html`Server tiers are ${notMeasured()}.`, tone: "warn" };
     if (!v.offenders.length) {
       if (v.stale) {
@@ -96,8 +115,8 @@ function serverSummary(read, now) {
   return { summary: html`Server tiers are ${notMeasured()}: the world did not answer.`, tone: "bad" };
 }
 
-function verdictBand(e, now) {
-  const { tiers, age, stale, offenders, tone, line } = verdictState(e, now);
+function verdictBand(e, now, held) {
+  const { tiers, age, stale, offenders, tone, line } = verdictState(e, now, held);
   const count = offenders.length
     ? tiers.length - offenders.length + " of " + tiers.length + " tiers on."
     : "All " + tiers.length + " tiers reporting.";
@@ -110,19 +129,21 @@ function verdictBand(e, now) {
 
 const TILE_WORD = { fresh: "Fresh", stale: "Stale", no_frame: "No frame" };
 
-function tileRow(tile) {
+function tileRow(tile, held) {
   const st = tile.frame_state || "no_frame";
-  const color = st === "fresh" ? "var(--ok)" : "var(--warn)";
+  // A held eye is not a live frame. Fresh stays the word; the ok color does not.
+  let color = st === "fresh" ? "var(--ok)" : "var(--warn)";
+  if (held && color === "var(--ok)") color = "var(--warn)";
   const age = tile.frame_age_seconds === null || tile.frame_age_seconds === undefined
     ? "no frame yet"
     : "frame " + ago(tile.frame_age_seconds);
   return html`<div class="watch-row"><span class="b">${tile.name}</span><span class="watch-state" style="color:${color}">${TILE_WORD[st] || st}</span><span class="dim num">${age}</span></div>`;
 }
 
-function watcherTiles(e) {
+function watcherTiles(e, held) {
   const tiles = e.tiles || [];
   if (!tiles.length) return "";
-  return html`<div class="card rows watch-rows"><div class="watch-head">Watcher frames</div>${tiles.map(tileRow)}</div>`;
+  return html`<div class="card rows watch-rows"><div class="watch-head">Watcher frames</div>${tiles.map((tile) => tileRow(tile, held))}</div>`;
 }
 
 export default {
@@ -133,14 +154,15 @@ export default {
   render(ctx) {
     const read = ctx.get("/api/eye");
     const now = nowSeconds();
+    const held = heldCopy(read);
     let body;
     if (D.ok(read)) {
       const e = read.data;
-      const strip = (e.strip || []).filter((s) => String(s.label || "").toUpperCase() !== "TIERS ON");
-      const tiers = [...(e.tiers || [])].sort((a, b) => (RANK[a.state] ?? 1) - (RANK[b.state] ?? 1));
-      body = html`${verdictBand(e, now)}
+      const strip = (e.strip || []).filter((s) => s && String(s.label || "").toUpperCase() !== "TIERS ON");
+      const tiers = [...(e.tiers || [])].sort((a, b) => (isRow(a) ? (RANK[a.state] ?? 1) : 0) - (isRow(b) ? (RANK[b.state] ?? 1) : 0));
+      body = html`${verdictBand(e, now, held)}
 <div class="server-kpis">${strip.map((s) => kpi(s.label.charAt(0) + s.label.slice(1).toLowerCase(), s.value))}</div>
-<div class="card rows tiers" id="sv-tiers">${tiers.map((t) => tierRow(t, e.strip || []))}</div>${watcherTiles(e)}`;
+<div class="card rows tiers" id="sv-tiers">${tiers.map((t) => tierRow(t, e.strip || [], held))}</div>${watcherTiles(e, held)}`;
     } else if (read.data === undefined && !read.error) {
       body = html`<div class="skeletons" aria-busy="true"><div class="skeleton"></div></div>`;
     } else {

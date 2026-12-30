@@ -54,6 +54,13 @@ def raising(function, name=BAD, after=False):
         yield
 
 
+def no_bag_steps():
+    """A pass whose guild has used its bag steps (#2611), as `per_guild=0` is one
+    that has used the shared ones: a held member's bag trip is left to the
+    standing steps."""
+    return mock.patch.object(guildjobs, "SEAT_BAG_STEPS_PER_GUILD", 0)
+
+
 def moves(result):
     return [(s.holder, s.action, [r.command for r in s.rows]) for s in result.steps]
 
@@ -152,7 +159,8 @@ class OneMemberRaises(unittest.TestCase):
 
         def plan(names):
             members = [held(n) for n in names]
-            return planned(members, rows, per_guild=0, far_slots=count, now=NOW)
+            with no_bag_steps():
+                return planned(members, rows, per_guild=0, far_slots=count, now=NOW)
 
         expected = plan(rest)
         self.assertEqual({s.holder for s in expected.steps}, set(rest))
@@ -267,7 +275,7 @@ class TheCopiedBooks(unittest.TestCase):
             seen.append(state)
             return real(inputs, state)
 
-        with mock.patch.object(guildjobs, "_finish_plan", finish):
+        with no_bag_steps(), mock.patch.object(guildjobs, "_finish_plan", finish):
             planned(
                 members,
                 refused_rows("Stander"),

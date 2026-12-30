@@ -1,50 +1,60 @@
-/* Overseer design tokens: the Nocturne base plus what the operations app adds.
-   Dark is the ground; light inverts the ramps. The theme follows the system
-   preference unless the operator picked one (data-theme on <html>). The
-   tooltip stays dark in both themes on purpose and keeps the game's own
-   quality colours. Everywhere else every text colour (text, the neutral ramp
-   down to 500, quality and class) reads at 4.5:1 or better on the ground,
-   the surface and neutral-900, in both themes; tests/test_app_shell.py
-   computes the ratios from this file. */
+/* Overseer design tokens: the Stitch midnight ground and lavender accent,
+   plus what the operations app adds. Dark is the ground; light inverts the
+   ramps. The theme follows the system preference unless the operator picked one
+   (data-theme on <html>). The tooltip stays dark in both themes on purpose
+   and keeps the game's own quality colours. Everywhere else every text
+   colour (text, the neutral ramp down to 500, quality and class) reads at
+   4.5:1 or better on the ground, the surface and neutral-900, in both
+   themes; tests/test_app_shell.py computes the ratios from this file. */
 
 :root {
   color-scheme: dark;
 
-  --color-bg: #161826;
-  --color-surface: #232532;
-  --color-text: #e9e9ed;
-  --color-accent: #9184d9;
-  --color-divider: color-mix(in srgb, #e9e9ed 16%, transparent);
-  --color-control-border: #75798c;
-  --color-control-border-hover: #9397ab;
-  --color-chart-bar: #75798c;
-  --color-chart-bar-hover: #9397ab;
-  --color-chart-track: #161826;
-  --color-chart-track-border: #75798c;
-  --color-chart-fill: #9184d9;
-  --color-chart-fill-gold: #c9a13a;
+  --color-bg: #0B0F19;
+  --color-surface: #131926;
+  --color-surface-lowest: #080B13;
+  --color-surface-low: #10151F;
+  --color-surface-high: #1E2638;
+  --color-surface-highest: #2A3450;
+  --color-text: #F1F5F9;
+  --color-accent: #A78BFA;
+  --color-accent-deep: #8B7CF6;
+  --color-live: #22C55E;
+  --color-line: #343D5C;
+  --color-muted: #B4BCD0;
+  --color-stall: #EF4444;
+  --color-divider: color-mix(in srgb, #F1F5F9 16%, transparent);
+  --color-control-border: #6E7894;
+  --color-control-border-hover: #929CB8;
+  --color-chart-bar: #6E7894;
+  --color-chart-bar-hover: #929CB8;
+  --color-chart-track: #0B0F19;
+  --color-chart-track-border: #6E7894;
+  --color-chart-fill: #A78BFA;
 
-  --color-neutral-100: #f3f5fe;
-  --color-neutral-200: #e4e7f5;
-  --color-neutral-300: #cfd3e5;
-  --color-neutral-400: #b2b6ca;
-  --color-neutral-500: #9397ab;
-  --color-neutral-600: #75798c;
-  --color-neutral-700: #595d6c;
-  --color-neutral-800: #3f424d;
-  --color-neutral-900: #292b31;
+  --color-neutral-100: #F1F5F9;
+  --color-neutral-200: #E2E7F3;
+  --color-neutral-300: #CBD2E4;
+  --color-neutral-400: #AEB7CE;
+  --color-neutral-500: #929CB8;
+  --color-neutral-600: #6E7894;
+  --color-neutral-700: #525C7A;
+  --color-neutral-800: #343D5C;
+  --color-neutral-900: #1E2638;
 
-  --color-accent-100: #f5f4ff;
-  --color-accent-200: #e7e5fe;
-  --color-accent-300: #d2cefd;
-  --color-accent-400: #b5abfc;
-  --color-accent-500: #968ae0;
-  --color-accent-600: #796cbf;
-  --color-accent-700: #5d5294;
-  --color-accent-800: #423a6a;
-  --color-accent-900: #2b2741;
+  --color-accent-100: #F5F3FF;
+  --color-accent-200: #E8DDFF;
+  --color-accent-300: #CEBDFF;
+  --color-accent-400: #B9A3FC;
+  --color-accent-500: #A78BFA;
+  --color-accent-600: #8B7CF6;
+  --color-accent-700: #674BB5;
+  --color-accent-800: #4F319C;
+  --color-accent-900: #2A2150;
 
-  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Alatsi", "Instrument Sans", system-ui, sans-serif;
+  --font-body: "Instrument Sans", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Red Hat Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --font-map: Georgia, "Times New Roman", serif;
 
   --fs-0: 11px;
@@ -54,20 +64,22 @@
   --fs-4: 22px;
   --fs-5: 28px;
 
-  --space-1: 2.8px;
-  --space-2: 5.6px;
-  --space-3: 8.4px;
-  --space-4: 11.2px;
-  --space-6: 16.8px;
-  --space-8: 22.4px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
 
   --radius-sm: 4px;
   --radius-md: 8px;
-  --radius-lg: 14px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 999px;
 
-  --shadow-sm: 0 0 0 1px #3f424d;
-  --shadow-md: 0 0 0 1px #595d6c, 0 6px 18px rgba(0, 0, 0, 0.55);
-  --shadow-lg: 0 0 0 1px #9397ab, 0 16px 40px rgba(0, 0, 0, 0.65);
+  --shadow-sm: 0 0 0 1px #343D5C;
+  --shadow-md: 0 0 0 1px #525C7A, 0 6px 18px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 0 0 1px #929CB8, 0 16px 40px rgba(0, 0, 0, 0.65);
 
   --ok: oklch(0.78 0.11 155);
   --warn: oklch(0.82 0.11 80);
@@ -76,7 +88,7 @@
   --bad-line: oklch(0.72 0.15 25 / 0.55);
 
   --q-poor: #9d9d9d;
-  --q-common: #e9e9ed;
+  --q-common: #F1F5F9;
   --q-uncommon: #1eff00;
   --q-rare: #529bf2;
   --q-epic: #ba7af2;
@@ -92,6 +104,17 @@
   --cls-hunter: #aad372;
   --cls-warlock: #8788ee;
   --cls-death-knight: #ec6a7c;
+
+  /* The Stitch class colours, exact, for the ported screens. */
+  --class-warrior: #C79C6E;
+  --class-priest: #FFFFFF;
+  --class-mage: #3FC7EB;
+  --class-warlock: #8788EE;
+  --class-hunter: #AAD372;
+  --class-druid: #FF7C0A;
+  --class-shaman: #0070DD;
+  --class-paladin: #F48CBA;
+  --class-rogue: #FFF468;
 
   /* The tooltip is the game's: dark in both themes. */
   --tip-bg: #161826;
@@ -111,7 +134,7 @@
   --stream-badge-live-bg: oklch(0.55 0.19 25);
   --stream-badge-live-text: #ffffff;
 
-  --sidebar-w: 228px;
+  --bar-h: 61px;
   --tabbar-h: 60px;
   --header-h: 60px;
   --tabs-h: 44px;
@@ -127,6 +150,15 @@
   --color-surface: #f3f5fe;
   --color-text: #292b31;
   --color-accent: #796cbf;
+  --color-surface-lowest: #e4e7f5;
+  --color-surface-low: #eef0fa;
+  --color-surface-high: #dfe3f2;
+  --color-surface-highest: #d2d8ec;
+  --color-accent-deep: #6557ad;
+  --color-live: #15803d;
+  --color-line: #cfd3e5;
+  --color-muted: #595d6c;
+  --color-stall: #b91c1c;
   --color-divider: color-mix(in srgb, #292b31 14%, transparent);
   --color-control-border: #74788c;
   --color-control-border-hover: #595d6c;
@@ -135,7 +167,6 @@
   --color-chart-track: #f3f5fe;
   --color-chart-track-border: #74788c;
   --color-chart-fill: #6557ad;
-  --color-chart-fill-gold: #946f00;
   --color-neutral-100: #292b31;
   --color-neutral-200: #3f424d;
   --color-neutral-300: #595d6c;
@@ -178,6 +209,18 @@
   --cls-hunter: #456c18;
   --cls-warlock: #5052b8;
   --cls-death-knight: #9b1028;
+  /* The Stitch class colours on the light ground: the same darkened
+     values as the --cls-* ramp, so a name in its class colour still
+     reads at 4.5:1 or better here. */
+  --class-warrior: #8a5a2b;
+  --class-paladin: #b03a78;
+  --class-rogue: #6e6000;
+  --class-priest: #4a4d5a;
+  --class-mage: #0b6f8a;
+  --class-shaman: #0050b0;
+  --class-druid: #a84d00;
+  --class-hunter: #456c18;
+  --class-warlock: #5052b8;
 }
 
 @media (prefers-color-scheme: light) {
@@ -187,6 +230,15 @@
     --color-surface: #f3f5fe;
     --color-text: #292b31;
     --color-accent: #796cbf;
+    --color-surface-lowest: #e4e7f5;
+    --color-surface-low: #eef0fa;
+    --color-surface-high: #dfe3f2;
+    --color-surface-highest: #d2d8ec;
+    --color-accent-deep: #6557ad;
+    --color-live: #15803d;
+  --color-line: #cfd3e5;
+  --color-muted: #595d6c;
+    --color-stall: #b91c1c;
     --color-divider: color-mix(in srgb, #292b31 14%, transparent);
     --color-control-border: #74788c;
     --color-control-border-hover: #595d6c;
@@ -195,7 +247,6 @@
     --color-chart-track: #f3f5fe;
     --color-chart-track-border: #74788c;
     --color-chart-fill: #6557ad;
-    --color-chart-fill-gold: #946f00;
     --color-neutral-100: #292b31;
     --color-neutral-200: #3f424d;
     --color-neutral-300: #595d6c;
@@ -238,5 +289,14 @@
     --cls-hunter: #456c18;
     --cls-warlock: #5052b8;
     --cls-death-knight: #9b1028;
+    --class-warrior: #8a5a2b;
+    --class-paladin: #b03a78;
+    --class-rogue: #6e6000;
+    --class-priest: #4a4d5a;
+    --class-mage: #0b6f8a;
+    --class-shaman: #0050b0;
+    --class-druid: #a84d00;
+    --class-hunter: #456c18;
+    --class-warlock: #5052b8;
   }
 }

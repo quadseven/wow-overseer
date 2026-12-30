@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass
 
 import classic
+import classquest
 import dungeonplan
 import travel
 
@@ -238,6 +239,14 @@ def far_slots_free(open_rows, at_once=FAR_WALKS_AT_ONCE):
     return max(0, int(at_once) - int(open_rows))
 
 
+def refused_far_full(words) -> bool:
+    """Whether a walk was refused because the realm has as many far walks
+    under way as it allows (classquest.REALM_FULL_REASON): the one refusal a
+    guild job's step waits out in the step (Bridge._wait_far_turn) instead of
+    ending on it (#4431)."""
+    return classquest.REALM_FULL_REASON in str(words or "")
+
+
 def walk_cap(far_supported) -> float:
     """The cap a guild pass asks for: far while the worldserver carries it."""
     return FAR_WALK_YARDS if far_supported else MAIL_RUN_YARDS
@@ -251,6 +260,15 @@ def mailbox_walk_command(cap=MAIL_RUN_YARDS) -> str:
 def errand_cap_word(cap) -> str:
     """` max:<cap>` for a trainer or vendor row asking past its near cap, else ""."""
     return " max:%d" % int(cap) if float(cap) > TRAINER_WALK_YARDS else ""
+
+
+_WALK_MAX = re.compile(r"\bmax:(\d+)\b")
+
+
+def walk_max(command):
+    """The `max:` yards a walk row's command names, or None when it names none."""
+    found = str(command or "").startswith("walk-to-") and _WALK_MAX.search(command)
+    return float(found.group(1)) if found else None
 
 
 def follow_seconds(cap) -> float:
@@ -658,6 +676,19 @@ def hearth_due(name, last_hearths, now, on_roster) -> bool:
         return False
     last = last_hearths.get(name)
     return last is None or now - last >= GROUND_HEARTH_SECONDS
+
+
+def lands_in_avoided(bind_zone, avoided, here=None) -> bool:
+    """Whether this stone would carry a grounded walker into a zone it keeps
+    dying in (#3844).
+
+    `avoided` is the zones its death loops keep it out of (deathavoid.py). The
+    loop's own escape does not use such a stone, and this one brought a member
+    back to the loop it had just left. A walker that stands in that very zone
+    may use it: the inn is safer than the ground it is stuck on. A bind or a
+    zone that was not read refuses nothing."""
+    bind = int(bind_zone or 0)
+    return bind > 0 and bind in (avoided or ()) and bind != int(here or 0)
 
 
 # A REFUSED MAILBOX WALK IS NOT WRITTEN AGAIN AT ONCE (#2895). Eight hours on

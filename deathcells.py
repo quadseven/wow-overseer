@@ -567,6 +567,21 @@ def _heavy_corridor(all_discs, a, goal):
     return None
 
 
+def from_the_door(here, doors) -> dict:
+    """Where a walk out of a dungeon begins: the dungeon's door.
+
+    No quest ends on a dungeon's own map, so a walker judged where it stands
+    in there is judged on no walk at all: on 2026-12-22 the head was inside
+    Blackrock Depths and quest 6023 was taken untested (#2584). `doors` is
+    entrances.json, {map id: {map, x, y}}. A map with no door there is a
+    continent or unknown, and the walker stays where it stands.
+    """
+    door = (doors or {}).get(str((here or {}).get("map_id")))
+    if door is None:
+        return here
+    return {"map_id": door["map"], "x": door["x"], "y": door["y"]}
+
+
 def pick_quest(all_discs, here, order, ends) -> tuple:
     """(quest id or 0, one note per quest passed over).
 

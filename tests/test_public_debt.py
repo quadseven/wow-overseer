@@ -290,6 +290,27 @@ class TrackedOutputIsDocumented(unittest.TestCase):
             with self.subTest(directory=directory):
                 self.assertIn(directory, lines)
 
+    def test_the_review_ledger_is_not_tracked(self):
+        """#4031: the ledger stays on disk under logs/, which .gitignore
+        already names, and git does not keep a copy of it on main."""
+        tracked = subprocess.run(
+            ["git", "ls-files", "logs/review-ledger.jsonl"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertEqual(tracked, [])
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-v", "logs/review-ledger.jsonl"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertIn(".gitignore", ignored)
+        self.assertIn("logs/", ignored)
+
 
 if __name__ == "__main__":
     unittest.main()

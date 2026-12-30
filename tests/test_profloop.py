@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 
+import campaignqueue
 import craft_rhythm
 import individual
 import jobs
@@ -618,6 +619,45 @@ class CraftAndTrainReach(unittest.TestCase):
         self.assertEqual(chosen, {"Uzza": 2330, "Og": 2964, "Bork": 3275})
 
 
+class TheWalkToLothosComesFirst(unittest.TestCase):
+    FARMING = {"Zug": "farm:mining", "Uzza": "farm:herbalism"}
+
+    def due(self, now, **kw):
+        return profloop.walk_first(facts(now, gather_job="farm:mining", **kw))
+
+    def test_a_town_errand_that_ends_sends_nobody_out_to_farm(self):
+        town = at(profloop.TOWN, since=100, town_seen=True)
+        jobs_now = {"Zug": "quest", "Uzza": "quest"}
+        step = profloop.decide(town, self.due(1500, errand_ended=1400, jobs=jobs_now))
+        self.assertEqual((step.state.phase, step.job), (profloop.GATHER, "quest"))
+        step = profloop.decide(
+            town,
+            facts(1500, errand_ended=1400, jobs=jobs_now, gather_job="farm:mining"),
+        )
+        self.assertEqual((step.state.phase, step.job), (profloop.GATHER, "farm:mining"))
+
+    def test_a_family_already_farming_is_called_back_once(self):
+        farm = at(profloop.GATHER, since=100)
+        step = profloop.decide(farm, self.due(1500, jobs=self.FARMING))
+        self.assertEqual((step.state.phase, step.job), (profloop.GATHER, "quest"))
+        again = profloop.decide(step.state, self.due(1530, jobs=self.FARMING))
+        self.assertEqual(again.job, "")
+
+    def test_the_same_family_keeps_farming_when_no_walk_is_due(self):
+        farm = at(profloop.GATHER, since=100)
+        step = profloop.decide(
+            farm, facts(1500, jobs=self.FARMING, gather_job="farm:mining")
+        )
+        self.assertEqual(step.job, "")
+
+    def test_a_craft_in_hand_ends_first(self):
+        step = profloop.decide(
+            at(profloop.CRAFT, since=1400),
+            self.due(1500, jobs={"Zug": "craft", "Uzza": "craft"}, casts={"Uzza": 5}),
+        )
+        self.assertEqual((step.state.phase, step.job), (profloop.CRAFT, ""))
+
+
 class ProfLoopBridgeWiring(unittest.TestCase):
     @staticmethod
     def _load_prof_loop_methods(ns):
@@ -629,6 +669,11 @@ class ProfLoopBridgeWiring(unittest.TestCase):
             "_prof_loop_say",
             "_prof_loop_write",
         }
+        guard = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_raid_order_stands"
+        ]
         bridge_cls = next(
             node
             for node in tree.body
@@ -642,13 +687,14 @@ class ProfLoopBridgeWiring(unittest.TestCase):
         ]
         mod = ast.Module(
             body=[
+                *guard,
                 ast.ClassDef(
                     name="Bridge",
                     bases=[],
                     keywords=[],
                     body=methods,
                     decorator_list=[],
-                )
+                ),
             ],
             type_ignores=[],
         )
@@ -667,6 +713,7 @@ class ProfLoopBridgeWiring(unittest.TestCase):
         plan = reagentplan.Plan("Og", 12053, True, 0, (short,))
         ns = {
             "asyncio": asyncio,
+            "campaignqueue": campaignqueue,
             "dataclasses": dataclasses,
             "jobs": jobs,
             "individual": individual,
@@ -729,6 +776,24 @@ class ProfLoopBridgeWiring(unittest.TestCase):
             ],
         )
 
+    def test_a_family_whose_walk_is_due_is_given_quest_and_no_farm_order(self):
+        for due, expected in (({"grug"}, "quest"), (set(), "farm:4338")):
+            with self.subTest(due=due):
+                writes = []
+                bridge_obj, ns = self._make_bridge(set(), writes)
+                ns["_ATTUNE_DUE"] = due
+                ns["_jobs_of"] = lambda names: {n: "craft" for n in names}
+                # The clock starts with the machine, so a young one is under
+                # REASSERT_SECONDS and a last write at 0 would still count.
+                now = time.monotonic()
+                ns["_PROF_LOOPS"]["grug"] = at(
+                    profloop.GATHER,
+                    since=now,
+                    asserted=now - profloop.REASSERT_SECONDS,
+                )
+                asyncio.run(bridge_obj._prof_loop_for("grug", ["Grug", "Og"]))
+                self.assertEqual({mode for _n, mode, _s in writes}, {expected})
+
     def test_held_family_still_writes_farm_order(self):
         writes = []
         bridge_obj, _ = self._make_bridge({"grug"}, writes)
@@ -777,6 +842,55 @@ class ProfLoopBridgeWiring(unittest.TestCase):
     def test_a_family_not_individual_stays_family_wide_under_the_loop(self):
         got = self._gather_writes("")
         self.assertEqual(got, {"Grug": "farm:mining", "Og": "farm:mining"})
+
+    def _writes_over(self, job, rows):
+        """The loop's writes for a family on `job` whose queue holds `rows`,
+        in a moment when the queue does not claim the job."""
+        writes = []
+        bridge_obj, ns = self._make_bridge(set(), writes)
+        ns["_jobs_of"] = lambda names: {n: job for n in names}
+
+        def fetch():
+            if isinstance(rows, Exception):
+                raise rows
+            return rows
+
+        ns["_fetch_queue_rows"] = fetch
+        asyncio.run(bridge_obj._prof_loop_for("grug", ["Grug", "Og"]))
+        return writes
+
+    @staticmethod
+    def _order(status, keyword="ubrs"):
+        return dict(id=343, family="grug", position=1, keyword=keyword, status=status)
+
+    def test_a_standing_raid_order_keeps_its_job(self):
+        # #3743, 2026-12-21: order 343 was active from 23:12:11 to 01:21:45 and
+        # the loop wrote quest over raid:ubrs at 00:25:28 and 00:37:55.
+        for keyword in ("ubrs", "moltencore"):
+            with self.subTest(keyword=keyword):
+                rows = [self._order("active", keyword)]
+                self.assertEqual([], self._writes_over("raid:" + keyword, rows))
+
+    def test_an_unread_queue_ends_no_raid_order(self):
+        with self.assertLogs("test_profloop_bridge", "ERROR"):
+            got = self._writes_over("raid:ubrs", RuntimeError("no database"))
+        self.assertEqual([], got)
+
+    def test_a_raid_job_without_a_standing_order_is_replaced(self):
+        # 2026-12-22: order 346 was done at 20:59:24 and its job stayed until
+        # the loop wrote over it at 22:12:49.
+        for rows in (
+            [],
+            [self._order("queued")],
+            [self._order("active", "moltencore")],
+        ):
+            with self.subTest(rows=rows):
+                self.assertEqual(2, len(self._writes_over("raid:ubrs", rows)))
+
+    def test_no_queue_read_without_a_raid_job(self):
+        self.assertEqual(
+            2, len(self._writes_over("quest", AssertionError("queue was read")))
+        )
 
     def test_a_queued_run_keeps_the_family_off_far_farm_jobs(self):
         import os

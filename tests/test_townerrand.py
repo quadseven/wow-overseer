@@ -10,12 +10,14 @@ member who is not standing at the mailbox.
 
 import ast
 import asyncio
+import dataclasses
 import pathlib
 import types
 import unittest
 
 import bag_pressure
 import claims
+import deathcells
 import gearup
 import guildbank
 import guildwork
@@ -27,8 +29,8 @@ import mailrun
 import professions
 import situation
 import townerrand as te
-import towntrip
 import townslot
+import towntrip
 
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
@@ -703,6 +705,63 @@ class TheAdapter(unittest.TestCase):
         self.assertIn("town errand", self.fam.slot.reserved)
         self.assertEqual(("town errand", "Grug", "at:0:100,100,10"), self.fam.aims[-1])
 
+    def at_the_raid_door(self, phase):
+        """Grug's family far from its bind, its raid run in `phase`
+        as bridge._staging_phase reads it ("" when it is in none)."""
+        self.home = dict(HOME)
+        self.binds = _bound_at_home("Grug", "Bork")
+        self.positions = {
+            "Grug": _at(-7556.7, -1237.0),
+            "Bork": _at(-7560.0, -1237.0),
+        }
+        self.ns["townslot"] = townslot
+        self.ns["_staging_phase"] = lambda leader: phase
+
+    def test_no_errand_takes_the_family_home_from_a_raid_door(self):
+        # Read live, Upper Spire orders 329 and 343 (#3734): the errand
+        # hearthed the raid head's family home at 2026-12-13 06:23:38 and
+        # 2026-12-21 01:11:53, in the middle of ASSEMBLE, and the head then
+        # missed the staging deadline.
+        for phase in ("ASSEMBLE", "RESTAGE", "ENTER"):
+            with self.subTest(phase=phase):
+                self.at_the_raid_door(phase)
+                state = self.tick()
+                self.assertFalse(state.active)
+                self.assertEqual([], self.hearths)
+                self.assertEqual([], self.jobs)
+                self.assertEqual([], self.fam.aims)
+
+    def test_the_same_family_goes_home_when_no_raid_is_at_the_door(self):
+        self.at_the_raid_door("")
+        self.assertTrue(self.tick().active)
+        self.assertEqual(["Bork", "Grug"], sorted(self.hearths))
+
+    def test_a_dungeon_run_that_is_staging_is_judged_as_before(self):
+        self.at_the_raid_door("GATHERING")
+        self.assertTrue(self.tick().active)
+
+    def test_an_errand_under_way_ends_when_the_raid_walks_to_the_door(self):
+        released = []
+
+        async def release(*a):
+            released.append(a)
+
+        self.fam._town_errand_release = release
+        self.at_the_raid_door("")
+        self.assertTrue(self.tick().active)
+        self.ns["_staging_phase"] = lambda leader: "ASSEMBLE"
+        state = self.tick()
+        self.assertFalse(state.active)
+        self.assertEqual(1, len(released))
+
+    def test_a_raid_at_the_door_is_no_run_that_changed_the_bags(self):
+        # note_run lets the next bag-room errand skip its cooldown, because a
+        # run changed the bags. A walk to a door changes none.
+        self.at_the_raid_door("ASSEMBLE")
+        key = ("Bork", "Grug")
+        self.ns["_TOWN_ERRANDS"][key] = te.State(ended=self.now)
+        self.assertFalse(self.tick().ran_since)
+
     def test_an_aim_standing_over_an_ended_walk_is_handed_back_and_counted(self):
         # #3616: the module ended the walk but left the errand's own aim in
         # the column, the stale aim fenced every later aim, and the errand
@@ -729,6 +788,104 @@ class TheAdapter(unittest.TestCase):
         self.assertEqual(te.DONE, state.phase)
         self.assertTrue(state.unlanded)
         self.assertEqual([("Grug", "at:0:100,100,10")], released)
+
+    def through_the_portal(self):
+        """The family gathered at home for bag room, its bank by portal."""
+        self.start_for_room(7200.0, waits=False)
+        self.spot = {"map_id": 0, "x": 9100.0, "y": 100.0, "z": 1.0, "place": "bank"}
+        self.asked, self.handed, self.ways, self.stranded = [], [], [], 0
+
+        async def portal(state, *_a):
+            # The real one asks nothing of an errand that left its home hub.
+            if state.home:
+                return {}
+            self.asked.append(state.phase)
+            return dict(self.spot)
+
+        async def stranded(*_a):
+            self.stranded += 1
+
+        async def claim(claimant, leader, aim, by_portal=False, **_kw):
+            self.ways.append((aim, by_portal))
+            return True
+
+        async def step(*_a):
+            return False
+
+        async def release(*_a):
+            pass
+
+        self.fam._town_errand_portal = portal
+        self.fam._aim_stranded_bag_pressure_members = stranded
+        self.fam._claim_town_slot = claim
+        self.fam._town_errand_step = step
+        self.fam._town_errand_release = release
+        self.ns["_town_errand_aim"].__globals__["_hub_aim"] = lambda hub: (
+            "at:%d" % (hub["x"])
+        )
+        self.fam._town_errand_aim = lambda *a, **k: self.ns["_town_errand_aim"](
+            self.fam, *a, **k
+        )
+        self.ns["_release_trade_errand"] = lambda who, aim: self.handed.append(aim)
+        self.ns["_TOWN_ERRANDS"][("Bork", "Grug")] = te.State(
+            phase=te.GATHER,
+            started=self.now,
+            phase_since=self.now,
+            hub=dict(HUB),
+            why=te.BAG_PRESSURE_WHY,
+        )
+        self.positions = {"Grug": _at(101, 100), "Bork": _at(102, 100)}
+
+    def test_a_gathered_family_goes_on_to_the_bank_by_portal(self):
+        self.through_the_portal()
+        state = self.tick()
+        self.assertEqual((te.GO, True), (state.phase, state.crossing))
+        self.assertEqual(self.spot, state.hub)
+        self.assertEqual([te.GATHER], self.asked)
+        self.assertEqual(["at:100"], self.handed)
+        before = self.stranded
+        # The aim's straight line is walked by nobody.
+        self.tick()
+        self.assertEqual(("at:9100", True), self.ways[-1])
+        # The leader is through; the member still at the portal is left to it.
+        self.positions["Grug"] = _at(9000, 100)
+        state = self.tick()
+        self.assertFalse(state.crossing)
+        self.assertEqual(before, self.stranded)
+        self.positions = {"Grug": _at(9101, 100), "Bork": _at(9102, 100)}
+        self.assertEqual(te.GATHER, self.tick().phase)
+        self.assertEqual(("at:9100", False), self.ways[-1])
+        state = self.tick()
+        self.assertEqual(te.STEPS, state.phase)
+        self.assertEqual(te.BANK, state.current_step)
+
+    def test_a_portal_that_never_opens_leaves_the_errand_at_home(self):
+        self.through_the_portal()
+        self.tick()
+        self.tick()
+        state = self.tick(te.PORTAL_SECONDS)
+        self.assertEqual(te.STEPS, state.phase)
+        self.assertEqual(HUB, state.hub)
+        self.assertEqual(te.VENDOR, state.current_step)
+        # The capital's aim is handed back, and nobody asks twice.
+        self.assertEqual(["at:100", "at:9100"], self.handed)
+        self.tick()
+        self.assertEqual([te.GATHER], self.asked)
+
+    def test_no_portal_leaves_the_errand_as_it_was(self):
+        self.through_the_portal()
+        self.spot = {}
+        state = self.tick()
+        self.assertEqual((te.STEPS, HUB), (state.phase, state.hub))
+        self.assertEqual([], self.handed)
+
+    def test_the_portal_is_asked_when_the_wait_ends_and_not_before(self):
+        self.through_the_portal()
+        self.positions["Bork"] = _at(400, 100)
+        self.tick()
+        self.assertEqual([], self.asked)
+        self.tick(te.GATHER_SECONDS)
+        self.assertEqual([te.GATHER], self.asked)
 
     def test_a_release_during_the_pass_is_not_written_over(self):
         # #3731: the trade turn released the family's errand at 02:31:43 while
@@ -1089,6 +1246,54 @@ class TheAdapter(unittest.TestCase):
             )
         )
         return state, said
+
+    def bank_trip(self, moves, reason="", discs=(), waypoint=""):
+        # far_bag_room_start puts the leader at (-6705, -2195). The banker
+        # is 2100 yards east, beyond the keyword walk. Both bags are full.
+        self.ns.update(
+            dataclasses=dataclasses,
+            _bag_errand_needed=lambda *args: True,
+            _BAG_ERRAND_WHY={("Bork", "Grug"): reason},
+            _bank_first_reads=lambda names, here: (
+                dict.fromkeys(here, 0),
+                moves,
+                {},
+                {},
+            ),
+            _fetch_errand_banker_stops=lambda *args: [
+                {"map_id": 0, "x": -4605, "y": -2195, "z": 5}
+            ],
+            _nearest_vault=lambda leader: None,
+            deathcells=deathcells,
+            _fetch_death_discs=lambda: discs,
+            _hub_aim=lambda hub: "at:0:%d,%d,5" % (hub["x"], hub["y"]),
+            _death_disc_detour=lambda leader, aim: (waypoint, discs),
+        )
+        return self.far_bag_room_start([])[0]
+
+    def test_a_deposit_start_outlives_the_floor_plan(self):
+        # #3731: the deposit alone opened the trip, both later plans are empty.
+        state = self.bank_trip(0, reason="deposit")
+        self.assertEqual(te.ROUTE_BANKER, state.route)
+        self.assertEqual(te.BANK, state.steps[0])
+        self.assertEqual(-4605, state.hub["x"])
+
+    def test_a_sale_start_with_no_deposits_keeps_the_vendor(self):
+        state = self.bank_trip(0, reason="sale")
+        self.assertEqual(te.VENDOR, state.steps[0])
+
+    def test_a_blocked_bank_walk_requires_a_surveyed_detour(self):
+        # A disc halfway along the walk. The slot must find a safe waypoint
+        # before the errand may retain this banker as its final ground aim.
+        discs = [deathcells.Disc(0, -5655, -2195, 100, "lava", 3)]
+        blocked = self.bank_trip(7, discs=discs)
+        self.assertEqual(te.VENDOR, blocked.steps[0])
+        around = self.bank_trip(7, discs=discs, waypoint="at:0:-5655,-1900,5")
+        self.assertEqual(te.ROUTE_BANKER, around.route)
+        self.assertEqual(-4605, around.hub["x"])
+        # Same endpoints, but each leg is hypot(1050, 1800) > 2080.
+        too_long = self.bank_trip(7, discs=discs, waypoint="at:0:-5655,-395,5")
+        self.assertEqual(te.VENDOR, too_long.steps[0])
 
     def test_a_vendor_over_the_familys_deaths_is_passed_over_and_said(self):
         deaths = [{"map_id": 0, "x": -6000.0, "y": -1500.0}] * 2

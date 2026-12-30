@@ -1,4 +1,5 @@
-// Members: every member of both family guilds, stuck first.
+// Members: the four families, then every member of both family guilds, stuck
+// first. A page opened on a filter goes straight to the list it asks for.
 //
 // Reads /api/v2/roster (who, where, what each is doing, stuck and ghost
 // state), /api/guildgear (item level) and each guild's /api/v2/series (XP per
@@ -13,6 +14,7 @@ import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
 import { charButton, notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
 import { redrawWithFocus } from "../focus.js";
+import { familySection } from "./_families.js";
 
 // One series read per family guild, as the realm reports them.
 const series = () => guildSlugs().map((g) => "/api/v2/series?guild=" + g);
@@ -246,7 +248,7 @@ function pendingSummary(roster) {
 function camOf(ctx) { return { sp: ctx.get(WATCH_READ), op: ctx.get(WATCH_OPERATOR) }; }
 
 export default {
-  css: ["views/members.css", WATCH_CSS],
+  css: ["views/members.css", "views/families.css", WATCH_CSS],
   reads,
   every: 30000,
   title: () => "Members",
@@ -264,7 +266,8 @@ export default {
     const matched = all.filter((m) => keep(m, f, gearRows(gg.data)));
     const xp = xpRates(ctx.get);
     const { summary, tone } = pageSummary(roster.data);
-    return html`${pageHead({ title: "Members", aside: matched.length + " of " + all.length, summary, tone })}${sectionTabs("roster")}${watchNotice()}<div class="ro-wrap">${controls(roster.data, gg.data, q)}<div data-region="roster">${body(roster.data, gg.data, xp, q, camOf(ctx), f, matched)}</div></div><p class="dim mb-s">${roster.data.basis || ""} ${xpNote(roster.data, xp)}</p>`;
+    const filtered = f.stuck || f.ghost || f.family || f.gear || f.guild || f.text || f.lvl;
+    return html`${pageHead({ title: "Members", aside: matched.length + " of " + all.length, summary, tone })}${sectionTabs("roster")}${watchNotice()}${filtered ? "" : familySection(roster.data)}<div class="ro-wrap">${controls(roster.data, gg.data, q)}<div data-region="roster">${body(roster.data, gg.data, xp, q, camOf(ctx), f, matched)}</div></div><p class="dim mb-s">${roster.data.basis || ""} ${xpNote(roster.data, xp)}</p>`;
   },
   after(main, ctx) {
     const roster = ctx.get("/api/v2/roster").data;

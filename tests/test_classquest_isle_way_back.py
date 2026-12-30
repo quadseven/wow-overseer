@@ -30,6 +30,7 @@ EVERY_RACE = 0
 NO_ROUTE = (
     "no transport the module knows sails from this map to that map for this faction"
 )
+BOTH_BOATS = ["cross-to-map map:1", "cross-to-map map:530"]
 
 
 def on_the_isle(row):
@@ -100,15 +101,69 @@ class TheWayBack(unittest.TestCase):
         self.assertEqual((move.kind, move.to_map), (classquest.CROSS, ISLE))
 
 
-class NoWayBack(unittest.TestCase):
-    def test_from_the_eastern_kingdoms_the_blocker_names_where_the_boat_sails(self):
-        m = draenei(map_id=EASTERN, x=-3800.0, y=-600.0, zone_id=11)
-        move, blocked = classquest.next_move(isle_book(), m)
-        self.assertIsNone(move)
-        self.assertIn("map 530", blocked[0])
+class FromTheEasternKingdoms(unittest.TestCase):
+    """The boat to map 530 sails from Kalimdor, so the way is two crossings."""
+
+    def draenei(self, **over):
+        return draenei(
+            **{**dict(map_id=EASTERN, x=-3800.0, y=-600.0, zone_id=11), **over}
+        )
+
+    def leg(self, member, book=None):
+        move, blocked = classquest.next_move(book or isle_book(), member)
+        return getattr(move, "kind", None), getattr(move, "to_map", None), blocked
+
+    def test_the_first_crossing_is_to_the_continent_the_boat_sails_from(self):
+        self.assertEqual(self.leg(self.draenei()), (classquest.CROSS, KALIMDOR, []))
+        self.assertEqual(self.rows(self.draenei()), BOTH_BOATS)
+
+    def test_so_it_is_for_a_quest_to_hand_in_there(self):
+        log = {1498: classquest.STATUS_COMPLETE}
+        done = self.draenei(quests_done=frozenset({1505}), quest_log=log)
+        self.assertEqual(self.leg(done), (classquest.CROSS, KALIMDOR, []))
+
+    def rows(self, member, book=None):
+        steps = class_plan([member], book or isle_book()).steps
+        return [r.command for s in steps for r in s.rows if "cross-to" in r.command]
+
+    def test_the_second_boat_is_asked_for_at_the_landing_of_the_first(self):
+        """On the dock the member waited for the next pass, up to an hour, and
+        was on the same ship back before it came."""
+        log = {1498: classquest.STATUS_COMPLETE}
+        done = self.draenei(quests_done=frozenset({1505}), quest_log=log)
+        self.assertEqual(self.rows(done), BOTH_BOATS)
+
+    def test_no_second_boat_without_the_room_the_work_beyond_needs(self):
+        book = isle_book()
+        book.quests[1505] = classquest.replace(book.quests[1505], provided=(6486,))
+        self.assertEqual(self.rows(self.draenei(free_slots=0), book), BOTH_BOATS[:1])
+        self.assertEqual(self.rows(self.draenei(free_slots=1), book), BOTH_BOATS)
+
+    def test_a_crossing_for_a_quest_of_kalimdor_has_no_second_boat(self):
+        rows = classic_book(
+            quest_rows=chain_rows(), giver_rows=chain_givers(), spawn_rows=[]
+        )
+        self.assertEqual(self.rows(self.draenei(), rows), BOTH_BOATS[:1])
+
+    def test_a_quest_handed_in_on_its_own_continent_is_no_reason(self):
+        log = {1498: classquest.STATUS_COMPLETE}
+        done = self.draenei(quests_done=frozenset({1505}), quest_log=log)
+        rows = [
+            dict(g, map_id=EASTERN) if g["quest"] == 1498 else on_the_isle(g)
+            for g in chain_givers()
+        ]
+        book = classic_book(quest_rows=chain_rows(), giver_rows=rows, spawn_rows=[])
+        self.assertNotEqual(self.leg(done, book)[0], classquest.CROSS)
+
+    def test_a_refused_first_crossing_keeps_it_where_it_is(self):
+        walled = self.draenei(no_crossing={KALIMDOR: NO_ROUTE})
+        kind, _there, blocked = self.leg(walled)
+        self.assertIsNone(kind)
         self.assertIn("sails from Kalimdor", blocked[0])
         self.assertIn("not from Eastern Kingdoms", blocked[0])
 
+
+class NoWayBack(unittest.TestCase):
     def test_a_side_with_no_boat_there_is_told_so(self):
         move, blocked = classquest.next_move(isle_book(), who(race=ORC))
         self.assertIsNone(move)

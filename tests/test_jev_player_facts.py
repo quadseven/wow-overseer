@@ -74,7 +74,7 @@ class MovementHearthRows(unittest.TestCase):
         self.assertIsInstance(bork["bind_yards_from_goal"], int)
         self.assertLess(bork["bind_yards_from_goal"], 60)
         self.assertEqual(bork["hearthstone"], "ready")
-        self.assertEqual(rows["Og"]["hearth"]["hearthstone"], "used in the last hour")
+        self.assertEqual(rows["Og"]["hearth"]["hearthstone"], "still cooling")
 
     def test_a_bind_on_another_map_or_unread_is_said(self):
         binds = {n: tm.TANARIS_INN for n in tm.NAMES}

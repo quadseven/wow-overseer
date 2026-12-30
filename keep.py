@@ -15,7 +15,9 @@ covers a world image that predates the module's refusal.
 The reservations are read at most once a minute through a fetch the caller
 supplies, so this file needs no database of its own and the tests need none.
 A fetch that fails keeps the last list it read: a hiccup must not make a
-reserved item fair game for a minute.
+reserved item fair game for a minute. A list that has never been read is
+`unread`; `blocks` still answers from the empty list, and the writers that
+must not sell or disenchant on that fact ask `unread` themselves.
 """
 
 from __future__ import annotations
@@ -97,27 +99,42 @@ def reserved(reservations: Reservations, holder: str, command: str) -> bool:
 
 
 class Keep:
-    """The reservations, read through `fetch` at most every RELOAD_SECONDS."""
+    """The reservations, read through `fetch` at most every `seconds`."""
 
-    def __init__(self, fetch, clock=time.monotonic):
+    def __init__(self, fetch, clock=time.monotonic, seconds=RELOAD_SECONDS):
         self._fetch = fetch
+        self._seconds = self._wait = seconds
         self._clock = clock
         self._read_at = None
         self._reservations = Reservations()
+        self._seen = False
 
     def now(self) -> Reservations:
         at = self._clock()
-        if self._read_at is None or at - self._read_at >= RELOAD_SECONDS:
+        if self._read_at is None or at - self._read_at >= self._wait:
             try:
                 rows = self._fetch()
             except Exception:  # noqa: BLE001 - a failed read keeps the last list
                 rows = None
             if rows is not None:
                 self._reservations = from_rows(rows)
+                self._seen = True
             # Asked again a minute later either way, so a failing database is
             # not asked on every row a pass writes.
             self._read_at = at
+            self._wait = self._seconds if rows is not None else RELOAD_SECONDS
         return self._reservations
+
+    def expire(self) -> None:
+        """Read again at the next question: the caller has just written what
+        the list must know."""
+        self._read_at = None
+
+    @property
+    def unread(self) -> bool:
+        """Whether a fetch has never succeeded. A failed refresh that still
+        holds an older list is read: that list counts."""
+        return not self._seen
 
     def blocks(self, holder: str, command: str) -> bool:
         return reserved(self.now(), holder, command)

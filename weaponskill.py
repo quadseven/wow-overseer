@@ -621,8 +621,9 @@ class WeaponSkillBridge(Protocol):
         label: str,
     ) -> bool: ...
     async def _class_cross_row(
-        self, step: guildcorps.Step, row: guildcorps.Row
+        self, step: guildcorps.Step, row: guildcorps.Row, cap: float
     ) -> None: ...
+    def _guild_walk_cap(self) -> float: ...
     async def _claim_town_slot(
         self,
         claimant: str,
@@ -746,7 +747,9 @@ class WeaponSkillPass:
         if note:
             log.info("weapon skill: %s%s", note, label)
         if step:
-            await self._bridge._class_cross_row(step, step.rows[0])
+            await self._bridge._class_cross_row(
+                step, step.rows[0], self._bridge._guild_walk_cap()
+            )
 
     async def _walk_to_weapon_master(
         self,

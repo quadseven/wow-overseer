@@ -27,7 +27,10 @@ over the live world named these reward chains blocked, and nobody was sent:
            stands 4.7 yards from it, inside the circle's 10 yard focus.
 """
 
+import sqlite3
 import unittest
+from contextlib import closing
+from dataclasses import replace
 
 from test_classquest import class_plan, class_steps
 from test_classquest_use import carried, giver, qrow, spawn
@@ -569,7 +572,9 @@ class TheAffray(unittest.TestCase):
 
 # ------------------------------------------------------------------ warlock --
 
-MAGAZ = spawn(14370, 6252, -767.662, -3716.64, "Acolyte Magaz")
+CIRCLE_MARKER = dict(
+    spawn(14384, 6253, -763.69, -3723.68, "Circle marker"), z=42.367, quest_holder=0
+)
 STRAHAD = dict(spawn(14366, 6251, -785.912, -3723.26, "Strahad Farsan"))
 TOME, FELHUNTER = 6999, 6268
 
@@ -612,32 +617,151 @@ def warlock(**over):
         zone_id=17,
         quest_log={1795: 3},
         carried=carried((TOME, 1)),
+        recently_taken=frozenset({1795}),
     )
     base.update(over)
     return member(**base)
 
 
 class TheFelhunter(unittest.TestCase):
-    def test_the_circle_is_summoned_beside_acolyte_magaz(self):
-        self.assertEqual(classquest.SCRIPTED_FOCI[103], (6252, 14370))
-        self.assertIn(6252, classquest.scripted_entries())
-
-    def test_the_tome_is_used_at_magaz_once_the_quest_is_taken(self):
-        move, blocked = classquest.next_move(felhunter_book([MAGAZ]), warlock())
+    def test_the_tome_walks_to_the_neutral_marker_then_uses_in_place(self):
+        m = warlock()
+        move, blocked = classquest.next_move(felhunter_book([CIRCLE_MARKER]), m)
         self.assertEqual(blocked, [])
         self.assertEqual(
             (move.kind, move.use.verb), (classquest.USE, classquest.USE_HERE)
         )
+        self.assertIn(6253, classquest.scripted_entries())
         spot = guildjobs._class_spot(move)
+        step = guildjobs._use_step(m, move, spot, 20000)
         self.assertEqual(
-            spot.command,
-            "walk-to-spawn creature:14370 near:%d" % classquest.SCRIPTED_NEAR,
+            step.walk.command, "walk-to-spawn creature:14384 near:1 max:20000"
+        )
+        self.assertEqual(step.rows[0].command, "use-item-here item:6999")
+
+    def test_the_walk_is_skipped_only_inside_the_scripted_stand_in_three_dimensions(
+        self,
+    ):
+        book = felhunter_book([CIRCLE_MARKER])
+        for dx, dz, needs_walk in ((0, 0, False), (3, 0, True), (0, 3, True)):
+            with self.subTest(dx=dx, dz=dz):
+                m = warlock(
+                    x=CIRCLE_MARKER["x"] + dx, y=CIRCLE_MARKER["y"], z=42.367 + dz
+                )
+                move, _ = classquest.next_move(book, m)
+                step = guildjobs._use_step(m, move, guildjobs._class_spot(move), 20000)
+                self.assertEqual(step.walk is not None, needs_walk)
+
+    def test_a_quest_taken_long_ago_is_dropped_because_its_circle_is_gone(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        m = warlock(recently_taken=frozenset())
+        # Also once the use was given up: the hold-off is for the old circle.
+        for held in (frozenset(), frozenset({1795})):
+            with self.subTest(held=held):
+                move, blocked = classquest.next_move(book, m, held_off=held)
+                self.assertEqual(blocked, [])
+                self.assertEqual((move.kind, move.quest), (classquest.ABANDON, 1795))
+
+    def test_after_a_new_take_the_quest_is_kept_and_old_uses_do_not_count(self):
+        spot = (KALIMDOR, CIRCLE_MARKER["x"], CIRCLE_MARKER["y"])
+        move, blocked = classquest.next_move(
+            felhunter_book([CIRCLE_MARKER]),
+            warlock(),
+            {1795: (spot,)},
+            frozenset({1795}),
+        )
+        self.assertEqual(blocked, [])
+        self.assertEqual(move.kind, classquest.USE)
+
+    def test_a_circle_gone_by_now_is_not_walked_to(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        for age, kind in ((1, classquest.USE), (10, None)):
+            with self.subTest(age=age):
+                rows = guildjobs.recent_from_rows(
+                    [
+                        {
+                            "target_name": "Mok",
+                            "source": "guildjobs:classquest:Mok",
+                            "command": "take quest:1795",
+                            "status": "delivered",
+                            "age": age,
+                        }
+                    ]
+                )
+                m = guildjobs.with_recent_takes(
+                    warlock(recently_taken=frozenset()), rows
+                )
+                move, blocked = classquest.next_move(book, m)
+                self.assertEqual(getattr(move, "kind", None), kind)
+                self.assertEqual("its circle is gone" in " ".join(blocked), age == 10)
+
+    def test_a_quest_with_a_circle_is_dropped_again_sooner(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        gone = warlock(recently_taken=frozenset())
+        move, _blocked = classquest.next_move(book, gone)
+        self.assertEqual(
+            classquest.drop_hold_minutes(move), classquest.FOCUS_DROP_HOLD_MINUTES
         )
         self.assertEqual(
-            classquest.use_command(move.use, move.spot), "use-item-here item:6999"
+            classquest.drop_hold_minutes(replace(move, use=None)),
+            classquest.ABANDON_HOLD_MINUTES,
         )
 
-    def test_without_magaz_read_the_circle_is_still_named(self):
+    def test_the_take_walks_to_the_circle_and_uses_the_tome_in_one_step(self):
+        book = felhunter_book([CIRCLE_MARKER])
+        m = warlock(quest_log={}, carried=(), recently_taken=frozenset())
+        (step,) = class_steps(class_plan([m], b=book))
+        self.assertIn("creature:14366", step.walk.command)
+        self.assertEqual(
+            [r.command.split(" max:")[0] for r in step.rows],
+            [
+                "take quest:1795",
+                "walk-to-spawn creature:14384 near:1",
+                "use-item-here item:6999",
+            ],
+        )
+
+    def test_without_ground_for_the_use_the_take_stands_alone(self):
+        m = warlock(quest_log={}, carried=(), recently_taken=frozenset())
+        (step,) = class_steps(class_plan([m], b=felhunter_book([])))
+        self.assertEqual([r.command for r in step.rows], ["take quest:1795"])
+
+    def test_an_item_whose_focus_always_stands_is_not_dropped_for_a_failed_use(self):
+        circle = spawn(1, 92015, -8973.0, 1043.7, "Summoning Circle")
+        use = classquest.Use(
+            classquest.USE_HERE, 6913, 1, (92015,), (circle,), provided=True
+        )
+        self.assertFalse(classquest._summoned_focus(use))
+        self.assertTrue(classquest._summoned_focus(replace(use, item=TOME)))
+
+    def test_a_marker_that_starts_or_ends_any_quest_is_not_a_cast_stand(self):
+        sql = classquest.SPAWNS_SQL.format(entries="6253").replace("acore_world.", "")
+        fixture = """WITH
+            creature(guid,id,map,position_x,position_y,position_z,spawntimesecs)
+                AS (VALUES (14384,6253,1,-763.69,-3723.68,42.367,30)),
+            creature_template(entry,name,rank,maxlevel) AS (VALUES (6253,'Marker',0,30)),
+            creature_queststarter(id) AS (VALUES (?)),
+            creature_questender(id) AS (VALUES (?))
+        """
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            for starter, ender, usable in (
+                (-1, -1, True),
+                (6253, -1, False),
+                (-1, 6253, False),
+            ):
+                with self.subTest(starter=starter, ender=ender):
+                    marker = dict(
+                        db.execute(fixture + sql, (starter, ender)).fetchone()
+                    )
+                    move, blocked = classquest.next_move(
+                        felhunter_book([marker]), warlock()
+                    )
+                    self.assertEqual(move is not None, usable)
+                    if not usable:
+                        self.assertIn("92388", blocked[0])
+
+    def test_without_the_marker_read_the_circle_is_still_named(self):
         move, blocked = classquest.next_move(felhunter_book([]), warlock())
         self.assertIsNone(move)
         self.assertIn("92388", blocked[0])

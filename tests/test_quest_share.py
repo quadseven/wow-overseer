@@ -407,7 +407,7 @@ class TheShareRetryLogic(unittest.TestCase):
             "            SHARE_REFUSAL_MEMORY_DAYS,\n"
             "            questshare.history_depth(SHARE_RETRY_MINUTES, SHARE_BACKOFF_CAP_HOURS),\n"
             "            SHARE_BACKOFF_CAP_HOURS,\n"
-            "            names,\n"
+            "            holders,\n"
             "        ),\n"
             "        SHARE_RETRY_MINUTES,\n"
             "        SHARE_BACKOFF_CAP_HOURS,\n"

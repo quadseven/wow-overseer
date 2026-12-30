@@ -85,12 +85,7 @@ def delivered(command, age, row_id):
 
 def gate(rows, command, source=WALK_SOURCE):
     """The hold the bridge reads for a step whose first row is `command`."""
-    return retrygate.hold(
-        rows,
-        passing=guildjobs.retry_passing(source),
-        command=command,
-        targeted=guildjobs.retry_targeted(source),
-    )
+    return guildjobs.retry_hold(source, command, rows)
 
 
 class TheTargetIsPartOfTheJob(unittest.TestCase):
@@ -320,8 +315,7 @@ class TheBridgeReadsTheTarget(unittest.TestCase):
         self.assertIn("guildjobs.retry_targeted(source)", helper)
         self.assertIn("_retry_rows_of", helper)
         self.assertIn("retrygate.merged(", helper)
-        self.assertIn("command=command", helper)
-        self.assertIn("targeted=targeted", helper)
+        self.assertIn("guildjobs.retry_hold(source, command, rows)", helper)
         read = self.body(bridge, "_retry_rows_of")
         self.assertIn("_RETRY_COMMAND_ROWS_SQL", read)
         start = bridge.index("_RETRY_COMMAND_ROWS_SQL = (")

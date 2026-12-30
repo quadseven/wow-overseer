@@ -3,12 +3,17 @@
 # the version here must match the one it installs. The package's own
 # dependencies that do not move the model's numbers (fastapi, uvicorn, typer,
 # rich, pydantic) are left to its own ranges.
+# transformers and huggingface-hub were raised after that run, for
+# GHSA-p9cj-vqc4-6qf6 (#4531): transformers 5.25.0 is the first version without
+# it and needs huggingface-hub 2.4. strands-decider 0.2.0 cannot fork the newer
+# cache, so it encodes several questions as a batch, with the same answers;
+# 0.5.0 can.
 strands-decider==0.2.0
 torch==2.13.0
-transformers==5.20.2
+transformers==5.25.0
 peft==0.21.2
 accelerate==1.15.0
-huggingface-hub==2.3.0
+huggingface-hub==2.4.0
 tokenizers==0.23.3
 safetensors==0.8.0
 numpy==2.5.4

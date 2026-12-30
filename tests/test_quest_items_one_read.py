@@ -11,6 +11,7 @@ import sqlite3
 import unittest
 
 import bag_pressure
+import fireplan
 
 try:
     import sqlglot
@@ -43,13 +44,14 @@ COLUMNS = (
 class World:
     """One holder's bags beside a quest table, with the realm's column names."""
 
-    def __init__(self, race=HUMAN):
+    def __init__(self, race=HUMAN, level=60):
         self.db = sqlite3.connect(":memory:")
         self.db.execute("ATTACH DATABASE ':memory:' AS acore_world")
         columns = ", ".join(f"{c} INTEGER NOT NULL DEFAULT 0" for c in COLUMNS)
         self.db.executescript(
             "CREATE TABLE acore_world.item_template "
-            "(entry INTEGER PRIMARY KEY, class INTEGER, startquest INTEGER);"
+            "(entry INTEGER PRIMARY KEY, class INTEGER, startquest INTEGER, "
+            "Quality INTEGER, SellPrice INTEGER);"
             "CREATE TABLE acore_world.quest_template (ID INTEGER PRIMARY KEY, "
             f"AllowableRaces INTEGER NOT NULL DEFAULT 0, {columns});"
             "CREATE TABLE item_instance (guid INTEGER PRIMARY KEY, itemEntry INTEGER);"
@@ -57,14 +59,17 @@ class World:
             "CREATE TABLE character_queststatus (guid, quest, status);"
             "CREATE TABLE character_queststatus_rewarded "
             "(guid, quest, PRIMARY KEY (guid, quest));"
-            "CREATE TABLE characters (guid INTEGER PRIMARY KEY, race INTEGER);"
+            "CREATE TABLE characters "
+            "(guid INTEGER PRIMARY KEY, race INTEGER, level INTEGER);"
         )
-        self.db.execute("INSERT INTO characters VALUES (?, ?)", (HOLDER, race))
-
-    def carry(self, entry, item_class=12, starts=0):
         self.db.execute(
-            "INSERT INTO acore_world.item_template VALUES (?, ?, ?)",
-            (entry, item_class, starts),
+            "INSERT INTO characters VALUES (?, ?, ?)", (HOLDER, race, level)
+        )
+
+    def carry(self, entry, item_class=12, starts=0, quality=1, price=0):
+        self.db.execute(
+            "INSERT INTO acore_world.item_template VALUES (?, ?, ?, ?, ?)",
+            (entry, item_class, starts, quality, price),
         )
         self.db.execute("INSERT INTO item_instance VALUES (?, ?)", (entry, entry))
         self.db.execute(
@@ -168,6 +173,42 @@ class AQuestNotTakenYet(unittest.TestCase):
                 world.carry(700)
                 world.quest(1, races=races, RequiredItemId1=700)
                 self.assertEqual(world.needed(), {700: kept})
+
+
+class ATurnInNobodyIsOn(unittest.TestCase):
+    """At the level cap a priced white quest item waits for no quest the holder
+    never took: those stacks kept class quests and runs waiting for room."""
+
+    def answer(self, level=60, entry=700, logged=False, **item):
+        world = World(level=level)
+        world.carry(entry, **{"price": 200, **item})
+        world.quest(1, RequiredItemId1=entry)
+        if logged:
+            world.log(1, status=3)
+        return world.needed()[entry]
+
+    def test_at_the_cap_it_is_let_go(self):
+        self.assertEqual(self.answer(), 0)
+
+    def test_what_is_kept_as_before(self):
+        for why, kw in (
+            ("a quest in the log", {"logged": True}),
+            ("a quest it starts", {"starts": 5}),
+            ("no vendor price", {"price": 0}),
+            ("uncommon", {"quality": 2}),
+            ("still levelling", {"level": 59}),
+            ("a level not read", {"level": None}),
+            ("Incendosaur Scale", {"entry": fireplan.INCENDOSAUR_SCALE}),
+            ("Dark Iron Residue", {"entry": fireplan.DARK_IRON_RESIDUE}),
+        ):
+            with self.subTest(why=why):
+                self.assertEqual(self.answer(**kw), 1)
+
+    def test_a_consumable_a_quest_names_is_kept(self):
+        world = World()
+        world.carry(700, item_class=0, price=200)
+        world.quest(1, RequiredItemId1=700)
+        self.assertEqual(world.needed(bag_pressure.STACK_QUEST_NEEDED_SQL), {700: 1})
 
 
 class TheOtherClausesStillDecide(unittest.TestCase):

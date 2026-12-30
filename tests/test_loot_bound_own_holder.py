@@ -67,10 +67,14 @@ class SomebodyElseCouldUseIt(unittest.TestCase):
                 self.assertNotEqual(v.route, HOLD, v.why)
                 self.assertIn(v.route, (DISENCHANT, VENDOR))
 
-    def test_a_family_enchanter_who_can_breaks_it_down(self):
-        v = decide(bound(), wanted=("Zrog",), who=enchanters(Og=300))
+    def test_a_holder_who_can_breaks_it_down(self):
+        v = decide(bound(), wanted=("Zrog",), who=enchanters(Lead=300, Og=300))
         self.assertEqual(v.route, DISENCHANT)
-        self.assertIn("Og", v.why)
+        self.assertIn("Lead", v.why)
+
+    def test_another_enchanter_can_never_receive_it_so_it_is_sold(self):
+        v = decide(bound(), wanted=("Zrog",), who=enchanters(Og=300))
+        self.assertEqual(v.route, VENDOR)
 
     def test_with_no_enchanter_able_it_is_sold(self):
         v = decide(bound(), wanted=("Zrog",), who=enchanters(Og=10))

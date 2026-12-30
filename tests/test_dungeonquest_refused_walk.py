@@ -142,9 +142,13 @@ class TheVendorPassReadingTest(unittest.TestCase):
     """What the vendor pass records is what the hold asks of."""
 
     def setUp(self):
-        patcher = mock.patch.dict(bridge._VENDOR_SELLABLE, {}, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (
+            mock.patch.dict(bridge._VENDOR_SELLABLE, {}, clear=True),
+            mock.patch.dict(bridge._VENDOR_COUNT_STORED, {}, clear=True),
+            mock.patch.object(bridge, "_MEMO_WRITER"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_a_floor_the_vendor_pass_has_not_read_keeps_the_hold(self):
         self.assertTrue(

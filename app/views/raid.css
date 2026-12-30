@@ -30,7 +30,7 @@
 .raid-gates { gap: 8px; }
 .gate-list { display: flex; flex-direction: column; }
 .gate {
-  display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(88px, auto) minmax(60px, 1fr);
+  display: grid; grid-template-columns: minmax(0, 1.6fr) 144px minmax(60px, 1fr);
   gap: 4px 12px; align-items: center; padding: 6px 8px; min-height: 44px; box-sizing: border-box;
   text-decoration: none; color: var(--color-text); border-radius: var(--radius-sm);
   box-shadow: 0 -1px 0 var(--color-neutral-900);
@@ -58,6 +58,8 @@
 /* The eight groups. */
 .role-line { font-size: var(--fs-2); }
 .raid-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 8px; }
+/* Eight groups: two rows of four where four fit, never six and two. */
+@media (min-width: 900px) { .raid-groups { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .raid-group { padding: 10px 12px; gap: 0; }
 .group-label { margin: 0; font-size: var(--fs-1); font-weight: 500; color: var(--color-neutral-500); padding-bottom: 4px; }
 .group-sub { font-size: var(--fs-1); color: var(--color-neutral-400); padding-bottom: 4px; }
@@ -177,11 +179,12 @@ a.seat:hover .seat-name { text-decoration: underline; text-underline-offset: 3px
 .road-total-n { font-size: var(--fs-5); font-weight: 600; font-variant-numeric: tabular-nums; }
 .road-rows, .road-blockers { display: flex; flex-direction: column; }
 .road-row {
-  display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(88px, auto) minmax(60px, 1fr); gap: 4px 12px;
+  display: grid; grid-template-columns: minmax(0, 1.6fr) 144px minmax(60px, 1fr); gap: 4px 12px;
   align-items: center; padding: 6px 0; min-height: 44px; font-size: var(--fs-2);
   box-shadow: 0 -1px 0 var(--color-neutral-900);
 }
 .road-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.road-title { display: flex; align-items: baseline; gap: 8px; font-weight: 500; }
 .road-count { font-variant-numeric: tabular-nums; }
 .road-count.ok, .road-blocker .ok { color: var(--ok); }
 .road-count.warn, .road-blocker .warn { color: var(--warn); }

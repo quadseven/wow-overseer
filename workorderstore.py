@@ -16,8 +16,9 @@ changes nothing. Each returns the rows it moved, and the caller reads 0 as
 
 ONE OPEN ORDER PER (kind, item). `request` returns the id of an open order of
 the same kind and item (case folded) instead of adding a second, so an intake
-that asks every pass (raidsupply.fire_potion_order) asks once. A completed
-order is not open, so the next shortfall is a new order.
+that asks every pass (raidsupply.fire_potion_orders, one order per short
+potion, #486) asks once. A completed order is not open, so the next shortfall
+is a new order.
 
 THE HELD ORDER FOLLOWS ITS SHORTFALL (#1873). `request` keeps a held order as
 it is, so `reconcile` is how an intake that measures its need every pass keeps

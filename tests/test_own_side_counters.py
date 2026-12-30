@@ -24,6 +24,7 @@ from unittest import mock
 import bag_pressure
 import craft_supply
 import guildjobs
+import questers
 import seatbags
 import situation
 import test_guild_seat_bags as seats
@@ -40,7 +41,8 @@ SOUP, POUCH = 3371, 4496
 
 SCHEMA = """
 ATTACH ':memory:' AS acore_world;
-CREATE TABLE acore_world.creature (guid, id, map, position_x, position_y);
+CREATE TABLE acore_world.creature (guid, id, map, position_x, position_y,
+  position_z);
 CREATE TABLE acore_world.creature_template (entry, name, faction, npcflag);
 CREATE TABLE acore_world.factiontemplate_dbc (ID, EnemyGroup);
 CREATE TABLE acore_world.game_event_creature (guid, eventEntry);
@@ -114,7 +116,8 @@ class World(unittest.TestCase):
         """A banker who also sells vials and pouches, so one world serves every read."""
         flags = towntrip.NPC_FLAG_BANKER | towntrip.NPC_FLAG_VENDOR
         self.db.execute(
-            "INSERT INTO acore_world.creature VALUES (?, ?, 0, ?, 0)", (spawn, spawn, x)
+            "INSERT INTO acore_world.creature VALUES (?, ?, 0, ?, 0, 0)",
+            (spawn, spawn, x),
         )
         self.db.execute(
             "INSERT INTO acore_world.creature_template VALUES (?, ?, ?, ?)",
@@ -150,6 +153,31 @@ class TheQuestersBanker(World):
 
     def test_a_horde_member_near_ironforge_is_sent_to_its_own_side(self):
         self.assertEqual(self.plan(ORC, 990.0)[0], AT_UNDERCITY)
+
+    def test_the_walk_ends_where_the_banker_answers(self):
+        # Without `near:` the module ends the walk up to 20 yards off, and 277
+        # of 509 deposits were refused "banker not in range" (#3745).
+        spots = bridge._fetch_banker_spots([0])
+        self.assertEqual(len(spots), len(self.TOWNS))
+        for spot in spots:
+            self.assertEqual(
+                spot.command, "walk-to-spawn creature:%d near:6" % spot.spawn
+            )
+
+    def test_the_questers_bank_walk_row_says_so(self):
+        member = questers_bank.quester(race=HUMAN, x=990.0)
+        plans, _ = seatbags.bank_plans(
+            [member],
+            questers_bank.read,
+            bridge._fetch_banker_spots,
+            FAR,
+            0.0,
+            seatbags.Memo(),
+            questers_bank.ON,
+        )
+        stacks, banker = plans[member.name]
+        step = questers.bank_step(member, stacks, banker, (), FAR)
+        self.assertIn("creature:%d near:6" % AT_IRONFORGE, step.walk.command)
 
     def test_each_side_keeps_its_own_nearest_banker(self):
         self.assertEqual(self.plan(UNDEAD, 10.0)[0], AT_UNDERCITY)
