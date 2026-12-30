@@ -278,6 +278,11 @@ USE_HERE = "use-item-here"
 # hunter's Tame Beast at the beast it tames (hunterpet.py). No class quest step
 # writes it.
 USE_SPELL = "use-spell-on"
+# The Eye of Acherus, flown over the quest's buildings (mod-overseer `fly-eye`,
+# #3666): see EYE_FLIGHTS.
+FLY_EYE = "fly-eye"
+# The build fact of a module that carries the order (overseer_build.fly_eye).
+FLY_EYE_FACT, FLY_EYE_CAPABILITY = "fly_eye", "quest"
 # A known spell cast on the member's main-hand weapon beside a spell focus (the
 # mod-overseer verb `cast-spell-on-mainhand spell:<id>`, the packet a client
 # sends from the runeforging window).
@@ -390,6 +395,15 @@ RELEASED_KILLS = {
 }
 
 
+# AN OBJECTIVE SEEN THROUGH THE EYE OF ACHERUS (#3666). The death
+# knight's Death Comes From On High (12641) counts four markers of New Avalon,
+# level 70 triggers nobody can fight: the Eye the knight possesses siphons each.
+# The hunt for them was given up as too strong. The module's `fly-eye` row does
+# the whole flight from the control mechanism on the deck. quest -> (the
+# mechanism's gameobject entries, the markers).
+EYE_FLIGHTS = {12641: ((191609,), (28525, 28543, 28542, 28544))}
+
+
 # A REWARD THAT TEACHES NOTHING IS NO CLASS REWARD. Relic of the Earthen Ring
 # (14100 Horde, 14111 Alliance) asks a shaman for the four totems the Calls of
 # Earth, Fire, Water and Air hand over and gives one relic that stands for them.
@@ -403,8 +417,13 @@ NO_CLASS_REWARD = frozenset({14100, 14111})
 
 def released_objects(objectives) -> frozenset:
     """The gameobject entries whose use frees one of the objective creature
-    entries `objectives` (RELEASED_KILLS), for the object spawn read."""
-    return frozenset(g for c in objectives for g in RELEASED_KILLS.get(c, ()))
+    entries `objectives` (RELEASED_KILLS), or starts the flight that sees one
+    (EYE_FLIGHTS), for the object spawn read."""
+    freers = {g for c in objectives for g in RELEASED_KILLS.get(c, ())}
+    for mechanisms, markers in EYE_FLIGHTS.values():
+        if not set(markers).isdisjoint(objectives):
+            freers.update(mechanisms)
+    return frozenset(freers)
 
 
 # A GAMEOBJECT THAT HANDS AN ITEM OVER (2026-12-23, #4539). Quest 4296 Tablet
@@ -1016,7 +1035,8 @@ class Use:
     does not hand over; None when no chest holds it or the take hands it over.
     `summons` are the objective creatures the gameobjects of `targets` summon
     (THE TARGET IS SUMMONED), and `elite` is True when every one of them is
-    elite (a group's fight)."""
+    elite (a group's fight). FLY_EYE is started at a gameobject of `targets`;
+    its `summons` are the markers it sees and `quest` the quest its row names."""
 
     verb: str
     item: int = 0
@@ -1029,6 +1049,10 @@ class Use:
     elite: bool = False
     # CAST_MAINHAND: the spell cast on the weapon.
     spell: int = 0
+    # FLY_EYE: the quest whose buildings the Eye sees, and whether the running
+    # module carries the order (Book.without_eye).
+    quest: int = 0
+    carried: bool = True
 
 
 @dataclass(frozen=True)
@@ -1207,6 +1231,22 @@ class Book:
             for i, q in self.quests.items()
         }
         return replace(self, quests=quests)
+
+    def without_eye(self) -> "Book":
+        """The same book for a worldserver that does not carry `fly-eye`: the
+        flight is named as what the quest waits for, and no row is written."""
+        flown = {
+            i: replace(
+                q,
+                uses=tuple(
+                    replace(u, carried=False) if u.verb == FLY_EYE else u
+                    for u in q.uses
+                ),
+            )
+            for i, q in self.quests.items()
+            if any(u.verb == FLY_EYE for u in q.uses)
+        }
+        return replace(self, quests={**self.quests, **flown}) if flown else self
 
     def watch_items(self) -> list:
         """The item entries to read from a member's bags: every use item, the
@@ -1554,7 +1594,12 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
         use = _summoned(sorted(droppers.get(item, ())), aims)
         if use is not None:
             out.append(replace(use, item=item, count=count))
+    flight = _eye_flight(r, object_spawns)
+    if flight is not None:
+        out.append(flight)
     for entry, count in _pairs(r, "npc", "npc_count", 4, True):
+        if flight is not None and entry in flight.summons:
+            continue
         if entry in RELEASED_KILLS:
             # Used, not hunted: the freed creature comes to the member.
             freers = RELEASED_KILLS[entry]
@@ -1571,6 +1616,18 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
     if cast is not None:
         out.append(cast)
     return tuple(out)
+
+
+def _eye_flight(r, object_spawns):
+    """The FLY_EYE Use of a quest in EYE_FLIGHTS whose row asks for its markers,
+    else None."""
+    qid = _int(r.get("id"))
+    mechanisms, markers = EYE_FLIGHTS.get(qid, ((), ()))
+    asked = {entry for entry, _n in _pairs(r, "npc", "npc_count", 4, True)}
+    if not asked.intersection(markers):
+        return None
+    spots = tuple(s for g in mechanisms for s in object_spawns.get(g, ()))
+    return Use(FLY_EYE, 0, 1, mechanisms, spots, summons=markers, quest=qid)
 
 
 def _mainhand_cast(qid, aims):
@@ -2202,6 +2259,8 @@ def _hunting(quest: Quest, member) -> bool:
         for entry in use.summons
         if entry in RELEASED_KILLS
     }
+    # A marker the Eye sees is no creature to fight (EYE_FLIGHTS).
+    used |= {e for use in quest.uses if use.verb == FLY_EYE for e in use.summons}
     kills = {e for e, _n in quest.kills if e not in used}
     if any(s.entry in kills for s in quest.fields):
         return True
@@ -2306,10 +2365,15 @@ def _use_blocker(quest: Quest, member) -> tuple:
                 _across(member, quest.fields),
             )
         return "", ""
+    if not use.carried:
+        return OBJECT, (
+            "%s needs the %s order, which this worldserver does not carry yet"
+            % (quest.title, use.verb)
+        )
     if not use.spots:
         what = (
             "gameobject"
-            if use.verb in (USE_OBJECT, USE_HERE, CAST_MAINHAND)
+            if use.verb in (USE_OBJECT, USE_HERE, CAST_MAINHAND, FLY_EYE)
             else "creature"
         )
         return (
@@ -3161,6 +3225,8 @@ def _use_move(member, quest: Quest, use: Use, why: str, tried) -> Move:
         what = "uses item %d beside" % use.item
     elif use.verb == CAST_MAINHAND:
         what = "casts spell %d on its weapon beside" % use.spell
+    elif use.verb == FLY_EYE:
+        what = "flies the Eye of Acherus from"
     else:
         what = "uses item %d on" % use.item if use.verb == USE_ITEM else "uses"
     said = "%s %s %s for %s" % (member.name, what, spot.name or "its target", why)
@@ -3173,6 +3239,8 @@ def use_command(use: Use, spot: Spawn) -> str:
         return "%s item:%d" % (USE_HERE, int(use.item))
     if use.verb == CAST_MAINHAND:
         return "%s spell:%d" % (CAST_MAINHAND, int(use.spell))
+    if use.verb == FLY_EYE:
+        return "%s quest:%d" % (FLY_EYE, int(use.quest))
     if use.verb == USE_ITEM:
         return "%s creature:%d item:%d" % (USE_ITEM, int(spot.entry), int(use.item))
     return "%s %d" % (USE_OBJECT, int(spot.entry))

@@ -65,6 +65,9 @@ NEVER_REASONS = (
     "malformed use-spell-on command",
     "the character does not know that spell",
     "that spell takes no creature target",
+    "malformed fly-eye command",
+    "no eye serves that quest",
+    "a building of the quest has no marker on this map",
 )
 ELSEWHERE_REASONS = ("character is inside an instance or battleground",)
 # A target out of reach: one walk toward it again may fix it.
@@ -128,7 +131,8 @@ class UseAnswer:
 
 
 def is_use_row(command) -> bool:
-    """True for a quest row that uses an item, a gameobject or a spell."""
+    """True for a quest row that uses an item, a gameobject or a spell, or flies
+    the Eye of Acherus."""
     head = str(command or "").split(" ", 1)[0]
     return head in (
         classquest.USE_ITEM,
@@ -136,6 +140,7 @@ def is_use_row(command) -> bool:
         classquest.USE_HERE,
         classquest.USE_SPELL,
         classquest.CAST_MAINHAND,
+        classquest.FLY_EYE,
     )
 
 
@@ -217,14 +222,22 @@ def _refused(holder, detail, body) -> UseAnswer:
     )
 
 
-def judge(holder, status, detail, result) -> UseAnswer:
-    """What one use row's status, detail and result say."""
+def judge(holder, status, detail, result, command="") -> UseAnswer:
+    """What one use row's status, detail and result say. `command` is the row's
+    own: a worldserver older than `fly-eye` still carries every other verb, so
+    that answer ends this one quest and not every use quest of the guild."""
     status = str(status or "").strip().lower()
     detail = str(detail or "").strip()
     body = _body(result)
     if status in ("pending", "claimed", "verifying", ""):
         return UseAnswer(WAITING, "%s's use row has not been answered" % holder)
     if unsupported(status, detail):
+        if str(command or "").split(" ", 1)[0] == classquest.FLY_EYE:
+            return UseAnswer(
+                NEVER,
+                "this worldserver does not carry the %s order yet, so %s cannot fly "
+                "the Eye of Acherus" % (classquest.FLY_EYE, holder),
+            )
         return UseAnswer(
             UNSUPPORTED,
             "this worldserver answered the use as %r, so it cannot use a quest "
