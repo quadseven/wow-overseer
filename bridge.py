@@ -28968,7 +28968,8 @@ class Bridge(discord.Client):
         by_name = {m.name: m for m in wanted}
         # The needy, door-fitting members first (guildjobs.gear_reads).
         chosen, self._gear_read_offsets = guildjobs.gear_reads(
-            wanted, facts, getattr(self, "_gear_read_offsets", (0, 0)),
+            wanted, facts, getattr(self, "_gear_read_offsets", None)
+            or (_reads_start(GUILD_GEAR_READS_PER_PASS),) * 2,
             GUILD_GEAR_READS_PER_PASS)
         offers = {}
         for name in chosen:
@@ -28982,7 +28983,8 @@ class Bridge(discord.Client):
                   and (guildbags.eligible(m, recent)
                        or guildbags.equip_eligible(m, recent))]
         chosen, self._bag_read_offset = guildbags.reads(
-            wanted, getattr(self, "_bag_read_offset", 0),
+            wanted, getattr(
+                self, "_bag_read_offset", _reads_start(GUILD_SUPPLY_READS_PER_PASS)),
             GUILD_SUPPLY_READS_PER_PASS)
         if not chosen:
             return {}
@@ -29015,7 +29017,8 @@ class Bridge(discord.Client):
                   and restsupply.wanted(m)
                   and not guildjobs._cooling(m, restsupply.ACTION, recent)]
         chosen, self._supply_read_offset = guildjobs.supply_reads(
-            wanted, set(loops or ()), getattr(self, "_supply_read_offset", 0),
+            wanted, set(loops or ()), getattr(
+                self, "_supply_read_offset", _reads_start(GUILD_SUPPLY_READS_PER_PASS)),
             GUILD_SUPPLY_READS_PER_PASS)
         by_name = {m.name: m for m in members}
         offers = {}
@@ -29066,7 +29069,8 @@ class Bridge(discord.Client):
             return offers
         chosen, self._class_reagent_read_offset = guildjobs.rotate_reads(
             vendored_names,
-            getattr(self, "_class_reagent_read_offset", 0),
+            getattr(
+                self, "_class_reagent_read_offset", _reads_start(GUILD_SUPPLY_READS_PER_PASS)),
             GUILD_SUPPLY_READS_PER_PASS,
         )
         by_name = {m.name: m for m in members}
@@ -29125,7 +29129,8 @@ class Bridge(discord.Client):
             facts, await asyncio.to_thread(_fetch_bag_weapons, names))
         need_of = {n.name: n for n in needs}
         chosen, self._weapon_read_offset = guildjobs.rotate_reads(
-            sorted(need_of), getattr(self, "_weapon_read_offset", 0),
+            sorted(need_of), getattr(
+                self, "_weapon_read_offset", _reads_start(GUILD_WEAPON_READS_PER_PASS)),
             GUILD_WEAPON_READS_PER_PASS)
         by_name = {m.name: m for m in wanted}
         offers = {}
@@ -30797,8 +30802,7 @@ class Bridge(discord.Client):
         """
         await self.wait_until_ready()
         await self._resume_job_walks_once()
-        cycle = float(os.environ.get("GUILD_JOBS_CYCLE_SECONDS",
-                                     str(nowstatus.GUILD_JOBS_DEFAULT_CYCLE_SECONDS)))
+        cycle = _guild_jobs_cycle_seconds()
         await self._read_class_book_ahead(
             min(cycle, GUILD_JOBS_FIRST_WAIT_SECONDS))
         while not self.is_closed():
@@ -53557,6 +53561,18 @@ _CLASS_BOOK: "classquest.Book | None" = None
 # with no other loop waking at 80s, still fits two _class_book attempts
 # (t=0s and t=70s), and lands the first guildjobs orders inside 3 minutes.
 GUILD_JOBS_FIRST_WAIT_SECONDS = 80.0
+
+
+def _guild_jobs_cycle_seconds() -> float:
+    return float(os.environ.get("GUILD_JOBS_CYCLE_SECONDS",
+                                str(nowstatus.GUILD_JOBS_DEFAULT_CYCLE_SECONDS)))
+
+
+def _reads_start(limit: int) -> int:
+    """A read rotation's first place in this process (guildjobs.rotation_start)."""
+    return guildjobs.rotation_start(time.time(), limit, _guild_jobs_cycle_seconds())
+
+
 # How long the read ahead of the first job pass waits before it asks again.
 CLASS_BOOK_RETRY_SECONDS = 60.0
 # Set when the book was built with no `conditions` rows (a schema without the
