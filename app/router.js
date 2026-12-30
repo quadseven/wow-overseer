@@ -151,6 +151,14 @@ export function resolve(route) {
     if (g && !isGuild(g)) return { view: "notfound", section: "", params: {} };
     return { view: "nexteconomy", section: "", params: g ? { guild: g } : {} };
   }
+  if (top === "next" && p[1] === "loot") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextloot", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "map") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextmap", section: "", params: {} };
+  }
   return { view: "notfound", section: "", params: {} };
 }
 
