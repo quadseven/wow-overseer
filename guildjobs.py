@@ -505,6 +505,7 @@ COOLDOWN_MINUTES = {
     "gear": 60,
     "collect": 60,
     "hearth": 60,
+    classquest.MOONGLADE_ACTION: 5,
     "train": 60,
     "tool": 60,
     "post": 60,
@@ -1202,6 +1203,21 @@ FULL_REALM = frozenset({classquest.CROSS_AT_ONCE_PREFIX + " (Overseer.Cross.AtOn
 WALK_WALL_PASSING = frozenset({classquest.REALM_FULL_REASON})
 
 
+# Refusals of Teleport: Moonglade (18960) that end by themselves: animal form
+# before mod-overseer#2031 rolls, combat, moving, casting, or flight (#4431).
+PASSING_MOONGLADE_REASONS = frozenset(
+    {
+        "the cast did not start: the core answered SPELL_FAILED_NOT_SHAPESHIFT",
+        "the cast did not start: the core answered NOT_SHAPESHIFT",
+        "character is in combat",
+        "character is moving",
+        "character is already casting",
+        "character is on a flight path",
+        "the character is in flight",
+    }
+)
+
+
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
     step whose first row is `source`: this pass's hearth asks again on the
@@ -1210,6 +1226,8 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
+    if action_of(source) == classquest.MOONGLADE_ACTION:
+        return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
         # A full realm is no failure of the member's crossing (#4400): five
         # refusals at the ceiling held a finished quest for three hours.
@@ -10960,6 +10978,20 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
             for g, age in marks.items()
             if not (entries.get(g) in killed and killed[entries[g]] <= age)
         }
+        # A druid outside Moonglade who may cast Teleport: Moonglade (18960) now
+        # does not walk the overland road from Silithus or Felwood, so a prior
+        # road refusal must not keep it from Moonglade spawns (#4431). While the
+        # teleport is cooling, keep the marks so the planner does not fall back
+        # to the refused overland road.
+        if (
+            marks
+            and _in_the_open(m)
+            and classquest.MOONGLADE_SPELL in (m.known or ())
+            and not classquest.in_moonglade(m.map_id, m.x, m.y)
+            and not _cooling(m, classquest.MOONGLADE_ACTION, recent)
+        ):
+            mg = classquest.moonglade_spawns(book)
+            marks = {g: age for g, age in marks.items() if g not in mg}
     marked = classquest.marked_places(book, marks) if marks and book else {}
     rollable = (
         classquest.marked_places(
@@ -11994,9 +12026,10 @@ def _no_walk_step(m, move, book, recent, cap, kept, crafters, master):
     (class_room_step); None when the move walks to its spot."""
     if move.kind == classquest.CROSS:
         return _cross_step(m, move, recent, book, cap)
-    deadly = deadly_way_note(m, move, recent)
-    if deadly:
-        return None, "", deadly
+    if not (move.spot is not None and _can_teleport_moonglade(m, move.spot, recent)):
+        deadly = deadly_way_note(m, move, recent)
+        if deadly:
+            return None, "", deadly
     return class_room_step(m, move, book, recent, cap, kept, crafters, master)
 
 
@@ -12632,6 +12665,69 @@ def _class_bank_step(m, move, spot, cap):
     )
 
 
+def _can_teleport_moonglade(m, spot, recent) -> bool:
+    """Whether `m` may cast Teleport: Moonglade (18960) to reach `spot`: in the
+    open (out of a run), online, alive, out of combat, knows 18960, `spot` is
+    in Moonglade, > 500 yards away (or on another map), and not cooling."""
+    if not _in_the_open(m):
+        return False
+    if not classquest.may_teleport_moonglade(m, spot):
+        return False
+    return not _cooling(m, classquest.MOONGLADE_ACTION, recent)
+
+
+def _moonglade_cast_row(m):
+    return guildcorps.Row(
+        "cast",
+        str(classquest.MOONGLADE_SPELL),
+        "",
+        source_for(classquest.MOONGLADE_ACTION, m.name),
+    )
+
+
+def _moonglade_teleport_step(m, move, spot):
+    """A 1-row Teleport: Moonglade (18960) step; on the next pass the druid
+    stands in Nighthaven (< 500 yards) and walks to `spot` normally."""
+    said = "%s teleports to Moonglade (%s)" % (m.name, move.said)
+    return guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        int(move.quest),
+        said,
+        rows=(_moonglade_cast_row(m),),
+        goal=spot.name,
+    )
+
+
+def _moonglade_cross_step(m, move, book, recent, cap, kept, crafters, master):
+    """(step, doing, why) when a druid's CROSS move to map 1 targets a spot in
+    Moonglade and it can cast Teleport: Moonglade (18960) instead of crossing
+    by boat/zeppelin; None otherwise."""
+    if move.kind != classquest.CROSS or int(move.to_map) != classquest.MOONGLADE_MAP:
+        return None
+    quest = book.quest(move.quest) if book is not None else None
+    if quest is None:
+        return None
+    kind, spawns, use = classquest.next_work(quest, m)
+    spots = spawns if use is not None else classquest.own_side(m, spawns)
+    spot = next(
+        (s for s in spots if classquest.in_moonglade(s.map_id, s.x, s.y)),
+        None,
+    )
+    if spot is None or not (
+        _in_the_open(m) and classquest.may_teleport_moonglade(m, spot)
+    ):
+        return None
+    if _cooling(m, classquest.MOONGLADE_ACTION, recent):
+        return None, move.said, "%s waits to cast Teleport: Moonglade" % m.name
+    ashore = replace(move, kind=kind, spot=spot, use=use)
+    full = class_room_step(m, ashore, book, recent, cap, kept, crafters, master)
+    if full is not None:
+        return full
+    step = _moonglade_teleport_step(m, move, spot)
+    return step, step.said, ""
+
+
 def _class_move_step(
     m,
     move,
@@ -12703,6 +12799,10 @@ def _class_move_step(
             goal=spot.name,
         )
         return step, move.said, note
+    mg_cross = _moonglade_cross_step(m, move, book, recent, cap, kept, crafters, master)
+    if mg_cross is not None:
+        step, doing, why = mg_cross
+        return waiting(step, doing, _join(note, why))
     first = _no_walk_step(m, move, book, recent, cap, kept, crafters, master)
     if first is not None:
         step, doing, why = first
@@ -12726,6 +12826,15 @@ def _class_move_step(
             _join(note, "%s has no banker in reach for %s" % (m.name, move.why)),
         )
     spot = _class_spot(move)
+    if _in_the_open(m) and classquest.may_teleport_moonglade(m, spot):
+        if _cooling(m, classquest.MOONGLADE_ACTION, recent):
+            return waiting(
+                None,
+                move.said,
+                _join(note, "%s waits to cast Teleport: Moonglade" % m.name),
+            )
+        step = _moonglade_teleport_step(m, move, spot)
+        return step, step.said, note
     boat = class_boat_step(m, move, spot, recent, hunts, now)
     if boat is not None:
         step, said, why = boat
