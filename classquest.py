@@ -279,8 +279,10 @@ USE_HERE = "use-item-here"
 # writes it.
 USE_SPELL = "use-spell-on"
 # The Eye of Acherus, flown over the quest's buildings (mod-overseer `fly-eye`,
-# 2026-12-30): see EYE_FLIGHTS.
+# #3666): see EYE_FLIGHTS.
 FLY_EYE = "fly-eye"
+# The build fact of a module that carries the order (overseer_build.fly_eye).
+FLY_EYE_FACT, FLY_EYE_CAPABILITY = "fly_eye", "quest"
 # A known spell cast on the member's main-hand weapon beside a spell focus (the
 # mod-overseer verb `cast-spell-on-mainhand spell:<id>`, the packet a client
 # sends from the runeforging window).
@@ -393,11 +395,10 @@ RELEASED_KILLS = {
 }
 
 
-# AN OBJECTIVE SEEN THROUGH THE EYE OF ACHERUS (2026-12-30, #3666). The death
+# AN OBJECTIVE SEEN THROUGH THE EYE OF ACHERUS (#3666). The death
 # knight's Death Comes From On High (12641) counts four markers of New Avalon,
 # level 70 triggers nobody can fight: the Eye the knight possesses siphons each.
-# The hunt for them was given up as too strong, and none of the three knights that
-# held the quest on the dev realm had finished it. The module's `fly-eye` row does
+# The hunt for them was given up as too strong. The module's `fly-eye` row does
 # the whole flight from the control mechanism on the deck. quest -> (the
 # mechanism's gameobject entries, the markers).
 EYE_FLIGHTS = {12641: ((191609,), (28525, 28543, 28542, 28544))}
@@ -1048,8 +1049,10 @@ class Use:
     elite: bool = False
     # CAST_MAINHAND: the spell cast on the weapon.
     spell: int = 0
-    # FLY_EYE: the quest whose buildings the Eye sees.
+    # FLY_EYE: the quest whose buildings the Eye sees, and whether the running
+    # module carries the order (Book.without_eye).
     quest: int = 0
+    carried: bool = True
 
 
 @dataclass(frozen=True)
@@ -1214,6 +1217,22 @@ class Book:
             for i, q in self.quests.items()
         }
         return replace(self, quests=quests)
+
+    def without_eye(self) -> "Book":
+        """The same book for a worldserver that does not carry `fly-eye`: the
+        flight is named as what the quest waits for, and no row is written."""
+        flown = {
+            i: replace(
+                q,
+                uses=tuple(
+                    replace(u, carried=False) if u.verb == FLY_EYE else u
+                    for u in q.uses
+                ),
+            )
+            for i, q in self.quests.items()
+            if any(u.verb == FLY_EYE for u in q.uses)
+        }
+        return replace(self, quests={**self.quests, **flown}) if flown else self
 
     def watch_items(self) -> list:
         """The item entries to read from a member's bags: every use item, the
@@ -2330,6 +2349,11 @@ def _use_blocker(quest: Quest, member) -> tuple:
                 _across(member, quest.fields),
             )
         return "", ""
+    if not use.carried:
+        return OBJECT, (
+            "%s needs the %s order, which this worldserver does not carry yet"
+            % (quest.title, use.verb)
+        )
     if not use.spots:
         what = (
             "gameobject"

@@ -685,6 +685,16 @@ def refused_here(rows, walkers, *, levels=None) -> dict:
     return {name: _int(result.get("map")) for name, result in spots.items()}
 
 
+def rode_up(result) -> bool:
+    """True when a class walk's result (its JSON text) says the gryphon took the
+    knight up to Acherus."""
+    try:
+        got = json.loads(result or "{}")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(got, dict) and got.get("outcome") == "aboard"
+
+
 def _is_gryphon_refusal(result: dict) -> bool:
     return str(result.get("reason") or "").startswith(GRYPHON_REASONS)
 

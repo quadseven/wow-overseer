@@ -26966,7 +26966,11 @@ class Bridge(discord.Client):
 
         async def follow() -> None:
             try:
-                await self._await_corps_answer(row_id, seconds)
+                answer = await self._await_corps_answer(row_id, seconds) or {}
+                if classtrain.rode_up(answer.get("result")):
+                    # The module holds a knight five minutes where its gryphon
+                    # landed; the class step up there is asked for within them.
+                    self._note_follow_up()
             except pymysql.err.MySQLError:
                 log.exception("guild walk: following row %d for %s failed; it is "
                               "free for the other passes", row_id, name)
@@ -48160,6 +48164,20 @@ def _is_surplus_green_gear(row: dict) -> bool:
     return bankforecast.is_uncommon_surplus_gear_row(row, book=_jev_item_book())
 
 
+def _module_flies_the_eye() -> bool:
+    """Whether the running module carries `fly-eye` (overseer_build.fly_eye).
+    An unread fact is a no for this pass: the quest waits, and no row goes out."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_DESTROY_STARTER_CAPABILITY_SQL, (classquest.FLY_EYE_FACT,))
+            row = cur.fetchone()
+    except (pymysql.err.MySQLError, OSError) as exc:
+        log.warning("class quests: the fly_eye build fact could not be read (%s)",
+                    type(exc).__name__)
+        return False
+    return str((row or {}).get("value") or "") == classquest.FLY_EYE_CAPABILITY
+
+
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
@@ -52675,6 +52693,8 @@ def _fetch_job_facts(family_names: list) -> dict:
                                  worn=_job_worn(worn_rows),
                                  stranded_rows=stranded_rows,
                                  aura_rows=aura_rows)
+    if book is not None and not _module_flies_the_eye():
+        book = book.without_eye()
     facts["class_book"] = book
     facts["spell_reagents"] = spell_reagents
     facts["quest_asks"] = guildjobs.quest_asks_from_rows(quest_ask_rows)

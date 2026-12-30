@@ -2,28 +2,30 @@
 
 The quest asks for four markers of New Avalon (28525, 28543, 28542, 28544), each
 "analyzed" by the Eye of Acherus. They are level 70 triggers nobody can fight, so
-the book's hunt for them was given up as too strong, and none of the three knights
-that hold the quest on the dev realm (2026-12-30) ever finished it (#3666). The
+the book's hunt for them was given up as too strong (#3666). The
 module's `fly-eye quest:<id>` row does it: the knight stands at the control
 mechanism on the deck, and the Eye it possesses siphons each building
 (classquest.EYE_FLIGHTS).
 """
 
+import pathlib
 import unittest
 
+from test_classquest_use import giver, qrow, spawn
+from test_classquest_use_here import EBON_HOLD, knight
+
 import classquest
+import classtrain
 import classuse
 import commandwords
 import guildjobs
-from test_classquest_use import giver, qrow, spawn
-from test_classquest_use_here import EBON_HOLD, knight
 
 QUEST, NEXT, REWARD = 12641, 12657, 99999
 MARKERS = (28525, 28543, 28542, 28544)
 MECHANISM = 191609
 COMMAND = "fly-eye quest:12641"
 LICH_KING = dict(spawn(130873, 25462, 2345.2, -5671.4, "The Lich King", EBON_HOLD))
-# Live rows: gameobject spawn 65961 on the deck, creature spawn 128615 below.
+# World rows: gameobject spawn 65961 on the deck, creature spawn 128615 below.
 DECK = spawn(
     65961, MECHANISM, 2344.52, -5698.26, "Eye of Acherus Control Mechanism", EBON_HOLD
 )
@@ -87,6 +89,21 @@ class TheMove(unittest.TestCase):
         uses = errand(quest_rows=rows).quests[QUEST].uses
         self.assertEqual([u.verb for u in uses], [classquest.USE_OBJECT])
 
+    def test_a_worldserver_without_the_order_is_written_no_row(self):
+        move, blocked = classquest.next_move(
+            errand().without_eye(),
+            knight(quest_log={QUEST: classquest.STATUS_INCOMPLETE}),
+        )
+        self.assertIsNone(move)
+        self.assertIn(
+            "needs the fly-eye order, which this worldserver does not carry yet",
+            " ".join(map(str, blocked)),
+        )
+
+    def test_a_book_with_no_flight_is_the_same_book(self):
+        book = classquest.Book()
+        self.assertIs(book.without_eye(), book)
+
     def test_a_deck_with_no_spawn_row_is_named_not_hunted(self):
         move, blocked = move_of(classquest.STATUS_INCOMPLETE, errand(object_rows=[]))
         self.assertIsNone(move)
@@ -102,16 +119,16 @@ class TheAnswer(unittest.TestCase):
         # (bridge._class_use_row); the other verbs are carried for months.
         old = ("error", classuse.OLD_QUEST_PARSER + "<id>", "")
         self.assertEqual(
-            classuse.judge("Brug", *old, command=COMMAND).state, classuse.NEVER
+            classuse.judge("Ashrune", *old, command=COMMAND).state, classuse.NEVER
         )
         self.assertEqual(
-            classuse.judge("Brug", *old, command="use-gameobject 1").state,
+            classuse.judge("Ashrune", *old, command="use-gameobject 1").state,
             classuse.UNSUPPORTED,
         )
 
     def test_a_flight_that_saw_all_is_progress(self):
         got = classuse.judge(
-            "Brug", "applied", "", {"outcome": "progressed"}, command=COMMAND
+            "Ashrune", "applied", "", {"outcome": "progressed"}, command=COMMAND
         )
         self.assertEqual(got.state, classuse.PROGRESSED)
 
@@ -122,6 +139,33 @@ class TheAnswer(unittest.TestCase):
         )
         self.assertIn("Eye of Acherus", said)
         self.assertIn("Death Comes From On High", said)
+
+
+class TheRideUp(unittest.TestCase):
+    """The knights stand on the ground under the deck. The gryphon click ends the
+    class walk, and the module holds the knight five minutes where it lands."""
+
+    def test_a_ride_is_read_from_the_walks_own_result(self):
+        # The module writes the word to both `outcome` and `visit`.
+        self.assertTrue(classtrain.rode_up('{"outcome":"aboard","visit":"aboard"}'))
+        self.assertFalse(classtrain.rode_up('{"outcome":"refused"}'))
+        self.assertFalse(classtrain.rode_up("no json"))
+        self.assertFalse(classtrain.rode_up("[]"))
+        self.assertFalse(classtrain.rode_up(None))
+
+    def test_the_next_pass_is_asked_for_and_the_build_fact_is_read(self):
+        # bridge.py is read as text, as for the other bridge-only seams.
+        text = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
+            encoding="utf-8"
+        )
+        follow = text.split("def _free_when_ended(", 1)[1].split("\n    async def ", 1)[
+            0
+        ]
+        self.assertIn('if classtrain.rode_up(answer.get("result")):', follow)
+        self.assertIn("self._note_follow_up()", follow)
+        self.assertIn(
+            "not _module_flies_the_eye():\n        book = book.without_eye()", text
+        )
 
 
 if __name__ == "__main__":
