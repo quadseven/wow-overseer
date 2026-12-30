@@ -486,6 +486,10 @@ SEAT_DESTROY_WHY = (
 # plan's own trigger (itemplan.TRIGGER_FREE), written here because this module
 # does not import the plan; tests/test_guild_seat_bags.py holds the two equal.
 SEAT_LOOP_FREE = 10
+# Free carried slots floor (matches itemplan.BAG_FLOOR) and minimum planned
+# sale stacks for a seat to count as due for bag-step reservation (#1813).
+SEAT_BAG_FLOOR = 8
+SEAT_DUE_MIN_SALES = 3
 # THE BAG LOOP HAS ITS OWN ALLOWANCE PER GUILD PER PASS (#2611), for the reason
 # gear and the rank walks have. It counted against STEPS_PER_GUILD, the 4 steps a
 # guild's post, sales, fields and doors share, and members with a class quest are
@@ -504,6 +508,7 @@ GIFT_FETCH_FREE = 2
 # out of its personal bank (#4750).
 MUSTER_FIRE_FREE = 8
 LEVEL_TRANSIENT_RETRY_MINUTES = 5
+SALE_TRANSIENT_RETRY_MINUTES = 10
 COOLDOWN_MINUTES = {
     BAG_ACTION: 20,
     "gear": 60,
@@ -1040,8 +1045,10 @@ def _cooling(member: Member, action: str, recent) -> bool:
         minutes = GEAR_SUCCESS_COOLDOWN_MINUTES
     elif action == restsupply.ACTION and supply_walk_passed(member.name, recent):
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
-    elif action == "sell" and sale_walk_passed(member.name, recent):
-        minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
+    elif action in SALE_FALLBACK_ACTIONS and _walk_passed(
+        member.name, recent, action, PASSING_SALE_REASONS
+    ):
+        minutes = min(minutes, SALE_TRANSIENT_RETRY_MINUTES)
     elif action == classreagents.ACTION and reagent_walk_passed(member.name, recent):
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     room_back = _room_refusals_end_wait(member, action, recent)
@@ -1269,6 +1276,11 @@ def retry_passing(source) -> frozenset:
         # A tame walk refused for the hunter's own state asks again on the
         # short clock (_step_row_wait), so the gate must not give it up (#3499).
         return hunterpet.PASSING_WALK_REASONS
+    if action_of(source) in SALE_WALK_ACTIONS:
+        # A sale walk refused for combat, flight, realm-full cap, or a brief
+        # hold asks again on the short clock (_cooling), so the retry gate must
+        # not back it off for hours (#1813).
+        return PASSING_SALE_REASONS
     return frozenset()
 
 
@@ -6801,6 +6813,18 @@ def _all_plan_members(inputs):
     return list(inputs.members) + list(inputs.class_candidates)
 
 
+def _seat_bag_due(m) -> bool:
+    """Whether a raid seat counts as due for full-bag reservation: either 0
+    free slots, or under SEAT_BAG_FLOOR (8) with at least SEAT_DUE_MIN_SALES
+    (3) planned sale stacks (#1813)."""
+    if m.role != RAIDER or m.free_slots is None:
+        return False
+    free = int(m.free_slots)
+    if free == 0:
+        return True
+    return 0 < free < SEAT_BAG_FLOOR and len(m.plan_sales or ()) >= SEAT_DUE_MIN_SALES
+
+
 def _plan_members(inputs, state):
     """Plan members in the shared fair order, preserving each member's rungs."""
     all_members = _all_plan_members(inputs)
@@ -6813,8 +6837,7 @@ def _plan_members(inputs, state):
             if _class_eligible(m, inputs):
                 class_eligible.add(m.name)
             if (
-                m.role == RAIDER
-                and m.free_slots == 0
+                _seat_bag_due(m)
                 and m.name not in state.busy
                 and seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
                 is not None
@@ -7266,7 +7289,7 @@ def _seat_bag_limit(member, step, allowance, state):
     """
     if step.action not in SEAT_BAG_ACTIONS:
         return allowance
-    if member.role == RAIDER and member.free_slots == 0:
+    if _seat_bag_due(member):
         return allowance
     waiting = state.due_full_bags.get(member.guild, set()).difference(
         state.lines, state.busy, state.left_out
@@ -11378,7 +11401,7 @@ def _class_ordered(members, classes, recent=(), class_eligible=None):
     seats, unoffered or least recently offered class steps go first, with
     class_priority and level settling ties.
     """
-    ordered = _ordered_members(members)
+    ordered = _ordered_members(members, recent)
     cross_state = _cross_order_state(recent)
     if classes is None:
         if not cross_state:
@@ -15109,9 +15132,42 @@ def _plan_member(
     )
 
 
-def _ordered_members(members):
+def _last_arrived_sale_ages(recent) -> dict:
+    """Newest ARRIVED sale row age (minutes) per member from `recent` (#1813).
+
+    Refused/error/unchanged sale walks do not count as arrived, so a seat whose
+    sale walk failed for combat, flight, or cap stays at the front of the queue.
+    """
+    last_sale = {}
+    for row in recent or ():
+        if row.action not in SALE_FALLBACK_ACTIONS:
+            continue
+        if row.status not in ARRIVED_STATUSES:
+            continue
+        age = max(0, int(row.age_minutes))
+        last_sale[row.name] = min(age, last_sale.get(row.name, age))
+    return last_sale
+
+
+def _sale_turn_order(name: str, last_sale: dict) -> tuple:
+    """Longest since the last ARRIVED sale trip first (never arrived first)."""
+    if name not in last_sale:
+        return (0, 0)
+    return (1, -last_sale[name])
+
+
+def _ordered_members(members, recent=()):
     order = {MAINTENANCE: 0, SUMMONER: 1, RAIDER: 2}
-    return sorted(members or (), key=lambda m: (order.get(m.role, 3), m.guild, m.name))
+    last_sale = _last_arrived_sale_ages(recent)
+    return sorted(
+        members or (),
+        key=lambda m: (
+            order.get(m.role, 3),
+            m.guild,
+            _sale_turn_order(m.name, last_sale),
+            m.name,
+        ),
+    )
 
 
 def _member_job(m, trades, fields, doors, pending, crafters, master, kept, recent, cap):

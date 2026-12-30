@@ -11154,6 +11154,32 @@ def _in_world_of(names) -> set | None:
         return {str(row["name"]) for row in cur.fetchall()}
 
 
+def _in_combat_of(names) -> set:
+    """Which of `names` have a fresh snapshot showing `in_combat <> 0` (#1813).
+
+    Used by `_equip_upgrades` and `_guild_equip_once` so `overseer:equip` does
+    not queue `e Hitem:` rows for a character in combat (InventoryResult 60).
+    Returns an empty set when the snapshot table or column is absent.
+    """
+    names = sorted({str(n) for n in names or () if n})
+    if not names:
+        return set()
+    marks = ", ".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT name FROM overseer_snapshot "  # noqa: S608 - placeholders from a COUNT, values still bound
+                "WHERE name IN (%s) AND COALESCE(in_combat, 0) <> 0 "
+                "AND updated_at > NOW() - INTERVAL 60 SECOND" % marks,
+                names,
+            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return set()
+            raise
+        return {str(row["name"]) for row in cur.fetchall()}
+
+
 
 def _aim_for_plea(caller: str, helpers: list, about: str = "") -> int:
     """Point the family at what the caller actually asked for.
@@ -22188,6 +22214,13 @@ class Bridge(discord.Client):
         except (OSError, pymysql.err.MySQLError) as exc:
             log.warning("equip: could not read who is in the world: %s", exc)
             return
+        try:
+            in_combat = await asyncio.to_thread(_in_combat_of, names)
+        except (OSError, pymysql.err.MySQLError) as exc:
+            log.warning("equip: could not read who is in combat: %s", exc)
+            return
+        if in_combat:
+            wanted = tuple(e for e in wanted if e.holder not in in_combat)
         await self._write_equips(wanted, current, holders=names, online=online)
 
     async def _scored_equips(self, legacy, names, label: str, tanks=()) -> tuple:
@@ -22405,6 +22438,15 @@ class Bridge(discord.Client):
             wanted, online_names, "guild ", tanks=tanks)
         writable = set(members)
         wanted = tuple(e for e in wanted if e.holder in writable)
+        if not wanted:
+            return
+        try:
+            in_combat = await asyncio.to_thread(_in_combat_of, members)
+        except (OSError, pymysql.err.MySQLError) as exc:
+            log.warning("guild equip: could not read who is in combat: %s", exc)
+            return
+        if in_combat:
+            wanted = tuple(e for e in wanted if e.holder not in in_combat)
         if not wanted:
             return
         history = await asyncio.to_thread(_equip_history, EQUIP_MEMORY_HOURS,
