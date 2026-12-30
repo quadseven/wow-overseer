@@ -664,6 +664,18 @@ def _follower_group_row(cur, holder: str):
     return cur.fetchone()
 
 
+def _cursor_stone_stander(cur) -> bool:
+    """Whether `overseer_build` reports `stone_stander = stone` on `cur`."""
+    try:
+        cur.execute(_MODULE_STONE_STANDER_SQL)
+        row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return False
+        raise
+    return stonegather.family_clickers_supported((row or {}).get("value"))
+
+
 def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     """Is `command` a walk the world would refuse `holder` as a follower? (#995)
 
@@ -673,7 +685,9 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     for a quester at questers.SELL_FLOOR free slots or fewer) is let through
     for a follower, as the module's gate does (#1962), and says so. So are a
     raid seat's bag-loop sale walk and its walk to a banker (#3745): a seat
-    follows the raid head whenever a raid order stands.
+    follows the raid head whenever a raid order stands. A raid-stone walk or
+    release (`source == stonegather.SOURCE`) passes only when the module
+    reports `stone_stander = stone` (#2571).
     """
     if not followhold.is_walk(command):
         return False
@@ -683,13 +697,27 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     seat_sale = action == guildjobs.SEAT_SELL_ACTION + "-walk"
     bank = action == guildjobs.SEAT_BANK_ACTION + "-walk"
     sale = quester_sale or seat_sale
-    why = _FOLLOWERS.held(holder, command, group, time.monotonic(), sale=sale, bank=bank)
+    stone = (
+        source == stonegather.SOURCE
+        and stonegather.is_stone_walk(command)
+        and _cursor_stone_stander(cur)
+    )
+    why = _FOLLOWERS.held(
+        holder, command, group, time.monotonic(), sale=sale, bank=bank, stone=stone
+    )
     following = group is not None and group.follows
     if why:
         log.info("follower errand: %s", why)
-    elif following and followhold.passes_following(command, sale, bank):
+    elif following and followhold.passes_following(command, sale, bank, stone=stone):
         if quester_sale:
             log.info("questers: %s is grouped as a follower and sells with full bags", holder)
+        elif stone:
+            log.info(
+                "raid stone: %s is grouped as a follower and walks to the meeting "
+                "stone (%s)",
+                holder,
+                command,
+            )
         else:
             log.info("seat bags: %s is grouped as a follower and walks to make bag room "
                      "(%s)", holder, command)
@@ -18081,16 +18109,36 @@ class Bridge(discord.Client):
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(
             seats, stone, walks, tries, allow_family=allow_family)
+        written = []
+        held = []
         for name in step.walkers:
             row_id = await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
                 "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
             if row_id:
                 pending.add(name)
-        _RAID_STONE_HELD[family] = set(step.names)
+                written.append(name)
+            else:
+                held.append(name)
+        _RAID_STONE_HELD[family] = set(step.names) - set(held)
         self._raid_stone_hold()
-        if step.walkers:
+        if written and not held:
             log.info("raid stone: %s: %s",
                      campaignqueue._family(family), step.why)
+        elif written and held:
+            log.info(
+                "raid stone: %s: %s (written: %s; held: %s)",
+                campaignqueue._family(family),
+                step.why,
+                ", ".join(written),
+                ", ".join(held),
+            )
+        elif held:
+            log.info(
+                "raid stone: %s: walk to the stone held for %s (no row written; "
+                "follower guard or module lacks stone_stander)",
+                campaignqueue._family(family),
+                ", ".join(held),
+            )
 
     async def _raid_stone_summon(self, step) -> dict:
         """Write one summon at the stone and wait for its answer."""
@@ -21407,7 +21455,8 @@ class Bridge(discord.Client):
     async def _vendor_pass_mode(self, names: list, free_slots: dict,
                                 sellable_counts: dict, in_run: bool,
                                 held_seller_for_leader: bool = False,
-                                campaign_owns: bool = False) -> str:
+                                campaign_owns: bool = False,
+                                member_levels: dict | None = None) -> str:
         """Whether `_vendor_once` travels, sells where it stands, or stops (#225).
 
         Selling alone may not clear the withhold line when a bag would. The
@@ -21505,6 +21554,42 @@ class Bridge(discord.Client):
                      bag_pressure.CAMPAIGN_ADMIT_FREE_SLOTS, free_slots,
                      sellable_counts, bag_pressure.TOWN_RUN_FREE_SLOTS)
             trip_worth = True
+        raid_heads = globals().get("_raid_head_names")
+        order_gathering = globals().get("_family_order_gathering")
+        if (
+            not trip_worth
+            and not in_run
+            and raid_heads is not None
+            and member_levels is not None
+        ):
+            heads = raid_heads()
+            now_mono = time.monotonic()
+            cooldowns = globals().get("_RAID_HEAD_FLOOR_COOLDOWN") or {}
+            gathering = (
+                bool(await asyncio.to_thread(order_gathering, names))
+                if order_gathering is not None
+                else False
+            )
+            if not gathering and bag_pressure.raid_head_floor_trip_worth(
+                free_slots,
+                sellable_counts,
+                heads=heads,
+                levels=member_levels,
+                cooldown_until=cooldowns,
+                now=now_mono,
+            ):
+                globals().get("_mark_raid_head_floor_active", lambda *a: None)(
+                    heads, free_slots, cooldowns, now_mono
+                )
+                log.info(
+                    "economy: a raid-leading family member is under %d free "
+                    "slots (free slots %s, sellable %s) - a vendor trip goes "
+                    "to reach the raid bag floor",
+                    bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS,
+                    free_slots,
+                    sellable_counts,
+                )
+                trip_worth = True
         withheld = not trip_worth and jev_activity.withheld(
             await asyncio.to_thread(_campaign_waiting, names), free_slots)
         mode = bag_pressure.vendor_pass_mode(trip_worth, withheld, in_run)
@@ -21930,16 +22015,21 @@ class Bridge(discord.Client):
         # AND NO TRIP SELLS FOR IT, so its count is none, not unread (#4485):
         # an unread member keeps the family held for a vendor it never reaches.
         globals().get("_note_vendor_sellable", lambda *a: None)(left_behind, {})
+        member_levels = globals().get("_levels_from_worn", lambda _w: {})(worn)
         mode = await self._vendor_pass_mode(
             trip_names, trip_free, trip_sellable, in_run,
             held_seller_for_leader=bool(held_seller_for_leader),
             campaign_owns=bool(slot.campaign),
+            member_levels=member_levels,
         )
         step = bag_pressure.aim_step_in_mode(step, mode)
         if mode == bag_pressure.VENDOR_MODE_NONE:
             # Said with the counts, because "below the trigger" and "nobody a
             # vendor could lift past it" are different reasons to stay home and
             # the second one used to be invisible (tracker-e3de33e8).
+            globals().get("_update_raid_head_floor_cooldown", lambda *a, **k: None)(
+                free_slots, still_walking=False
+            )
             log.info("economy: no vendor trip is worth taking - free slots %s "
                      "against sellable %s at a trigger of %d",
                      free_slots, sellable_counts,
@@ -22003,12 +22093,13 @@ class Bridge(discord.Client):
         # a bank; a sale here would race them to the counter.
         candidates = _without_bank_keeps(
             candidates, bank_keeps, "economy")
-        if floor_sales:
-            seen_guids = {c.item_guid for c in candidates}
-            candidates = tuple(candidates) + tuple(
-                c for c in floor_sales if c.item_guid not in seen_guids
+        candidates = globals().get(
+            "_merge_floor_sales", lambda c, _f: c
+        )(candidates, floor_sales)
+        if not candidates and not route_sales:
+            globals().get("_update_raid_head_floor_cooldown", lambda *a, **k: None)(
+                free_slots, still_walking=False
             )
-        if not candidates:
             log.info("economy: no safe carried vendor goods")
             return
         # A sale is owned by the character carrying that item, so the ROWS are
@@ -22146,6 +22237,9 @@ class Bridge(discord.Client):
         )
         globals().get("_note_vendor_wait_progress", lambda *_a: None)(
             names, inserted)
+        globals().get("_finish_raid_head_floor_trip", lambda *_a: None)(
+            free_slots, aimed, step
+        )
         _report_vendor_claim(slot, aimed, inserted)
         return inserted
 
@@ -49189,27 +49283,44 @@ def _guild_id_for_holder(holder: str, cache) -> int | None:
     return guild_id
 
 
+def _load_guild_reserve_totals(guild_id: int) -> dict:
+    """Fetch all gem (class 3) and classic-essence unit totals for `guild_id` in one query."""
+    essences = sorted(itemplan.CLASSIC_ESSENCE_ENTRIES)
+    marks = ",".join(["%s"] * len(essences))
+    sql = itemplan_data.GUILD_RESERVE_ALL_TOTALS_SQL % (marks, marks)
+    params = [guild_id, *essences, guild_id, *essences]
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, params)
+        return itemplan_data.guild_entry_totals([dict(r) for r in cur.fetchall()])
+
+
 def _guild_entry_total_for(holder: str, entry: int) -> int | None:
-    """Total units of `entry` across `holder`'s guild bags, personal banks, and guild bank."""
+    """Total units of `entry` across `holder`'s guild bags, personal banks, and guild bank.
+
+    Inside `_PlanReads`, batches all gem and classic-essence totals for each
+    guild into one SQL query per guild per plan (#3731).
+    """
     cache = _plan_cache()
     try:
         guild_id = _guild_id_for_holder(holder, cache)
         if guild_id is None:
             return None
         key = (guild_id, int(entry))
-        if cache is not None and key in cache.get("guild_entry_totals", {}):
-            return cache["guild_entry_totals"][key]
+        if cache is not None:
+            loaded = cache.setdefault("guild_reserve_totals_loaded", set())
+            totals_cache = cache.setdefault("guild_entry_totals", {})
+            if guild_id not in loaded:
+                totals_cache.update(_load_guild_reserve_totals(guild_id))
+                loaded.add(guild_id)
+            return totals_cache.get(key, 0)
         with _connect() as conn, conn.cursor() as cur:
             sql = itemplan_data.GUILD_ENTRY_TOTALS_SQL % ("%s", "%s", "%s", "%s")
             cur.execute(sql, [guild_id, int(entry), guild_id, int(entry)])
             totals = itemplan_data.guild_entry_totals([dict(r) for r in cur.fetchall()])
-            total = totals.get(key)
+            return totals.get(key)
     except (pymysql.err.MySQLError, OSError):
         log.warning("loot policy: guild entry total unreadable for %s entry %s", holder, entry)
         return None
-    if cache is not None and total is not None:
-        cache.setdefault("guild_entry_totals", {})[key] = total
-    return total
 
 
 def _is_guild_reserve_surplus(holder: str, row: dict) -> bool:
@@ -49238,13 +49349,141 @@ def _is_guild_reserve_surplus(holder: str, row: dict) -> bool:
     return total - stack_count >= reserve
 
 
+def _is_mana_rune_sell(holder: str, row: dict) -> bool:
+    """Mana rune vendor exit judge for `lootpolicy.decide` (#3731):
+    bound Demonic Rune on a zero-mana class under BAG_FLOOR, or tradable Dark
+    Rune under BAG_FLOOR with full banks."""
+    if bankforecast._fire_resistance_random_property(
+        row.get("random_property_id"), book=_jev_item_book()
+    ):
+        return False
+    if lootpolicy._int(row.get("start_quest")) != 0:
+        return False
+    entry = lootpolicy._int(row.get("entry") or row.get("item_entry")) or 0
+    if entry == lootpolicy.DEMONIC_RUNE:
+        holder_class = lootpolicy._int(row.get("holder_class"))
+        if holder_class not in lootpolicy.ZERO_MANA_CLASSES:
+            return False
+        cache = _plan_cache()
+        if cache is not None and holder in cache.get("mana_rune_under_floor", {}):
+            return cache["mana_rune_under_floor"][holder]
+        try:
+            free_map = _fetch_free_slots([holder])
+            under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
+        except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
+            log.warning("loot policy: could not read free slots for mana rune %s", holder)
+            return False
+        if cache is not None:
+            cache.setdefault("mana_rune_under_floor", {})[holder] = under_floor
+        return under_floor
+    if entry == lootpolicy.DARK_RUNE:
+        return _holder_full_banks_for_gear(holder)
+    return False
+
+
 _ALL_SEAT_NAMES = frozenset().union(
     *(seatbags.seat_names(g) for g in raidteams.GROUPS)
 )
+_ALL_HEAD_NAMES = frozenset(
+    name
+    for groups in raidteams.GROUPS.values()
+    if groups
+    for s in groups[0]
+    for name in ((s.name, s.was) if s.was else (s.name,))
+)
+_NO_ROGUE_HEAD_NAMES = frozenset(
+    name
+    for groups in raidteams.GROUPS.values()
+    if groups and not any(s.class_id == lockbox.ROGUE for s in groups[0])
+    for s in groups[0]
+    for name in ((s.name, s.was) if s.was else (s.name,))
+)
+_RAID_HEAD_FLOOR_COOLDOWN: dict[str, float] = {}
+_RAID_HEAD_FLOOR_ACTIVE: set[str] = set()
+
+
+def _raid_head_names() -> frozenset:
+    """The ten head-family members who lead the raid (group 0 of each guild)."""
+    return _ALL_HEAD_NAMES
+
+
+def _family_order_gathering(names: list) -> bool:
+    """True when the family is farming or armed on an active/queued dungeon or
+    raid order. Fails closed as True on DB/OS error so no order is disrupted."""
+    try:
+        if _family_farming(names):
+            return True
+        waiting = _campaign_jobs(names)
+        if waiting and any(job in waiting for job in _jobs_of(names).values()):
+            return True
+    except (pymysql.err.MySQLError, OSError):
+        return True
+    return False
+
+
+def _mark_raid_head_floor_active(
+    heads, free_slots: dict, cooldowns: dict, now_mono: float
+) -> None:
+    """Record under-floor raid heads whose bag-floor trip is now active (#3731)."""
+    for h in heads:
+        free = (free_slots or {}).get(h)
+        if (
+            isinstance(free, int)
+            and 0 <= free < bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS
+            and float((cooldowns or {}).get(h, 0.0)) <= now_mono
+        ):
+            _RAID_HEAD_FLOOR_ACTIVE.add(h)
+
+
+def _update_raid_head_floor_cooldown(
+    free_slots: dict, *, still_walking: bool = False
+) -> None:
+    """Update the two-hour post-trip cooldown for raid-head bag-floor trips (#3731)."""
+    now_mono = time.monotonic()
+    for name, free in (free_slots or {}).items():
+        if isinstance(free, int) and free >= bag_pressure.CAMPAIGN_RESUME_FREE_SLOTS:
+            _RAID_HEAD_FLOOR_ACTIVE.discard(name)
+    finished = set()
+    if not still_walking:
+        finished = {name for name in list(_RAID_HEAD_FLOOR_ACTIVE) if name in (free_slots or {})}
+        _RAID_HEAD_FLOOR_ACTIVE.difference_update(finished)
+    updated = bag_pressure.raid_head_floor_cooldown_update(
+        _RAID_HEAD_FLOOR_COOLDOWN, free_slots, finished, now_mono
+    )
+    _RAID_HEAD_FLOOR_COOLDOWN.clear()
+    _RAID_HEAD_FLOOR_COOLDOWN.update(updated)
+
+
+def _merge_floor_sales(candidates, floor_sales) -> tuple:
+    """Append `floor_sales` not already in `candidates` by item guid."""
+    if not floor_sales:
+        return candidates
+    seen_guids = {c.item_guid for c in candidates}
+    return tuple(candidates) + tuple(
+        c for c in floor_sales if c.item_guid not in seen_guids
+    )
+
+
+def _levels_from_worn(worn) -> dict[str, int]:
+    """Extract {name: level} from worn-gear rows for raid-head level checks."""
+    return {
+        str(r["name"]): int(r["level"])
+        for r in (worn or ())
+        if r.get("name") and r.get("level") is not None
+    }
+
+
+def _finish_raid_head_floor_trip(free_slots: dict, aimed: bool, step) -> None:
+    """Update raid-head cooldown from vendor-pass completion state (#3731)."""
+    _update_raid_head_floor_cooldown(
+        free_slots,
+        still_walking=bool(aimed or step == bag_pressure.VENDOR_ERRAND_HOLD),
+    )
 
 
 def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
-    """Non-rogue raid-seat lockbox vendor exit judge for `lootpolicy.decide` (#3731)."""
+    """Non-rogue raid-seat or no-rogue head-family lockbox vendor exit judge
+    for `lootpolicy.decide` (#3731)."""
     if bankforecast._fire_resistance_random_property(
         row.get("random_property_id"), book=_jev_item_book()
     ):
@@ -49254,11 +49493,14 @@ def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
     holder_class = lootpolicy._int(row.get("holder_class"))
     if holder_class is None or holder_class == lockbox.ROGUE:
         return False
-    if holder not in _ALL_SEAT_NAMES:
-        return False
     cache = _plan_cache()
-    if holder in _cached_enabled_roster_names(cache):
-        return False
+    # A no-rogue head family (on overseer_roster) sells lockboxes under
+    # BAG_FLOOR; every other holder must be a raid seat outside overseer_roster.
+    if holder not in _NO_ROGUE_HEAD_NAMES:
+        if holder not in _ALL_SEAT_NAMES:
+            return False
+        if holder in _cached_enabled_roster_names(cache):
+            return False
     if cache is not None and holder in cache.get("seat_lockbox_under_floor", {}):
         return cache["seat_lockbox_under_floor"][holder]
     try:
@@ -49427,6 +49669,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     full_banks_judge = globals().get("_is_full_banks_gear_exit")
     reserve_judge = globals().get("_is_guild_reserve_surplus")
     lockbox_judge = globals().get("_is_seat_lockbox_sell")
+    mana_rune_judge = globals().get("_is_mana_rune_sell")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -49455,6 +49698,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         full_banks_gear=(lambda item: full_banks_judge(holder, item)) if full_banks_judge else None,
         guild_reserve_surplus=(lambda item: reserve_judge(holder, item)) if reserve_judge else None,
         seat_lockbox_sell=(lambda item: lockbox_judge(holder, item)) if lockbox_judge else None,
+        mana_rune_sell=(lambda item: mana_rune_judge(holder, item)) if mana_rune_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -59956,6 +60200,12 @@ def _quester_catalogue():
             creature_npc_entries=questers.creature_npc_entries,
             giving_objects=classquest.giving_objects,
         )
+        # The vendors of the items these quests ask for (#2002).
+        shops = _class_rows(
+            cur, "quester shops", questers.SHOP_SQL, "items",
+            {int(q.get("item%d" % n) or 0) for q in loaded.quests
+             for n in range(1, 7)} - {0},
+        ) if loaded is not None else []
     if loaded is None:
         return None
     (
@@ -59990,6 +60240,7 @@ def _quester_catalogue():
         links, chests, object_rows, conditions,
         summoner_rows=summoners,
         trigger_rows=triggers,
+        shop_rows=shops,
     )
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))

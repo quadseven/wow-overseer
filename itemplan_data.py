@@ -116,6 +116,23 @@ GUILD_ENTRY_TOTALS_SQL = (
     ") totals GROUP BY guild_id, entry"
 )
 
+GUILD_RESERVE_ALL_TOTALS_SQL = (
+    "SELECT guild_id, entry, SUM(units) AS units FROM ("
+    "SELECT gm.guildid AS guild_id, ii.itemEntry AS entry, ii.count AS units "
+    "FROM guild_member gm "
+    "JOIN character_inventory ci ON ci.guid = gm.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE gm.guildid = %%s AND (it.class = 3 OR ii.itemEntry IN (%s)) "
+    "UNION ALL "
+    "SELECT gbi.guildid AS guild_id, ii.itemEntry AS entry, ii.count AS units "
+    "FROM guild_bank_item gbi "
+    "JOIN item_instance ii ON ii.guid = gbi.item_guid "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE gbi.guildid = %%s AND (it.class = 3 OR ii.itemEntry IN (%s))"
+    ") totals GROUP BY guild_id, entry"
+)
+
 ITEM_INSTANCE_SQL = (
     "SELECT ii.guid AS item_guid, ii.flags AS instance_flags "
     "FROM item_instance ii WHERE ii.guid IN (%s)"
