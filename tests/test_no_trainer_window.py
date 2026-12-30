@@ -242,6 +242,8 @@ class TheBridgePlansUnassignedCandidates(unittest.IsolatedAsyncioTestCase):
                 _crossings_open=lambda: None,
                 _crossings_held=dict,
                 _job_mail_commands=lambda *args: {},
+                _fetch_spots=lambda *args: {},
+                FLIGHT_READ_SECONDS=0,
                 _job_leveling=lambda *args: None,
                 _family_class_state=lambda facts: ([], {}),
                 _family_danger=lambda *args: {},
