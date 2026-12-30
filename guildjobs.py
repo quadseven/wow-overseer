@@ -10978,13 +10978,17 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
             for g, age in marks.items()
             if not (entries.get(g) in killed and killed[entries[g]] <= age)
         }
-        # A druid outside Moonglade who knows Teleport: Moonglade (18960) does
-        # not walk the overland road from Silithus or Felwood, so a prior road
-        # refusal must not keep it from Moonglade spawns (#4431).
+        # A druid outside Moonglade who may cast Teleport: Moonglade (18960) now
+        # does not walk the overland road from Silithus or Felwood, so a prior
+        # road refusal must not keep it from Moonglade spawns (#4431). While the
+        # teleport is cooling, keep the marks so the planner does not fall back
+        # to the refused overland road.
         if (
             marks
+            and _in_the_open(m)
             and classquest.MOONGLADE_SPELL in (m.known or ())
             and not classquest.in_moonglade(m.map_id, m.x, m.y)
+            and not _cooling(m, classquest.MOONGLADE_ACTION, recent)
         ):
             mg = classquest.moonglade_spawns(book)
             marks = {g: age for g, age in marks.items() if g not in mg}
@@ -12710,8 +12714,12 @@ def _moonglade_cross_step(m, move, book, recent, cap, kept, crafters, master):
         (s for s in spots if classquest.in_moonglade(s.map_id, s.x, s.y)),
         None,
     )
-    if spot is None or not _can_teleport_moonglade(m, spot, recent):
+    if spot is None or not (
+        _in_the_open(m) and classquest.may_teleport_moonglade(m, spot)
+    ):
         return None
+    if _cooling(m, classquest.MOONGLADE_ACTION, recent):
+        return None, move.said, "%s waits to cast Teleport: Moonglade" % m.name
     ashore = replace(move, kind=kind, spot=spot, use=use)
     full = class_room_step(m, ashore, book, recent, cap, kept, crafters, master)
     if full is not None:
@@ -12841,7 +12849,14 @@ def _class_move_step(
             _join(note, "%s has no banker in reach for %s" % (m.name, move.why)),
         )
     spot = _class_spot(move)
-    moonglade = _can_teleport_moonglade(m, spot, recent)
+    wants_moonglade = _in_the_open(m) and classquest.may_teleport_moonglade(m, spot)
+    if wants_moonglade and _cooling(m, classquest.MOONGLADE_ACTION, recent):
+        return waiting(
+            None,
+            move.said,
+            _join(note, "%s waits to cast Teleport: Moonglade" % m.name),
+        )
+    moonglade = wants_moonglade
     if not moonglade:
         boat = class_boat_step(m, move, spot, recent, hunts, now)
         if boat is not None:

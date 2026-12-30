@@ -176,6 +176,31 @@ class MoongladeTeleportTests(unittest.TestCase):
         self.assertEqual(step.rows[0].kind, "cast")
         self.assertEqual(step.rows[0].command, str(MOONGLADE_SPELL))
 
+    def test_cooling_moonglade_teleport_keeps_road_refusal_mark(self):
+        refused_road = guildjobs.Recent(
+            name="Glob",
+            action=classquest.ACTION,
+            status="error",
+            age_minutes=10,
+            command="walk-to-spawn creature:42334 max:20000",
+            reason="the road to the spawn crosses ground far above its level",
+            spawn=42334,
+            row_id=classquest.TRIED_EPOCH + 100,
+            walk=True,
+        )
+        cooling_cast = guildjobs.Recent(
+            name="Glob",
+            action=classquest.MOONGLADE_ACTION,
+            status="unchanged",
+            age_minutes=2,
+            command=str(MOONGLADE_SPELL),
+            reason="the cast did not start: the core answered SPELL_FAILED_NOT_SHAPESHIFT",
+        )
+        step, _doing, _note = guildjobs.class_step(
+            druid(), moonglade_book(), [refused_road, cooling_cast], 20000
+        )
+        self.assertIsNone(step)
+
     def test_not_shapeshift_cast_refusal_is_passing_in_retry_gate(self):
         source = guildjobs.source_for(classquest.MOONGLADE_ACTION, "Glob")
         reason = "the cast did not start: the core answered SPELL_FAILED_NOT_SHAPESHIFT"
