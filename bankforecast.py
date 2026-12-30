@@ -797,22 +797,6 @@ def _give_lockboxes(stacks, item: Item, members) -> dict:
     return {stack.guid: (taker.name, why) for stack in stacks}
 
 
-def _judge_libram(item: Item) -> tuple:
-    """Dire Maul and Burning Steppes librams keep per-guild caps; excess is surplus."""
-    cap = dungeonquests.LIBRAM_CAPS[item.entry]
-    if cap <= 0:
-        return (
-            SURPLUS,
-            0,
-            "guild keeps no %s; surplus goes to the auction house" % item.name,
-        )
-    return (
-        SURPLUS,
-        cap,
-        "guild keeps %d %s; excess goes to the auction house" % (cap, item.name),
-    )
-
-
 def judge(item: Item, held: int, members, need: Need | None) -> tuple:
     """(kind, target units, why) for one item the guild holds `held` of.
 
@@ -830,8 +814,6 @@ def judge(item: Item, held: int, members, need: Need | None) -> tuple:
         # A rung eats it, and every member has climbed past that rung, or no
         # member climbs a trade whose rungs eat it.
         return SURPLUS, 0, "no member still climbs a rung that eats it"
-    if item.entry in dungeonquests.LIBRAM_CAPS:
-        return _judge_libram(item)
     if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
         return _judge_recipe(item, held, members)
     if _is_lockbox(item):
@@ -872,19 +854,6 @@ def _give(stacks, need: Need, carried: dict, item: Item, given: dict) -> dict:
 
 def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
     """SELL at the fair price when it beats the vendor, else VENDOR, else KEEP."""
-    if item.entry in dungeonquests.LIBRAM_CAPS:
-        if price > 0:
-            return Decision(
-                stack, item.name, SELL, kind, why, price=price, note=price_why
-            )
-        return Decision(
-            stack,
-            item.name,
-            KEEP,
-            kind,
-            why,
-            note="%s, and librams are auction-only" % price_why,
-        )
     beats = disposition.AUCTION_BEATS_VENDOR_BY
     if price > 0 and price >= max(1, item.sell_price) * beats:
         return Decision(stack, item.name, SELL, kind, why, price=price, note=price_why)
@@ -1436,16 +1405,25 @@ WITHDRAW_KEEP_FREE = 8
 # keeper rule never puts it back down, while it is still carried.
 WITHDRAWN_FOR_SALE_HOURS = 48
 LOCKBOX_VISIT_STACKS = 2
+# Raid Supplies tab (guildbank.TABS[2]) holds raid enchants (librams) as well as
+# consumables and fire-resistance gear (#2261). Vault relocations from other tabs
+# leave at least LIBRAM_RAID_TAB_RESERVE free slots for supplies and move a few
+# stacks per visit.
+LIBRAM_RAID_TAB = guildbank.TABS[2].tab_id
+LIBRAM_RAID_TAB_RESERVE = 40
+LIBRAM_RELOCATE_VISIT_STACKS = 4
 
 # The core's rank 0 and the tab right a withdrawal needs (Guild.h).
 GUILD_MASTER_RANK = 0
 GUILD_BANK_RIGHT_VIEW_TAB = 0x01
 
-# The `overseer_command.source` of a withdrawal for the house or a vendor, and
-# of one a member makes to keep for its own craft (the forecast's GIVE). The
-# second is not for sale: `WITHDRAWN_SQL` leaves it out.
+# The `overseer_command.source` of a withdrawal for the house or a vendor, of
+# one a member makes to keep for its own craft (the forecast's GIVE), and of
+# one that relocates a vault stack between guild bank tabs. The last two are
+# not for sale: `WITHDRAWN_SQL` leaves them out.
 WITHDRAW_SOURCE = "guildbank-withdraw"
 GIVE_SOURCE = "guildbank-give"
+RELOCATE_SOURCE = "guildbank-relocate"
 
 _WITHDRAW_COMMAND = "bank withdraw-item "
 # The LIKE pattern for those rows in `overseer_command`.
@@ -1499,6 +1477,8 @@ class Withdrawal:
     def line(self) -> str:
         if self.source == GIVE_SOURCE:
             what = "to use, the forecast gives it to %s" % self.character
+        elif self.source == RELOCATE_SOURCE:
+            what = "to move to Raid Supplies tab %d" % LIBRAM_RAID_TAB
         elif self.price > 0:
             what = "to list at %s each" % money(self.price)
         else:
@@ -1621,7 +1601,7 @@ def _may_vendor(decision) -> bool:
         and decision.kind not in (RAID, UNJUDGED, NOW, LATER)
         and decision.item_class != -1
         and decision.stack.entry not in raidsupply.DROP_RECIPES
-        and decision.stack.entry not in dungeonquests.LIBRAM_CAPS
+        and decision.stack.entry not in dungeonquests.LIBRAM_ITEMS
         and decision.quality < 3
         and 0 < decision.worth < itemplan.CONFIRM_VALUE
     )
@@ -1737,6 +1717,109 @@ def plan_surplus_withdrawals(
     return tuple(out)
 
 
+def _libram_relocation_headroom(
+    tab_free, *, in_flight: int = 0, reserve: int = LIBRAM_RAID_TAB_RESERVE
+) -> int:
+    """How many libram stacks may enter tab 2 without crossing `reserve` free slots."""
+    if not tab_free or LIBRAM_RAID_TAB not in tab_free:
+        return 0
+    free = _int(tab_free.get(LIBRAM_RAID_TAB))
+    return max(0, free - max(0, int(reserve)) - max(0, int(in_flight)))
+
+
+def _libram_relocation_candidates(forecast: Forecast, tab_free, taken) -> list:
+    """Vault librams sitting outside tab 2, fullest source tab first."""
+    return sorted(
+        (
+            d
+            for d in forecast.decisions()
+            if int(d.stack.entry) in dungeonquests.LIBRAM_ITEMS
+            and int(d.stack.tab) != LIBRAM_RAID_TAB
+            and int(d.stack.guid) not in taken
+        ),
+        key=lambda d: (
+            _int((tab_free or {}).get(int(d.stack.tab)), guildbank.TAB_SLOTS),
+            int(d.stack.tab),
+            int(d.stack.guid),
+        ),
+    )
+
+
+def has_libram_relocations(
+    forecast: Forecast,
+    tab_free,
+    *,
+    in_flight: int = 0,
+    reserve: int = LIBRAM_RAID_TAB_RESERVE,
+) -> bool:
+    """Whether any vault libram outside tab 2 can move into tab 2."""
+    if _libram_relocation_headroom(tab_free, in_flight=in_flight, reserve=reserve) <= 0:
+        return False
+    return bool(_libram_relocation_candidates(forecast, tab_free, frozenset()))
+
+
+def plan_libram_relocations(
+    forecast: Forecast,
+    takers,
+    *,
+    tab_free,
+    depositors,
+    planned=(),
+    busy=frozenset(),
+    in_flight: int = 0,
+    visit: int = WITHDRAW_VISIT_STACKS,
+    keep_free: int = WITHDRAW_KEEP_FREE,
+    relocate_visit: int = LIBRAM_RELOCATE_VISIT_STACKS,
+    reserve: int = LIBRAM_RAID_TAB_RESERVE,
+) -> tuple:
+    """Withdraw vault librams from other tabs so the deposit pass files them in tab 2.
+
+    Only runs when the guild owns Raid Supplies tab 2 (`LIBRAM_RAID_TAB` in
+    `tab_free`) and tab 2 has room past `reserve` free slots after counting
+    `in_flight` carried librams. Only non-busy members whose rank can deposit
+    into every purchased tab (`depositors`) take stacks, keeping `keep_free`
+    bag slots and respecting rank daily tab allowances and `relocate_visit`.
+    """
+    headroom = _libram_relocation_headroom(
+        tab_free, in_flight=in_flight, reserve=reserve
+    )
+    cap = min(headroom, max(0, int(relocate_visit)))
+    depositor_set = frozenset(depositors or ())
+    if cap <= 0 or not depositor_set:
+        return ()
+    order = sorted(takers or (), key=lambda w: (w.rank, w.name))
+    busy_set = frozenset(busy or ())
+    room, used = room_after(order, planned, visit, keep_free)
+    taken = {int(w.stack.guid) for w in planned}
+    out = []
+    for decision in _libram_relocation_candidates(forecast, tab_free, taken):
+        if len(out) >= cap:
+            break
+        tab = int(decision.stack.tab)
+        for who in order:
+            if who.name not in depositor_set or who.name in busy_set:
+                continue
+            left = who.left(tab)
+            spent = used.get((who.name, tab), 0)
+            if room[who.name] <= 0 or (left is not None and spent >= left):
+                continue
+            room[who.name] -= 1
+            used[(who.name, tab)] = spent + 1
+            out.append(
+                Withdrawal(
+                    who.name,
+                    decision.stack,
+                    decision.item,
+                    0,
+                    RELOCATE_SOURCE,
+                    "move libram from tab %d to Raid Supplies tab %d"
+                    % (tab, LIBRAM_RAID_TAB),
+                )
+            )
+            break
+    return tuple(out)
+
+
 def withdrawn_guids(commands) -> frozenset:
     """The stack guids named by `bank withdraw-item guid:<n> ...` texts."""
     out = set()
@@ -1768,8 +1851,10 @@ WITHDRAWERS_SQL = (
 WITHDRAWN_SQL = (
     "SELECT command FROM overseer_command "  # noqa: S608
     "WHERE kind = 'guild' AND status = 'applied' AND command LIKE %%s "
-    # A stack a crafter took out for its own craft (reagentplan) is not for sale.
-    "AND source NOT IN ('guildbank-craft', 'guildbank-give', 'guildbank-gear') "
+    # A stack a crafter took out for its own craft (reagentplan), a give, gear,
+    # or a tab-to-tab libram relocation is not for sale.
+    "AND source NOT IN ('guildbank-craft', 'guildbank-give', 'guildbank-gear', "
+    "'guildbank-relocate') "
     "AND target_name IN (%s) AND created_at > NOW() - INTERVAL %%s HOUR"
 )
 
@@ -1790,3 +1875,16 @@ def read_withdrawn(cur, names, hours: int = WITHDRAWN_FOR_SALE_HOURS) -> frozens
         return frozenset()
     cur.execute(WITHDRAWN_SQL % _marks(names), [WITHDRAW_LIKE, *names, int(hours)])
     return withdrawn_guids(r["command"] for r in cur.fetchall())
+
+
+def read_carried_librams(cur, names) -> int:
+    """How many libram stacks `names` currently carry in their bags."""
+    names = [str(n) for n in names or () if n]
+    librams = sorted(dungeonquests.LIBRAM_ITEMS)
+    if not names or not librams:
+        return 0
+    sql = dungeonquests.CARRIED_LIBRAMS_SQL.format(
+        holes=_marks(names), librams=_marks(librams)
+    )
+    cur.execute(sql, [*names, *librams])
+    return sum(_int(r.get("cnt")) for r in cur.fetchall())

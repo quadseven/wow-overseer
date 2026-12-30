@@ -42,7 +42,6 @@ import auction
 import bank
 import bankforecast
 import classreagents
-import dungeonquests
 import guildbank
 import guildledger
 import itemplan
@@ -311,31 +310,6 @@ def _roster_and_crafters(names, roster) -> tuple | None:
     )
 
 
-_VAULT_LIBRAMS_SQL = (
-    "SELECT ii.itemEntry AS entry, SUM(ii.count) AS units "
-    "FROM guild_bank_item gbi "
-    "JOIN item_instance ii ON ii.guid = gbi.item_guid "
-    "WHERE gbi.guildid = ("
-    "SELECT gm.guildid FROM guild_member gm "
-    "JOIN characters c ON c.guid = gm.guid "
-    "WHERE c.name IN (%s) ORDER BY gm.guildid LIMIT 1"
-    ") AND ii.itemEntry IN (%s) "
-    "GROUP BY ii.itemEntry"
-)
-
-
-def _vault_libram_counts(cur, names, libram_entries) -> dict:
-    if not names or not libram_entries:
-        return {}
-    sql = _VAULT_LIBRAMS_SQL % (_marks(names), _marks(libram_entries))
-    cur.execute(sql, [*names, *libram_entries])
-    return {
-        _int(r.get("entry")): _int(r.get("units"))
-        for r in cur.fetchall()
-        if r.get("entry")
-    }
-
-
 def _read_cursor_inputs(connect, names, entries, rows, spell_reagents=None):
     reads = _Reads()
     got: dict = {}
@@ -397,14 +371,6 @@ def _read_cursor_inputs(connect, names, entries, rows, spell_reagents=None):
                 if got[shadow.BINDING] is not None
                 else None
             )
-            libram_entries = sorted(
-                e for e in entries if e in dungeonquests.LIBRAM_CAPS
-            )
-            if libram_entries:
-                got["guild_vault_counts"] = reads.attempt(
-                    "guild vault librams",
-                    lambda: _vault_libram_counts(cur, names, libram_entries),
-                )
     except Exception as exc:
         for name in cursor_inputs:
             got[name] = None
@@ -557,6 +523,5 @@ def read(
         class_reagents=got.get("class_reagents"),
         worn_bags=got.get(shadow.WORN_BAGS),
         fishers=fishers,
-        guild_vault_counts=got.get("guild_vault_counts"),
         unread=dict(reads.unread),
     )

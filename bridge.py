@@ -45235,6 +45235,18 @@ def _in_instance_names(cur, names: list) -> frozenset:
     )
 
 
+def _libram_tab_state(names: list) -> tuple:
+    """(depositors, tab_free) for vault libram relocations, failing closed on DB error."""
+    try:
+        setup = _fetch_guild_bank_setup(names)
+    except pymysql.err.MySQLError:
+        log.exception(
+            "guild bank: guild bank setup unreadable; skipping vault libram relocations"
+        )
+        return frozenset(), {}
+    return bank._guild_tabs(setup)
+
+
 def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     """bankforecast.plan_withdrawals over the guild's live facts; blocking.
 
@@ -45253,7 +45265,12 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     # THE VAULT'S VENDOR AND GIVE DECISIONS ARE CARRIED OUT TOO (#2602).
     clearing = any(d.action in (bankforecast.VENDOR, bankforecast.GIVE)
                    for d in forecast.decisions())
-    if not selling and not crafting and not clearing and not gear_routes:
+    depositors, tab_free = _libram_tab_state(names)
+    relocating = bool(depositors) and bankforecast.has_libram_relocations(
+        forecast, tab_free
+    )
+    if (not selling and not crafting and not clearing
+            and not gear_routes and not relocating):
         # NO CLEARANCE WANTED: an ask this family's earlier passes noted has
         # nothing left to wait for (#3634).
         _forget_vault_room_ask(names)
@@ -45265,6 +45282,9 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
             busy = (
                 guildrun.called_raid_seats(_raid_seated_names(cur))
                 | _in_instance_names(cur, names)
+            )
+            in_flight_librams = (
+                bankforecast.read_carried_librams(cur, names) if relocating else 0
             )
     except pymysql.err.MySQLError:
         log.exception("guild bank: the withdraw rights could not be read; no "
@@ -45293,10 +45313,23 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
             forecast, takers, pending=pending, planned=placed)
     surplus = bankforecast.plan_surplus_withdrawals(
         forecast, takers, planned=placed, pending=pending, busy=busy)
+    relocates = (
+        bankforecast.plan_libram_relocations(
+            forecast,
+            takers,
+            tab_free=tab_free,
+            depositors=depositors,
+            planned=placed + surplus,
+            busy=busy,
+            in_flight=in_flight_librams,
+        )
+        if relocating
+        else ()
+    )
     # THE STALL SAYS ITS NAME (#3634): nothing taken out while the vault
     # wants stacks out is the room note's, not a silent pass.
     _vault_room_note(names, forecast, takers, placed, pending, len(surplus))
-    return placed + surplus
+    return placed + surplus + relocates
 
 
 def _clearance_sales(routes) -> tuple:

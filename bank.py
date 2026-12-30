@@ -72,6 +72,7 @@ import bag_pressure
 import bankpolicy
 import craft
 import disposition
+import dungeonquests
 import goals
 import guildbank
 import itemplan
@@ -1122,12 +1123,16 @@ def _guild_tab_for(holding, storage, guild_room):
     """The tab a guild-bound stack goes into, or None when no tab has room.
 
     The policy's tab (#320) when the guild has bought it and it has room;
-    else Materials, tab 0, the tab every stored stack went to before. A BoE
-    kept for a lower-level guildmate (#194) is gear kept for later.
+    a Dire Maul or Burning Steppes libram goes to Raid Supplies, tab 2,
+    when bought (#2261); else Materials, tab 0, the tab every stored stack
+    went to before. A BoE kept for a lower-level guildmate (#194) is gear
+    kept for later.
     """
     placed = storage.policy.get(holding.guid)
     if placed is not None and placed.tab is not None:
         wanted = placed.tab
+    elif holding.template_id in dungeonquests.LIBRAM_ITEMS:
+        wanted = bankpolicy.RAID_TAB
     elif holding.guid in storage.guild_later:
         wanted = bankpolicy.GEAR_TAB
     else:
