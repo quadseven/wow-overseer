@@ -1271,10 +1271,15 @@ def retry_passing(source) -> frozenset:
     if action_of(source) == classquest.MOONGLADE_ACTION:
         return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
-        # A full realm (#4400) or an in-flight character (#4431) is no failure
-        # of the member's crossing; the step waits for landing and
-        # crossing_cooling still spaces the asks.
-        return FULL_REALM | frozenset({guildroute.CROSS_IN_FLIGHT_REASON})
+        # A full realm (#4400), an in-flight character, or an arrival
+        # ("the character is already on that map") (#4431) is no failure of
+        # the member's crossing; the step clears and moves on.
+        return FULL_REALM | frozenset(
+            {
+                guildroute.CROSS_IN_FLIGHT_REASON,
+                guildroute.CROSS_ALREADY_THERE_REASON,
+            }
+        )
     if action_of(source) == classquest.ACTION + "-walk":
         # A class-quest walk refused in flight waits for landing inside the
         # step (#4431), so in-flight refusals do not trip the retry gate.
@@ -9687,7 +9692,14 @@ def _member_step(
         if step is not None:
             return step, step.said, supply_note, gear_note
     step, doing, level_note = level_step(
-        m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
+        m,
+        leveling,
+        recent,
+        cap,
+        loop,
+        campaign,
+        avoid_zones=avoided_zones,
+        classes=classes,
     )
     if step is not None or doing:
         return step, doing, supply_note, gear_note
@@ -9732,7 +9744,9 @@ def _join_once(*parts) -> str:
     return "; ".join(said)
 
 
-def _level_blocked_why(m, world, campaign, loop, avoided_zones=()) -> str:
+def _level_blocked_why(
+    m, world, campaign, loop, avoided_zones=(), classes=None, recent=()
+) -> str:
     """Why the level walk starts nowhere, or "": no world read, a member
     offline or fighting, a member at the level cap, or a roster family member
     whose family holds a campaign or who is not standing on death ground
@@ -9752,6 +9766,12 @@ def _level_blocked_why(m, world, campaign, loop, avoided_zones=()) -> str:
     on_ground = _on_death_ground(m, loop, avoided_zones)
     if m.level >= guildlevel.LEVEL_CAP and not on_ground:
         return "it is at the level cap"
+    if (
+        m.level >= guildlevel.LEVEL_CAP
+        and m.role == RAIDER
+        and works_class_quest(m, classes, recent)
+    ):
+        return "it owes a class quest"
     if m.name in world.roster and (campaign or not on_ground):
         return "it is a roster family member, walked by the family route"
     return ""
@@ -9764,7 +9784,9 @@ def _level_avoid(loop, avoid_zones):
     return avoided | {int(z) for z in avoid_zones or ()}
 
 
-def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
+def level_step(
+    m, world, recent, cap, loop=None, campaign="", avoid_zones=(), classes=None
+):
     """(step or None, what it does, a note): a member that has outgrown
     where it stands (its quests there have run out, or its band) walks to the
     flight master of a quest hub where it has open quests (guildlevel.py).
@@ -9795,7 +9817,9 @@ def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
     from it. levelroute keeps the member, as it keeps every roster member
     outside a death loop.
     """
-    return _level_decision(m, world, recent, cap, loop, campaign, avoid_zones)[:3]
+    return _level_decision(
+        m, world, recent, cap, loop, campaign, avoid_zones, classes=classes
+    )[:3]
 
 
 def _level_outgrown(m, world, loop, avoided_zones=()):
@@ -9835,7 +9859,9 @@ def _undergeared_for_escape(member, loop):
     )
 
 
-def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
+def _level_decision(
+    m, world, recent, cap, loop=None, campaign="", avoid_zones=(), classes=None
+):
     """level_step's (step or None, what it does, a note), and fourth the
     reason of a branch that returns none of the three: blocked
     (_level_blocked_why), not outgrown, already at the flight master, or the
@@ -9845,7 +9871,15 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
     # The opening refusals (no world, offline or fighting, at the cap, and
     # the roster refusal with the death loop's escape ahead of it) are
     # _level_blocked_why's read.
-    blocked = _level_blocked_why(m, world, campaign, loop, avoided_zones=avoid_zones)
+    blocked = _level_blocked_why(
+        m,
+        world,
+        campaign,
+        loop,
+        avoided_zones=avoid_zones,
+        classes=classes,
+        recent=recent,
+    )
     if blocked:
         return None, "", "", blocked
     why, bands, opens = _level_outgrown(m, world, loop, avoided_zones=avoid_zones)
@@ -10736,6 +10770,9 @@ def death_loop_first(
         step = seat_loop_first(m, kept, recent, cap)
         if step is not None:
             return step, step.said, held, ""
+        # An owed class quest always comes before a level walk (#4431).
+        if works_class_quest(m, book, recent):
+            return None
         step = death_loop_resume(
             m, loop, recent, leveling, cap, avoided_zones=avoided_zones
         )
@@ -10763,6 +10800,9 @@ def death_loop_first(
     )
     if step is not None:
         return step, step.said, held, ""
+    # An owed class quest always comes before a level walk (#4431).
+    if works_class_quest(m, book, recent):
+        return None
     step, doing, note = level_step(
         m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
     )
@@ -12506,6 +12546,8 @@ def crossing_cooling(name, recent, skip=frozenset()) -> bool:
     if not rows:
         return False
     newest = min(rows, key=lambda r: int(r.age_minutes))
+    if newest.refusal == guildroute.CROSS_ALREADY_THERE_REASON:
+        return False
     if newest.refusal and newest.retryable:
         minutes = (
             classquest.cross_cap_retry_minutes(name)
@@ -15063,6 +15105,8 @@ def stalled_level_first(m, leveling, recent, cap, room=True):
     no walk to make (level_step). A member held on its level crossing (level_cross_step) stays
     held, with no class row written over the crossing."""
     if not room or leveling is None:
+        return None
+    if int(m.level or 0) >= guildlevel.LEVEL_CAP and m.role == RAIDER:
         return None
     left, failed = class_stall_hold(m.name, recent)
     if not left:
