@@ -82,6 +82,7 @@ import guildshare
 import itemplan
 import lockbox
 import raidsupply
+import raidteams
 
 # How far ahead the bank keeps. Two weeks of measured eating: long enough to
 # ride out a day the crew is away, short enough that a trade the guild has
@@ -177,6 +178,8 @@ class Item:
     start_quest: int = 0
     bonding: int = 0
     lock_id: int = 0
+    allowable_class: int = -1
+    required_level: int = 0
 
 
 @dataclass(frozen=True)
@@ -228,6 +231,7 @@ class Decision:
     item_class: int = -1
     quality: int = 0
     lock_id: int = 0
+    class_book: bool = False
 
     @property
     def line(self) -> str:
@@ -797,7 +801,114 @@ def _give_lockboxes(stacks, item: Item, members) -> dict:
     return {stack.guid: (taker.name, why) for stack in stacks}
 
 
-def judge(item: Item, held: int, members, need: Need | None) -> tuple:
+def _is_class_book(item: Item) -> bool:
+    """Whether `item` is a class spell book (not a profession recipe or libram)."""
+    return (
+        item.item_class == ITEM_CLASS_RECIPE
+        and item.required_skill == 0
+        and item.subclass == 0
+        and item.allowable_class > 0
+        and item.spell_id > 0
+        and item.entry not in dungeonquests.LIBRAM_ITEMS
+        and item.entry not in raidsupply.DROP_RECIPES
+        and item.start_quest == 0
+        and item.bonding != QUEST_BONDING
+        and item.required_reputation == 0
+    )
+
+
+def _matches_class(class_id: int, allowable_class: int) -> bool:
+    """Whether `class_id` is enabled in `allowable_class` bitmask."""
+    return (
+        class_id > 0
+        and allowable_class > 0
+        and bool(allowable_class & (1 << (class_id - 1)))
+    )
+
+
+def class_book_learners(
+    item: Item, members, raid_seats: frozenset = frozenset()
+) -> tuple:
+    """(unlearned members who can learn `item` now, unlearned below required_level).
+
+    Approved raid seats (`raid_seats`) sort first so raid-buff books go to raid
+    seats before other guildmates (#2261).
+    """
+    now, later = [], []
+    for m in members or ():
+        if not _matches_class(m.class_id, item.allowable_class):
+            continue
+        if m.knows(item.spell_id):
+            continue
+        if m.level >= item.required_level:
+            now.append(m)
+        else:
+            later.append(m)
+    now.sort(key=lambda m: (m.name not in raid_seats, not m.family, -m.level, m.name))
+    later.sort(key=lambda m: (m.name not in raid_seats, -m.level, m.name))
+    return tuple(now), tuple(later)
+
+
+def _judge_class_book(
+    item: Item, held: int, members, raid_seats: frozenset = frozenset()
+) -> tuple:
+    """(kind, target, why) for a class spell book (#2261).
+
+    Keep every copy while any matching-class guildmate still misses the spell
+    (including members too low in level). Once 0 guildmates miss it, keep 1
+    copy per kind and mark excess copies SURPLUS for the vendor.
+    """
+    now, later = class_book_learners(item, members, raid_seats)
+    if now:
+        named = ", ".join(m.name for m in now[:4]) + (
+            " and more" if len(now) > 4 else ""
+        )
+        return (
+            NOW,
+            held,
+            "%d unlearned guild member(s) can learn %s now: %s"
+            % (len(now), item.name, named),
+        )
+    if later:
+        named = ", ".join(m.name for m in later[:4]) + (
+            " and more" if len(later) > 4 else ""
+        )
+        return (
+            LATER,
+            held,
+            "%d unlearned guild member(s) will learn %s at level %d: %s"
+            % (len(later), item.name, item.required_level, named),
+        )
+    return (
+        SURPLUS,
+        1,
+        "every matching guild member already knows %s; 1 copy kept" % item.name,
+    )
+
+
+def _give_class_books(
+    stacks, item: Item, members, raid_seats: frozenset = frozenset()
+) -> dict:
+    """guid -> (taker, why) for vault class books: at most 1 per unlearned member."""
+    now, _later = class_book_learners(item, members, raid_seats)
+    out = {}
+    for stack, taker in zip(stacks, now, strict=False):
+        role = "approved raid seat " if taker.name in raid_seats else ""
+        out[stack.guid] = (
+            taker.name,
+            "%s%s does not know %s yet" % (role, taker.name, item.name),
+        )
+    return out
+
+
+def judge(
+    item: Item,
+    held: int,
+    members,
+    need: Need | None,
+    *,
+    raid_seats: frozenset = frozenset(),
+) -> tuple:
     """(kind, target units, why) for one item the guild holds `held` of.
 
     The target is what the guild keeps; past it a material is surplus. RAID,
@@ -814,6 +925,8 @@ def judge(item: Item, held: int, members, need: Need | None) -> tuple:
         # A rung eats it, and every member has climbed past that rung, or no
         # member climbs a trade whose rungs eat it.
         return SURPLUS, 0, "no member still climbs a rung that eats it"
+    if _is_class_book(item):
+        return _judge_class_book(item, held, members, raid_seats)
     if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
         return _judge_recipe(item, held, members)
     if _is_lockbox(item):
@@ -869,6 +982,7 @@ def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
             worth=item.sell_price * max(1, stack.count),
             item_class=item.item_class,
             quality=item.quality,
+            class_book=_is_class_book(item),
         )
     return Decision(
         stack,
@@ -924,10 +1038,20 @@ def _kept(keep_stacks, item, kind, why, gives) -> list:
                     item_class=item.item_class,
                     quality=item.quality,
                     lock_id=item.lock_id,
+                    class_book=_is_class_book(item),
                 )
             )
         else:
-            out.append(Decision(stack, item.name, KEEP, kind, why))
+            out.append(
+                Decision(
+                    stack,
+                    item.name,
+                    KEEP,
+                    kind,
+                    why,
+                    class_book=_is_class_book(item),
+                )
+            )
     return out
 
 
@@ -987,16 +1111,36 @@ def _release(entry, outside, target, need, carried) -> dict:
     return out
 
 
-def _plan_item(acc, item, mine, outside, members, need, history, house, carried):
+def _effective_outside(item: Item, outside: int, members, carried) -> int:
+    """Outside stock counted against vault target (0 for class books so vault keeps 1)."""
+    if _is_class_book(item):
+        return 0
+    if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
+        return _recipe_outside(item, members, carried)
+    return outside
+
+
+def _plan_gives(keep_stacks, item, kind, members, need, carried, given, raid_seats):
+    """guid -> (taker, why) for kept vault stacks handed to a guild member."""
+    if kind != NOW:
+        return {}
+    if _is_lockbox(item):
+        return _give_lockboxes(keep_stacks, item, members)
+    if _is_class_book(item):
+        return _give_class_books(keep_stacks, item, members, raid_seats)
+    if need is not None:
+        return _give(keep_stacks, need, carried, item, given)
+    return {}
+
+
+def _plan_item(
+    acc, item, mine, outside, members, need, history, house, carried, raid_seats
+):
     """Judge one item, record its target, and decide each of its vault stacks."""
     vault = sum(s.count for s in mine)
-    effective_outside = (
-        _recipe_outside(item, members, carried)
-        if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0
-        else outside
-    )
+    effective_outside = _effective_outside(item, outside, members, carried)
     total = vault + effective_outside
-    kind, target, why = judge(item, total, members, need)
+    kind, target, why = judge(item, total, members, need, raid_seats=raid_seats)
     surplus = max(0, total - target)
     if kind == NOW and target > total:
         acc.starved[item.entry] = target - total
@@ -1021,12 +1165,9 @@ def _plan_item(acc, item, mine, outside, members, need, history, house, carried)
     decisions, keep_stacks = _vault_decisions(
         mine, item, kind, target, why, effective_outside, price, price_why
     )
-    gives = {}
-    if kind == NOW:
-        if _is_lockbox(item):
-            gives = _give_lockboxes(keep_stacks, item, members)
-        elif need is not None:
-            gives = _give(keep_stacks, need, carried, item, acc.given)
+    gives = _plan_gives(
+        keep_stacks, item, kind, members, need, carried, acc.given, raid_seats
+    )
     decisions += _kept(keep_stacks, item, kind, why, gives)
     acc.lines.append(
         Line(
@@ -1054,6 +1195,7 @@ def plan(
     house: int = 0,
     carried=None,
     entries=(),
+    guild: str = "",
 ) -> Forecast:
     """The vault's forecast.
 
@@ -1064,6 +1206,9 @@ def plan(
     material no vault holds (a guild with no tab) still gets its target.
     """
     carried = carried or {}
+    raid_seats = (
+        frozenset(s.name for s in raidteams.seats(guild)) if guild else frozenset()
+    )
     need_of = needs(members, casts)
     by_entry: dict = {}
     for stack in stacks:
@@ -1083,6 +1228,7 @@ def plan(
             history,
             house,
             carried,
+            raid_seats,
         )
     return Forecast(
         tuple(acc.lines),
@@ -1105,7 +1251,8 @@ _TEMPLATE_COLUMNS = (
     "it.RequiredSkillRank AS required_rank, it.spellid_2 AS spell_id, "
     "it.RequiredReputationFaction AS required_reputation, "
     "it.startquest AS start_quest, it.bonding AS bonding, "
-    "it.lockid AS lock_id"
+    "it.lockid AS lock_id, it.AllowableClass AS allowable_class, "
+    "it.RequiredLevel AS required_level"
 )
 
 # S608: every piece of these strings is a module constant or a run of `%s`
@@ -1220,6 +1367,8 @@ def item_from_row(row) -> Item:
         start_quest=_int(row.get("start_quest")),
         bonding=_int(row.get("bonding")),
         lock_id=_int(row.get("lock_id")),
+        allowable_class=_int(row.get("allowable_class"), -1),
+        required_level=_int(row.get("required_level")),
     )
 
 
@@ -1278,6 +1427,7 @@ class Facts:
             house=house,
             carried=self.carried,
             entries=LADDER_ENTRIES | frozenset(self.extra),
+            guild=self.guild,
         )
         return replace(forecast, guild=self.guild)
 
@@ -1423,6 +1573,7 @@ GUILD_BANK_RIGHT_VIEW_TAB = 0x01
 # not for sale: `WITHDRAWN_SQL` leaves them out.
 WITHDRAW_SOURCE = "guildbank-withdraw"
 GIVE_SOURCE = "guildbank-give"
+BOOK_GIVE_SOURCE = "guildbank-book"
 RELOCATE_SOURCE = "guildbank-relocate"
 
 _WITHDRAW_COMMAND = "bank withdraw-item "
@@ -1477,6 +1628,8 @@ class Withdrawal:
     def line(self) -> str:
         if self.source == GIVE_SOURCE:
             what = "to use, the forecast gives it to %s" % self.character
+        elif self.source == BOOK_GIVE_SOURCE:
+            what = "to give to %s" % (self.why or "a guildmate")
         elif self.source == RELOCATE_SOURCE:
             what = "to move to Raid Supplies tab %d" % LIBRAM_RAID_TAB
         elif self.price > 0:
@@ -1602,8 +1755,10 @@ def _may_vendor(decision) -> bool:
         and decision.item_class != -1
         and decision.stack.entry not in raidsupply.DROP_RECIPES
         and decision.stack.entry not in dungeonquests.LIBRAM_ITEMS
-        and decision.quality < 3
-        and 0 < decision.worth < itemplan.CONFIRM_VALUE
+        and (
+            (decision.class_book and decision.worth > 0)
+            or (decision.quality < 3 and 0 < decision.worth < itemplan.CONFIRM_VALUE)
+        )
     )
 
 
@@ -1627,6 +1782,35 @@ def clearance_candidates(forecast: Forecast, planned=(), pending=frozenset()) ->
     ]
 
 
+def _take_give(decision, order, by_name, busy_set, lockbox_taken, lockbox_visit, take):
+    """Assign one GIVE decision to an eligible taker."""
+    if decision.item_class == lockbox.LOCKBOX_CLASS and decision.lock_id > 0:
+        pickers = sorted(
+            (
+                w
+                for w in order
+                if w.name not in busy_set
+                and w.can_pick(decision.lock_id)
+                and lockbox_taken.get(w.name, 0) < lockbox_visit
+            ),
+            key=lambda w: (w.name != decision.taker, w.rank, -w.lockpicking, w.name),
+        )
+        for who in pickers:
+            if take(decision, who, GIVE_SOURCE):
+                lockbox_taken[who.name] = lockbox_taken.get(who.name, 0) + 1
+                break
+        return
+    if decision.taker in by_name:
+        take(decision, by_name[decision.taker], GIVE_SOURCE)
+        return
+    if decision.class_book:
+        for who in order:
+            if who.name in busy_set:
+                continue
+            if take(decision, who, BOOK_GIVE_SOURCE, why=decision.taker):
+                break
+
+
 def plan_surplus_withdrawals(
     forecast: Forecast,
     takers,
@@ -1646,10 +1830,10 @@ def plan_surplus_withdrawals(
     member the rank order puts first with room, biggest pile first, and sold
     from the bags: `read_withdrawn` marks it surplus, so clearance hands it to
     a short guildmate, lists it or sells it. A GIVE stack is taken by the
-    member the forecast names, and only by it, with `GIVE_SOURCE` so it is
-    never mistaken for stock for sale; a lockbox GIVE may go to any non-busy
-    able rogue in `takers`, capped at `lockbox_visit` boxes per bank pass. A
-    KEEP stack is never taken.
+    member the forecast names with `GIVE_SOURCE`, or for an outside-guildmate
+    class book by a non-busy family taker with `BOOK_GIVE_SOURCE` to mail on;
+    a lockbox GIVE goes to any non-busy able rogue in `takers`, capped at
+    `lockbox_visit` boxes per bank pass. A KEEP stack is never taken.
 
     `planned` are withdrawals already chosen this pass (the house's and the
     crafters'): they count against each member's visit, room and daily
@@ -1663,7 +1847,7 @@ def plan_surplus_withdrawals(
     lockbox_taken: dict = {}
     out = []
 
-    def take(decision, who, source, price=0):
+    def take(decision, who, source, price=0, why=None):
         left = who.left(int(decision.stack.tab))
         key = (who.name, int(decision.stack.tab))
         spent = used.get(key, 0)
@@ -1673,7 +1857,12 @@ def plan_surplus_withdrawals(
         used[key] = spent + 1
         out.append(
             Withdrawal(
-                who.name, decision.stack, decision.item, price, source, decision.why
+                who.name,
+                decision.stack,
+                decision.item,
+                price,
+                source,
+                decision.why if why is None else why,
             )
         )
         return True
@@ -1684,28 +1873,9 @@ def plan_surplus_withdrawals(
         key=lambda d: (-d.stack.count, d.stack.guid),
     )
     for decision in gives:
-        if decision.item_class == lockbox.LOCKBOX_CLASS and decision.lock_id > 0:
-            pickers = sorted(
-                (
-                    w
-                    for w in order
-                    if w.name not in busy_set
-                    and w.can_pick(decision.lock_id)
-                    and lockbox_taken.get(w.name, 0) < lockbox_visit
-                ),
-                key=lambda w: (
-                    w.name != decision.taker,
-                    w.rank,
-                    -w.lockpicking,
-                    w.name,
-                ),
-            )
-            for who in pickers:
-                if take(decision, who, GIVE_SOURCE):
-                    lockbox_taken[who.name] = lockbox_taken.get(who.name, 0) + 1
-                    break
-        elif decision.taker in by_name:
-            take(decision, by_name[decision.taker], GIVE_SOURCE)
+        _take_give(
+            decision, order, by_name, busy_set, lockbox_taken, lockbox_visit, take
+        )
     vendors = sorted(
         (d for d in candidates if _may_vendor(d)),
         key=lambda d: (-d.stack.count, d.stack.guid),
@@ -1714,6 +1884,66 @@ def plan_surplus_withdrawals(
         for who in order:
             if take(decision, who, WITHDRAW_SOURCE):
                 break
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class BookGift:
+    """One withdrawn class book ready to hand or mail to an unlearned guildmate."""
+
+    holder: str
+    taker: str
+    item: str
+    entry: int
+    count: int
+    guid: int
+    reason: str
+
+
+def plan_book_gifts(rows, members, *, guild: str = "") -> tuple:
+    """Assign carried withdrawn class books to unlearned guildmates, raid seats first.
+
+    At most one copy of a book per unlearned guildmate (#2261).
+    """
+    raid_seats = (
+        frozenset(s.name for s in raidteams.seats(guild)) if guild else frozenset()
+    )
+    assigned: set = set()
+    out = []
+    for row in sorted(rows or (), key=lambda r: _int(r.get("item_guid"))):
+        item = Item(
+            entry=_int(row.get("entry")),
+            name=str(row.get("name") or ""),
+            item_class=ITEM_CLASS_RECIPE,
+            subclass=0,
+            quality=3,
+            sell_price=0,
+            required_skill=0,
+            spell_id=_int(row.get("spell_id")),
+            allowable_class=_int(row.get("allowable_class"), -1),
+            required_level=_int(row.get("required_level")),
+        )
+        if not _is_class_book(item):
+            continue
+        now, _later = class_book_learners(item, members, raid_seats)
+        for taker in now:
+            key = (taker.name, item.entry)
+            if key in assigned:
+                continue
+            assigned.add(key)
+            role = "approved raid seat " if taker.name in raid_seats else ""
+            out.append(
+                BookGift(
+                    holder=str(row.get("holder") or ""),
+                    taker=taker.name,
+                    item=item.name,
+                    entry=item.entry,
+                    count=max(1, _int(row.get("count"), 1)),
+                    guid=_int(row.get("item_guid")),
+                    reason="%s%s does not know %s yet" % (role, taker.name, item.name),
+                )
+            )
+            break
     return tuple(out)
 
 
@@ -1852,9 +2082,9 @@ WITHDRAWN_SQL = (
     "SELECT command FROM overseer_command "  # noqa: S608
     "WHERE kind = 'guild' AND status = 'applied' AND command LIKE %%s "
     # A stack a crafter took out for its own craft (reagentplan), a give, gear,
-    # or a tab-to-tab libram relocation is not for sale.
+    # a class book for a guildmate, or a tab-to-tab libram relocation is not for sale.
     "AND source NOT IN ('guildbank-craft', 'guildbank-give', 'guildbank-gear', "
-    "'guildbank-relocate') "
+    "'guildbank-book', 'guildbank-relocate') "
     "AND target_name IN (%s) AND created_at > NOW() - INTERVAL %%s HOUR"
 )
 
@@ -1875,6 +2105,49 @@ def read_withdrawn(cur, names, hours: int = WITHDRAWN_FOR_SALE_HOURS) -> frozens
         return frozenset()
     cur.execute(WITHDRAWN_SQL % _marks(names), [WITHDRAW_LIKE, *names, int(hours)])
     return withdrawn_guids(r["command"] for r in cur.fetchall())
+
+
+WITHDRAWN_BOOKS_SQL = (
+    "SELECT command FROM overseer_command "  # noqa: S608
+    "WHERE kind = 'guild' AND status = 'applied' AND command LIKE %%s "
+    "AND source = 'guildbank-book' "
+    "AND target_name IN (%s) AND created_at > NOW() - INTERVAL %%s HOUR"
+)
+
+
+def read_withdrawn_books(
+    cur, names, hours: int = WITHDRAWN_FOR_SALE_HOURS
+) -> frozenset:
+    """Guids `names` took out of a vault to give class books to guildmates."""
+    names = [str(n) for n in names or () if n]
+    if not names:
+        return frozenset()
+    cur.execute(
+        WITHDRAWN_BOOKS_SQL % _marks(names), [WITHDRAW_LIKE, *names, int(hours)]
+    )
+    return withdrawn_guids(r["command"] for r in cur.fetchall())
+
+
+def read_guild_book_members(cur, names, spell_ids) -> tuple:
+    """(guild name, Members with `spell_ids` known) for `names`' guild."""
+    names = [str(n) for n in names or () if n]
+    spells = sorted({int(s) for s in spell_ids or () if int(s) > 0})
+    if not names or not spells:
+        return "", ()
+    cur.execute(GUILD_SQL % _marks(names), names)
+    row = cur.fetchone()
+    if not row:
+        return "", ()
+    guild_id = _int(row["guildid"])
+    cur.execute(MEMBERS_SQL, (guild_id,))
+    member_rows = [dict(r) for r in cur.fetchall()]
+    cur.execute(SPELLS_SQL % _marks(spells), (guild_id, *spells))
+    known: dict = {}
+    for r in cur.fetchall():
+        name = str(r.get("name") or "")
+        if name:
+            known.setdefault(name, set()).add(_int(r.get("spell")))
+    return str(row.get("guild") or ""), members_from_rows(member_rows, names, known)
 
 
 def read_carried_librams(cur, names) -> int:

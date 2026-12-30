@@ -189,6 +189,29 @@ def _can_disenchant(row: dict) -> bool:
     )
 
 
+def _is_class_book(row: dict) -> bool:
+    """Whether `row` is an unbound class spell book with a vendor price."""
+    return (
+        _int(row.get("item_class")) == _RECIPE_CLASS
+        and not is_bound(row)
+        and (_int(row.get("sell_price")) or 0) > 0
+        and _int(row.get("required_skill")) == 0
+        and (_int(row.get("allowable_class")) or 0) > 0
+        and (_int(row.get("spell_id")) or 0) > 0
+    )
+
+
+def _class_book_or_recipe_fallback(row: dict, failed_listings, surplus_class_book):
+    """Vendor fallback for a confirmed surplus class book or repeatedly unsold recipe."""
+    if _is_class_book(row) and surplus_class_book is not None:
+        if surplus_class_book(row):
+            return Verdict(
+                VENDOR,
+                "surplus class book; every guild member of that class already knows it",
+            )
+    return _recipe_vendor_fallback(row, failed_listings)
+
+
 def decide(
     row: dict,
     guild_classes,
@@ -198,6 +221,7 @@ def decide(
     failed_listings=None,
     copies=None,
     reach=None,
+    surplus_class_book=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -268,7 +292,9 @@ def decide(
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
     if _int(row.get("item_class")) == _RECIPE_CLASS:
-        fallback = _recipe_vendor_fallback(row, failed_listings)
+        fallback = _class_book_or_recipe_fallback(
+            row, failed_listings, surplus_class_book
+        )
         if fallback is not None:
             return fallback
     if _int(row.get("item_class")) in _GUILD_USED_CLASSES:
