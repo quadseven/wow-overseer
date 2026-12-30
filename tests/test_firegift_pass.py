@@ -219,6 +219,7 @@ class TheBankPlan(unittest.TestCase):
                         "_craft_plans_of",
                         "_bank_dropped_second_sets",
                         "_bank_plan_stays",
+                        "_fetch_lock_pickers",
                     )
                 },
             ),

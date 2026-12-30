@@ -129,6 +129,8 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             # No raid seat is to get a piece here (#4768).
             _fire_gift_routes=lambda names: {},
             _without_fire_gifts=lambda routed, names: routed,
+            # No rogue lockpicker read in this synthetic namespace (#2261).
+            _fetch_lock_pickers=lambda names, free=None: (),
             # No craft errand is short of a banked reagent here (#774).
             reagentplan=reagentplan,
             _craft_plans_of=lambda names: [],
