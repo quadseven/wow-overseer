@@ -109,7 +109,7 @@ class LeftWithTheQuest(unittest.TestCase):
             self.rows(3),
             [
                 guildjobs.ISLE_CLICK,
-                "walk-to-spawn gameobject:27222 max:5000",
+                "walk-to-spawn gameobject:27222 near:4 max:5000",
                 "use-gameobject %d" % BRAZIER,
             ],
         )
@@ -133,7 +133,7 @@ class LeftWithTheQuest(unittest.TestCase):
         self.assertIsNone(classquest.next_move(trials(), member)[0])
 
 
-BRAZIER_WALK = "walk-to-spawn gameobject:27222 max:5000"
+BRAZIER_WALK = "walk-to-spawn gameobject:27222 near:4 max:5000"
 LIGHT_IT = "use-gameobject %d" % BRAZIER
 
 
