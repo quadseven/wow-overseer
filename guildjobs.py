@@ -15463,7 +15463,7 @@ def _evacuate_blackrock_idlers(inputs, state) -> None:
         return
     started = {step.holder for step in state.steps}
     family_names = (
-        set(inputs.family_candidates)
+        {m.name for m in inputs.family_candidates or ()}
         | {m.name for m in inputs.family_members}
         | (
             set(getattr(inputs.leveling, "roster", ()) or ())
