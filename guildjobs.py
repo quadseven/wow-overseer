@@ -3627,6 +3627,7 @@ def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
         c
         for c in (member.plan_sales or ())
         if int(c.guid) not in have
+        and int(c.entry) not in protected
         and not _kept(member.name, c, kept)
         and int(c.guid) not in member.swapped_out
     ]
@@ -11756,7 +11757,7 @@ def class_room_step(m, move, book, recent, cap, kept=None, crafters=None, master
     doing = "%s: %s" % (classquest.MARK, said)
     if _cooling(m, ROOM_ACTION, recent):
         return None, doing, ""
-    step = _room_ladder(m, said, need, kept, book, cap, crafters, master)
+    step = _room_ladder(m, said, need, kept, book, cap, crafters, master, recent)
     if step is None:
         return (
             None,
@@ -11794,17 +11795,53 @@ def class_help_room(
     return None
 
 
-def _room_ladder(m, said, need, kept, book, cap, crafters, master):
+def _room_plan_step(m, kept, book, cap, recent):
+    """The item plan's own bag steps for a full member making room (#4431):
+    sell, bank, then destroy (only what plan_destroy names). Never a protected
+    class-quest item, trade tool or Soul Shard (_member_protected), never a
+    destroy guid refused for good (destroy_refused_guids), and never a rung
+    that is cooling or held by the retry gate (bridge_hold)."""
+    if not (m.plan_sales or m.plan_bank or m.plan_destroy) or not _can_go_to_town(m):
+        return None
+    guard = _member_protected(m, book)
+    safe = replace(
+        m,
+        plan_sales=tuple(c for c in m.plan_sales or () if int(c.entry) not in guard),
+        plan_bank=tuple(c for c in m.plan_bank or () if int(c.entry) not in guard),
+        plan_destroy=tuple(
+            c for c in m.plan_destroy or () if int(c.entry) not in guard
+        ),
+    )
+    rungs = (
+        (SEAT_SELL_ACTION, lambda: _seat_sell_step(safe, kept, cap)),
+        (SEAT_BANK_ACTION, lambda: _seat_bank_step(safe, cap)),
+        (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(safe, kept, recent)),
+    )
+    for action, build in rungs:
+        if _cooling(m, action, recent):
+            continue
+        step = build()
+        if step is not None and bridge_hold(m, step, recent) is None:
+            return step
+    return None
+
+
+def _room_ladder(m, said, need, kept, book, cap, crafters, master, recent=()):
     """The first make-room step the member can take, or None: sell what it has
     no use for, mail its materials to the guild, sell its lowest value priced
-    materials, then destroy a material no vendor buys (class_room_step has the
-    order's why)."""
-    return (
-        _room_sale(m, said, kept, book, cap)
-        or _room_mail(m, said, kept, crafters, master, cap)
-        or _room_material_sale(m, said, kept, book, cap, need)
-        or _room_destroy(m, said, kept, book)
-    )
+    materials, destroy a material no vendor buys, then fall back to the seat
+    bag plan (sell, bank, destroy; #4431). A rung held by the retry gate
+    (bridge_hold) is passed over (class_room_step has the order's why)."""
+    for build in (
+        lambda: _room_sale(m, said, kept, book, cap),
+        lambda: _room_mail(m, said, kept, crafters, master, cap),
+        lambda: _room_material_sale(m, said, kept, book, cap, need),
+        lambda: _room_destroy(m, said, kept, book),
+    ):
+        step = build()
+        if step is not None and bridge_hold(m, step, recent) is None:
+            return step
+    return _room_plan_step(m, kept, book, cap, recent)
 
 
 # The make-room steps one upgrade is given while its holder's bags stand at
@@ -11869,7 +11906,7 @@ def equip_room_step(m, room, book, recent, cap, kept=None, crafters=None, master
             "more until they change" % (m.name, ROOM_STEPS_PER_STATE, words),
         )
     short = need - int(m.free_slots)
-    step = _room_ladder(m, said, short, kept, book, cap, crafters, master)
+    step = _room_ladder(m, said, short, kept, book, cap, crafters, master, recent)
     if step is None:
         return (
             None,
