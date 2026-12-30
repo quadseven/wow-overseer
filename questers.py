@@ -675,21 +675,16 @@ def lifted_unsourced(cat: Catalogue, name, reasons) -> frozenset:
 
 def _reward_covers(quest) -> bool:
     """True when every item with no drop, chest or hand-over is one another
-    quest's reward hands over (Quest.rewarded_by), and no kill lacks a spawn.
-    The unsourced verdict then names a world the rows do not."""
+    quest's reward hands over (Quest.rewarded_by), and every kill has a field
+    spawn or is summoned by a use (a use covers only the creature entries it
+    summons). The unsourced verdict then names a world the rows do not."""
     rewarded = {item for item, _src in quest.rewarded_by}
     gaps = classquest.unsourced_items(quest)
     if not gaps or any(item not in rewarded for item, _count in gaps):
         return False
     spawned = {s.entry for s in quest.fields}
     spawned.update(e for u in quest.uses for e in u.summons)
-    fed = {
-        e
-        for u in quest.uses
-        if u.verb in (classquest.USE_ITEM, classquest.USE_HERE)
-        for e in u.summons
-    }
-    return all(entry in spawned or entry in fed for entry, _count in quest.kills)
+    return all(entry in spawned for entry, _count in quest.kills)
 
 
 def _sourced_now(quest) -> bool:
