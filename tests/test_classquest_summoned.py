@@ -292,7 +292,12 @@ class TheSummonerRead(unittest.TestCase):
         body = body[: body.index("def _class_rows")]
         self.assertIn("classquest.SUMMONERS_SQL", body)
         self.assertIn("classquest.HELD_SQL", body)
-        self.assertIn('{int(r["entry"]) for r in summon_rows}', body)
+        self.assertIn("questworld.load_class_uses", body)
+        world = (HERE / "questworld.py").read_text(encoding="utf-8")
+        loader = world[
+            world.index("def load_class_uses(") : world.index("def load_class_book(")
+        ]
+        self.assertIn('{int(r["entry"]) for r in summon_rows}', loader)
         class_book = BRIDGE[BRIDGE.index("def _class_book():") :]
         class_book = "".join(class_book.split())
         self.assertIn(
