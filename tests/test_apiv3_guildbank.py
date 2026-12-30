@@ -150,6 +150,42 @@ class TheBank(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(ctx.read.asked, [])
 
+    def test_a_tab_is_one_page_of_its_own_slots(self):
+        """One bank tab, 98 slots, fits one page of at most 100 rows."""
+        ctx = Ctx(
+            items=[
+                item(0, 3, 10, "Axe"),
+                item(1, 0, 11, "Bag"),
+                item(1, 9, 12, "Cloak"),
+            ]
+        )
+        code, body = get(ctx, tab=1, limit=100)
+        self.assertEqual(code, 200)
+        data = body["data"]
+        self.assertEqual([r["name"] for r in data["items"]], ["Bag", "Cloak"])
+        self.assertEqual(data["matched_in_read"], 2)
+        # The bank's own total and every tab's summary stay the whole bank's.
+        self.assertEqual(data["item_total"], 3)
+        self.assertEqual([t["tab"] for t in data["tabs"]], [0, 1])
+        code, body = get(ctx, tab=1, q="cloak")
+        self.assertEqual([r["name"] for r in body["data"]["items"]], ["Cloak"])
+
+    def test_a_cursor_of_one_tab_is_refused_for_another(self):
+        ctx = Ctx(items=[item(1, 0, 11, "Bag"), item(1, 9, 12, "Cloak")])
+        cursor = get(ctx, tab=1, limit=1)[1]["data"]["next_cursor"]
+        self.assertEqual(
+            [r["name"] for r in get(ctx, tab=1, cursor=cursor)[1]["data"]["items"]],
+            ["Cloak"],
+        )
+        self.assertEqual(get(ctx, tab=0, cursor=cursor)[0], 400)
+        self.assertEqual(get(ctx, cursor=cursor)[0], 400)
+
+    def test_a_tab_outside_the_bank_is_refused_before_the_read(self):
+        for bad in ("-1", "6", "x", "\u0661", "01", "1.0"):
+            ctx = Ctx()
+            self.assertEqual(get(ctx, tab=bad)[0], 400, bad)
+            self.assertEqual(ctx.read.asked, [])
+
     def test_bad_parameters_are_refused_before_the_read(self):
         bad = (
             {"limit": 0},

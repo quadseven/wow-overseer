@@ -8,6 +8,7 @@ screen, never a second read on the totals screen.
 
 import json
 import pathlib
+import re
 import unittest
 
 from test_app_flagship import needs_node
@@ -65,6 +66,7 @@ def totals(**over):
     return envelope(
         {
             "guilds": [guild()],
+            "skill_cap": 300,
             "basis": {
                 "purse": "saved character money for current guild members",
                 "auctions": "live rows only; completed sales are not recorded",
@@ -103,6 +105,29 @@ def bank(**over):
     return envelope(data, **over)
 
 
+def stack(slot, name="Runecloth", entry=14047, count=20, **over):
+    row = {
+        "tab": 0,
+        "tab_name": "Main",
+        "slot": slot,
+        "entry": entry,
+        "name": name,
+        "count": count,
+        "quality": 1,
+        "quality_name": "common",
+        "category": "Cloth",
+        "icon": "inv_fabric_purplefire_01",
+    }
+    row.update(over)
+    return row
+
+
+def slots(out):
+    """The class of every slot the grid draws, in order."""
+    grid = out.split('class="ne-slots"', 1)[1].split("</section>", 1)[0]
+    return re.findall(r'class="ne-slot ([^"]+)"', grid)
+
+
 def render(params=None, query=None, payloads=None, **read_over):
     reads = {}
     for path, payload in (payloads or {"/api/v3/economy": totals()}).items():
@@ -126,7 +151,8 @@ def render(params=None, query=None, payloads=None, **read_over):
     return node_module("views/nexteconomy.js", script)
 
 
-BANK_PATH = "/api/v3/guildbank?guild=alphaguild&limit=50"
+BANK_PATH = "/api/v3/guildbank?guild=alphaguild&tab=0&limit=100"
+SEARCH_PATH = "/api/v3/guildbank?guild=alphaguild&limit=50"
 
 
 @needs_node
@@ -176,7 +202,7 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn("maxlength", out)
 
     def test_bank_search_and_cursor_ride_the_one_read(self):
-        path = BANK_PATH + "&q=linen%20cloth&cursor=abc_DEF-123"
+        path = SEARCH_PATH + "&q=linen%20cloth&cursor=abc_DEF-123"
         got = render(
             {"guild": "alphaguild"},
             {"q": "linen cloth", "cursor": "abc_DEF-123"},
@@ -220,6 +246,63 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn("Saved copy", out)
         self.assertIn("not measured", out)
         self.assertNotIn("empty", out.lower())
+
+    def test_a_tab_is_drawn_as_its_slots(self):
+        """Each slot at its own place, in its quality's frame, the rest free."""
+        items = [
+            stack(1),
+            stack(4, "Dreadblade", 9999, 1, quality=4, quality_name="epic"),
+        ]
+        payload = bank(data={"items": items, "next_cursor": None})
+        payload["data"]["tabs"] = [
+            {"tab": 0, "name": "Main", "used_in_read": 2, "total": 6},
+            {"tab": 1, "name": "Later", "used_in_read": 0, "total": 6},
+        ]
+        out = render({"guild": "alphaguild"}, payloads={BANK_PATH: payload})["markup"]
+        self.assertEqual(
+            slots(out), ["ne-free", "q1", "ne-free", "ne-free", "q4", "ne-free"]
+        )
+        self.assertIn("2 of 6 slots used, 4 free", out)
+        # Every item is also words and a link, so the picture is not read out.
+        self.assertIn('class="ne-slots" aria-hidden="true"', out)
+        self.assertIn("epic", out)
+        self.assertIn('href="#/next/economy/alphaguild?tab=1"', out)
+
+    def test_the_tab_in_the_address_is_the_tab_that_is_read(self):
+        path = "/api/v3/guildbank?guild=alphaguild&tab=1&limit=100"
+        got = render({"guild": "alphaguild"}, {"tab": "1"}, {path: bank()})
+        self.assertEqual(got["reads"], [path])
+        self.assertIn("No such tab", got["markup"])
+        got = render({"guild": "alphaguild"}, {"tab": "x"}, {BANK_PATH: bank()})
+        self.assertEqual(got["reads"], [BANK_PATH])
+
+    def test_stacks_of_one_item_are_one_line_and_an_unknown_count_no_sum(self):
+        items = [stack(0), stack(1, count=5)]
+        items += [stack(2, "Felcloth", 14256, 3), stack(3, "Felcloth", 14256, None)]
+        out = render(
+            {"guild": "alphaguild"}, payloads={BANK_PATH: bank(data={"items": items})}
+        )["markup"]
+        lines = re.findall(r'<li class="ne-row.*?</li>', out)
+        self.assertEqual(len(lines), 2)
+        by_name = {("Felcloth" if "Felcloth" in x else "Runecloth"): x for x in lines}
+        self.assertIn("x25<", by_name["Runecloth"])
+        self.assertIn("not measured", by_name["Felcloth"])
+
+    def test_a_capped_read_draws_no_free_slot(self):
+        payload = bank(data={"item_total": None, "truncated": True})
+        out = render({"guild": "alphaguild"}, payloads={BANK_PATH: payload})["markup"]
+        self.assertNotIn("ne-slot", out)
+        self.assertNotIn(" free", out)
+
+    def test_a_skill_bar_is_measured_against_the_servers_cap(self):
+        payload = totals()
+        trades = payload["data"]["guilds"][0]["trades"]["professions"]
+        trades[0]["best_skill"] = 150
+        out = render(payloads={"/api/v3/economy": payload})["markup"]
+        self.assertIn('style="width:50%"', out)
+        trades[0]["best_skill"] = None
+        out = render(payloads={"/api/v3/economy": payload})["markup"]
+        self.assertNotIn("width:", out)
 
     def test_null_totals_are_not_zero(self):
         payload = totals(
