@@ -10798,8 +10798,14 @@ def _train_hearth_reads(names: list) -> tuple:
 
 
 def _movement_reads(names: list) -> dict:
-    """Hearthstone points, standing aims and whose stone is still cooling. Reads only."""
-    out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}, "aims": {}}
+    """Hearthstone points, standing aims, combat state and whose stone is still cooling. Reads only."""
+    out = {
+        "binds": {},
+        "hearthed": frozenset(),
+        "bind_zones": {},
+        "aims": {},
+        "in_combat": frozenset(),
+    }
     if not names:
         return out
     marks = ", ".join(["%s"] * len(names))
@@ -10826,6 +10832,14 @@ def _movement_reads(names: list) -> dict:
         out["aims"] = {
             str(r["name"]): str(r.get("travel_npc") or "") for r in rows or ()
         }
+        rows = _situation_try(
+            cur,
+            "combat state",
+            "SELECT name FROM overseer_snapshot WHERE in_combat <> 0 AND name IN (%s) "  # noqa: S608 - placeholders from a COUNT, values still bound
+            "AND updated_at > NOW() - INTERVAL 60 SECOND" % marks,
+            tuple(names),
+        )
+        out["in_combat"] = frozenset(str(r["name"]) for r in rows or ())
     return out
 
 
@@ -23767,6 +23781,12 @@ class Bridge(discord.Client):
                 _hearth_backed_off_names, names, raidhearth.SOURCE,
                 guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
             head, followers = await asyncio.to_thread(_fetch_raid_family, family)
+            in_combat = reads.get("in_combat") or frozenset()
+            if in_combat:
+                positions = {
+                    n: ({**row, "in_combat": 1} if n in in_combat else row)
+                    for n, row in positions.items()
+                }
             members = hearthcast.members(
                 names, positions, reads["binds"], reads["hearthed"], facts)
             go, held = raidhearth.plan(members, door, head, followers, backed_off)
@@ -45671,7 +45691,7 @@ def _fetch_family_levels(names: list) -> dict:
 # gathering survey already calls `_fetch_positions([leader])` for the map it
 # stands on, so the zone arrives in a query that was already being run.
 _FAMILY_POSITION_SQL = (
-    "SELECT name, race, map_id, instance_id, zone_id, pos_x, pos_y, pos_z, in_combat FROM overseer_snapshot "
+    "SELECT name, race, map_id, instance_id, zone_id, pos_x, pos_y, pos_z FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
 
