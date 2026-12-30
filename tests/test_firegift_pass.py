@@ -214,6 +214,7 @@ class TheBankPlan(unittest.TestCase):
                         "_bank_role_routes",
                         "_tidy_routes",
                         "_withdrawn_for_sale_routes",
+                        "_withdrawn_book_routes",
                         "_bank_policy",
                         "_bank_spare",
                         "_craft_plans_of",

@@ -22706,6 +22706,9 @@ class Bridge(discord.Client):
         aimed at the nearest mailbox through the town slot, so the stacks
         that withhold a dungeon run are posted on the walk rather than never.
         """
+        deliver_books = getattr(self, "_deliver_withdrawn_books", None)
+        if deliver_books is not None:
+            await deliver_books(names, leader, free_slots, cohort=cohort)
         given = [r for r in routes if r.route in clearance.GIVEN]
         _log_capped("clearance", [
             "%s stays with %s: %s" % (r.stack.name, r.stack.holder, r.why)
@@ -22740,6 +22743,34 @@ class Bridge(discord.Client):
                         "the vendor pass carries on without the gifts", exc)
         pressed = {r.stack.holder for r in given
                    if 0 <= int(free_slots.get(r.stack.holder, -1))
+                   <= bag_pressure.TOWN_RUN_FREE_SLOTS}
+        if pressed and leader:
+            await self._walk_to_post(pressed, leader, cohort)
+
+    async def _deliver_withdrawn_books(self, names: list, leader: str,
+                                       free_slots: dict,
+                                       cohort: str | None = None) -> None:
+        """Hand or mail vault class books withdrawn under guildbank-book (#2261)."""
+        book_gifts = await asyncio.to_thread(_withdrawn_book_gifts, names)
+        if not book_gifts:
+            return
+        gifts = [
+            guildshare.Gift(
+                holder=g.holder, taker=g.taker, item=g.item,
+                entry=g.entry, count=g.count, guid=g.guid,
+                need=g.reason, reason=g.reason,
+            )
+            for g in book_gifts
+        ]
+        try:
+            await self._write_guild_gifts(gifts)
+        except pymysql.err.MySQLError as exc:
+            if not readtimeout.is_read_timeout(exc):
+                raise
+            log.warning("class book gifts: the database timed out (%s); "
+                        "retrying next pass", exc)
+        pressed = {g.holder for g in book_gifts
+                   if 0 <= int(free_slots.get(g.holder, -1))
                    <= bag_pressure.TOWN_RUN_FREE_SLOTS}
         if pressed and leader:
             await self._walk_to_post(pressed, leader, cohort)
@@ -45345,6 +45376,61 @@ def _withdrawn_for_sale_routes(names: list) -> dict:
             for row in _fetch_withdrawn_for_sale(names)}
 
 
+_WITHDRAWN_BOOKS_CARRIED_SQL = (
+    "SELECT c.name AS holder, ii.guid AS item_guid, ii.itemEntry AS entry, "
+    "ii.count AS count, it.name AS name, it.AllowableClass AS allowable_class, "
+    "it.RequiredLevel AS required_level, it.spellid_2 AS spell_id "
+    "FROM character_inventory ci "
+    "JOIN characters c ON c.guid = ci.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE c.name IN (%s) AND ii.guid IN (%s) "
+    "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+    "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+)
+
+
+def _fetch_withdrawn_books(names: list) -> list:
+    """Carried rows for class books `names` withdrew under guildbank-book (#2261)."""
+    if not names:
+        return []
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            guids = sorted(bankforecast.read_withdrawn_books(cur, names))
+            if not guids:
+                return []
+            sql = _WITHDRAWN_BOOKS_CARRIED_SQL % (
+                ",".join(["%s"] * len(names)), ",".join(["%s"] * len(guids)))
+            cur.execute(sql, list(names) + guids)
+            return [dict(row) for row in cur.fetchall()]
+    except pymysql.err.MySQLError:
+        log.exception("guild bank: withdrawn class books could not be read; "
+                      "none is delivered this pass")
+        return []
+
+
+def _withdrawn_book_gifts(names: list) -> tuple:
+    """bankforecast.BookGift list for carried class books withdrawn for guildmates."""
+    rows = _fetch_withdrawn_books(names)
+    if not rows:
+        return ()
+    spells = [int(r.get("spell_id") or 0) for r in rows]
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            guild, members = bankforecast.read_guild_book_members(cur, names, spells)
+    except pymysql.err.MySQLError:
+        log.exception("guild bank: guild class-book learners could not be read; "
+                      "none is delivered this pass")
+        return ()
+    return bankforecast.plan_book_gifts(rows, members, guild=guild)
+
+
+def _withdrawn_book_routes(names: list) -> dict:
+    """item guid -> recipient name so bank.plan does not re-deposit withdrawn books."""
+    return {g.guid: g.taker for g in _withdrawn_book_gifts(names)}
+
+
 # THE VAULT'S ROOM ASK (#3634). The bank pass notes it when the clearance is
 # skipped for bag room; the vendor pass reads it when it judges a trip.
 # In-memory on purpose: the bank pass refreshes it every cycle (ten minutes)
@@ -45530,6 +45616,7 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
         for note in notes:
             log.info("guild bank: %s", note)
     pending = frozenset(int(row["entry"]) for row in _fetch_withdrawn_for_sale(names))
+    pending |= frozenset(int(row["entry"]) for row in _fetch_withdrawn_books(names))
     placed = for_craft
     if gear_routes:
         # A routed gear piece leaves the vault first (#2504): it is somebody's
@@ -46201,6 +46288,7 @@ _EPIC_FACTS_SQL = (
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
+    "it.RequiredSkill AS required_skill, it.spellid_2 AS spell_id, "
     # What the policy cannot judge about a bound piece (boundgear.py, #1592).
     "it.fire_res AS fire_res, it.itemset AS itemset, "
     "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
@@ -46648,6 +46736,27 @@ def _carried_copies(holder: str, row: dict):
     return [r for r in carried if kinds[int(r["item_guid"])] == kinds[guid]]
 
 
+def _is_surplus_class_book(holder: str, row: dict) -> bool:
+    """Whether `row` is a vault-withdrawn surplus class book nobody in the guild misses."""
+    try:
+        guid = int(row.get("item_guid") or 0)
+        entry = int(row.get("entry") or 0)
+    except (TypeError, ValueError):
+        return False
+    if guid <= 0 or entry <= 0:
+        return False
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            withdrawn = bankforecast.read_withdrawn(cur, [holder])
+    except pymysql.err.MySQLError:
+        log.exception("loot policy: withdrawn vault guids unreadable for %s; "
+                      "class book stays protected", holder)
+        return False
+    if guid not in withdrawn:
+        return False
+    return entry in _bank_forecast([holder]).over_target
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -46665,6 +46774,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         return enchanters
 
     item = dict(row, holder=holder)
+    book_judge = globals().get("_is_surplus_class_book")
     verdict = lootpolicy.decide(
         item,
         classes,
@@ -46674,6 +46784,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         enchanters=guild_enchanters,
         failed_listings=lambda item: _failed_listing_count(item),
         copies=lambda item: _carried_copies(holder, item),
+        surplus_class_book=(lambda item: book_judge(holder, item)) if book_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -53582,7 +53693,8 @@ def _plan_bank(names: list) -> "bank.Plan":
         storage = bank.storage_from(
             held, _worked_by(names), REAGENT_TRADES, _fetch_guild_bank_setup(names),
             routed=_bank_role_routes(names) | _crafter_plan(names).routed | _tidy_routes(names)
-            | _withdrawn_for_sale_routes(names) | _fire_gift_routes(names),
+            | _withdrawn_for_sale_routes(names) | _fire_gift_routes(names)
+            | globals().get("_withdrawn_book_routes", lambda _n: {})(names),
             guild_later=dict(_GUILD_BANK_KEEPS),
             policy=_bank_policy(names),
             spare=_bank_spare(names),
