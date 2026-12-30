@@ -26859,6 +26859,18 @@ class Bridge(discord.Client):
             return
         await self._start_guild_job_pass(cohort, facts, members)
 
+    async def _hold_called_raid_seats(self) -> None:
+        """Put the seats a raid has called into the register every guild walk
+        pass asks (Claims.guild_busy), so no errand takes a raider, or the
+        warlock who summons it, off the raid's way (#2571). A failed read keeps
+        the last one."""
+        try:
+            called = await asyncio.to_thread(_fetch_called_raid_seats)
+        except pymysql.err.MySQLError:
+            log.exception("raid order: the called seats could not be read")
+            return
+        self._claims.walks.register(claims.RAID_ORDER, called)
+
     async def _start_guild_job_pass(self, cohort, facts, members):
         for guild, (online, total) in sorted(_world_counts(members).items()):
             log.info("guild jobs: %s: %d of %d members in the world", guild, online, total)
@@ -26872,6 +26884,9 @@ class Bridge(discord.Client):
             self._guild_still_restored = True
         self._job_steps = guildroute.live_runs(
             self._job_steps, now, guildroute.GUILD_STEP_SECONDS)
+        hold_called = getattr(self, "_hold_called_raid_seats", None)
+        if hold_called is not None:
+            await hold_called()
         busy = self._claims.guild_busy(self)
         busy -= self._stranded_knights_freed(members)
         cap = self._guild_walk_cap()
@@ -33578,6 +33593,9 @@ class Bridge(discord.Client):
             await note_stalls(pending, fams)
         timer.stage("stalls")
         await self._campaign_owns_travel(pending, fams)
+        hold_called = getattr(self, "_hold_called_raid_seats", None)
+        if hold_called is not None:
+            await hold_called()
         timer.stage("travel")
         dungeonquest_pass = getattr(self, "_dungeonquest_pass", None)
         held = (await dungeonquest_pass(pending, fams)
@@ -40830,6 +40848,12 @@ def _raid_seated_names(cur) -> list:
     return list(cur.fetchall())
 
 
+def _fetch_called_raid_seats() -> frozenset:
+    """The seats a raid has called (guildrun.called_raid_seats). Blocking."""
+    with _connect() as conn, conn.cursor() as cur:
+        return guildrun.called_raid_seats(_raid_seated_names(cur))
+
+
 def _active_guild_run_names() -> list:
     with _connect() as conn, conn.cursor() as cur:
         try:
@@ -42301,7 +42325,9 @@ def _raid_ferry_busy(owner) -> set:
     return owner._claims.guild_busy(
         owner,
         {name for name, held in getattr(owner, "_pvp_held", {}).items() if held},
-        getattr(owner, "_classquest_held", ())) | _errand_names()
+        getattr(owner, "_classquest_held", ()),
+        # The ferry brings the very seats the raid called.
+        exclude=(claims.RAID_ORDER,)) | _errand_names()
 
 
 def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
