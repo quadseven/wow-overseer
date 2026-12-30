@@ -124,18 +124,209 @@ class TheLootPage(unittest.TestCase):
         self.assertIsNone(second["data"]["page"]["next_cursor"])
 
     def test_bad_limit_and_cursor_are_refused_not_defaulted(self):
+        import base64
+        import json
+
+        def raw_cursor(obj):
+            raw = json.dumps(obj, separators=(",", ":")).encode()
+            return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
         for query in (
+            {"limit": [""]},
             {"limit": ["0"]},
+            {"limit": ["-1"]},
             {"limit": ["51"]},
+            {"limit": ["\u00b2"]},
+            {"limit": ["9" * 5000]},
             {"limit": ["many"]},
             {"limit": ["10", "20"]},
+            {"cursor": [""]},
             {"cursor": ["not-a-cursor"]},
+            {"cursor": ["\u00b2"]},
             {"cursor": ["x" * 600]},
             {"cursor": ["a", "b"]},
+            {
+                "cursor": [
+                    raw_cursor(
+                        {"v": True, "after": ["2026-12-01T12:00:00", "item_guid", 1]}
+                    )
+                ]
+            },
+            {
+                "cursor": [
+                    raw_cursor(
+                        {"v": 1, "after": ["2026-12-01T12:00:00", "item_guid", True]}
+                    )
+                ]
+            },
         ):
             with self.subTest(query=query):
                 code, _payload = get(query, loot_payload([]))
                 self.assertEqual(code, 400)
+
+    def test_missing_at_since_or_carried_field_is_unreadable_in_partial_answer(self):
+        for label, bad in (
+            ("missing_at", {k: v for k, v in story_row(9002).items() if k != "at"}),
+            ("null_at", story_row(9002, at=None)),
+            (
+                "missing_since",
+                {k: v for k, v in story_row(9002).items() if k != "since"},
+            ),
+            ("null_since", story_row(9002, since=None)),
+            ("missing_line", {k: v for k, v in story_row(9002).items() if k != "line"}),
+            (
+                "missing_guild",
+                {k: v for k, v in story_row(9002).items() if k != "guild"},
+            ),
+            ("missing_item", {k: v for k, v in story_row(9002).items() if k != "item"}),
+        ):
+            with self.subTest(case=label):
+                rows = [story_row(9001, at="2026-12-02T12:00:00"), bad]
+                code, got = get({}, loot_payload(rows))
+                self.assertEqual(code, 200)
+                self.assertTrue(got["partial"])
+                self.assertEqual(got["sources"]["loot"]["state"], "partial")
+                self.assertEqual([s["id"] for s in got["data"]["stories"]], [9001])
+                self.assertIsNone(got["data"]["page"]["source_stories"])
+                self.assertIn("stories.unreadable_stories", got["unknowns"])
+                self.assertIn("page.source_stories", got["unknowns"])
+
+    def test_non_string_empty_or_basis_is_null_and_named_in_unknowns(self):
+        payload = loot_payload([story_row(9001)])
+        payload["empty"] = 123
+        payload["basis"] = None
+        code, got = get({}, payload)
+        self.assertEqual(code, 200)
+        self.assertTrue(got["partial"])
+        self.assertEqual(got["sources"]["loot"]["state"], "partial")
+        self.assertIsNone(got["data"]["empty"])
+        self.assertIsNone(got["data"]["basis"])
+        self.assertIn("empty", got["unknowns"])
+        self.assertIn("basis", got["unknowns"])
+
+    def test_negative_or_invalid_caps_are_never_passed_through(self):
+        code, got = get({}, loot_payload([story_row(9001)], source_rows=-1))
+        self.assertEqual(code, 200)
+        self.assertTrue(got["partial"])
+        self.assertEqual(got["sources"]["loot"]["state"], "partial")
+        self.assertIsNone(got["data"]["page"]["source_rows"])
+        self.assertIsNone(got["data"]["page"]["source_at_limit"])
+        self.assertIn("page.source_rows", got["unknowns"])
+        self.assertIn("page.source_at_limit", got["unknowns"])
+
+        code, got_lim = get({}, loot_payload([story_row(9001)], source_limit=-5))
+        self.assertEqual(code, 200)
+        self.assertTrue(got_lim["partial"])
+        self.assertIsNone(got_lim["data"]["page"]["source_limit"])
+        self.assertIsNone(got_lim["data"]["page"]["source_at_limit"])
+        self.assertIn("page.source_limit", got_lim["unknowns"])
+        self.assertIn("page.source_at_limit", got_lim["unknowns"])
+
+    def test_moving_story_time_between_pages_skips_promoted_story_without_duplicating(
+        self,
+    ):
+        # Pinned decision (wow-overseer#4170): the cursor sorts on story `at`.
+        # When an unseen older story gains a newer step between page 1 and
+        # page 2, it moves above page 1's cursor and is skipped for this paging
+        # session (page 1: item:3, page 2: only item:2).
+        initial = [
+            story_row(3, at="2026-12-03T12:00:00"),
+            story_row(2, at="2026-12-02T12:00:00"),
+            story_row(1, at="2026-12-01T12:00:00"),
+        ]
+        code, first = get({"limit": ["1"]}, loot_payload(initial))
+        self.assertEqual(code, 200)
+        self.assertEqual([s["id"] for s in first["data"]["stories"]], [3])
+        cursor = first["data"]["page"]["next_cursor"]
+        self.assertIsNotNone(cursor)
+
+        promoted = [
+            story_row(1, at="2026-12-04T12:00:00"),
+            story_row(3, at="2026-12-03T12:00:00"),
+            story_row(2, at="2026-12-02T12:00:00"),
+        ]
+        code, second = get({"limit": ["2"], "cursor": [cursor]}, loot_payload(promoted))
+        self.assertEqual(code, 200)
+        self.assertEqual([s["id"] for s in second["data"]["stories"]], [2])
+        self.assertIsNone(second["data"]["page"]["next_cursor"])
+
+    def test_named_item_and_clip_fields_are_kept_and_invalid_ones_rejected(self):
+        rich = story_row(
+            9001,
+            at="2026-12-03T12:00:00",
+            item={
+                "entry": 647,
+                "name": "Destiny",
+                "quality": 4,
+                "quality_name": "epic",
+                "ilvl": 57,
+                "icon": "inv_sword_04",
+                "wowhead": "https://www.wowhead.com/wotlk/item=647",
+                "tooltip": ["unlisted tooltip dropped"],
+                "extra_unlisted": "dropped",
+            },
+            clip={
+                "url": "/clips/loot-9001.mp4",
+                "kind": "loot",
+                "view_note": "view: Avenah (leader)",
+                "unlisted_clip_key": "dropped",
+            },
+        )
+        noted = story_row(
+            9002,
+            at="2026-12-02T12:00:00",
+            clip_note="No live view was up.",
+        )
+        bad_clip = story_row(
+            9003,
+            at="2026-12-01T12:00:00",
+            clip={"url": "/clips/bad.mp4"},  # missing kind
+        )
+        bad_clip_url = story_row(
+            9005,
+            at="2026-12-01T10:00:00",
+            clip={"url": "javascript:alert(1)", "kind": "loot"},
+        )
+        bad_wowhead = story_row(
+            9004,
+            at="2026-12-01T11:00:00",
+            item={
+                "entry": 647,
+                "name": "Destiny",
+                "quality": 4,
+                "quality_name": "epic",
+                "wowhead": "javascript:alert(1)",
+            },
+        )
+        code, got = get(
+            {}, loot_payload([rich, noted, bad_clip, bad_clip_url, bad_wowhead])
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(got["partial"])
+        self.assertEqual([s["id"] for s in got["data"]["stories"]], [9001, 9002])
+        s1, s2 = got["data"]["stories"]
+        self.assertEqual(
+            s1["item"],
+            {
+                "entry": 647,
+                "name": "Destiny",
+                "quality": 4,
+                "quality_name": "epic",
+                "ilvl": 57,
+                "icon": "inv_sword_04",
+                "wowhead": "https://www.wowhead.com/wotlk/item=647",
+            },
+        )
+        self.assertEqual(
+            s1["clip"],
+            {
+                "url": "/clips/loot-9001.mp4",
+                "kind": "loot",
+                "view_note": "view: Avenah (leader)",
+            },
+        )
+        self.assertEqual(s2["clip_note"], "No live view was up.")
+        self.assertIn("stories.unreadable_stories", got["unknowns"])
 
     def test_source_row_cap_names_older_stories_unknown(self):
         rows = [
@@ -148,6 +339,7 @@ class TheLootPage(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertFalse(got["partial"])
+        self.assertEqual(got["sources"]["loot"]["state"], "ok")
         self.assertEqual(len(got["data"]["stories"]), 50)
         self.assertEqual(
             got["data"]["page"]["source_rows"], map_server.LOOT_EVENT_LIMIT
