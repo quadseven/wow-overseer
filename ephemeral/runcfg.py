@@ -66,11 +66,11 @@ class Config:
     queue_max_age_seconds: int = 24 * 3600
     # Move a waiting Job its node refuses to a node that admits it (dispatch.py).
     relocate_waiting: bool = True
-    # submit --due pacing: a new decree waits while any earlier batch is
-    # undecided (a batch record with no decision yet), and nothing is sent in
-    # this UTC hour window [start, end). start == end turns the window off.
-    due_one_at_a_time: bool = True
-    due_quiet_hours: tuple = (0, 7)
+    # submit --due pacing, off by default. due_one_at_a_time: a new decree waits
+    # while any earlier batch has no decision yet. due_quiet_hours: nothing is
+    # sent in this UTC hour window [start, end); start == end is no window.
+    due_one_at_a_time: bool = False
+    due_quiet_hours: tuple = (0, 0)
     # An optional second label submit --due requires beside awaiting-live-check.
     due_label: str = ""
     template_pull_secret: str = ""

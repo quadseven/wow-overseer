@@ -140,7 +140,7 @@ def _utc_now(clock):
 
 
 def _in_quiet_hours(cfg, clock):
-    start, end = getattr(cfg, "due_quiet_hours", (0, 7))
+    start, end = getattr(cfg, "due_quiet_hours", (0, 0))
     start, end = int(start), int(end)
     if start == end:
         return False
@@ -157,23 +157,23 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print, clock=None):
     submit options (`control` is forced to auto). Returns (submitted, skipped)
     as lists of (repo, issue, decree id) and (repo, issue, decree id, reason).
 
-    Three runner settings govern the loop: `due_quiet_hours` (UTC start, end)
-    sends nothing inside the window; `due_one_at_a_time` (default true) stops
-    when any earlier batch record has no decision yet; and `due_label` (default
-    unset) requires the issue to carry that label as well as
+    Three runner settings can hold the loop back, and all are off unless set:
+    `due_quiet_hours` (UTC start, end) sends nothing inside the window;
+    `due_one_at_a_time` stops when any earlier batch record has no decision
+    yet; and `due_label` requires the issue to carry that label as well as
     awaiting-live-check, read again directly before each real submission.
     """
     submitted, skipped = [], []
     if count < 1:
         return submitted, skipped
-    quiet = getattr(cfg, "due_quiet_hours", (0, 7))
+    quiet = getattr(cfg, "due_quiet_hours", (0, 0))
     if _in_quiet_hours(cfg, clock):
         out(
             "due: quiet hours %02d:00-%02d:00Z, nothing sent"
             % (int(quiet[0]), int(quiet[1]))
         )
         return submitted, skipped
-    one_at_a_time = bool(getattr(cfg, "due_one_at_a_time", True))
+    one_at_a_time = bool(getattr(cfg, "due_one_at_a_time", False))
     second = _due_label(cfg)
     if one_at_a_time:
         pending = _undecided_batch(cfg.results_dir)

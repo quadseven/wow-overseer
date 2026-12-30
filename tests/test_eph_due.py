@@ -379,6 +379,7 @@ class SubmitDueTest(unittest.TestCase):
         self.assertEqual(skipped, [])
 
     def test_a_second_decree_waits_for_the_first_batch(self):
+        self.cfg.due_one_at_a_time = True
         base = self.fake_submit()
 
         def writing(path, opts):
@@ -395,6 +396,7 @@ class SubmitDueTest(unittest.TestCase):
         self.assertNotIn(("beta", True), self.calls)
 
     def test_an_earlier_undecided_batch_stops_the_queue(self):
+        self.cfg.due_one_at_a_time = True
         d = pathlib.Path(self.cfg.results_dir) / "delta"
         d.mkdir()
         (d / "batch-abc123.json").write_text("{}")
@@ -402,7 +404,16 @@ class SubmitDueTest(unittest.TestCase):
         self.assertEqual((done, skipped), ([], []))
         self.assertEqual(self.calls, [])
 
+    def test_unset_neither_an_undecided_batch_nor_the_night_holds_a_decree(self):
+        d = pathlib.Path(self.cfg.results_dir) / "delta"
+        d.mkdir()
+        (d / "batch-abc123.json").write_text("{}")
+        night = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
+        done, _ = self.run_due(2, self.fake_submit(), clock=lambda: night)
+        self.assertEqual(len(done), 2)
+
     def test_night_window_sends_nothing(self):
+        self.cfg.due_quiet_hours = (0, 7)
         night = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
         done, skipped = self.run_due(1, self.fake_submit(), clock=lambda: night)
         self.assertEqual((done, skipped), ([], []))
@@ -498,22 +509,22 @@ class DueSettingsTest(unittest.TestCase):
         "nodes": {"n": {"claim": "c", "max_worlds": 1}},
     }  # fmt: skip
 
-    def test_defaults_are_one_at_a_time_and_the_midnight_to_seven_window(self):
+    def test_the_pacing_is_off_unless_it_is_set(self):
         from ephemeral import runcfg
 
         cfg = runcfg.from_dict(self.RAW)
-        self.assertTrue(cfg.due_one_at_a_time)
-        self.assertEqual(tuple(cfg.due_quiet_hours), (0, 7))
+        self.assertFalse(cfg.due_one_at_a_time)
+        self.assertEqual(tuple(cfg.due_quiet_hours), (0, 0))
         self.assertEqual(cfg.due_label, "")
         cfg = runcfg.from_dict(
             {
                 **self.RAW,
-                "due_one_at_a_time": False,
+                "due_one_at_a_time": True,
                 "due_quiet_hours": [1, 2],
                 "due_label": "prove-now",
             }
         )
-        self.assertFalse(cfg.due_one_at_a_time)
+        self.assertTrue(cfg.due_one_at_a_time)
         self.assertEqual(tuple(cfg.due_quiet_hours), (1, 2))
         self.assertEqual(cfg.due_label, "prove-now")
         with self.assertRaises(runcfg.ConfigError):
