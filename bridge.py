@@ -22707,11 +22707,8 @@ class Bridge(discord.Client):
         await asyncio.sleep(min(cycle, 120.0))
         while not self.is_closed():
             try:
-                await self._hearth_called_raid_seats()
-            except Exception:
-                log.exception("raid hearth: pass failed; retrying next cycle")
-            try:
                 await self._hearth_stranded_followers()
+                await self._hearth_called_raid_seats()
             except Exception:
                 log.exception("strand hearth: pass failed; retrying next cycle")
             try:

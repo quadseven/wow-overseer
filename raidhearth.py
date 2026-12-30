@@ -61,6 +61,7 @@ def plan(members, door: dict, head: str, family, backed_off=()) -> tuple:
 
     `family` are the names that follow `head`. They wait while the head is not
     read on the door's map."""
+    members = members or ()
     there = any(
         m.name == head and (m.at or {}).get("map_id") == door["map"] for m in members
     )

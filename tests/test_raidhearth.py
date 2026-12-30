@@ -82,6 +82,10 @@ class OneRaid(unittest.TestCase):
         self.assertEqual(go, [])
         self.assertIn(("Healer", rh.HEAD_FIRST), held)
 
+    def test_nobody_read_moves_nobody(self):
+        for nobody in ([], None):
+            self.assertEqual(rh.plan(nobody, DOOR, HEAD, FOLLOWERS), ([], []))
+
     def test_a_refused_row_is_not_written_again_at_once(self):
         self.assertEqual(
             self.plan(seat("Head"), backed_off={"Head"}),
@@ -150,14 +154,34 @@ class TheBridge(unittest.TestCase):
     def test_a_raid_with_no_known_door_moves_nobody(self):
         self.assertEqual(self.run_pass({"Head": FAR, "Healer": FAR}, "nowhere"), [])
 
-    def test_the_loop_asks_before_the_strand_hearth(self):
-        import inspect
+    def test_a_fault_is_said_and_neither_loop_nor_strand_hearth_ends(self):
+        ran, turns = [], iter((False, False, True))
 
-        source = inspect.getsource(bridge.Bridge._strand_hearth_loop)
-        self.assertLess(
-            source.index("_hearth_called_raid_seats"),
-            source.index("_hearth_stranded_followers"),
+        async def ready():
+            return None
+
+        async def strand():
+            ran.append("strand")
+
+        async def raid():
+            ran.append("raid")
+            raise bridge.pymysql.err.OperationalError(2006, "gone")
+
+        owner = types.SimpleNamespace(
+            wait_until_ready=ready,
+            is_closed=lambda: next(turns),
+            _hearth_called_raid_seats=raid,
+            _hearth_stranded_followers=strand,
+            _rebind_at_the_inn=ready,
         )
+        with (
+            mock.patch.dict(bridge.os.environ, {"STRAND_CYCLE_SECONDS": "0"}),
+            self.assertLogs(bridge.log, "ERROR") as said,
+        ):
+            asyncio.run(bridge.Bridge._strand_hearth_loop(owner))
+        self.assertEqual(ran, ["strand", "raid"] * 2)
+        self.assertEqual(len(said.output), 2)
+        self.assertIn("gone", said.output[0])
 
 
 if __name__ == "__main__":
