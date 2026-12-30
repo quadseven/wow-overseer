@@ -84,6 +84,19 @@ class HonorPotionStepTests(unittest.TestCase):
         self.assertEqual("Master Sergeant Biggins", step.goal)
         self.assertEqual(2, len(step.rows))
 
+    def test_never_crosses_continent_or_leaves_non_capital_zone(self):
+        # Horde seat in Eastern Kingdoms or in Tanaris (not Orgrimmar) does not buy.
+        self.assertIsNone(
+            guildjobs.honor_potion_step(
+                _seat("East", race=2, map_id=0, zone_id=1519), (), 600
+            )
+        )
+        self.assertIsNone(
+            guildjobs.honor_potion_step(
+                _seat("Tanaris", race=2, map_id=1, zone_id=440), (), 600
+            )
+        )
+
     def test_never_crosses_a_continent(self):
         # A Horde seat in the Eastern Kingdoms, an Alliance seat in Kalimdor.
         for seat in (
