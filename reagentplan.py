@@ -319,9 +319,17 @@ def inbound_slots(plans) -> dict:
 
 
 def bank_wants(plans) -> dict:
-    """name -> the entries its own bank is to hand back for its craft."""
+    """name -> the entries its own bank is to hand back for its craft.
+
+    NOTHING WHILE A REAGENT STILL HAS TO BE GATHERED (#4710). Taking the rest
+    out does not start the craft, and the room rule puts it down again before
+    the next run: Oj's twenty vials came out on 2026-12-28 and again on the
+    29th while he had neither herb. They come out once the herbs are there.
+    """
     out: dict = {}
     for p in plans or ():
+        if any(s.source == GATHER for s in p.shorts):
+            continue
         entries = {s.reagent.entry for s in p.shorts if s.source == BANK}
         if entries:
             out[p.name] = frozenset(entries)

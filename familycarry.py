@@ -47,24 +47,40 @@ def raid_waits(rows) -> bool:
     return any(raidrun.is_raid(str(r.get("keyword") or "")) for r in rows or ())
 
 
-def _ready(member, busy) -> bool:
-    return (
-        member.online
-        and member.alive
-        and not member.in_combat
-        and member.map_id in guildrun.OPEN_WORLD_MAPS
-        and member.name not in busy
-    )
+def _unready(member, busy) -> str:
+    """Why this member cannot join a carry now, or ''."""
+    if not member.online:
+        return "%s is offline" % member.name
+    if not member.alive:
+        return "%s is dead" % member.name
+    if member.in_combat:
+        return "%s is in combat" % member.name
+    if member.map_id not in guildrun.OPEN_WORLD_MAPS:
+        return "%s is not in the open world" % member.name
+    if member.name in busy:
+        return "%s is busy, resting or in another run" % member.name
+    return ""
 
 
-def _family_ready(head, family, taken) -> bool:
-    if len(family) != 5 or len({m.name for m in family}) != 5:
-        return False
-    by_name = {m.name: m for m in family}
-    if head not in by_name or any(m.level != campaignplan.LEVEL_CAP for m in family):
-        return False
-    guild = by_name[head].guild
-    return bool(guild) and all(m.guild == guild and _ready(m, taken) for m in family)
+def _family_unready(head, family, taken) -> str:
+    """The first reason this family cannot carry a guildmate now, or ''."""
+    names = {m.name for m in family}
+    if len(family) != 5 or len(names) != 5:
+        return "%d of its five members were read" % len(names)
+    if head not in names:
+        return "its head %s was not read" % head
+    guild = next(m.guild for m in family if m.name == head)
+    if not guild:
+        return "%s has no guild" % head
+    for member in family:
+        if member.level != campaignplan.LEVEL_CAP:
+            return "%s is level %d" % (member.name, member.level)
+        if member.guild != guild:
+            return "%s is not in %s's guild" % (member.name, head)
+        why = _unready(member, taken)
+        if why:
+            return why
+    return ""
 
 
 def _guest_ready(guest, family_names, guild, taken) -> bool:
@@ -74,7 +90,7 @@ def _guest_ready(guest, family_names, guild, taken) -> bool:
         and 1 <= guest.level < 50
         and guest.deals_damage()
         and not guest.grouped
-        and _ready(guest, taken)
+        and not _unready(guest, taken)
     )
 
 
@@ -108,6 +124,44 @@ def _carry_door(comp, doors, faction, guest_level):
     return None
 
 
+def _taken(busy, resting, benched, active_runs) -> set:
+    return (
+        set(busy or ())
+        | set(resting or ())
+        | set(benched or ())
+        | set(active_runs or ())
+    )
+
+
+def passed_over(
+    *,
+    head,
+    members,
+    guildmates,
+    busy=(),
+    resting=(),
+    benched=(),
+    active_runs=(),
+) -> str:
+    """The first reason `choose` gave this idle family no carry, for the log.
+
+    Asked only after `choose` answered None for the same facts, so a family and
+    a guest that are both ready leave one reason: no seat or door fits them.
+    """
+    family = list(members or ())
+    taken = _taken(busy, resting, benched, active_runs)
+    why = _family_unready(head, family, taken)
+    if why:
+        return why
+    names = {m.name for m in family}
+    guests = [
+        g for g in guildmates or () if _guest_ready(g, names, family[0].guild, taken)
+    ]
+    if not guests:
+        return "no guildmate below level 50 who deals damage is free"
+    return "no dungeon and seats fit any of its %d free guildmate(s)" % len(guests)
+
+
 def choose(
     *,
     head,
@@ -133,13 +187,8 @@ def choose(
     if not empty_quest or runnable_dungeon or useful_gathering:
         return None
     family = list(members or ())
-    taken = (
-        set(busy or ())
-        | set(resting or ())
-        | set(benched or ())
-        | set(active_runs or ())
-    )
-    if not _family_ready(head, family, taken):
+    taken = _taken(busy, resting, benched, active_runs)
+    if _family_unready(head, family, taken):
         return None
     family_names = {m.name for m in family}
     guild = family[0].guild

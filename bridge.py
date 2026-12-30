@@ -36496,11 +36496,19 @@ class Bridge(discord.Client):
         head = str((fam.get("leader") or {}).get("name") or "")
         if not head:
             return
+
+        def passed_over(why: str) -> None:
+            log.info("planner: %s carries no guildmate this pass: %s",
+                     campaignqueue._family(key), why)
+
         bounds = guildrun.limits()
         gate = await asyncio.to_thread(_guild_run_gate)
         if guildrun.settling(gate["uptime"]):
+            passed_over("the realm has just started")
             return
         if await asyncio.to_thread(_guild_runs_in_flight) >= bounds.max_groups:
+            passed_over("%d guild runs are under way, the most allowed"
+                        % bounds.max_groups)
             return
         facts = await asyncio.to_thread(_fetch_guild_run_facts, bounds)
         family_names = set(fam["names"])
@@ -36518,21 +36526,25 @@ class Bridge(discord.Client):
                 m, facts["busy"], facts["resting"], set(), facts["benched"]
             )
         ]
+        who = {
+            "head": head,
+            "members": members,
+            "guildmates": guildmates,
+            "busy": facts["busy"],
+            "resting": facts["resting"],
+            "benched": facts["benched"],
+            "active_runs": facts["in_runs"],
+        }
         carry = familycarry.choose(
-            head=head,
-            members=members,
-            guildmates=guildmates,
+            **who,
             doors=guildrun.doors(facts["finder_floors"], facts.get("boss_levels")),
             held_order=held_order,
             empty_quest=True,
             runnable_dungeon=False,
             useful_gathering=False,
-            busy=facts["busy"],
-            resting=facts["resting"],
-            benched=facts["benched"],
-            active_runs=facts["in_runs"],
         )
         if carry is None:
+            passed_over(familycarry.passed_over(**who))
             return
         run_id = await asyncio.to_thread(
             _start_family_carry, carry, sorted(family_names)

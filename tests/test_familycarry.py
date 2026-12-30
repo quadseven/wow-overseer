@@ -103,6 +103,24 @@ class FamilyCarryContract(unittest.TestCase):
     def test_no_gray_or_unenterable_door(self):
         self.assertIsNone(self.choose(doors=guildrun.doors({230: 52, 229: 55})))
 
+    def test_the_first_reason_a_family_was_passed_over_is_named(self):
+        def why(**changes):
+            facts = dict(head="Grug", members=family(), guildmates=[self.guest])
+            facts.update(changes)
+            return familycarry.passed_over(**facts)
+
+        away = family()
+        away[2] = member("Og", 60, ROGUE, online=0)
+        self.assertEqual("Og is offline", why(members=away))
+        self.assertEqual("4 of its five members were read", why(members=away[:4]))
+        self.assertEqual(
+            "Ugga is busy, resting or in another run", why(resting={"Ugga"})
+        )
+        self.assertIn("no guildmate below level 50", why(guildmates=[]))
+        self.assertEqual(
+            "no dungeon and seats fit any of its 1 free guildmate(s)", why()
+        )
+
     def test_empty_gathering_hands_the_held_family_to_the_real_carry_driver(self):
         called = []
         ns = _load(
@@ -201,7 +219,7 @@ class FamilyCarryContract(unittest.TestCase):
         )
 
     def test_bridge_forms_only_a_real_roster_choice(self):
-        writes = []
+        writes, said = [], []
         rows = [
             dict(
                 name=m.name,
@@ -243,7 +261,9 @@ class FamilyCarryContract(unittest.TestCase):
                 "_start_family_carry": lambda carry, names: (
                     writes.append((carry, names)) or 7
                 ),
-                "log": types.SimpleNamespace(info=lambda *args: None),
+                "log": types.SimpleNamespace(
+                    info=lambda text, *args: said.append(text % args)
+                ),
             },
         )
         me = types.SimpleNamespace()
@@ -251,9 +271,16 @@ class FamilyCarryContract(unittest.TestCase):
         asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
         self.assertEqual(1, len(writes))
         self.assertEqual("Learner", writes[0][0].guest)
+        said.clear()
         facts["busy"] = {"Learner"}
         asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
         self.assertEqual(1, len(writes))
+        self.assertEqual(1, len(said), "one line, with the first reason")
+        self.assertIn("no guildmate below level 50", said[0])
+        ns["_guild_runs_in_flight"] = lambda: 99
+        asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
+        self.assertIn("guild runs are under way", said[1])
+        ns["_guild_runs_in_flight"] = lambda: 0
         facts["busy"] = set()
         facts["rows"] = rows[:-1]
         asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
