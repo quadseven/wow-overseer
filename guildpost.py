@@ -16,6 +16,11 @@ the same two rows the crafter pickup writes. Never a give, never a GM command.
 What it does with the item afterwards is its own AI's and the other passes'
 business: a bag is worn by the bag hand-over, gear by the playerbot's equip.
 
+AND THROWS THE EMPTY LETTERS AWAY (#4710). The game takes no letter past one
+hundred in one mailbox and keeps a letter whose item was taken out, so the
+visit also deletes the letters `mailrun.empty_deletes` names: delivered, no
+item, no gold, no cash on delivery.
+
 BOUNDED, like every guild pass: WALKS_PER_PASS receivers a pass, the ones with
 the most letters waiting first, TAKES_PER_VISIT takes each, never more than
 the free bag slots, never a letter still inside its delivery delay or one
@@ -101,6 +106,7 @@ def take_backoff(detail) -> float:
 
 
 TAKE_SOURCE = "guildposttake"
+CLEAR_SOURCE = "guildpostclear"
 
 WALKS_PER_PASS = 3
 TAKES_PER_VISIT = 6
