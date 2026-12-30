@@ -28145,10 +28145,13 @@ class Bridge(discord.Client):
         crater_grouped, crater_in_run, crater_raid_guilds = await asyncio.to_thread(
             _fetch_blackrock_idle_context, all_plan_members)
         ferry_guilds = set((getattr(self, "_raid_ferry_live", None) or {}).keys())
-        called_names = (
-            set(facts.get("raid_called") or ())
-            | set(self._claims.walks.holders().get(claims.RAID_ORDER, ()))
+        claims_store = getattr(self, "_claims", None)
+        walk_claims = (
+            claims_store.walks.holders().get(claims.RAID_ORDER, ())
+            if claims_store is not None
+            else ()
         )
+        called_names = set(facts.get("raid_called") or ()) | set(walk_claims)
         called_guilds = {
             m.guild for m in all_plan_members if m.name in called_names and m.guild
         }

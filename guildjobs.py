@@ -15197,7 +15197,14 @@ def _class_quest_in_blackrock(m, book) -> bool:
             *quest.source_fields,
             *(s for u in quest.uses for s in u.spots),
         )
-        if any(in_blackrock_crater(s.map_id, s.x, s.y) for s in spawns):
+        if any(
+            in_blackrock_crater(
+                getattr(s, "map_id", None),
+                getattr(s, "x", None),
+                getattr(s, "y", None),
+            )
+            for s in spawns
+        ):
             return True
     return False
 
