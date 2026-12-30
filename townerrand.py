@@ -287,6 +287,12 @@ class State:
     ended: float = 0.0
     why: str = ""
     hearth_until: float = 0.0
+    # Spaces follower regroup hearths without blocking the leader's own aim
+    # when the leader is not casting (#3616).
+    regroup_until: float = 0.0
+    # Members left out of this errand because they cannot come: refused
+    # 'in combat' or hearth cast never started HEARTH_NO_CAST_LIMIT times (#3616).
+    left_out: frozenset = field(default_factory=frozenset)
     # A dungeon run was seen after this errand ended (note_run): its bags are
     # new, so a bag-room errand is not held back by the cooldown (#2116).
     ran_since: bool = False
@@ -1433,12 +1439,173 @@ def aimed(state: State, now: float, again: bool = False) -> State:
     return replace(state, go_aimed=True, go_aimed_at=now)
 
 
-def hearthing(state: State, now: float) -> State:
-    """The errand after hearth rows were written at `now`: the leader is left
-    alone for the cast. A member still far from home while the family walks
-    or gathers hearths then (the start's cast refused as "moving", or a
-    member that was offline), which is how a straggler rejoins."""
-    return replace(state, hearth_until=now + HEARTH_SECONDS)
+# A member that cannot come must not hold the rest of the family off its
+# mailbox, vendor and repair (#3616). Two 'in combat' refusals at least 60s
+# apart with no applied hearth between leave a stuck fighter out without
+# excluding a member in a brief fight; a hearth cast that never starts leaves
+# it out at three tries.
+HEARTH_IN_COMBAT_WORDS = "in combat"
+HEARTH_IN_COMBAT_LIMIT = 2
+HEARTH_IN_COMBAT_SPAN_SECONDS = 60.0
+HEARTH_NO_CAST_WORDS = ("the cast never started", "the cast did not start")
+HEARTH_NO_CAST_LIMIT = 3
+HEARTH_UNABLE_WINDOW_SECONDS = TOTAL_SECONDS
+
+
+def hearthing(state: State, now: float, *, leader_cast: bool = True) -> State:
+    """The errand after hearth rows were written at `now`.
+
+    When `leader_cast` is True the leader itself is casting and is left alone
+    for HEARTH_SECONDS so no walk interrupts the cast. When only followers
+    cast (`leader_cast=False`), `regroup_until` spaces the next regroup hearth
+    without blocking `aim_now` for the leader (#3616)."""
+    until = now + HEARTH_SECONDS
+    if leader_cast:
+        return replace(state, hearth_until=until, regroup_until=until)
+    return replace(state, regroup_until=until)
+
+
+def regroup_now(state: State, now: float) -> bool:
+    """Whether the regroup hearth pass may ask again: outside both the
+    leader's cast window and the follower regroup spacing."""
+    return now >= max(state.hearth_until, state.regroup_until)
+
+
+def leave_out(state: State, unable) -> State:
+    """Record members that cannot come to this errand (`state.left_out`)."""
+    added = frozenset(unable or ())
+    if not added or added <= state.left_out:
+        return state
+    return replace(state, left_out=state.left_out | added)
+
+
+def rejoined_at_hub(state: State, hub: dict, positions: dict) -> State:
+    """Return any left-out member now standing within GATHER_YARDS of `hub` so
+    it takes part in the steps after all (#3616)."""
+    if not state.left_out:
+        return state
+    back = frozenset(
+        n
+        for n in state.left_out
+        if in_range(hub, (positions or {}).get(n), GATHER_YARDS)
+    )
+    if not back:
+        return state
+    return replace(state, left_out=state.left_out - back)
+
+
+def active_members(names, left_out) -> list:
+    """Members of `names` still taking part in this errand."""
+    skip = frozenset(left_out or ())
+    return [n for n in names if n not in skip]
+
+
+def _is_in_combat_row(
+    status: str, detail: str, age: float, combat_window: float
+) -> bool:
+    return (
+        status == "error" and HEARTH_IN_COMBAT_WORDS in detail and age <= combat_window
+    )
+
+
+def _combat_span_exceeded(ages: list) -> bool:
+    return (
+        len(ages) >= HEARTH_IN_COMBAT_LIMIT
+        and (max(ages) - min(ages)) >= HEARTH_IN_COMBAT_SPAN_SECONDS
+    )
+
+
+def _is_no_cast_row(status: str, detail: str) -> bool:
+    return status in ("unchanged", "error") and any(
+        words in detail for words in HEARTH_NO_CAST_WORDS
+    )
+
+
+def _member_hearth_unable(member_rows, combat_window: float, limit: int) -> str:
+    """Why one member cannot hearth to this errand, or '' when it still may."""
+    ordered = sorted(
+        member_rows,
+        key=lambda r: (
+            max(0.0, float(r.get("age") or 0.0)),
+            -int(r.get("id") or 0),
+        ),
+    )
+    no_cast = 0
+    combat_ages = []
+    newest_is_combat = None
+    for row in ordered:
+        age = max(0.0, float(row.get("age") or 0.0))
+        if age > HEARTH_UNABLE_WINDOW_SECONDS:
+            break
+        status = str(row.get("status") or "").lower()
+        detail = str(row.get("detail") or "").lower()
+        if status in ("pending", "verifying"):
+            continue
+        if status == "applied":
+            break
+        is_combat = _is_in_combat_row(status, detail, age, combat_window)
+        if newest_is_combat is None:
+            newest_is_combat = is_combat
+        if newest_is_combat and is_combat:
+            combat_ages.append(age)
+            if _combat_span_exceeded(combat_ages):
+                return "refused in combat"
+        if _is_no_cast_row(status, detail):
+            no_cast += 1
+            if no_cast >= limit:
+                return "hearth cast never started %d times" % no_cast
+    return ""
+
+
+def hearth_unable(
+    rows,
+    *,
+    combat_window: float = HEARTH_UNABLE_WINDOW_SECONDS,
+    no_cast_limit: int = HEARTH_NO_CAST_LIMIT,
+) -> dict:
+    """Members that cannot hearth to this errand, mapped to the reason (#3616).
+
+    `rows` are recent `kind = 'hearth'` rows ({name, status, detail, age},
+    with optional `id` for tie-breaking). A newer `applied` hearth clears
+    earlier failures. Two refusals containing HEARTH_IN_COMBAT_WORDS at least
+    HEARTH_IN_COMBAT_SPAN_SECONDS apart inside `combat_window` (with none
+    applied between) leave the member out; HEARTH_NO_CAST_LIMIT rows whose
+    cast never started inside HEARTH_UNABLE_WINDOW_SECONDS leave it out.
+    """
+    by_name: dict = {}
+    for row in rows or ():
+        name = str(row.get("name") or "")
+        if name:
+            by_name.setdefault(name, []).append(row)
+    limit = max(1, int(no_cast_limit))
+    out = {}
+    for name, member_rows in sorted(by_name.items()):
+        reason = _member_hearth_unable(member_rows, float(combat_window), limit)
+        if reason:
+            out[name] = reason
+    return out
+
+
+def leader_stands_at_hub(hub: dict, standing, column: str, hub_aim: str) -> bool:
+    """Whether the leader genuinely stands at `hub` by settled position (#3616).
+
+    Measured from a settled position inside HUB_YARDS, never from an empty
+    column or a missing reading, and refused when the leader's travel column
+    carries another writer's destination."""
+    if not in_range(hub, standing, HUB_YARDS):
+        return False
+    if column and hub_aim and column != hub_aim:
+        return False
+    return True
+
+
+def can_watch_arrival(state: State, column: str, hub_aim: str) -> bool:
+    """Whether `_town_errand_watch_arrival` may poll for the leader arriving
+    (#3616). Only once this errand has aimed the leader (`go_aimed`), and never
+    while the leader's travel column points to another writer's destination."""
+    if state.phase != GO or not state.go_aimed:
+        return False
+    return not column or not hub_aim or column == hub_aim
 
 
 def gather_over(state: State, now: float, gathered: bool) -> bool:
