@@ -488,6 +488,70 @@ class TheCeilingStays(unittest.TestCase):
             self.assertIsNone(asyncio.run(bridge._far_slots_now()))
 
 
+class RaidStoneFarWalkReserve(unittest.TestCase):
+    """#2571: while a raid gathers, two far-walk slots stay free for its stone clickers."""
+
+    def setUp(self):
+        bridge._RAID_STONE_HELD.clear()
+        bridge._RAID_STONE_GATHERING.clear()
+        bridge._RAID_STONE_WAIT.clear()
+
+    def tearDown(self):
+        bridge._RAID_STONE_HELD.clear()
+        bridge._RAID_STONE_GATHERING.clear()
+        bridge._RAID_STONE_WAIT.clear()
+
+    def test_no_reserve_when_no_raid_gathers(self):
+        self.assertEqual(bridge._raid_stone_far_reserve(), 0)
+        with (
+            mock.patch.object(bridge, "FAR_WALKS_AT_ONCE", 12),
+            mock.patch.object(bridge, "_far_walks_open_now", lambda: 10),
+        ):
+            self.assertEqual(asyncio.run(bridge._far_slots_now()), 2)
+
+    def test_two_slots_reserved_while_a_raid_gathers(self):
+        bridge._RAID_STONE_GATHERING.add("Grug")
+        self.assertEqual(bridge._raid_stone_far_reserve(), 2)
+        with (
+            mock.patch.object(bridge, "FAR_WALKS_AT_ONCE", 12),
+            mock.patch.object(bridge, "_far_walks_open_now", lambda: 10),
+        ):
+            self.assertEqual(asyncio.run(bridge._far_slots_now()), 0)
+        with (
+            mock.patch.object(bridge, "FAR_WALKS_AT_ONCE", 12),
+            mock.patch.object(bridge, "_far_walks_open_now", lambda: 8),
+        ):
+            self.assertEqual(asyncio.run(bridge._far_slots_now()), 2)
+
+    def test_reserve_ends_when_the_raid_order_ends_or_releases(self):
+        bridge._RAID_STONE_GATHERING.add("Grug")
+        bridge._RAID_STONE_HELD["Grug"] = {"Krag", "Vex"}
+        self.assertEqual(bridge._raid_stone_far_reserve(), 2)
+        # Order ends -> _raid_stone_forget clears both sets.
+        bridge._raid_stone_forget([])
+        self.assertEqual(bridge._raid_stone_far_reserve(), 0)
+        with (
+            mock.patch.object(bridge, "FAR_WALKS_AT_ONCE", 12),
+            mock.patch.object(bridge, "_far_walks_open_now", lambda: 10),
+        ):
+            self.assertEqual(asyncio.run(bridge._far_slots_now()), 2)
+
+    def test_reserve_ends_on_raid_stone_release(self):
+        bridge._RAID_STONE_GATHERING.add("Grug")
+        bridge._RAID_STONE_HELD["Grug"] = {"Krag", "Vex"}
+        book = {"seats": {}, "released": False}
+        fake_self = types.SimpleNamespace(
+            _raid_stone_hold=lambda: None,
+        )
+        stone = mock.MagicMock()
+        with mock.patch.object(bridge, "_insert_corps_row", lambda *a, **k: 1):
+            asyncio.run(
+                bridge.Bridge._raid_stone_release(fake_self, "Grug", stone, book)
+            )
+        self.assertTrue(book["released"])
+        self.assertEqual(bridge._raid_stone_far_reserve(), 0)
+
+
 class AfterARestart(unittest.TestCase):
     """The line is memory-only: a restart loses the wait, no more than that."""
 

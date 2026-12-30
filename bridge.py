@@ -6843,6 +6843,10 @@ def _insert_raid_jobs(names: list, mode: str, source: str) -> int:
 _RAID_STONE_WAIT: dict = {}
 # family -> the names that walk to the stone or stand there for its raid.
 _RAID_STONE_HELD: dict = {}
+# Families whose raid order is actively gathering for the meeting stone (#2571).
+_RAID_STONE_GATHERING: set = set()
+# Far walk slots kept free for raid-stone clickers while any raid gathers (#2571).
+RAID_STONE_FAR_WALK_RESERVE = 2
 # "names" -> everybody another errand holds, as the loop last read it.
 _RAID_STONE_BUSY: dict = {}
 # A wait nobody looked at for this long belongs to an order that is gone.
@@ -7192,23 +7196,45 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                  campaignqueue._family(family), step.why)
         _RAID_STONE_WAIT.pop(family, None)
         _RAID_STONE_HELD[family] = set(step.names)
+        _RAID_STONE_GATHERING.add(family)
         return ""
     for name in step.walkers:
         _insert_corps_row(name, guildcorps.Row(
             "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
     _RAID_STONE_HELD[family] = set(step.names)
+    _RAID_STONE_GATHERING.add(family)
     return campaignqueue.StoneWait(step.why)
+
+
+def _raid_stone_far_reserve() -> int:
+    """Far walk slots kept free for raid-stone clickers while any raid
+    gathers (#2571); 0 once every gathering order has finished or ended."""
+    return (
+        RAID_STONE_FAR_WALK_RESERVE
+        if (_RAID_STONE_HELD or _RAID_STONE_GATHERING)
+        else 0
+    )
+
+
+def _far_walks_ceiling() -> int:
+    """Effective far walk ceiling for non-raid-stone walks (#2571)."""
+    return max(0, FAR_WALKS_AT_ONCE - _raid_stone_far_reserve())
 
 
 def _raid_stone_forget(under_way) -> None:
     """Drop who is held for an order that is gone: its family is not in
     `under_way`, and no pass has asked for its pair lately."""
+    active = set(under_way)
     now = time.monotonic()
-    for family in set(_RAID_STONE_HELD) - set(under_way):
+    for family in set(_RAID_STONE_HELD) - active:
         looked = _RAID_STONE_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > _RAID_STONE_STALE_SECONDS:
             _RAID_STONE_HELD.pop(family, None)
-    for family in set(_RAID_MUSTER_HELD) - set(under_way):
+    for family in set(_RAID_STONE_GATHERING) - active:
+        looked = _RAID_STONE_WAIT.get(family, (0.0, -math.inf))[1]
+        if now - looked > _RAID_STONE_STALE_SECONDS:
+            _RAID_STONE_GATHERING.discard(family)
+    for family in set(_RAID_MUSTER_HELD) - active:
         looked = _RAID_MUSTER_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > raidmuster.STALE_SECONDS:
             _RAID_MUSTER_HELD.pop(family, None)
@@ -17890,6 +17916,8 @@ class Bridge(discord.Client):
         moved = False
         for order in orders:
             book = books.setdefault(order[1], {"seats": {}, "released": False})
+            if not book["released"]:
+                _RAID_STONE_GATHERING.add(order[0])
             moved = await self._raid_stone_step(
                 order, book, allow_family=allow_family) or moved
         return moved
@@ -17988,6 +18016,7 @@ class Bridge(discord.Client):
         if book["released"]:
             return
         book["released"] = True
+        _RAID_STONE_GATHERING.discard(family)
         pair = sorted(_RAID_STONE_HELD.pop(family, ()))
         for name in pair:
             await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
@@ -28427,7 +28456,7 @@ class Bridge(discord.Client):
             ashore_since=getattr(self, "_class_ashore_since", None),
             # The class quest walks the realm has room for (guildroute).
             far_slots=guildroute.far_slots_free(
-                facts.get("far_open"), FAR_WALKS_AT_ONCE),
+                facts.get("far_open"), _far_walks_ceiling()),
             cross_slots=cross_slots.free, cross_held=cross_slots.held,
             # How long each member has stood on one spot (stood_still_step).
             still=standstill.all_minutes(self._guild_still, time.monotonic()),
@@ -52982,7 +53011,7 @@ async def _far_slots_now() -> int | None:
     job pass plans for minutes, and another planner's walk can take the slot
     meanwhile (_cross_slots_now's shape)."""
     rows = await asyncio.to_thread(_far_walks_open_now)
-    return guildroute.far_slots_free(rows, FAR_WALKS_AT_ONCE)
+    return guildroute.far_slots_free(rows, _far_walks_ceiling())
 
 
 def _is_crossing(step) -> bool:
