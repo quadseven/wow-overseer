@@ -26417,7 +26417,15 @@ class Bridge(discord.Client):
         roster = await asyncio.to_thread(_roster_names)
         book = guildfund.ledger(facts["ledger"], master)
         paid = guildfund.dues_paid(facts["dues"], facts["renames"])
-        plan = guildfund.plan(master, facts["members"], facts["bank"], book, paid, roster)
+        plan = guildfund.plan(
+            master,
+            facts["members"],
+            facts["bank"],
+            book,
+            paid,
+            roster,
+            raid_seats=facts.get("raid_seats"),
+        )
         self._fund_wants[master] = plan.withdraw
         _log_capped("guild fund", plan.notes)
         carried = min(book.carried, int(facts.get("purse") or 0))
@@ -48762,13 +48770,24 @@ def _with_purses_and_reserves(members, masters) -> list:
         log.exception("%s the class spells are unread; no member saves for them",
                       purse.LOG_PREFIX)
         due = {}
+    seats_by_guild = {
+        guild: raidteams.seat_names(guild) for guild in {m.guild for m in members}
+    }
     out = []
     for m in members:
         d = due.get(m.name)
         order = None
         if d is not None:
-            order = purse.order(m.name, m.level, m.money, d.copper, d.count,
-                                m.skill(purse.RIDING_SKILL)[1], restsupply.empty(m))
+            order = purse.order(
+                m.name,
+                m.level,
+                m.money,
+                d.copper,
+                d.count,
+                m.skill(purse.RIDING_SKILL)[1],
+                restsupply.empty(m),
+                raid_seat=m.name in seats_by_guild.get(m.guild, ()),
+            )
         out.append(dataclasses.replace(m, reserved=reserved.get(m.guild), purse=order))
     return _with_low_rung_feeds(out, masters)
 
@@ -48994,12 +49013,78 @@ def _fund_guild_rows(names: list) -> tuple:
     return guild, master, rows
 
 
+def _class_reagent_costs(cur, rows: list, seat_names: set) -> dict:
+    """name -> copper of missing vendored class reagents for approved raid seats."""
+    seats = [r for r in rows or () if str(r.get("name") or "") in seat_names and r.get("guid")]
+    if not seats:
+        return {}
+    table = _fetch_spell_reagents(cur)
+    spells = classreagents.relevant_spells(table, guildjobs.CRAFT_SPELLS)
+    entries = classreagents.all_reagent_entries(table, guildjobs.CRAFT_SPELLS)
+    if not spells or not entries:
+        return {}
+    guids = ",".join(str(int(r["guid"])) for r in seats)
+    spell_ids = ",".join(str(int(s)) for s in sorted(spells))
+    entry_ids = ",".join(str(int(e)) for e in sorted(entries))
+    try:
+        cur.execute(_JOB_SPELLS_SQL.format(guids=guids, spells=spell_ids))
+        known: dict = {}
+        for row in cur.fetchall():
+            known.setdefault(int(row["guid"]), set()).add(int(row["spell"]))
+        cur.execute(_FAMILY_REAGENT_UNITS_SQL.format(guids=guids, entries=entry_ids))
+        carried: dict = {}
+        for row in cur.fetchall():
+            carried.setdefault(int(row["owner"]), {})[int(row["entry"])] = int(
+                row["units"] or 0
+            )
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return {}
+        raise
+    wants_by_name: dict = {}
+    needed_entries: set = set()
+    for r in seats:
+        guid = int(r["guid"])
+        name = str(r["name"])
+        buyer = classreagents.Buyer(
+            name, 0, 0, frozenset(known.get(guid, ())), carried.get(guid, {})
+        )
+        need = classreagents.wanted(buyer, table, guildjobs.CRAFT_SPELLS)
+        if need:
+            wants_by_name[name] = need
+            needed_entries.update(need)
+    if not needed_entries:
+        return {}
+    price_sql = _CLASS_REAGENT_PRICE_SQL.format(
+        entries=",".join(str(int(e)) for e in sorted(needed_entries))
+    )
+    try:
+        cur.execute(price_sql)
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return {}
+        raise
+    prices = {
+        int(row["entry"]): (int(row["price"]), max(1, int(row["buy_count"] or 1)))
+        for row in cur.fetchall()
+        if int(row.get("price") or 0) > 0
+    }
+    return {
+        name: classreagents.missing_cost(need, prices)
+        for name, need in wants_by_name.items()
+    }
+
+
 def _fetch_fund_facts(names: list) -> dict:
     """What guildfund.plan reads for the family's guild; no judgement here."""
     guild, master, rows = _fund_guild_rows(names)
     if not rows:
         return {}
-    due = _class_training_due([str(r["name"]) for r in rows])
+    member_names = [str(r["name"]) for r in rows]
+    seat_names = raidteams.seat_names(guild)
+    seat_list = [n for n in member_names if n in seat_names]
+    due = _class_training_due(member_names)
+    cast_due = _class_training_due(seat_list, casts_only=True) if seat_list else {}
     with _connect() as conn, conn.cursor() as cur:
         bank = _corps_read(cur, "guild bank money",
                            "SELECT BankMoney FROM guild WHERE name = %s", (guild,))
@@ -49008,11 +49093,15 @@ def _fetch_fund_facts(names: list) -> dict:
         dues = _corps_read(cur, "dues letters", _DUES_LETTERS_SQL,
                            (guildfund.DUES_SOURCE + ":%",))
         renames = _corps_read(cur, "renamed members", _RENAMES_SQL)
+        reagent_costs = _class_reagent_costs(cur, rows, seat_names)
     return {
         "guild": guild,
         "master": master,
         "purse": sum(int(r.get("money") or 0) for r in rows if str(r.get("name")) == master),
-        "members": guildfund.members_from_rows(rows, guild, due),
+        "members": guildfund.members_from_rows(
+            rows, guild, due, cast_dues=cast_due, reagent_costs=reagent_costs
+        ),
+        "raid_seats": seat_names,
         "bank": int(bank[0]["BankMoney"] or 0) if bank else 0,
         "ledger": ledger,
         "dues": dues,
@@ -52052,6 +52141,16 @@ _CLASS_REAGENT_SOLD_SQL = (
     "AND (it.Flags & 2) = 0 AND it.BuyPrice > 0"
 )
 
+_CLASS_REAGENT_PRICE_SQL = (
+    "SELECT nv.item AS entry, MIN(it.BuyPrice) AS price, "
+    "MAX(it.BuyCount) AS buy_count "
+    "FROM acore_world.npc_vendor nv "
+    "JOIN acore_world.item_template it ON it.entry = nv.item "
+    "WHERE nv.item IN ({entries}) AND nv.maxcount = 0 "
+    "AND (it.Flags & 2) = 0 AND it.BuyPrice > 0 "
+    "GROUP BY nv.item"
+)
+
 _CLASS_REAGENT_SHOP_SQL = (
     "SELECT cr.id AS vendor, ct.name AS vendor_name, cr.map AS map_id, "
     "MIN(SQRT(POW(cr.position_x - %s, 2) + POW(cr.position_y - %s, 2))) AS yards, "
@@ -52161,10 +52260,17 @@ def _fetch_family_reagent_buyers(names) -> tuple:
             if exc.args and exc.args[0] in (1054, 1146):
                 return [], {}
             raise
+    approved_seats = raidteams.seat_names()
     buyers = []
     for p in people:
         guid, money = int(p["guid"]), int(p["money"] or 0)
-        order = purse.order(p["name"], p["level"], money, riding_max=p["riding_max"])
+        order = purse.order(
+            p["name"],
+            p["level"],
+            money,
+            riding_max=p["riding_max"],
+            raid_seat=str(p["name"]) in approved_seats,
+        )
         buyers.append(classreagents.Buyer(
             str(p["name"]), int(p["race"]),
             min(order.spendable(purse.REAGENTS), int(money * (1 - towntrip.FLOOR))),
@@ -56741,6 +56847,7 @@ def _bank_bag_orders(cur, names: list, people) -> dict:
     except pymysql.err.MySQLError:
         log.warning("bankbags: class spells unread; spell reserve omitted")
         due = {}
+    approved_seats = raidteams.seat_names()
     orders = {}
     for p in people or ():
         name = str(p["name"])
@@ -56752,6 +56859,7 @@ def _bank_bag_orders(cur, names: list, people) -> dict:
             int(getattr(d, "copper", 0) or 0),
             int(getattr(d, "count", 0) or 0),
             riding.get(name, 0),
+            raid_seat=name in approved_seats,
         )
     return orders
 

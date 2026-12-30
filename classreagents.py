@@ -349,6 +349,23 @@ def wanted(
     return short
 
 
+def missing_cost(wanted_map: dict[int, int], prices: dict[int, tuple[int, int]]) -> int:
+    """Total copper to buy the vendored entries in `wanted_map` at `prices`
+    (`entry -> (buy_price, buy_count)`). Unvendored entries are skipped."""
+    total = 0
+    for entry, gap in (wanted_map or {}).items():
+        if _int(gap) <= 0 or entry not in (prices or {}):
+            continue
+        price, buy_count = prices[entry]
+        price = _int(price)
+        buy_count = max(1, _int(buy_count, 1))
+        if price <= 0:
+            continue
+        lots = max(1, (_int(gap) + buy_count - 1) // buy_count)
+        total += lots * price
+    return total
+
+
 def _friendly_rows(member, rows, wanted_entries):
     return [
         r
