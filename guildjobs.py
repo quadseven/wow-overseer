@@ -858,6 +858,8 @@ class Member:
     reagent_entries: frozenset = frozenset()
     # The bridge read this family in individual mode between runs.
     individual_class_walk: bool = False
+    # The family's open class window (classwindow.Window, #4431), or None.
+    class_window: object = None
     # Completed quest -> personal bank stacks missing from the bags (#4400).
     quest_withdrawals: dict = field(default_factory=dict)
     quest_banker: classquest.Spawn | None = None

@@ -35,6 +35,8 @@ by more than about WALK_MINUTES, and so a family is never walked off mid-run:
                 (`danger_hold`); a member DANGER_MARGIN or more levels below it,
                 or a giver whose ground is not read, does not walk. A giver in
                 reach is taken where the member stands.
+  the window    past LONE_WALK_YARDS only while the family has a class window
+                whose time is enough for the way (classwindow.py, #4431).
   no boat       an island crossing is not a gap step (`CROSSING_HOLD`).
 
 Danger is the class step's own: a dead member, the walk backoff and the
@@ -49,6 +51,7 @@ import math
 import os
 
 import classquest
+import classwindow
 
 ENV_SWITCH = "FAMILY_CLASS_STEPS"
 
@@ -186,7 +189,12 @@ def _walk_hold(m, spot, recent) -> str:
             "%s follows its leader and cannot walk to its giver; a follower makes "
             "only the class step in reach" % m.name
         )
-    if yards > LONE_WALK_YARDS:
+    window = getattr(m, "class_window", None)
+    if yards > LONE_WALK_YARDS and window is not None:
+        long = classwindow.refusal(yards, window)
+        if long:
+            return "%s's %s" % (m.name, long)
+    elif yards > LONE_WALK_YARDS:
         return "%s's giver is %d yards away: too far for the gap between runs" % (
             m.name,
             int(yards),
@@ -213,13 +221,18 @@ def _gap_hold(m, recent) -> str:
 
 def needs_ground_read(m, spot) -> bool:
     """Whether the giver's ground is worth a read: the member stands on the
-    giver's map, past reach and within LONE_WALK_YARDS. A member in reach walks
+    giver's map, past reach and within LONE_WALK_YARDS, or further inside a class
+    window that has the time for it (classwindow.py). A member in reach walks
     nowhere, and one past the cap or on another map is held for that alone."""
     if m.map_id is None or m.x is None or m.y is None:
         return False
     if int(m.map_id) != int(spot.map_id):
         return False
-    return REACH_YARDS < _yards(m, spot) <= LONE_WALK_YARDS
+    yards = _yards(m, spot)
+    window = getattr(m, "class_window", None)
+    if window is not None and yards > LONE_WALK_YARDS:
+        return not classwindow.refusal(yards, window)
+    return REACH_YARDS < yards <= LONE_WALK_YARDS
 
 
 def errand_free(members, errand_names) -> list:
