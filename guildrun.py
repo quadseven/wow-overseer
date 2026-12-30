@@ -126,10 +126,10 @@ SOURCE = "overseer:guildrun"
 
 # THE STONE ON COOLDOWN IS NOT ASKED AGAIN AT ONCE (#2183). The module refuses
 # a hearth with these words when the stone is still cooling; the refusal carries
-# no end time, and the once-an-hour spacing counts only hearths that went
+# no end time, and the spacing by the stone's cooldown counts only hearths that went
 # through, so a stranded member was asked again every cycle. A refusal for the
 # cooldown holds the member for this long, which stays well inside the stone's
-# own hour (jev_movement.HEARTH_COOLDOWN_SECONDS), so a stone that becomes ready
+# own time (jev_movement.HEARTH_COOLDOWN_SECONDS), so a stone that becomes ready
 # is not left unused for long. Any other answer is asked again at once.
 HEARTH_COOLDOWN_WORDS = "hearthstone is on cooldown"
 HEARTH_BACKOFF_SECONDS = 900
@@ -522,6 +522,10 @@ def keys_of(text) -> frozenset:
 # why_not's word for a member already in a party. A class quest party's own
 # members read it too (classparty.py) and stay free to their ask.
 GROUPED = "already in a group"
+# why_not's word for a member of a run that is queued or inside.
+IN_A_RUN = "in a guild run"
+# why_not's word for a member inside its cooldown; seatlift ends it early.
+RESTING = "resting after a run"
 # why_not's word for a member that owes a class quest (classquest.owed).
 OWES_CLASS_QUEST = "owes a class quest"
 # why_not's word for a family member; familyseat.release lends one of an idle
@@ -597,6 +601,44 @@ def _order_is_live(row) -> bool:
     return recent_seat or recent_progress
 
 
+# A raid that gathers: called, and not yet inside. The module ends a gathering
+# itself by writing the next phase, and one phase may last well over an hour, so
+# the bound here is only for a module that writes no more.
+RAID_GATHER_PHASES = frozenset({"FORM", "ASSEMBLE", "RESTAGE"})
+RAID_GATHER_SECONDS = 3 * 60 * 60
+
+
+def _order_gathers(row) -> bool:
+    phase = str(row.get("latest_phase") or "").upper()
+    age = row.get("phase_age_seconds")
+    return (
+        phase in RAID_GATHER_PHASES
+        and age is not None
+        and int(age) < RAID_GATHER_SECONDS
+    )
+
+
+def gathering_raids(rows) -> dict:
+    """(family, keyword) -> the seats of every raid that is called and not yet
+    inside."""
+    return {
+        key: frozenset(order["names"])
+        for key, order in _group_seat_orders(rows).items()
+        if _order_gathers(order["row"])
+    }
+
+
+def called_raid_seats(rows) -> frozenset:
+    """The names a raid has called: the seats of every live order, and of one
+    whose raid still gathers. No guild errand takes one of them (#2571)."""
+    called = set()
+    for order in _group_seat_orders(rows).values():
+        row = order["row"]
+        if _order_gathers(row) or _order_is_live(row):
+            called.update(order["names"])
+    return frozenset(called)
+
+
 def _release_reason(row) -> str:
     """Why a stale order releases its seats."""
     seat_age = row.get("seat_age_seconds")
@@ -648,15 +690,16 @@ def leavable_raid_heads(rows) -> frozenset:
 def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
     """Return held names and stale raid orders, without changing seat rows.
 
-    An order is live while its seat row is fresh, or while its latest phase
-    event is recent progress past ASSEMBLE. Release details are grouped by
-    (family, keyword) for the bridge's per-order log line.
+    An order is live while its seat row is fresh, while its latest phase event
+    is recent progress past ASSEMBLE, or while it is still gathering
+    (FORM, ASSEMBLE, RESTAGE within RAID_GATHER_SECONDS). Release details are
+    grouped by (family, keyword) for the bridge's per-order log line.
     """
     held = set()
     released = []
     for (family, keyword), order in sorted(_group_seat_orders(rows).items()):
         row = order["row"]
-        if _order_is_live(row):
+        if _order_is_live(row) or _order_gathers(row):
             held.update(order["names"])
             continue
         released.append(
@@ -719,9 +762,9 @@ def why_not(
     if not member.online:
         return "offline"
     if member.name in busy:
-        return "in a guild run"
+        return IN_A_RUN
     if member.name in resting:
-        return "resting after a run"
+        return RESTING
     if member.name in benched:
         return "refused a run just now"
     if member.name in owed:
@@ -890,6 +933,37 @@ def attune_holds(
     return frozenset(held), clock
 
 
+# A MEMBER THAT STANDS STILL SITS OUT THE ASKS (#4431). The guild jobs pass gives
+# no step to a member that is spoken for, and an ask nobody fills lives ten
+# minutes, with the next one answered about a minute later. In the 12 hours to
+# 2026-12-26 09:00 UTC, 33 of 575 dungeon asks became a run; Booga was spoken for
+# at 25 of the 26 Cave passes from 00:17 on, and stood on one spot for eight hours
+# with its hearth planned. A member that has stood still for
+# standstill.STILL_MINUTES is held out of a run that has not formed, its ask or yes
+# taken back, for STILL_HOLD_SECONDS: longer than the 32 minutes that were the
+# longest wait between two passes that day, so one pass always finds it free.
+# It is held again no sooner than STILL_HOLD_EVERY_SECONDS after the hold began,
+# which is also when the hearth of a seat that levels first falls due
+# (standstill.SEAT_STILL_MINUTES). A run already queued or inside is never
+# touched, and a seat still levelling is never held (#2106).
+STOOD_STILL = "stood still for an hour, waits for a guild job"
+STILL_HOLD_AFTER_MINUTES = 60  # standstill.STILL_MINUTES, which imports this module
+STILL_HOLD_SECONDS = 40 * 60
+STILL_HOLD_EVERY_SECONDS = 2 * 3600
+
+
+def still_holds(still, since: dict, now: float, exempt=frozenset()) -> tuple:
+    """(names held out of the asks for a guild job now, the clock to keep).
+
+    `still` is name -> minutes stood on one spot (standstill.all_minutes);
+    `since` is the clock this returned last time. Bounded as attune_holds is; a
+    member that moved is forgotten."""
+    due = [n for n, stood in (still or {}).items() if stood >= STILL_HOLD_AFTER_MINUTES]
+    return attune_holds(
+        due, since, now, STILL_HOLD_SECONDS, STILL_HOLD_EVERY_SECONDS, exempt
+    )
+
+
 def settling(uptime_seconds, settle_seconds: int = SETTLE_SECONDS) -> bool:
     """Whether the worldserver is too newly started to pick anyone. An
     unknown uptime (no uptime table) does not hold the coordinator back."""
@@ -934,10 +1008,9 @@ def benched(recent: list) -> set:
 
 
 # A SEAT IN A BATTLEGROUND QUEUE IS NOT PROPOSED (#2654). The module refuses a
-# run over one named member waiting in a battleground queue, and nothing can
-# leave a queue: mod-overseer has no `bg-leave` verb, and the playerbots
-# `bg leave` action reads a value only its own join sets. A queue the pvp rung
-# opened before levelling came first (#2583) therefore stands until the
+# run over one named member waiting in a battleground queue. Only a raid seat
+# that owes the attunement is sent out of one (pvpgear.leaves); a queue the pvp
+# rung opened before levelling came first (#2583) stands until the
 # worldserver restarts, and each seat in one cost a run's whole minute as a
 # refusal while the run was formed again without it. The module's own answers
 # say who is queued: a `bg-queue` row it answered "queued" or "already", newer
@@ -946,13 +1019,19 @@ def benched(recent: list) -> set:
 # Below the cap a queue is held for as long as the worldserver has been up (a
 # restart empties every queue), at the cap only while the row is fresh: the pvp
 # rung asks again inside QUEUED_FRESH_MINUTES (pvpgear.WAITING_MINUTES).
+#
+# A `bg-leave` the core did not carry out (STILL_IN_QUEUE) says the seat is in
+# the queue now: the core lets nobody out in a fight. The pvp pass asks again
+# (pvpgear.LEAVE_RETRY_MINUTES), so it too holds only while fresh.
+STILL_IN_QUEUE = "the core did not remove the character from the queue"
 QUEUED_FRESH_MINUTES = 45
 QUEUED_LEVEL_CAP = 60
 QUEUED_LOOKBACK_HOURS = 24
 QUEUED_SEATS_SQL = (
     "SELECT o.target_name AS name, c.level AS level, "
     "IF(o.command LIKE 'bg-leave %%', 'bg-leave', 'bg-queue') AS verb, "
-    "CASE WHEN o.status = 'error' THEN '' "
+    "CASE WHEN o.result LIKE '%%" + STILL_IN_QUEUE + "%%' THEN 'still in' "
+    "WHEN o.status = 'error' THEN '' "
     "WHEN o.result LIKE '%%\"outcome\":\"queued\"%%' THEN 'queued' "
     "WHEN o.result LIKE '%%\"outcome\":\"already\"%%' THEN 'already' "
     "WHEN o.result LIKE '%%\"outcome\":\"left\"%%' THEN 'left' "
@@ -977,13 +1056,17 @@ def queued_seats(rows, uptime_minutes) -> set:
     for row in sorted(rows or (), key=lambda r: int(r.get("age_minutes") or 0)):
         name = str(row.get("name") or "")
         verb, said = str(row.get("verb") or ""), str(row.get("answer") or "")
+        age = int(row.get("age_minutes") or 0)
         if not name or name in decided:
             continue
         if verb == "bg-leave" and said in ("left", "already"):
             decided.add(name)
+        elif verb == "bg-leave" and said == "still in":
+            decided.add(name)
+            if age <= QUEUED_FRESH_MINUTES:
+                held.add(name)
         elif verb == "bg-queue" and said in ("queued", "already"):
             decided.add(name)
-            age = int(row.get("age_minutes") or 0)
             level = row.get("level")
             below = level is not None and int(level) < QUEUED_LEVEL_CAP
             window = (
@@ -2041,6 +2124,19 @@ REST_LOSSES = 2
 COSTLY_DEATHS = 5
 REST_HOURS = 12
 
+# A DOOR WITH A BAD REALM RECORD IS ASKED RARELY (#4863). When fewer than one
+# in three of a door's last BAD_RECORD_RUNS entered guild runs on the realm in
+# BAD_RECORD_DAYS were cleared AND those runs averaged BAD_RECORD_DEATHS_PER_RUN
+# or more deaths per run, each guild starts it at most once in
+# BAD_RECORD_CAP_HOURS hours and its members move to their next choice. No
+# dungeon is named in code; the one run a day is the probe that frees the door
+# once its record improves.
+BAD_RECORD_DAYS = RECORD_DAYS
+BAD_RECORD_RUNS = 10
+BAD_RECORD_CLEAR_DENOMINATOR = 3
+BAD_RECORD_DEATHS_PER_RUN = 10
+BAD_RECORD_CAP_HOURS = 24
+
 
 @dataclass(frozen=True)
 class GuildDoor:
@@ -2053,55 +2149,151 @@ class GuildDoor:
     lost_at: datetime.datetime | None = None
     # (run id, deaths) of the last REST_LOSSES of them, oldest first.
     lost: tuple = ()
+    # Realm-wide bad-record cap (#4863): when this guild's 24h cap ends, and
+    # the realm-wide Rate over the last BAD_RECORD_RUNS entered runs.
+    bad_record_until: datetime.datetime | None = None
+    realm_rate: Rate = NO_RATE
 
     @property
-    def rest_ends(self) -> datetime.datetime | None:
-        """When the door's rest ends, or None when it has earned none."""
+    def loss_rest_ends(self) -> datetime.datetime | None:
+        """When the per-guild costly-loss rest ends, or None."""
         if self.losses < REST_LOSSES or self.lost_at is None:
             return None
         return self.lost_at + datetime.timedelta(hours=REST_HOURS)
 
-    def rests(self, now) -> bool:
-        ends = self.rest_ends
+    @property
+    def rest_ends(self) -> datetime.datetime | None:
+        """When the door's rest ends, or None when it has earned none."""
+        ends = [
+            t for t in (self.loss_rest_ends, self.bad_record_until) if t is not None
+        ]
+        return max(ends) if ends else None
+
+    def rests(self, now, *, exempt_bad_record: bool = False) -> bool:
+        ends = self.loss_rest_ends if exempt_bad_record else self.rest_ends
         return ends is not None and now is not None and now < ends
 
     def words(self, guild: str, place: str) -> str:
         """Who rests what until when, and the runs that decided it."""
-        return "%s rests for %s until %s UTC: runs %s were lost at %s deaths; %s" % (
-            place,
-            guild,
-            self.rest_ends.strftime("%Y-%m-%d %H:%M"),
-            " and ".join(str(run) for run, _deaths in self.lost),
-            " and ".join(str(deaths) for _run, deaths in self.lost),
-            self.rate.words(),
-        )
+        loss_ends = self.loss_rest_ends
+        if loss_ends is not None and (
+            self.bad_record_until is None or loss_ends >= self.bad_record_until
+        ):
+            return (
+                "%s rests for %s until %s UTC: runs %s were lost at %s deaths; %s"
+                % (
+                    place,
+                    guild,
+                    loss_ends.strftime("%Y-%m-%d %H:%M"),
+                    " and ".join(str(run) for run, _deaths in self.lost),
+                    " and ".join(str(deaths) for _run, deaths in self.lost),
+                    self.rate.words(),
+                )
+            )
+        if self.bad_record_until is not None:
+            return (
+                "%s rests for %s until %s UTC: realm record %s "
+                "(capped to once in %dh)"
+                % (
+                    place,
+                    guild,
+                    self.bad_record_until.strftime("%Y-%m-%d %H:%M"),
+                    self.realm_rate.words(),
+                    BAD_RECORD_CAP_HOURS,
+                )
+            )
+        return ""
 
 
 NO_GUILD_DOOR = GuildDoor()
 
 
-def guild_doors(rows: list, now, changed=None, days: int = RECORD_DAYS) -> dict:
+def _bad_record_rates(went: list) -> dict:
+    """keyword -> realm Rate over its last BAD_RECORD_RUNS entered runs when
+    fewer than 1 in 3 were cleared AND deaths/run >= BAD_RECORD_DEATHS_PER_RUN."""
+    by_keyword: dict = {}
+    for row in went:
+        keyword = str(row.get("keyword") or "")
+        if keyword:
+            by_keyword.setdefault(keyword, []).append(row)
+    out: dict = {}
+    for keyword, runs in by_keyword.items():
+        recent = runs[-BAD_RECORD_RUNS:]
+        if len(recent) < BAD_RECORD_RUNS:
+            continue
+        cleared = sum(1 for r in recent if str(r.get("outcome") or "") == CLEARED)
+        deaths = sum(int(r.get("deaths") or 0) for r in recent)
+        if cleared * BAD_RECORD_CLEAR_DENOMINATOR < len(
+            recent
+        ) and deaths >= BAD_RECORD_DEATHS_PER_RUN * len(recent):
+            out[keyword] = Rate(len(recent), cleared, deaths)
+    return out
+
+
+def _record_start(starts: dict, row: dict, fallback) -> None:
+    """Record the newest start timestamp for one guild-run row."""
+    guild = str(row.get("guild") or "")
+    keyword = str(row.get("keyword") or "")
+    started = row.get("created_at") or fallback
+    if not guild or not keyword or started is None:
+        return
+    key = (guild, keyword)
+    if key not in starts or started > starts[key]:
+        starts[key] = started
+
+
+def _latest_starts(went: list, active, now) -> dict:
+    """(guild, keyword) -> newest start time across entered and active runs."""
+    starts: dict = {}
+    for row in went:
+        _record_start(starts, row, row.get("ended_at"))
+    for row in active or ():
+        _record_start(starts, row, now)
+    return starts
+
+
+def guild_doors(
+    rows: list, now, changed=None, days: int = RECORD_DAYS, active=()
+) -> dict:
     """(guild, keyword) -> GuildDoor over the runs that went in and ended
     within `days` of `now`. Rows are overseer_guild_run rows in any order.
 
     `changed` is when the running dungeon module last changed (module_change),
     or None: runs that ended before it were lost to the old one, so the record
-    starts again there and every door gets a fresh try."""
+    starts again there and every door gets a fresh try. `active` holds live
+    queued/inside guild runs so a second group in the same guild cannot start
+    a bad-record door concurrently (#4863)."""
     oldest = now - datetime.timedelta(days=days)
     if changed is not None:
         oldest = max(oldest, changed)
-    went = [
-        r
-        for r in rows
-        if str(r.get("outcome") or "") in WENT_IN
-        and r.get("ended_at") is not None
-        and r["ended_at"] >= oldest
-    ]
+    went = sorted(
+        (
+            r
+            for r in rows
+            if str(r.get("outcome") or "") in WENT_IN
+            and r.get("ended_at") is not None
+            and r["ended_at"] >= oldest
+        ),
+        key=lambda r: r["ended_at"],
+    )
     out: dict = {}
     # Oldest first, by the end: a clear empties the streak behind it.
-    for row in sorted(went, key=lambda r: r["ended_at"]):
+    for row in went:
         key = (str(row.get("guild") or ""), str(row.get("keyword") or ""))
         out[key] = _with_run(out.get(key, NO_GUILD_DOOR), row)
+    bad_rates = _bad_record_rates(went)
+    if bad_rates:
+        for key, started in _latest_starts(went, active, now).items():
+            realm_rate = bad_rates.get(key[1])
+            if realm_rate is None:
+                continue
+            until = started + datetime.timedelta(hours=BAD_RECORD_CAP_HOURS)
+            if until > now:
+                out[key] = replace(
+                    out.get(key, NO_GUILD_DOOR),
+                    bad_record_until=until,
+                    realm_rate=realm_rate,
+                )
     return out
 
 
@@ -3015,6 +3207,8 @@ def _minutes(seconds) -> str:
 # A run formed from a guild-chat ask (guildsocial) records who chose instead
 # of a Jev judgment: the proposer chose the dungeon, the yeses the group.
 ASKED, ANSWERED = "ask", "answers"
+# A run formed for the raid seats below 60 (seatlift) records this for both.
+LIFTED = "seatlift"
 
 
 def _asked_lines(view: dict) -> list:
@@ -3097,6 +3291,14 @@ def _prior_cleared(view: dict) -> int:
 def _run_lines(view: dict) -> list:
     if view["dungeon"]["by"] == ASKED:
         return _asked_lines(view) + _prior_lines(view) + _outcome_lines(view)
+    if view["dungeon"]["by"] == LIFTED:
+        return [
+            "dungeon: the most experience for its raid seats below level %d"
+            % SEAT_LEVEL_TARGET,
+            "group: %s" % composition_words(view["composition"]),
+            *_prior_lines(view),
+            *_outcome_lines(view),
+        ]
     lines = [
         _choice_line(
             "dungeon",
@@ -3422,7 +3624,7 @@ def door_record(rows) -> dict:
 # What guild_doors reads, with the database's own clock on each row. {holes}
 # takes WENT_IN.
 GUILD_DOORS_SQL = (
-    "SELECT id, guild, keyword, outcome, deaths, ended_at, NOW() AS now "
+    "SELECT id, guild, keyword, outcome, deaths, created_at, ended_at, NOW() AS now "
     "FROM overseer_guild_run "
     "WHERE ended_at >= NOW() - INTERVAL %s DAY AND outcome IN ({holes})"
 )

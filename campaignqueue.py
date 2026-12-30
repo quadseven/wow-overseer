@@ -50,6 +50,20 @@ SOURCE = "overseer:queue"
 # The Molten Core first-kill order the bridge writes for itself (mcorder.py).
 # It starts only once its raid can enter, so a queued one says so.
 MC_FIRST_KILL_SOURCE = "overseer:mc-first-kill"
+# Planner-chosen dungeon campaigns that yield to a queued raid once the
+# current run ends (#2571). A person's order, a goal-item order, and a
+# step-down campaign are excluded and keep their full turn.
+RAID_YIELD_SOURCES = frozenset({campaignplan.SOURCE, campaignplan.SOURCE_JEV})
+
+
+class StoneWait(str):
+    """A raid withhold reason that is only the meeting-stone wait (#2571).
+
+    Told apart by type rather than by reading its sentence: a stone wait ends
+    by itself, so a yielding planner campaign finishes and returns to quest
+    instead of staying on the dungeon and opening another run during the walk.
+    """
+
 
 # The campaign columns are SMALLINT UNSIGNED (decree.CAMPAIGN_CEILING says
 # why), and an entry's count is written straight into dungeon_runs_wanted.
@@ -86,7 +100,8 @@ CREATE_SQL = (
 # `source` rides along so the planner (campaignplan.py) can tell its own
 # entries from an operator's order.
 SELECT_PENDING_SQL = (
-    "SELECT id, family, position, keyword, runs_wanted, status, source, goal_item, first_kill "
+    "SELECT id, family, position, keyword, runs_wanted, status, source, goal_item, first_kill, "
+    "TIMESTAMPDIFF(SECOND, started_at, NOW()) AS active_seconds "
     "FROM overseer_dungeon_queue WHERE status IN ('queued', 'active') "
     "ORDER BY family, position, id"
 )
@@ -264,6 +279,8 @@ class Move:
     quest     return every member to job=quest (the queue ran out)
     why       the sentence the bridge logs
     released_raid_job  the raid job this completion may replace with quest
+    yield_to_raid      defer finish until the raid job lands, so a withheld
+                       raid keeps the planner campaign active
     """
 
     finish: int = 0
@@ -276,6 +293,7 @@ class Move:
     why: str = ""
     first_kill: bool = False
     released_raid_job: str | None = None
+    yield_to_raid: bool = False
 
     @property
     def writes(self) -> bool:
@@ -740,7 +758,32 @@ def _leader_of(key: str, rows: list) -> dict:
     )
 
 
-def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Move:
+def raid_waits_behind_planned(rows: list) -> bool:
+    """True when a queued raid sits behind an active planner campaign that may yield.
+
+    A person's order, a goal-item order, and a step-down campaign keep their
+    full turn; only a planner-chosen dungeon campaign (campaignplan.SOURCE or
+    campaignplan.SOURCE_JEV) yields to a queued raid once the current run ends.
+    """
+    if len(rows) < 2:
+        return False
+    head, nxt = rows[0], rows[1]
+    return (
+        str(head.get("status") or "") == ACTIVE
+        and not raidrun.is_raid(str(head.get("keyword") or ""))
+        and str(head.get("source") or "") in RAID_YIELD_SOURCES
+        and not int(head.get("goal_item") or 0)
+        and str(nxt.get("status") or "") == QUEUED
+        and raidrun.is_raid(str(nxt.get("keyword") or ""))
+    )
+
+
+def step(
+    rows: list,
+    leader: dict | None,
+    owned_items: set | None = None,
+    in_run: bool = False,
+) -> Move:
     """What one pass does for one family's pending rows.
 
     `leader` is the family's leader's roster row (job, dungeon_runs_done):
@@ -819,6 +862,25 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
             why=("item %d is owned; " % target if acquired else "")
             + "%s is done at %d of %d and the queue is empty; back to %s"
             % (place, done, runs, jobs.DEFAULT),
+        )
+    if not in_run and raid_waits_behind_planned(rows):
+        nxt = rows[1]
+        return Move(
+            finish=int(head["id"]),
+            start=int(nxt["id"]),
+            keyword=str(nxt["keyword"]),
+            wanted=int(nxt["runs_wanted"]),
+            first_kill=bool(nxt.get("first_kill")),
+            reset=True,
+            yield_to_raid=True,
+            why="%s yields at %d of %d to %s, %d runs"
+            % (
+                place,
+                done,
+                runs,
+                _place(str(nxt["keyword"])),
+                int(nxt["runs_wanted"]),
+            ),
         )
     want = jobs.job_for(keyword)
     if str(leader.get("job") or "").strip().lower() != want:

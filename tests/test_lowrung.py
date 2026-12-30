@@ -1,4 +1,4 @@
-"""The low rungs of cloth, leather and stone have a feed (#2502).
+"""The low rungs of cloth, leather, stone and herbs have a feed (#2502).
 
 Read from the dev realm on 2026-11-15: a guild vault held 35 Rough Stone
 against a target of 62, and the guild's miners and skinners at level 60 were
@@ -18,6 +18,7 @@ import lowrung
 from test_guildsocial_bridge import bridge
 
 ROUGH_STONE, COARSE_STONE = 2835, 2836
+PEACEBLOOM, SILVERLEAF, BRIARTHORN = 2447, 765, 2450
 LIGHT_LEATHER, LINEN, WOOL = 2318, 2589, 2592
 SILK, MAGEWEAVE = 4306, 4338
 WOOL_ITEM = bf.Item(WOOL, "Wool Cloth", 7, 5, 1, 20, 33)
@@ -105,6 +106,33 @@ class AMemberWhoOutgrewARungIsSentBackToIt(unittest.TestCase):
         self.assertEqual(
             (39,), feed_plan([ready], {"Cave": {COARSE_STONE: 10}})["Ready"].locks
         )
+
+    def test_a_herbalist_is_sent_to_the_herb_an_alchemist_is_short_of(self):
+        picker = member("Pick", 60, {gj.HERBALISM: 123})
+        feed = feed_plan(
+            [picker], {"Cave": {BRIARTHORN: 30}}, crafters={BRIARTHORN: ("Brew",)}
+        )["Pick"]
+        self.assertEqual((lowrung.HERB, (31,)), (feed.kind, feed.locks))
+        self.assertIn("Pick picks the nodes it grows on", lowrung.line(feed))
+
+    def test_a_herb_needs_the_skill_to_open_its_node(self):
+        green = member("Green", 60, {gj.HERBALISM: 69})
+        self.assertEqual({}, feed_plan([green], {"Cave": {BRIARTHORN: 30}}))
+        ready = member("Ready", 60, {gj.HERBALISM: 70})
+        self.assertIn("Ready", feed_plan([ready], {"Cave": {BRIARTHORN: 30}}))
+        miner = member("Digz", 60, {gj.MINING: 300})
+        self.assertEqual({}, feed_plan([miner], {"Cave": {BRIARTHORN: 30}}))
+
+    def test_herbs_of_the_same_nodes_share_their_two_pickers(self):
+        crew = [member("H%d" % i, 60, {gj.HERBALISM: 100}) for i in range(4)]
+        short = {"Cave": {PEACEBLOOM: 90, SILVERLEAF: 80, BRIARTHORN: 5}}
+        got = [f.entry for f in feed_plan(crew, short).values()]
+        self.assertEqual([PEACEBLOOM] * 2 + [BRIARTHORN] * 2, got)
+        self.assertEqual([], feed_unfed(crew, short))
+
+    def test_every_herb_rung_is_eaten_by_the_alchemy_ladder(self):
+        herbs = {r.entry for r in lowrung.RUNGS.values() if r.kind == lowrung.HERB}
+        self.assertLessEqual(herbs, bf.LADDER_ENTRIES)
 
     def test_cloth_goes_to_a_member_with_no_gathering_field_of_its_own(self):
         free = member("Free", 60, {})
@@ -348,11 +376,19 @@ class TheBridgeLaysTheFeedOnMembers(unittest.TestCase):
             bridge._fetch_guild_bank_setup,
             bridge._fetch_bank_items,
             bridge._log_changed,
+            bridge._roster_cohort_rows,
         )
-        self.said = []
-        bridge._bank_forecast = lambda names, fresh=False: bf.Forecast(
-            starved={LIGHT_LEATHER: 40}, short={LIGHT_LEATHER: ("Bork",)}
-        )
+        self.said, self.asked = [], []
+        self.roster = []
+        bridge._roster_cohort_rows = lambda: self.roster
+
+        def forecast(names, fresh=False):
+            self.asked.append(list(names))
+            return bf.Forecast(
+                starved={LIGHT_LEATHER: 40}, short={LIGHT_LEATHER: ("Bork",)}
+            )
+
+        bridge._bank_forecast = forecast
         bridge._log_changed = lambda key, lines: self.said.extend(lines)
         self.setup = {"purchased_tabs": 1, "tab_items": {0: 98}}
         bridge._fetch_guild_bank_setup = lambda names: self.setup
@@ -365,6 +401,7 @@ class TheBridgeLaysTheFeedOnMembers(unittest.TestCase):
             self.bridge._fetch_guild_bank_setup,
             self.bridge._fetch_bank_items,
             self.bridge._log_changed,
+            self.bridge._roster_cohort_rows,
         ) = self.keep
 
     def lay(self):
@@ -387,6 +424,41 @@ class TheBridgeLaysTheFeedOnMembers(unittest.TestCase):
             {"holder": "Bork", "level": 60, "bag": 0, "slot": 23, "item_guid": 1}
         ]
         self.assertIsNotNone(self.lay().feed)
+
+    def test_the_guild_is_asked_with_its_masters_whole_family(self):
+        self.roster = [
+            {"name": "Cavemaster", "family": "Cavemaster", "lead": 1},
+            {"name": "Brewer", "family": "Cavemaster", "lead": 0},
+            {"name": "Stranger", "family": "Other", "lead": 1},
+        ]
+        self.lay()
+        self.bridge._forecast_reserved("Cavemaster")
+        self.assertEqual([["Brewer", "Cavemaster"]] * 2, self.asked)
+
+    def test_a_master_with_no_family_or_no_roster_is_asked_alone(self):
+        self.lay()
+
+        def broken():
+            raise bridge.pymysql.err.MySQLError("down")
+
+        self.bridge._roster_cohort_rows = broken
+        with self.assertLogs(bridge.log, "ERROR"):
+            self.lay()
+        self.assertEqual([["Cavemaster"]] * 2, self.asked)
+
+    def test_the_herbs_of_the_familys_alchemist_count_only_with_the_family(self):
+        rows = [
+            {"name": "Cavemaster", "level": 60, "skill": gj.HERBALISM, "value": 1},
+            {"name": "Brewer", "level": 60, "skill": 171, "value": 93},
+        ]
+        peacebloom, item = 2447, bf.Item(2447, "Peacebloom", 7, 9, 1, 20)
+
+        def starved(names):
+            members = bf.members_from_rows(rows, names)
+            return bf.plan((), {peacebloom: item}, members, {}, entries=[peacebloom])
+
+        self.assertEqual({}, starved(["Cavemaster"]).starved)
+        self.assertIn(peacebloom, starved(["Cavemaster", "Brewer"]).starved)
 
     def test_an_unreadable_room_feeds_nobody(self):
         def broken(names):

@@ -27,6 +27,8 @@ import guildlevel
 import weaponskill
 from test_classquest import UNDEAD, book, who
 
+NIGHT_ELF = 4
+
 COMPLETE = classquest.STATUS_COMPLETE
 # Half of mod_overseer.cpp CROSSING_BACKSTOP_SECONDS (1800). The far walk is
 # MAIL_WALK_TIMEOUT_FLOOR_SECONDS plus yards over MAIL_WALK_PACE (60 + yards/3.5).
@@ -66,6 +68,16 @@ def ratchet():
             None,
         ),
     )
+
+
+MASTER_ROW = {
+    "guid": RATCHET,
+    "map_id": 1,
+    "x": -894.59,
+    "y": -3773.01,
+    "name": "Bragok",
+    "enemy_group": 0,
+}
 
 
 def commands(step):
@@ -116,12 +128,10 @@ class TheWalkToThePort(unittest.TestCase):
         self.assertFalse(any("classquest-cross" in s for s in sources(step)))
         self.assertFalse(classquest.CrossSlots(free=2).rations(step))
 
-    def test_with_no_flight_master_read_it_still_does_not_cross(self):
-        step, doing, note = self.step(fleshless(), ())
-        self.assertIsNone(step)
-        self.assertNotIn("cross-to-map", doing)
-        self.assertIn("80", note)
-        self.assertIn("no flight master", note)
+    def test_with_no_flight_master_read_it_crosses_as_before(self):
+        """An unread world is no reason to leave a finished quest lying."""
+        step, _doing, _note = self.step(fleshless(), ())
+        self.assertTrue(commands(step)[0].startswith("cross-to-map map:0"))
 
     def test_a_master_that_attacks_his_side_is_not_the_walk(self):
         # EnemyGroup 4 attacks the Horde (situation.HORDE_MASK).
@@ -134,9 +144,47 @@ class TheWalkToThePort(unittest.TestCase):
             ),
         )
         step, doing, note = self.step(fleshless(), hostile)
-        self.assertIsNone(step)
-        self.assertNotIn("9999", doing + note)
-        self.assertIn("no flight master", note)
+        self.assertNotIn("9999", doing + note + " ".join(commands(step)))
+        self.assertTrue(commands(step)[0].startswith("cross-to-map map:0"))
+
+    def test_a_member_on_teldrassil_is_left_to_the_boat(self):
+        """The module takes it off the island by boat and refuses the walk."""
+        elf = fleshless(race=NIGHT_ELF, x=9947.0, y=2482.0, zone_id=1657)
+        yards = weaponskill.landing_yards("alliance", 1, elf.x, elf.y)
+        self.assertGreater(FLOOR + yards / PACE, BUDGET)
+        _node, x, y = min(
+            weaponskill.LANDINGS[("alliance", 1)],
+            key=lambda p: (p[1] - elf.x) ** 2 + (p[2] - elf.y) ** 2,
+        )
+        there = guildlevel.HubMaster(spawn=77, map_id=1, x=x, y=y, name="Caylais")
+        move = classquest.Move(
+            kind=classquest.CROSS, quest=1818, said="", to_map=0, why="its class quest"
+        )
+        self.assertIsNone(
+            guildjobs._pier_before_boat(
+                elf, move, [], 20000.0, None, 0.0, None, None, ((there, None),)
+            )
+        )
+
+    def test_a_seat_without_a_lineup_role_gets_the_walk_too(self):
+        """The read reached the raid seats only: the others then stood still."""
+        levels = guildlevel.world([], [MASTER_ROW])
+        for role in (guildjobs.RAIDER, guildjobs.UNASSIGNED):
+            with self.subTest(role=role):
+                seat = fleshless(role=role)
+                roster = role == guildjobs.RAIDER
+                result = guildjobs.plan(
+                    [seat] if roster else [],
+                    classes=book(),
+                    leveling=levels,
+                    recent=[],
+                    cap=20000.0,
+                    masters={"Bonkers": "Zug"},
+                    class_candidates=() if roster else [seat],
+                )
+                cmds = [c for step in result.steps for c in commands(step)]
+                self.assertTrue(cmds, result.notes)
+                self.assertIn("walk-to-spawn creature:%d" % RATCHET, cmds[0])
 
     def test_a_member_already_near_the_landing_still_crosses(self):
         near = fleshless(x=-282.0, y=-4164.0, zone_id=17)

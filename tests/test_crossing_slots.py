@@ -211,6 +211,121 @@ class WhoGetsTheSlot(unittest.TestCase):
         self.assertIn("Zz", went)
 
 
+KARGATH = guildjobs.Spot("creature", 6865, 0, -6632.0, -2178.0, "Kargath")
+THORIUM = guildjobs.Spot("creature", 5596, 0, -6559.0, -1100.0, "Thorium Point")
+
+
+def raider(name="Bigmon"):
+    """An approved raid seat on the Kalimdor mainland, waiting to cross for
+    Thorium Point. Not off the mainland, and not holding a finished quest, so
+    the ordinary order puts every hand-in and every isle crossing ahead of it."""
+    seat = who(
+        name,
+        guild="Cave",
+        level=60,
+        race=UNDEAD,
+        map_id=KALIMDOR,
+        x=-282.0,
+        y=-4164.0,
+        quests_done=frozenset({1505, 1498, 1819}),
+    )
+    walk = guildjobs.FlightpointWalk(KARGATH, THORIUM)
+    return guildjobs.with_flightpoint([seat], {name}, walk)[0]
+
+
+class TheRaidCrossing(unittest.TestCase):
+    """One of the realm's two crossings is the raid's when a seat waits (#765).
+
+    A finished class quest and an isle crossing are both ahead of the flight
+    point in the ordinary order, so with two slots the raid seat never sails.
+    On 2026-12-23 those two slots were taken 44 times in 57 minutes and no
+    raid member got one. The cap stays two. The raid's crossing is granted
+    first and the other slot stays with whoever that order already had first
+    (here the isle; the finished quest was already behind it). A second raid
+    seat does not take the other slot. A seat that crossed inside the turn
+    window does not keep the reserved one. While a raid flight-point crossing
+    is still open, the free slot stays with that ordinary order.
+    """
+
+    def members(self):
+        return [crosser("Zz", **HAND_IN), islander("Brakk"), raider()]
+
+    def result(self, slots, recent=()):
+        return plan(self.members(), slots, recent, leveling=world())
+
+    def test_one_of_the_two_slots_is_the_raid_seats(self):
+        self.assertEqual(boats(self.result(2)), ["Bigmon", "Brakk"])
+        self.assertEqual(classquest.CROSSINGS_AT_ONCE, 2)
+
+    def test_a_second_raid_seat_does_not_take_the_other_slot(self):
+        members = self.members() + [raider("Yim")]
+        self.assertEqual(boats(plan(members, 2, leveling=world())), ["Bigmon", "Brakk"])
+
+    def test_one_free_slot_stays_with_the_queue_while_a_raid_crossing_is_out(self):
+        # The other slot is already a raid seat's flight-point crossing, still
+        # open. The free one goes to the ordinary head of the queue.
+        recent = (
+            row(
+                "Yim",
+                2,
+                refusal="",
+                status="verifying",
+                action=guildjobs.FLIGHTPOINT_CROSS_ACTION,
+            ),
+        )
+        self.assertEqual(boats(self.result(1, recent)), ["Brakk"])
+
+    def test_a_raid_crossing_row_past_the_open_window_no_longer_holds_the_reserve(self):
+        # The other slot's row is 40 minutes old, past the CROSS_OPEN_SECONDS
+        # window the free count already uses, so the count no longer holds a
+        # slot for it. The reserve follows the count: the free slot is the
+        # raid seat's again.
+        recent = (
+            row(
+                "Yim",
+                40,
+                refusal="",
+                status="verifying",
+                action=guildjobs.FLIGHTPOINT_CROSS_ACTION,
+            ),
+        )
+        self.assertEqual(boats(self.result(1, recent)), ["Bigmon"])
+
+    def test_one_free_slot_is_the_raids_while_someone_else_is_crossing(self):
+        recent = (
+            row(
+                "Sogg",
+                2,
+                refusal="",
+                status="verifying",
+                action=classquest.CROSS_ACTION,
+            ),
+        )
+        self.assertEqual(boats(self.result(1, recent)), ["Bigmon"])
+
+    def test_a_seat_that_just_crossed_does_not_keep_the_slot(self):
+        recent = (
+            row(
+                "Bigmon",
+                20,
+                refusal="",
+                action=guildjobs.FLIGHTPOINT_CROSS_ACTION,
+            ),
+        )
+        self.assertEqual(set(boats(self.result(2, recent))), {"Zz", "Brakk"})
+
+    def test_a_cap_refusal_is_not_a_turn(self):
+        recent = (row("Bigmon", 20, action=guildjobs.FLIGHTPOINT_CROSS_ACTION),)
+        self.assertIn("Bigmon", boats(self.result(2, recent)))
+
+    def test_no_raid_seat_waiting_leaves_the_slots_to_the_queue(self):
+        members = [crosser("Zz", **HAND_IN), islander("Brakk")]
+        self.assertEqual(
+            set(boats(plan(members, 2, leveling=world()))),
+            {"Zz", "Brakk"},
+        )
+
+
 class TheRetryGate(unittest.TestCase):
     def test_a_member_the_gate_holds_takes_no_slot(self):
         rows = [

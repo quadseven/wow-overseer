@@ -1,0 +1,50 @@
+/* Attention (#/attention): the operator's Stitch layout in the site's palette. */
+.at-list, .at-sec, .at-stalls { display: grid; gap: 8px; min-width: 0; }
+.at-list { gap: 20px; }
+.at-row { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; min-width: 0; }
+.at-sec h2 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; color: var(--color-accent-300); }
+.at-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.at-k { font-size: 13px; line-height: 18px; color: var(--color-muted); }
+.at-n { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.at-since { flex: none; white-space: nowrap; }
+.at-since .at-n { font-size: 14px; }
+.at-name { font-size: 16px; font-weight: 600; color: var(--color-text); text-decoration: none; overflow-wrap: anywhere; }
+.at-name:hover { text-decoration: underline; }
+.at-badge { flex: none; display: inline-block; padding: 1px 7px; border-radius: 4px; border: 1px solid currentColor; font-size: 12px; line-height: 18px; font-weight: 600; }
+.at-badge.at-bad, .at-seat .at-bad { color: var(--bad); }
+.at-badge.at-warn { color: var(--warn); }
+.at-badge.at-ok { color: var(--ok); }
+.at-badge.at-quiet { color: var(--color-muted); }
+.at-stall, .at-members, .at-card, .at-sec > .at-none { min-width: 0; border: 1px solid var(--color-line); border-radius: 12px; background: var(--color-surface); }
+.at-stall { padding: 10px 12px; border-color: var(--bad-line); }
+.at-run { border-color: var(--color-line); }
+.at-runs { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+.at-stall p, .at-member p { margin: 4px 0 0; max-width: none; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.at-seats, .at-members, .at-card ul { margin: 0; padding: 0; list-style: none; }
+.at-seats { display: grid; gap: 8px; margin-top: 10px; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.at-seat { display: flex; flex-direction: column; min-width: 0; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-surface-low); }
+.at-seat .at-name { font-size: 15px; }
+.at-doing { font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.at-members { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 1px; background: var(--color-line); overflow: hidden; }
+.at-member { min-width: 0; padding: 8px 12px; background: var(--color-surface); }
+.at-none { margin: 0; padding: 10px 12px; max-width: none; font-size: 14px; color: var(--color-muted); }
+.at-more { display: flex; align-items: center; min-height: 48px; padding: 0 12px; font-size: 14px; }
+.at-cards { display: grid; gap: 12px; align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); }
+.at-card { padding: 8px 12px; }
+.at-card h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.at-card > .at-row { padding-bottom: 6px; border-bottom: 1px solid var(--color-line); }
+.at-card li { padding: 5px 0; }
+.at-card li > .at-k { flex: 0 1 auto; max-width: 50%; text-align: right; font-variant-numeric: tabular-nums; }
+.at-card .at-name { font-size: 14px; }
+.at-card .at-none { padding: 8px 0; }
+
+@media (max-width: 759.98px) {
+  .at-seats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .at-seat .at-row { flex-direction: column; gap: 0; }
+  .at-sec > .at-row { flex-wrap: wrap; }
+}
+
+@media (pointer: coarse) {
+  a.at-name { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+  .at-title { align-items: center; }
+}

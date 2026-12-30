@@ -64,9 +64,13 @@ leaves first" is one fixed order, not a mood.
   R11 everything else with a vendor price: AUCTION when a price beats the
       vendor by `AUCTION_BEATS_VENDOR_BY`, else SELL_VENDOR.
   R12 no price, no use: DESTROY, and only then, after bank and give.
+      An unread auction history leaves every other route as it is and
+      refuses that destroy.
 
 THE SAFE LINE (requirement 5). DESTROY needs a vendor price of 0, no market
 price, quality 2 or less, no binding that someone could use and no claimant.
+An unread history, or a price read that failed outright, refuses destroy
+for a stack that has no price. A stack that does have a price is unchanged.
 Every SELL_VENDOR, DISENCHANT and DESTROY row is `irreversible` and
 `refusable`: the executor may skip it and the next pass asks again. A stack
 worth `CONFIRM_VALUE` copper or more, or of quality 3 or better, is marked
@@ -87,6 +91,7 @@ needed `AUCTION_BEATS_VENDOR_BY` to start.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Mapping
 
@@ -97,7 +102,11 @@ import craft_supply
 import disposition
 import guildbank
 import guildshare
+import lootpolicy
 import raidsupply
+import raidteams
+
+log = logging.getLogger("wow-overseer.itemplan")
 
 # ---------------------------------------------------------------------------
 # Routes, goals, tiers.
@@ -453,6 +462,14 @@ class Context:
     gear_verdict: Mapping[tuple, str] = field(default_factory=dict)
     # entry -> (copper per unit, live listings). Absent means no price data.
     market: Mapping[int, tuple] = field(default_factory=dict)
+    # True when auction history failed, or the whole price read did. The
+    # market above is still the live listings. Destroy is the only route
+    # this closes.
+    history_unread: bool = False
+    # Stack keys destroy refused only because history_unread is set. This
+    # plan fills the set while it builds options and logs each key once,
+    # after the route is chosen. One line per stack, not per allocate pass.
+    history_holds: set = field(default_factory=set)
     # (family, tab id) -> free slots. Absent means unknown, treated as full.
     guild_free: Mapping[tuple, int] = field(default_factory=dict)
     # guildmates outside the family who work a trade: ((name, trade, skill), ...)
@@ -724,7 +741,7 @@ def _vendor_options(stack: Stack, rule: str, why: str, goal=ROOM) -> list:
 
 
 def _destroy_allowed(stack: Stack, ctx: Context) -> bool:
-    return (
+    allowed = (
         stack.sell <= 0
         and stack.quality <= 2
         and stack.entry not in ctx.market
@@ -732,6 +749,12 @@ def _destroy_allowed(stack: Stack, ctx: Context) -> bool:
         and stack.item_class
         not in (C_QUEST, C_KEY, C_CONTAINER, C_RECIPE, C_GEM, C_TRADE, C_REAGENT)
     )
+    # The flag is asked only here. A price, a vendor value, or any other
+    # refusal is the same answer as on main, and it is not logged.
+    if allowed and ctx.history_unread:
+        ctx.history_holds.add(stack.key)
+        return False
+    return allowed
 
 
 class _World:
@@ -762,6 +785,16 @@ class _World:
         self.darkmoon_counts = darkmoon_counts
         self.darkmoon_aces = darkmoon_aces
         self.enchanters = self._enchanters()
+        self._loot_routes: dict = {}
+
+    def loot_route(self, holder: str, guid: int):
+        """Cached policy route per (holder, guid) so one plan asks at most once."""
+        if self.ctx.loot_route is None:
+            return None
+        key = (holder, guid)
+        if key not in self._loot_routes:
+            self._loot_routes[key] = self.ctx.loot_route(holder, guid)
+        return self._loot_routes[key]
 
     def siblings(self, holder: str) -> list:
         me = self.members[holder]
@@ -1299,6 +1332,46 @@ def _food(s: Stack) -> bool:
     return s.item_class == C_CONSUMABLE and s.subclass == 5
 
 
+# What a class makes with its own spells, by name: one of each is worth its
+# slot. A stone may have one word before it, its rank ("Major Healthstone"),
+# which leaves out "Glyph of Healthstone". Each mana gem is its own kind.
+SPELL_MADE = {
+    WARLOCK: ("Healthstone", "Soulstone", "Spellstone", "Firestone"),
+    MAGE: ("Mana Agate", "Mana Jade", "Mana Citrine", "Mana Ruby"),
+}
+
+
+def _spell_made_kind(s: Stack, class_id: int) -> str:
+    """The kind in SPELL_MADE this stack is for a member of the class, or ""."""
+    kinds = SPELL_MADE.get(class_id, ())
+    rankless = s.name.split(" ", 1)[-1]
+    return next((k for k in kinds if k in (s.name, rankless)), "")
+
+
+def _rule_spell_made(w: _World, s: Stack, me: Member):
+    """A warlock's stones and a mage's mana gems stay with their maker, one of
+    each kind, the best; a spare goes the way it went before. Destroyed for
+    room they are made again within minutes, so the slot is never gained, and
+    each round spends one of the guild's bag steps. Forced for that reason."""
+    kind = _spell_made_kind(s, me.class_id)
+    if not kind or not s.carried:
+        return None
+    best = max(
+        (
+            o
+            for o in w.stacks
+            if o.holder == s.holder
+            and o.carried
+            and _spell_made_kind(o, me.class_id) == kind
+        ),
+        key=lambda o: (o.req_level, o.entry, -o.index),
+    )
+    if s.key != best.key:
+        return None
+    why = "its own class spell makes it again"
+    return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
+
+
 def _rule_consumable(w: _World, s: Stack, me: Member):
     if s.item_class != C_CONSUMABLE:
         return None
@@ -1534,10 +1607,7 @@ def expected_auction_copper(quote, sell: int) -> int:
 def _disenchant_option(w: _World, s: Stack, me: Member):
     if s.quality < 2 or s.quality > 4 or not s.gear:
         return None
-    if (
-        w.ctx.loot_route is not None
-        and w.ctx.loot_route(s.holder, s.guid) != DISENCHANT
-    ):
+    if w.ctx.loot_route is not None and w.loot_route(s.holder, s.guid) != DISENCHANT:
         # The guild loot policy decides what is trash: an upgrade for a
         # guildmate, or a piece worth shelving, is not broken down here.
         return None
@@ -1587,6 +1657,20 @@ def _give_to_enchanter(w: _World, s: Stack, need: int):
 def _rule_gear(w: _World, s: Stack, me: Member):
     if not s.gear:
         return None
+    if (
+        s.quality == 2
+        and s.tradable
+        and s.sell > 0
+        and w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    ):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "uncommon gear nobody in the guild wears as an upgrade",
+                "R8",
+            )
+        ]
     own = wanted_by(s, me)
     sibs = []
     if s.tradable:
@@ -1799,8 +1883,17 @@ def _outside_class_book_route(w: _World, s: Stack, future_taker: bool):
     """Route a class book via outside guildmates, banking when roster or spells are unread."""
     if w.ctx.guild_class_members is None:
         return [_opt(BANK_PERSONAL, RECIPE, "class book, guild roster unread", "R9")]
+    guild = raidteams.guild_of(w.members) or raidteams.guild_of(
+        m[0] for m in w.ctx.guild_class_members
+    )
+    raid_seats = (
+        frozenset(seat.name for seat in raidteams.seats(guild))
+        if guild
+        else frozenset()
+    )
     for name, cls_id, level, _online in sorted(
-        w.ctx.guild_class_members, key=lambda m: (not m[3], m[0])
+        w.ctx.guild_class_members,
+        key=lambda m: (m[0] not in raid_seats, not m[3], m[0]),
     ):
         if not _matches_class(cls_id, s.allowable_class) or _member_knows(w, name, s):
             continue
@@ -1932,6 +2025,7 @@ def _rule_misc(w: _World, s: Stack, me: Member):
 _RULES = (
     _rule_basics,
     _rule_quest,
+    _rule_spell_made,
     _rule_bag,
     _rule_gear_now,
     _rule_tool,
@@ -2071,7 +2165,7 @@ def plan(
     stacks: Iterable[Stack], members: Iterable[Member], ctx: Context | None = None
 ) -> Plan:
     """The plan for every stack of every member. Deterministic."""
-    ctx = ctx or Context()
+    ctx = replace(ctx, history_holds=set()) if ctx is not None else Context()
     stacks = sorted(stacks, key=lambda s: s.key)
     members = sorted(members, key=lambda m: m.name)
     w = _World(stacks, members, ctx)
@@ -2086,7 +2180,34 @@ def plan(
             break
         pinned |= newly
     out = tuple(_to_decision(s, result[s.key], opts[s.key], ctx) for s in todo)
+    _log_history_holds(out, {s.key: s for s in todo}, ctx)
     return Plan(out, tuple(members))
+
+
+def _log_history_holds(decisions, stacks_by_key, ctx: Context) -> None:
+    """One line per stack destroy refused because history was unread.
+
+    The route is the one this plan chose. bank_full is 1 when that route
+    did not take a bank slot here. The allocate loop may have run more than
+    once; the set already holds each stack once.
+    """
+    if not ctx.history_holds:
+        return
+    chosen = {d.key: d for d in decisions}
+    for key in sorted(ctx.history_holds):
+        decision = chosen.get(key)
+        stack = stacks_by_key.get(key)
+        if decision is None or stack is None:
+            continue
+        bank_full = 0 if decision.route in (BANK_PERSONAL, GUILD_BANK) else 1
+        log.info(
+            "item plan: history unread holder=%s guid=%d sell=%d bank_full=%d route=%s",
+            stack.holder,
+            stack.guid,
+            stack.sell,
+            bank_full,
+            decision.route,
+        )
 
 
 def _allocate(w: _World, todo: list, opts: dict, pinned: set):

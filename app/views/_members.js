@@ -114,7 +114,7 @@ function slotColumn(keys, slots) {
   return html`<div class="pd-col">${(keys || []).map((k) => slotCell(by.get(k)))}</div>`;
 }
 
-function tags(m) {
+export function tags(m) {
   const g = m.gear || {};
   const out = [];
   // The weakest tag leads (#3372), and it follows the server's verdict:
@@ -135,7 +135,7 @@ function statsTable(stats) {
   return html`<div class="pd-stats">${rows.map((r) => html`<div class="pd-stat"><span>${r.label}</span><span class="num">${r.reading ?? notMeasured()}</span></div>`)}<div class="pd-gloss">${stats.gloss ? stats.gloss.charAt(0).toUpperCase() + stats.gloss.slice(1) : ""}</div></div>`;
 }
 
-function talents(spec, name) {
+export function talents(spec, name) {
   if (!spec || !spec.trees) return html`<div class="pd-spec">${notMeasured("Talents not measured")}</div>`;
   const top = Math.max(...spec.trees.map((t) => t.points || 0));
   const pct = spec.available ? Math.round((100 * (spec.spent || 0)) / spec.available) : 0;

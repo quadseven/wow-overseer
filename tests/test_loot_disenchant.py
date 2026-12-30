@@ -365,6 +365,9 @@ class OneGivePerCopy(unittest.TestCase):
 
         # No quest in the holder's log names the gifted piece.
         self.inner.facts[8001] = {"item_guid": 8001, "quest_needed": False}
+        self.routed = lootpolicy.Verdict(
+            lootpolicy.DISENCHANT, "the enchanter breaks it down"
+        )
         self.gift = guildshare.Gift(
             holder="Grug",
             taker="Oz",
@@ -381,11 +384,17 @@ class OneGivePerCopy(unittest.TestCase):
 
     def test_the_plan_gift_first_then_the_sale_path_writes_one_give(self):
         self.assertTrue(self.bridge._insert_guild_gift(self.gift))
-        self.assertEqual(self.bridge._disenchant_instead("Grug", 8001), 0)
+        self.assertIs(
+            self.bridge._disenchant_instead("Grug", 8001, self.routed, False),
+            self.bridge._SaleAnswer.LEAVE,
+        )
         self.assertEqual(self.kinds(), ["give"])
 
     def test_the_sale_path_first_then_the_plan_gift_writes_one_give(self):
-        self.assertTrue(self.bridge._disenchant_instead("Grug", 8001))
+        self.assertIs(
+            self.bridge._disenchant_instead("Grug", 8001, self.routed, False),
+            self.bridge._SaleAnswer.ROUTE,
+        )
         # The give alone: the enchanter's named disenchant waits until the
         # gift actually lands (#2411), and no second give is written.
         self.assertEqual(self.kinds(), ["give"])
@@ -413,7 +422,9 @@ class OneGivePerCopy(unittest.TestCase):
 
         def sale_path():
             gate.wait()
-            wrote.append(self.bridge._disenchant_instead("Grug", 8001))
+            wrote.append(
+                self.bridge._disenchant_instead("Grug", 8001, self.routed, False)
+            )
 
         def plan_path():
             gate.wait()

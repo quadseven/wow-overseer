@@ -75,6 +75,7 @@ class CorpsDuringJobWalk(unittest.IsolatedAsyncioTestCase):
                     _guild_walk_cap=lambda: 40,
                     _corps_mailbox_yards=mock.AsyncMock(return_value={}),
                     _run_corps_step=mock.AsyncMock(),
+                    _raid_supply_once=mock.AsyncMock(),
                     _mail_walk_task_done=mock.Mock(),
                 )
                 with mock.patch.multiple(

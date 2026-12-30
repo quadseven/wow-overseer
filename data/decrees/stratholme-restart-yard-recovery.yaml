@@ -1,20 +1,27 @@
-# A fresh EPHEMERAL world starts with empty module memory. Putting the family
-# in the Stratholme exit yard therefore models a restart that lost the in-memory
+# A family standing in the Stratholme exit yard gets out of it: by the walk, the button or the hearth.
+# A fresh EPHEMERAL world starts with empty module memory. Putting the family in the yard, at areatrigger
+# 2221's landing where a party stands after leaving Stratholme, models a restart that lost the in-memory
 # yard episode while retaining the character positions.
-# Scope: the check is that an IDLE poll opens the way-out event and the family
-# leaves the yard. It does not claim that a server restart was executed.
+# Scope: an IDLE poll opens the episode and the family leaves the yard. It does not claim that a server
+# restart was executed, or that a Stratholme run was played: no instance is arranged and no boss is asked.
+# Out of the yard is the module's own reading (mod-overseer InStratholmeExitYard): past the yard's edge,
+# anywhere else in the world. The walk ends 20 yards behind the gate, so no wider distance is asked. The
+# yard's edges are written as distances from its button, gameobject guid 45625.
+# The way out is read from the log, which every way writes; only the hearth writes a timeline row.
+# Five free backpack slots: at three or fewer the family's town trip goes before the yard.
 # Fix: mod-overseer PR 1287.
 decree: v1
 id: stratholme-restart-yard-recovery
 proves:
   - {repo: quadseven/mod-overseer, issue: 1254, criterion: "in a fresh EPHEMERAL world with a member already in the exit yard, an IDLE poll opens a way-out episode and the family leaves the yard"}
+  - {repo: quadseven/wow-overseer, issue: 3750, criterion: "A proving-world decree shows a party leaving the Stratholme exit yard by `DriveStratholmeYard`, with its verdict linked here."}
 fix: {repo: quadseven/mod-overseer, commit: "c8815470551343a79f34dbb3037ad3278d68a719"}
 world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 30m
 cast:
   - who: family:grug
-    set: {alive: true, at: {captured: stratholme-exit-yard-button}}
+    set: {alive: true, health_pct: 100, free_backpack_slots: 5, at: {captured: stratholme-exit-yard-landing}}
     ceiling: "nothing granted but position"
 arrange:
   - group: {members: family:grug, leader: Grug}
@@ -22,23 +29,30 @@ act:
   - at: 0s
     roster: {who: family:grug, job: "rest"}
 observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
   - name: all-five-start-in-the-exit-yard
     role: precondition
     when: start
     sql: |
-      SELECT COUNT(*) FROM overseer_snapshot WHERE guid IN (@cast) AND map_id = 0 AND zone_id = 139
+      SELECT COUNT(*) FROM overseer_snapshot s JOIN acore_world.gameobject go ON go.guid = 45625
+      WHERE s.guid IN (@cast) AND s.map_id = 0
+        AND s.pos_x - go.position_x BETWEEN -11 AND 50
+        AND s.pos_y - go.position_y BETWEEN -13 AND 13
     expect: {scalar: "= 5"}
-  - name: a-yard-way-out-was-recorded
+  # The module's way-out line; pinned to its source by tests/test_eph_required_lines.py.
+  - name: the-way-out-was-logged
     role: check
-    when: end
-    sql: |
-      SELECT COUNT(*) FROM overseer_dungeon_run_event WHERE family = 'Grug' AND created_at >= @t0 AND detail LIKE '%stratholme exit%'
-    expect: {scalar: ">= 1"}
+    log: {pattern: "stratholme exit: door (open|closed), way out (walk|button|hearth)", expect: {at_least: 1}}
   - name: all-five-ended-outside-the-yard
     role: check
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_snapshot s JOIN acore_world.gameobject go ON go.guid = 45625
-      WHERE s.guid IN (@cast) AND s.map_id = 0 AND s.zone_id = 139
-        AND POW(s.pos_x - go.position_x, 2) + POW(s.pos_y - go.position_y, 2) > 3600
+      WHERE s.guid IN (@cast) AND s.health > 0 AND s.map_id <> 329
+        AND NOT (s.map_id = 0
+          AND s.pos_x - go.position_x BETWEEN -11 AND 50
+          AND s.pos_y - go.position_y BETWEEN -13 AND 13)
     expect: {scalar: "= 5"}

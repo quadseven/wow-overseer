@@ -354,6 +354,17 @@ class TheRoadGrouped(unittest.TestCase):
         c_row = between(self.page, "6 seats at level 60", "Classic dungeons cleared")
         self.assertNotIn("not in the total", c_row)
 
+    def test_a_milestone_keeps_its_badge_name_and_tag_together(self):
+        titles = [
+            t.split('<span class="gate-rule"')[0]
+            for t in self.page.split('<span class="road-title">')[1:]
+        ]
+        self.assertEqual(8, len(titles))
+        for title in titles:
+            self.assertTrue(title.startswith('<span class="road-key">'), title)
+        tagged = [t for t in titles if "not in the total" in t.split("road-count")[0]]
+        self.assertEqual(2, len(tagged))
+
     def test_letters_are_chips_not_headings_and_counts_carry_units(self):
         self.assertIn("road-key", self.page)
         self.assertNotIn("<b>A</b>", self.page)
@@ -488,9 +499,19 @@ class TheAttunementCard(unittest.TestCase):
 
     def test_the_card_opens_with_its_verdict_before_any_chips(self):
         card = between(self.page, 'card-title">Attunement to the Core', "Every raider")
-        verdict = "0 of 6 attuned. Nobody can zone in."
+        verdict = "0 of 6 attuned. Each raider still owes the quest."
         self.assertIn(verdict, card)
         self.assertLess(card.index(verdict), card.index("Brun not attuned"))
+
+    def test_the_verdict_never_says_that_a_raider_cannot_enter(self):
+        lower = self.page.lower()
+        for phrase in (
+            "nobody can zone in",
+            "cannot enter",
+            "can't enter",
+            "cannot zone",
+        ):
+            self.assertNotIn(phrase, lower)
 
 
 class WhenTheGuildCanRaid(unittest.TestCase):
@@ -518,6 +539,7 @@ class WhenTheGuildCanRaid(unittest.TestCase):
         page = render(card=card, teams=teams, road=road)
         self.assertIn("Cave can raid", page)
         self.assertNotIn("Nobody can zone in.", page)
+        self.assertNotIn("Each raider still owes the quest.", page)
         self.assertIn("6 of 6 attuned.", page)
         self.assertNotIn("No Molten Core attempt yet", page)
 

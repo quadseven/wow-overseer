@@ -43,12 +43,28 @@ def bankers(*rows):
 class TheVendorCannotFreeTheFloor(unittest.TestCase):
     def test_the_hand_worked_family_banks_first(self):
         self.assertTrue(te.bank_first(WHY, SELLABLE, BANK_ROUTED, FREE))
+        # No member at the floor can be lifted, so the total decides, as on
+        # main. A per-member map that names nobody at the floor changes nothing.
+        self.assertTrue(te.bank_first(WHY, SELLABLE, BANK_ROUTED, FREE, {}))
+        self.assertTrue(te.bank_first(WHY, SELLABLE, BANK_ROUTED, FREE, {"Ash": 111}))
 
     def test_a_member_the_vendor_can_lift_keeps_the_vendor(self):
-        # Birch at 2 free carrying 5 sellable stacks: selling takes him to
-        # 7, past the floor, so the vendor is the counter that frees it.
+        # Every member at the floor can be lifted. Birch at 2 free with 5
+        # sellable lands on 7; Cedar at 0 with 4 lands on 4. A deposit-only
+        # neighbour would choose the bank instead (the vendor is then the
+        # second step), and that case is not this family.
+        sellable = {"Birch": 5, "Cedar": 4}
+        free = {"Birch": 2, "Cedar": 0}
+        self.assertFalse(te.bank_first(WHY, sellable, BANK_ROUTED, free))
+
+    def test_the_old_fixture_keeps_the_vendor_without_his_deposit(self):
+        # Birch at 2 free carrying 5 sellable stacks lifts past the floor.
+        # Cedar, Dune and Elm do not. The old answer is the vendor when no
+        # deposit is read for those floor members, including when the only
+        # counted deposit belongs to Birch, whom the vendor can already lift.
         sellable = dict(SELLABLE, Birch=5)
         self.assertFalse(te.bank_first(WHY, sellable, BANK_ROUTED, FREE))
+        self.assertFalse(te.bank_first(WHY, sellable, BANK_ROUTED, FREE, {"Birch": 4}))
 
     def test_a_lift_to_exactly_the_floor_is_not_a_lift(self):
         # Birch at 1 free with 2 sellable stacks lands on the floor, not
@@ -122,7 +138,10 @@ class TheBankRouteFollowsTheSameJudgement(unittest.TestCase):
         self.assertEqual(CITY["x"], spot["x"])
 
     def test_the_route_stands_down_when_the_vendor_can_lift_a_member(self):
-        sellable = dict(SELLABLE, Birch=5)
+        # Same shape as the choice test: every floor member can be lifted,
+        # so the route stays the vendor.
+        sellable = {"Birch": 5, "Cedar": 4}
+        free = {"Birch": 2, "Cedar": 0}
         kind, spot, _line = te.bank_route(
             WHY,
             sellable,
@@ -132,10 +151,31 @@ class TheBankRouteFollowsTheSameJudgement(unittest.TestCase):
             None,
             HEAD,
             hub_has_banker=False,
-            free_slots=FREE,
+            free_slots=free,
         )
         self.assertEqual("", kind)
         self.assertEqual({}, spot)
+
+    def test_the_old_route_stands_down_without_his_deposit(self):
+        # The original fixture. Birch lifts; Cedar, Dune and Elm do not.
+        # No deposit for those three, so the vendor stays, including when
+        # the only counted deposit is Birch's.
+        sellable = dict(SELLABLE, Birch=5)
+        for deposits in (None, {"Birch": 4}):
+            kind, spot, _line = te.bank_route(
+                WHY,
+                sellable,
+                BANK_ROUTED,
+                CAMP,
+                bankers(CITY),
+                None,
+                HEAD,
+                hub_has_banker=False,
+                free_slots=FREE,
+                deposits=deposits,
+            )
+            self.assertEqual("", kind)
+            self.assertEqual({}, spot)
 
 
 class TheFloorIsTheTownRunFloor(unittest.TestCase):

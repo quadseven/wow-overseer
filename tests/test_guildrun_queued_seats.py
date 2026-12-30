@@ -1,10 +1,9 @@
 """A seat that sits in a battleground queue is not proposed for a run (#2654).
 
 The module refuses a run over one named member waiting in a battleground
-queue, and no verb leaves a queue (the module has no `bg-leave`, and the
-playerbots `bg leave` action reads a value only its own join sets). A queue
-the pvp rung opened before levelling came first therefore stays until the
-worldserver restarts, and each such seat cost one refused run a minute long.
+queue. Only a raid seat that owes the attunement is sent out of one, so a queue
+the pvp rung opened before levelling came first stays until the worldserver
+restarts, and each such seat cost one refused run a minute long.
 These pin the pure read of the module's own queue answers that benches those
 seats before a run is proposed, the proposal seam that honours it, and the
 wiring in the bridge as source.
@@ -69,6 +68,25 @@ class QueuedSeats(unittest.TestCase):
         ]
         self.assertEqual({"Dunga"}, guildrun.queued_seats(rows, 175))
 
+    def test_a_leave_the_core_did_not_carry_out_holds_the_seat_while_fresh(self):
+        """It is in the queue now, however long ago it last asked for it."""
+
+        def rows(age):
+            return [
+                answer("Embo", 60, age, verb="bg-leave", said="still in"),
+                answer("Embo", 60, 260, said="already"),
+            ]
+
+        self.assertEqual({"Embo"}, guildrun.queued_seats(rows(5), 2000))
+        self.assertEqual(set(), guildrun.queued_seats(rows(90), 2000))
+
+    def test_a_leave_that_worked_after_a_failed_one_frees_the_seat(self):
+        rows = [
+            answer("Embo", 60, 10, verb="bg-leave", said="left"),
+            answer("Embo", 60, 100, verb="bg-leave", said="still in"),
+        ]
+        self.assertEqual(set(), guildrun.queued_seats(rows, 2000))
+
     def test_the_newest_answer_decides_when_the_rows_are_not_in_order(self):
         rows = [
             answer("Dunga", 46, 120),
@@ -128,6 +146,8 @@ class TheWiring(unittest.TestCase):
         self.assertIn("overseer_command", sql)
         self.assertIn("bg-queue", sql)
         self.assertIn("bg-leave", sql)
+        # That answer comes back as an error row, so it is read first.
+        self.assertLess(sql.index(guildrun.STILL_IN_QUEUE), sql.index("'error'"))
         self.assertIn('"outcome":"queued"', sql)
 
 

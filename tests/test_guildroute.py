@@ -744,6 +744,31 @@ class TheFarWalk(unittest.TestCase):
         self.assertEqual(guildroute.errand_cap_word(1000.0), "")
         self.assertEqual(guildroute.errand_cap_word(20000.0), " max:20000")
 
+    def test_the_max_word_is_read_as_a_number_or_not_at_all(self):
+        self.assertEqual(
+            guildroute.walk_max("walk-to-spawn creature:1 max:20000"), 20000.0
+        )
+        self.assertEqual(guildroute.walk_max("walk-to-mailbox max:600"), 600.0)
+        for command in (
+            "walk-to-spawn creature:1",
+            "walk-to-spawn creature:1 max:",
+            "walk-to-spawn creature:1 max:-5",
+            "walk-to-spawn creature:1 max: ",
+            "walk-to-spawn creature:1 max:abc",
+            "",
+            None,
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(guildroute.walk_max(command))
+
+    def test_only_a_walk_row_has_a_max_in_yards(self):
+        for command in (
+            "entry:5 count:1 max:5000",
+            "hunt-spawn creature:1 max:1800",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(guildroute.walk_max(command))
+
     def test_a_far_row_is_followed_for_the_far_ceiling(self):
         self.assertEqual(
             guildroute.follow_seconds(guildroute.MAIL_RUN_YARDS),

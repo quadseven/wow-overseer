@@ -65,6 +65,7 @@ learn({ families: fixture.families.map((key) => ({ key })), guilds: [] });
 const now = (await import("./app/views/now.js")).default;
 const waiting = { data: null, at: 0, error: null, loading: true };
 const get = (path) => {
+  if (path === "/api/v3/now" && fixture.now3) return { data: fixture.now3, at: 1, error: null, loading: false };
   if (path === "/api/wall" && fixture.wall) return fixture.wall;
   const m = /^\/api\/agenda\?family=(.*)$/.exec(path);
   if (!m) return waiting;
@@ -96,7 +97,74 @@ def agenda(fam, stalled=False, headline=None):
     }
 
 
-def render(families, agendas, wall=None, saved=None):
+def v3_payload():
+    """A minimal /api/v3/now payload: one guild whose readiness answered,
+    so the guild progress foot renders; no families, so the featured unit
+    keeps the shape the wall and agenda fixtures give it."""
+    return {
+        "generated_at": 1766000000,
+        "version": "v3",
+        "partial": False,
+        "sources": {
+            "shell": {"state": "ok"},
+            "eye": {"state": "ok"},
+            "roster": {"state": "ok"},
+            "runs": {"state": "ok"},
+            "readiness": {"Cave": {"state": "ok"}},
+        },
+        "unknowns": [],
+        "data": {
+            "shell": {"families": [], "guilds": []},
+            "realm": {
+                "verdict": {"tone": "ok", "label": "The realm is answering"},
+                "worst_tier": "REALM",
+                "tiers": [],
+                "strip": [],
+                "honest": {},
+            },
+            "attention": [],
+            "attention_total": 0,
+            "guilds": [
+                {
+                    "name": "Cave",
+                    "size": 81,
+                    "online": 81,
+                    "at_60": 59,
+                    "stuck": 0,
+                    "ghosts": 0,
+                    "levels": {},
+                    "families": [],
+                    "active_runs": 0,
+                    "readiness": {
+                        "seats": 40,
+                        "placed": 40,
+                        "total_percent": 44,
+                        "milestones": [
+                            {
+                                "key": "C",
+                                "label": "40 seats at level 60",
+                                "unit": "seats",
+                                "have": 28,
+                                "want": 40,
+                                "percent": 70,
+                                "measured": True,
+                                "unread": False,
+                                "seats_short": 12,
+                            }
+                        ],
+                        "top_blocker": None,
+                        "attempts": [],
+                    },
+                }
+            ],
+            "runs": [],
+            "families": [],
+            "recent_runs": [],
+        },
+    }
+
+
+def render(families, agendas, wall=None, saved=None, now3=None):
     """The Now view's markup for these families and agenda payloads."""
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -113,6 +181,7 @@ def render(families, agendas, wall=None, saved=None):
                         "agendas": agendas,
                         "wall": wall,
                         "saved": saved,
+                        "now3": now3,
                     }
                 ),
             ],
@@ -165,6 +234,10 @@ class Node:
 
     def all_text(self):
         return "".join(self.text) + "".join(c.all_text() for c in self.children)
+
+    def find_text(self, cls):
+        (node,) = [n for n in self.walk() if cls in n.classes]
+        return node.all_text()
 
     def ancestors(self):
         n = self.parent
@@ -231,7 +304,9 @@ class EachFamilyIsItsOwnCard(unittest.TestCase):
         cls.families = ["Grug", "Zug", "Mok"]
         cls.tree = Tree(
             render(
-                cls.families, {f: agenda(f, stalled=(f == "Zug")) for f in cls.families}
+                cls.families,
+                {f: agenda(f, stalled=(f == "Zug")) for f in cls.families},
+                now3=v3_payload(),
             )
         )
         (cls.row,) = cls.tree.find("families")
@@ -251,25 +326,116 @@ class EachFamilyIsItsOwnCard(unittest.TestCase):
         heads = ["Walking to Razorfen Kraul", "Running The Deadmines"]
         for fam, card, headline in zip(["Zug", "Mok"], self.rail, heads, strict=True):
             (head,) = [n for n in card.walk() if "rail-head" in n.classes]
-            self.assertIn(fam + "'s family", card.all_text())
+            self.assertIn(fam + " family", card.all_text())
             self.assertEqual(head.all_text(), headline)
+
+    def test_nameplates_use_the_stitch_class_colours(self):
+        payload = v3_payload()
+        payload["data"]["families"] = [
+            {
+                "key": "Grug",
+                "leader": "Grug",
+                "guild": "Cave",
+                "online": 2,
+                "stalled": False,
+                "members": [
+                    {
+                        "name": "Grug",
+                        "class": "Warrior",
+                        "level": 60,
+                        "lead": True,
+                        "life": "alive",
+                        "online": True,
+                        "line": "Doing: Guarding camp. Waiting for: nothing.",
+                    },
+                    {
+                        "name": "Bork",
+                        "class": "Priest",
+                        "level": 58,
+                        "life": "alive",
+                        "online": True,
+                        "line": "Doing: Healing. Waiting for: nothing.",
+                    },
+                ],
+            }
+        ]
+        markup = render(
+            ["Grug"],
+            {"Grug": agenda("Grug")},
+            wall=wall_read(("Grug", True)),
+            now3=payload,
+        )
+        self.assertIn("var(--class-warrior)", markup)
+        self.assertIn("var(--class-priest)", markup)
+        self.assertNotIn("var(--cls-warrior)", markup)
+        self.assertNotIn("var(--cls-priest)", markup)
+
+    def test_a_plate_says_health_or_what_is_wrong(self):
+        def member(name, **more):
+            row = {"name": name, "class": "Mage", "level": 58, "life": "alive"}
+            return dict(row, online=True, line="", **more)
+
+        payload = v3_payload()
+        payload["data"]["families"] = [
+            {
+                "key": "Grug",
+                "leader": "Grugling",
+                "guild": "Cave",
+                "online": 4,
+                "stalled": False,
+                "members": [
+                    member("Grugling", lead=True, stuck=True),
+                    member("Bork", stuck=True),
+                    dict(member("Og"), life="ghost"),
+                    member("Ugga"),
+                ],
+            }
+        ]
+        wall = wall_read(("Grug", True))
+        wall["data"]["members"][0]["health_pct"] = 42
+        tree = Tree(render(["Grug"], {"Grug": agenda("Grug")}, wall=wall, now3=payload))
+        plates = {p.attrs["aria-label"]: p for p in tree.find("plate")}
+        self.assertEqual(
+            list(plates),
+            [
+                "Grugling, 42% health, stuck",
+                "Bork, health not measured, stuck",
+                "Og, ghost",
+                "Ugga, health not measured",
+            ],
+        )
+        said = [p.find_text("plate-hp") for p in plates.values()]
+        self.assertEqual(said, ["42%", "stuck", "ghost", "58"])
+        self.assertEqual(
+            ["is-stuck" in p.classes for p in plates.values()],
+            [True, True, False, False],
+        )
+        # A bar is drawn only for a health that was measured.
+        self.assertEqual(len(tree.find("plate-bar")), 1)
 
     def test_the_featured_unit_is_the_player_then_the_card_and_map_under_it(self):
         # The wall read has not answered in this fixture, so the player slot
-        # holds the stream state; with a ready wall it holds the tile.
+        # holds the stream state; with a ready wall it holds the tile. The
+        # info bar sits between the player and the card-and-map band.
         parts = [c.classes[0] for c in self.featured.children]
-        self.assertEqual(parts, ["state", "fam-under"])
-        under = self.featured.children[1]
+        self.assertEqual(parts, ["player", "infobar", "fam-under"])
+        slot = self.featured.children[0].children[0]
+        self.assertIn("state", slot.classes)
+        under = self.featured.children[2]
         self.assertEqual([c.classes[0] for c in under.children], ["agenda", "minimap"])
         self.assertEqual(under.children[1].attrs.get("data-minimap"), "Grug")
 
-    def test_the_families_lead_and_the_guild_ladders_follow(self):
+    def test_the_families_lead_and_the_rest_follows(self):
         order = [
             n.classes[0]
             for n in self.tree.root.walk()
-            if n.classes and n.classes[0] in ("nchips", "families", "nfold", "nr")
+            if n.classes
+            and n.classes[0]
+            in ("nchips", "families", "watcher-line", "sp-live", "guildfoot")
         ]
-        self.assertEqual(order, ["nchips", "families", "nfold", "nr"])
+        self.assertEqual(
+            order, ["nchips", "families", "watcher-line", "sp-live", "guildfoot"]
+        )
 
     def test_the_watcher_placeholder_is_gone(self):
         self.assertFalse(self.tree.find("watcher"))
@@ -286,24 +452,26 @@ class EachFamilyIsItsOwnCard(unittest.TestCase):
 
     def test_the_featured_card_links_to_its_family(self):
         self.assertEqual(self.card.attrs.get("href"), "#/now/family/grug")
-        self.assertIn("Grug's family", self.card.all_text())
+        self.assertEqual(self.card.attrs.get("aria-label"), "Grug's family agenda")
 
     def test_one_fact_per_line(self):
         card = self.card
         parts = [c.classes[0] for c in card.children]
-        self.assertEqual(parts[0], "agenda-label")
-        self.assertEqual(parts[1], "agenda-head")
-        self.assertEqual(parts[-1], "agenda-foot")
-        lines = [c.all_text() for c in card.children if "agenda-line" in c.classes]
-        self.assertIn("Queue: The Deadmines x3, Wailing Caverns x2", lines)
-        self.assertIn("0 of 10 runs done.", lines)
-        self.assertIn("last moved", card.children[-1].all_text())
+        self.assertEqual(parts, ["ncard-top", "agenda-head", "ag-rows"])
+        rows = {
+            r.children[0].all_text(): r.children[1].all_text()
+            for r in card.children[-1].children
+        }
+        self.assertEqual(rows["Next"], "Queue: The Deadmines x3, Wailing Caverns x2")
+        self.assertEqual(rows["Also"], "0 of 10 runs done.")
+        self.assertEqual(rows["Last moved"], "16m ago")
+        self.assertNotIn("Top blocker", rows)
 
     def test_only_the_stalled_family_says_stalled(self):
         by_fam = {"Grug": self.featured, "Zug": self.rail[0], "Mok": self.rail[1]}
         zug = by_fam["Zug"]
         self.assertIn("STALLED", zug.all_text())
-        (tag,) = [n for n in zug.walk() if "tag" in n.classes]
+        (tag,) = [n for n in zug.walk() if "nbadge" in n.classes]
         self.assertEqual(tag.all_text(), "STALLED")
         for fam in ("Grug", "Mok"):
             self.assertNotIn("STALLED", by_fam[fam].all_text())
@@ -339,7 +507,7 @@ class AStalledFamilySaysWhyOnce(unittest.TestCase):
     def test_stalled_is_said_once_by_the_tag(self):
         card = stalled_card(stall_line=STALL_LINE, stall_blocker=BLOCKER)
         self.assertEqual(card.all_text().count("STALLED"), 1)
-        (tag,) = [n for n in card.walk() if "agenda-tag" in n.classes]
+        (tag,) = [n for n in card.walk() if "nbadge" in n.classes]
         self.assertEqual(tag.all_text(), "STALLED")
 
     def test_the_sentence_keeps_the_rest_of_the_line_and_names_the_blocker(self):

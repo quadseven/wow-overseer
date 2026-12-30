@@ -1,0 +1,27 @@
+/* The Bags and Bank pages: a card for each bag, the items by kind, the side. */
+.inv-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+@media (min-width: 1080px) { .inv-page { grid-template-columns: minmax(0, 2.6fr) minmax(270px, 1fr); } }
+.inv-boxes, .inv-kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 10px; align-items: start; }
+.inv-box { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-surface-low); }
+.inv-box.full { border-color: var(--warn-line); }
+.inv-box.wide { grid-column: 1 / -1; }
+.inv-page .inv-grid { max-width: none; }
+.inv-kind { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.inv-kind h3 { margin: 0 0 2px; }
+.inv-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 34px; padding: 4px 10px; min-width: 0;
+  border: 1px solid var(--color-divider); border-radius: 6px; font-size: var(--fs-2); text-decoration: none; overflow-wrap: anywhere;
+}
+.inv-row + .inv-row { margin-top: 0; }
+details .inv-row { margin-bottom: 4px; }
+.inv-row:hover { background: var(--color-surface-high); }
+@media (pointer: coarse) { .inv-row { min-height: 44px; } }
+.inv-row.inv-dim { opacity: .18; }
+.inv-look { box-shadow: inset 0 0 0 1px var(--warn-line); }
+.inv-page .inv-bag-head { max-width: none; }
+/* One column: what needs a look comes before the bags. */
+@media (max-width: 1079.98px) {
+  .inv-page { display: flex; flex-direction: column; align-items: stretch; }
+  .inv-page > .ch-side { display: contents; }
+  .inv-page .inv-look { order: -1; }
+}

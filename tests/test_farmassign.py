@@ -15,6 +15,7 @@ import unittest
 import guildroute
 
 import farmassign as fa
+import gatherband
 import guildcorps as gc
 
 KALIMDOR = 1
@@ -56,7 +57,7 @@ def guild(members=None, posts=None):
     return (tuple(members or ()), tuple(posts or ()))
 
 
-HERBALIST = member("Hebus", skills={HERBALISM: (200, 300)}, map_id=EASTERN_KINGDOMS)
+HERBALIST = member("Hebus", skills={HERBALISM: (300, 300)}, map_id=EASTERN_KINGDOMS)
 HERBALIST_POST = post("Hebus", "herbalist", HERBALISM, 200, 300)
 
 ALCHEMIST = member("Oden", skills={ALCHEMY: (300, 375)}, map_id=KALIMDOR)
@@ -69,6 +70,22 @@ MINER_POST = post("Grug", "miner", MINING, 200, 300)
 
 
 class TheAssignments(unittest.TestCase):
+    def test_a_herbalist_who_cannot_pick_the_herb_is_not_sent_for_it(self):
+        need = [deficit(DREAMFOIL, "Dreamfoil", 5)]
+        green = member("Hebus", skills={HERBALISM: (269, 300)}, map_id=EASTERN_KINGDOMS)
+        plan = fa.assign(need, [green], [HERBALIST_POST])
+        self.assertEqual((), plan.tasks)
+        self.assertTrue(any("Dreamfoil" in n for n in plan.notes))
+        ready = member("Hebus", skills={HERBALISM: (270, 300)}, map_id=EASTERN_KINGDOMS)
+        plan = fa.assign(need, [ready], [HERBALIST_POST])
+        self.assertEqual(["Hebus"], [t.bot for t in plan.tasks])
+
+    def test_every_material_with_a_node_names_a_lock_of_its_trade(self):
+        self.assertEqual(set(fa.NODES), set(fa.NODE_LOCKS))
+        for entry, lock in fa.NODE_LOCKS.items():
+            trade = fa.MATERIALS[entry].skill_name
+            self.assertIsNotNone(gatherband.band_for(lock, trade), entry)
+
     def test_only_a_hold_in_the_materials_zone_blocks_assignment(self):
         members, posts = guild([HERBALIST], [HERBALIST_POST])
         need = [deficit(DREAMFOIL, "Dreamfoil", 5)]
@@ -177,7 +194,7 @@ class TheAssignments(unittest.TestCase):
         self.assertEqual(plan.notes, ())
 
     def test_a_gatherer_with_no_map_read_is_not_sent(self):
-        unread = member("Hebus", skills={HERBALISM: (200, 300)}, map_id=None)
+        unread = member("Hebus", skills={HERBALISM: (300, 300)}, map_id=None)
         members, posts = guild([unread, ALCHEMIST], [HERBALIST_POST, ALCHEMIST_POST])
         plan = fa.assign([deficit(DREAMFOIL, "Dreamfoil", 5)], members, posts)
         self.assertEqual(plan.tasks, ())
@@ -222,7 +239,7 @@ class TheMailSteps(unittest.TestCase):
 
     def test_the_task_remembers_the_gatherers_own_stock(self):
         hebus = member(
-            "Hebus", skills={HERBALISM: (200, 300)}, carried=(held(4, DREAMFOIL, 9),)
+            "Hebus", skills={HERBALISM: (300, 300)}, carried=(held(4, DREAMFOIL, 9),)
         )
         members, posts = guild([hebus, ALCHEMIST], [HERBALIST_POST, ALCHEMIST_POST])
         plan = fa.assign([deficit(DREAMFOIL, "Dreamfoil", 5)], members, posts)
@@ -232,7 +249,7 @@ class TheMailSteps(unittest.TestCase):
     def test_a_gathered_stack_is_posted_to_the_crafter(self):
         hebus = member(
             "Hebus",
-            skills={HERBALISM: (200, 300)},
+            skills={HERBALISM: (300, 300)},
             carried=(held(4, DREAMFOIL, 9), held(5, DREAMFOIL, 6)),
         )
         members, posts = guild(
@@ -255,7 +272,7 @@ class TheMailSteps(unittest.TestCase):
 
     def test_a_gatherer_with_only_its_old_stock_posts_nothing(self):
         hebus = member(
-            "Hebus", skills={HERBALISM: (200, 300)}, carried=(held(4, DREAMFOIL, 9),)
+            "Hebus", skills={HERBALISM: (300, 300)}, carried=(held(4, DREAMFOIL, 9),)
         )
         members, posts = guild(
             [hebus, ALCHEMIST, HOLDER], [HERBALIST_POST, ALCHEMIST_POST]
@@ -280,7 +297,7 @@ class TheMailSteps(unittest.TestCase):
 
     def test_gathered_material_is_posted_once_the_deficit_has_closed(self):
         hebus = member(
-            "Hebus", skills={HERBALISM: (200, 300)}, carried=(held(5, DREAMFOIL, 6),)
+            "Hebus", skills={HERBALISM: (300, 300)}, carried=(held(5, DREAMFOIL, 6),)
         )
         members, posts = guild([hebus, ALCHEMIST], [HERBALIST_POST, ALCHEMIST_POST])
         plan = fa.assign([], members, posts, standing=[standing_task()])
@@ -288,7 +305,7 @@ class TheMailSteps(unittest.TestCase):
 
     def test_a_second_pass_inside_the_cooldown_posts_nothing(self):
         hebus = member(
-            "Hebus", skills={HERBALISM: (200, 300)}, carried=(held(5, DREAMFOIL, 6),)
+            "Hebus", skills={HERBALISM: (300, 300)}, carried=(held(5, DREAMFOIL, 6),)
         )
         members, posts = guild([hebus, ALCHEMIST], [HERBALIST_POST, ALCHEMIST_POST])
         first = fa.assign([], members, posts, standing=[standing_task()])
@@ -460,7 +477,7 @@ class TheBridgeAssignment(unittest.TestCase):
         for name in self.PASS:
             if name in ns:
                 setattr(me, name, types.MethodType(ns[name], me))
-        hebus = member("Hebus", skills={HERBALISM: (250, 300)})
+        hebus = member("Hebus", skills={HERBALISM: (300, 300)})
         facts = types.SimpleNamespace(
             guild="Cave", members=(hebus,), posts=(HERBALIST_POST,)
         )

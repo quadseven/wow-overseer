@@ -109,6 +109,39 @@ class ReloadTest(unittest.TestCase):
         clock[0] = 61.0
         self.assertFalse(k.blocks("Grog", "guid:%d" % SWORD_GUID))
 
+    def test_a_fetch_that_fails_before_any_list_leaves_it_unread(self):
+        def fetch():
+            raise RuntimeError("down")
+
+        k = keep.Keep(fetch, clock=lambda: 0.0)
+        self.assertTrue(k.unread)
+        self.assertFalse(k.blocks("Grog", "guid:1"))
+        self.assertTrue(k.unread)
+
+    def test_a_failed_refresh_of_a_list_in_hand_is_still_read(self):
+        state = {"fail": False}
+        clock = [0.0]
+
+        def fetch():
+            if state["fail"]:
+                raise RuntimeError("down")
+            return rows()
+
+        k = keep.Keep(fetch, clock=lambda: clock[0])
+        self.assertTrue(k.blocks("Grog", "guid:%d" % SWORD_GUID))
+        self.assertFalse(k.unread)
+        state["fail"] = True
+        clock[0] = 120.0
+        self.assertFalse(k.unread)
+        self.assertTrue(k.blocks("Grog", "guid:%d" % SWORD_GUID))
+        self.assertFalse(k.blocks("Grog", "guid:1"))
+
+    def test_an_empty_list_that_was_read_is_read(self):
+        k = keep.Keep(lambda: [], clock=lambda: 0.0)
+        self.assertTrue(k.unread)
+        self.assertFalse(k.blocks("Grog", "guid:1"))
+        self.assertFalse(k.unread)
+
 
 class WritersTest(unittest.TestCase):
     """Every writer that moves an item off its holder asks keep first."""
