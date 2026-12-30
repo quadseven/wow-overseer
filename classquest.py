@@ -2813,6 +2813,20 @@ def _lost_item_move(member, quest: Quest, using, block: str, why: str):
     return None
 
 
+def _items_gone(member, quest: Quest) -> tuple:
+    """The required items of `quest` the member does not carry enough of."""
+    return tuple(i for i, n in quest.items if member.count(i) < n)
+
+
+def _handed_over(member, quest: Quest, gone) -> bool:
+    """Whether taking `quest` anew brings every item of `gone`: the take hands it
+    over, or a container it hands over holds it and the member has none of those
+    left to open. (A torch out of its satchel was lost, no use made a new one, and
+    the quest waited for its log for ever.)"""
+    given = set(quest.provided) | set(quest.held)
+    return set(gone) <= given and not any(map(member.carries, quest.provided))
+
+
 def _summoned_focus(using) -> bool:
     """Whether a use's spell focus stands only after its quest is taken
     (SCRIPTED_FOCI): a script summons it on the take and it is gone later."""
@@ -2929,7 +2943,20 @@ def _hunt_move(member, quest: Quest, why: str, tried, held_off) -> Move:
     if using is not None:
         return _use_move(member, quest, using, why, tried)
     if quest.uses and not quest.fields:
-        # Everything its uses need is carried; the quest log has not caught up.
+        gone = _items_gone(member, quest)
+        if gone and _handed_over(member, quest, gone):
+            said = "%s drops %s to take it again and be handed what it lost (item %d)"
+            said %= (member.name, quest.title, gone[0])
+            return Move(ABANDON, quest.id, quest.klass, None, said, "", why)
+        if gone:
+            said = "%s: the member does not carry item %d, which the quest asks for" % (
+                quest.title,
+                gone[0],
+            )
+            return Move(
+                BLOCKED, quest.id, quest.klass, None, said, ITEM, why, 0, quest.title
+            )
+        # Everything the quest asks for is carried; its log has not caught up.
         said = (
             "%s: the member carries what its uses need; the quest log has not caught up"
             % quest.title
