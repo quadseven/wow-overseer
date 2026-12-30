@@ -1496,6 +1496,11 @@ class _Board:
     # guild -> the levels of its free members who need a door that is not
     # resting, kept for the pass (_levels_with_another_door).
     other_doors: dict = field(default_factory=dict)
+    # Every mate read for the pass and tank names held only by a waiting BG
+    # queue, so tank-needing asks are capped to available + releasable tanks
+    # without deadlocking when every tank is in a queue (#4863).
+    all_mates: tuple = ()
+    releasable_tanks: frozenset = frozenset()
 
     @property
     def free(self) -> dict:
@@ -2365,12 +2370,48 @@ def _turn_order(guilds, asks: list) -> list:
     return sorted(guilds, key=lambda g: (g in last, last.get(g) or 0, g))
 
 
+def _tank_supply(board: _Board, guild: str, spoken: set) -> tuple[bool, int]:
+    """(guild_has_tanks, available_tanks) for capping tank-needing asks (#4863).
+
+    Counts free tanks not already spoken for plus tanks held only by a waiting
+    battleground queue (`board.releasable_tanks`) so a guild whose tanks are
+    all queued still opens one ask to release a tank."""
+    has_tanks = any(
+        m.member.guild == guild and role_of(m.member) == TANK for m in board.all_mates
+    )
+    free_tanks = {
+        m.name
+        for m in board.free_mates.values()
+        if m.member.guild == guild
+        and role_of(m.member) == TANK
+        and m.name not in spoken
+    }
+    releasable = {
+        m.name
+        for m in board.all_mates
+        if m.member.guild == guild
+        and role_of(m.member) == TANK
+        and m.name in board.releasable_tanks
+    }
+    return has_tanks, len(free_tanks | releasable)
+
+
+def _open_needing_tank(board: _Board, still: list) -> dict:
+    """guild -> count of live asks still missing a tank seat."""
+    counts: dict = {}
+    for a in still:
+        if TANK in _open_seats(a, board.current(a)):
+            counts[a.guild] = counts.get(a.guild, 0) + 1
+    return counts
+
+
 def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) -> list:
     """The free member with the strongest need asks, per guild, while the
     realm has room for another group and its guild has room for another ask."""
     barred = spoken | _recent_askers(asks, board.now)
     asked = {(a.guild, a.target) for a in still}
     open_in = collections.Counter(a.guild for a in still)
+    needing_tank = _open_needing_tank(board, still)
     # Every live ask may become a group, so they count against the room.
     spare = max(0, int(room) - len(still))
     posts = []
@@ -2379,6 +2420,7 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
             break
         if open_in[guild] >= MAX_OPEN_ASKS_PER_GUILD:
             continue
+        has_tanks, tank_cap = _tank_supply(board, guild, spoken)
         for _rank, name, mate, options, band, shape in _pass_askers(
             board, guild, barred, asked, spoken
         ):
@@ -2386,6 +2428,9 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
                 _post(guild, name, mate, options, band, shape),
                 rested=_rested_words(board, name, mate, guild),
             )
+            needs_tank = TANK in roles_of(post.roles_needed)
+            if needs_tank and has_tanks and needing_tank.get(guild, 0) >= tank_cap:
+                continue
             # A member who has asked for this door before says it
             # differently this time (#1636): the intent is the same, the
             # sentence is not the one they used last time.
@@ -2403,6 +2448,8 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
                     ),
                 )
             posts.append(post)
+            if needs_tank:
+                needing_tank[guild] = needing_tank.get(guild, 0) + 1
             spare -= 1
     return posts
 
@@ -2447,6 +2494,7 @@ def plan_pass(
     lent=(),
     recipes=None,
     door_runs=None,
+    releasable_tanks=frozenset(),
 ) -> Pass:
     """One pass of the social layer.
 
@@ -2494,6 +2542,8 @@ def plan_pass(
     board.said = guildsaid.lately(answers, now)
     board.gone = set(withdraw)
     board.door_runs = dict(door_runs or {})
+    board.all_mates = tuple(mates)
+    board.releasable_tanks = frozenset(releasable_tanks or ())
     form, filled = _form(board, still, can_form)
     complete = set(filled) | ({form.ask.id} if form else set())
     spoken = _spoken(board, still)
