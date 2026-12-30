@@ -3617,6 +3617,13 @@ class Owing:
         """Whether the member has made no progress for `hours`."""
         return self.idle(name, mark, now) >= hours * 3600
 
+    def copy(self) -> "Owing":
+        """A plain copy to judge by in another thread: what is asked of it
+        starts no clock here and saves none."""
+        plain = Owing()
+        plain._by = dict(self._by)
+        return plain
+
     def forget_unowed(self, seen, owing) -> None:
         """Forget every member of `seen` (the members one pass read) that is not
         in `owing`: one that owes nothing starts a fresh clock the day it owes
