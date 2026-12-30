@@ -33027,7 +33027,8 @@ class Bridge(discord.Client):
         # A DOOR THE GUILD KEEPS LOSING RESTS (#4457), and starts again with a
         # changed dungeon module.
         door_runs = guildrun.guild_doors(facts.get("history", []), facts["now"],
-                                         facts.get("module_changed"))
+                                         facts.get("module_changed"),
+                                         active=facts.get("active_runs", ()))
         _say_door_rests(self, door_runs, facts["now"])
         social = guildsocial.plan_pass(
             mates, held, [a for a in facts["asks"] if a.kind == guildsocial.KIND_DUNGEON],
@@ -41303,12 +41304,16 @@ def _fetch_guild_run_facts(bounds) -> dict:
             if guildrun.rests_members(row):
                 resting |= {m["name"] for m in guildrun._member_list(row["members"])}
         cur.execute(
-            "SELECT guild, COUNT(*) AS n FROM overseer_guild_run "
-            "WHERE state IN ('queued', 'inside') GROUP BY guild"
+            "SELECT guild, keyword, created_at FROM overseer_guild_run "
+            "WHERE state IN ('queued', 'inside')"
         )
-        by_guild = {r["guild"]: int(r["n"]) for r in cur.fetchall()}
+        active_runs = list(cur.fetchall())
+        by_guild: dict = {}
+        for r in active_runs:
+            g = r["guild"]
+            by_guild[g] = by_guild.get(g, 0) + 1
         cur.execute(
-            "SELECT id, guild, keyword, band, composition, state, outcome, deaths, ended_at "
+            "SELECT id, guild, keyword, band, composition, state, outcome, deaths, created_at, ended_at "
             "FROM overseer_guild_run WHERE state = 'ended' ORDER BY id DESC LIMIT 2000"
         )
         history = list(cur.fetchall())
@@ -41370,7 +41375,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
             "seated": seated, "raid_ordered": all_seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "family_benched": family_benched,
-            "in_flight_by_guild": by_guild, "history": history,
+            "in_flight_by_guild": by_guild, "active_runs": active_runs, "history": history,
             "finder_floors": floors, "boss_levels": boss_levels, "recipes": recipes,
             "bag_room": bag_room}
 
@@ -43482,7 +43487,8 @@ async def _lift_pass(owner, facts: dict, mates: list, held: dict, lent, needs: d
     groups = seatlift.plan(
         free, levelling, doors, mobs, history, guildpug.factions(mates, guilds),
         guildrun.guild_doors(facts.get("history", []), facts["now"],
-                             facts.get("module_changed")),
+                             facts.get("module_changed"),
+                             active=facts.get("active_runs", ())),
         facts["now"], room)
     started = []
     for group in groups:
