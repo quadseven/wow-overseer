@@ -4193,3 +4193,83 @@ def disenchant_arrivals(gifts, carried_by: dict) -> tuple:
         seen.add(guid)
         out.append((str(enchanter), guid))
     return tuple(out)
+
+
+# Sell-first thresholds for families at the bag floor near a vendor (#2571).
+SELL_FIRST_MIN_SALES = 3
+NEARBY_VENDOR_SELL_YARDS = 150.0
+SELL_FIRST_WINDOW_SECONDS = CAMPAIGN_RESUME_CEILING_SECONDS
+SELL_FIRST_COOLDOWN_SECONDS = 2 * 3600.0
+
+
+@dataclass(frozen=True)
+class SellFirstState:
+    """Bounded window and cooldown for a family's sell-first yield (#2571)."""
+
+    started: float = 0.0
+    cooldown_until: float = 0.0
+
+
+def sell_first_allow(state: SellFirstState, now: float) -> tuple[bool, SellFirstState]:
+    """Whether sell-first may yield a bank/guild-bank/mail walk at `now` (#2571).
+
+    Ends 45 minutes after it began (`SELL_FIRST_WINDOW_SECONDS`) and enters a
+    2-hour cooldown (`SELL_FIRST_COOLDOWN_SECONDS`) unless a sale lands first.
+    """
+    if state.cooldown_until and now < state.cooldown_until:
+        return False, state
+    if state.started <= 0.0:
+        return True, SellFirstState(started=now)
+    if now - state.started >= SELL_FIRST_WINDOW_SECONDS:
+        return False, SellFirstState(cooldown_until=now + SELL_FIRST_COOLDOWN_SECONDS)
+    return True, state
+
+
+def sell_first_on_empty_visit(state: SellFirstState, now: float) -> SellFirstState:
+    """End an active sell-first yield when a vendor visit passes with no gain."""
+    if state.started <= 0.0:
+        return state
+    return SellFirstState(cooldown_until=now + SELL_FIRST_COOLDOWN_SECONDS)
+
+
+def sell_first_on_sale(state: SellFirstState) -> SellFirstState:
+    """Clear the sell-first window and cooldown once a sale lands."""
+    return SellFirstState()
+
+
+def sell_aim_protected(
+    current_aim: str, *, held_at_stone: bool = False, raid_door: bool = False
+) -> bool:
+    """Whether a member's current travel aim must never be overwritten to sell."""
+    if held_at_stone or raid_door:
+        return True
+    low = str(current_aim or "").strip().lower()
+    return "stay" in low or "stone" in low
+
+
+def sell_first_blocks_walk(
+    free_slots: dict,
+    sellable: dict,
+    vendor_yards: float | None,
+    target_yards: float | None,
+    *,
+    floor: int = TOWN_RUN_FREE_SLOTS,
+    min_sales: int = SELL_FIRST_MIN_SALES,
+) -> bool:
+    """Whether a family bank/guild-bank/mail walk yields to a nearer vendor (#2571).
+
+    True while any member who can come is at or under `floor` and holds at
+    least `min_sales` planned sales, a vendor of its side is known
+    (`vendor_yards is not None`), and the walk target is farther than that
+    vendor (`target_yards is None` or `target_yards > vendor_yards`).
+    """
+    if vendor_yards is None:
+        return False
+    if not any(
+        free is not None
+        and int(free) <= floor
+        and int((sellable or {}).get(name) or 0) >= min_sales
+        for name, free in (free_slots or {}).items()
+    ):
+        return False
+    return target_yards is None or float(target_yards) > float(vendor_yards)
