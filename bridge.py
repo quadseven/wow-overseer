@@ -45009,6 +45009,57 @@ _BANKER_SPAWNS_SQL = (
 )
 
 
+def _fetch_banked_starved_herbs(members) -> list:
+    """[(name, item_guid, count)] of starved herbs in personal banks for
+    off-roster members already standing in a capital (#2410 Slice 3b)."""
+    eligible = [
+        m
+        for m in members or ()
+        if m.role != guildjobs.FAMILY
+        and m.starved_herbs
+        and guildjobs._in_capital(m)
+        and not getattr(m, "raid_called", False)
+    ]
+    if not eligible:
+        return []
+    names = sorted({m.name for m in eligible})
+    entries = sorted({int(e) for m in eligible for e in m.starved_herbs})
+    if not names or not entries:
+        return []
+    herbs_of = {m.name: m.starved_herbs for m in eligible}
+    n_marks = ",".join(["%s"] * len(names))
+    e_marks = ",".join(["%s"] * len(entries))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT c.name AS name, ii.guid AS guid, "  # noqa: S608 - bound placeholders only
+                "ii.itemEntry AS entry, ii.count AS count "
+                "FROM character_inventory ci "
+                "JOIN characters c ON c.guid = ci.guid "
+                "JOIN item_instance ii ON ii.guid = ci.item "
+                f"WHERE c.name IN ({n_marks}) AND ii.itemEntry IN ({e_marks}) "
+                "AND ((ci.bag = 0 AND ci.slot BETWEEN 39 AND 66) OR "
+                "ci.bag IN (SELECT b.item FROM character_inventory b "
+                "WHERE b.guid = c.guid AND b.bag = 0 "
+                "AND b.slot BETWEEN 67 AND 73))",
+                (*names, *entries),
+            )
+            out = []
+            for r in cur.fetchall():
+                nm = str(r["name"] or "")
+                entry = int(r["entry"] or 0)
+                if entry in herbs_of.get(nm, ()):
+                    out.append((nm, int(r["guid"]), int(r["count"] or 0)))
+            return out
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            log.warning(
+                "seat bags: banked starved herbs unreadable (%s); skipping", exc
+            )
+            return []
+        raise
+
+
 def _seat_bag_relief(members, cap):
     """(members with each seat's plan attached, log lines), blocking.
 
@@ -45029,6 +45080,10 @@ def _seat_bag_relief(members, cap):
             if own_banked:
                 members = seatbags.attach_muster_fire(
                     members, own_banked, _fetch_banker_spots, cap)
+        banked_herbs = _fetch_banked_starved_herbs(members)
+        if banked_herbs or any(m.starved_herbs and m.plan_bank for m in members):
+            members = seatbags.attach_herbs(
+                members, banked_herbs, _fetch_banker_spots, cap)
         return members, lines
     except Exception:
         log.exception("seat bags: the plan failed; the pass carries on without it")
