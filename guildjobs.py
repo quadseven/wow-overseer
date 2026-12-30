@@ -499,6 +499,9 @@ SEAT_BAG_STEPS_PER_GUILD = 6
 SEAT_BANK_VISIT = 12
 # Free slots a member keeps when it takes a gift out of its bank.
 GIFT_FETCH_FREE = 2
+# Free slots a mustering Molten Core seat keeps when taking its own fire gear
+# out of its personal bank (#4750).
+MUSTER_FIRE_FREE = 8
 LEVEL_TRANSIENT_RETRY_MINUTES = 5
 COOLDOWN_MINUTES = {
     BAG_ACTION: 20,
@@ -798,6 +801,9 @@ class Member:
     banker: object = None  # a Spot
     # Item guids in its own bank that a raid seat is to get (firegift.py, #4768).
     banked_gifts: tuple = ()
+    # Item guids in its own bank that a mustering Molten Core seat takes out
+    # for its own fire resistance set when a banker is on its way (#4750).
+    muster_fire_banked: tuple = ()
     # What the item plan routes to the auction house (auction.Sale) and the
     # auctioneer the seat walks to for it (a Spot), set by seatbags (#2611).
     plan_auctions: tuple = ()
@@ -5329,6 +5335,47 @@ def _gift_fetch_step(m, cap):
         ),
         goal=m.banker.name or "a banker",
     )
+
+
+def muster_fire_steps(members, recent, busy, cap) -> list:
+    """Personal-bank withdrawal steps for mustering Molten Core seats whose
+    banker is on their way and who keep MUSTER_FIRE_FREE (8) bag slots free
+    (#4750)."""
+    steps = []
+    for m in members:
+        if not m.muster_fire_banked or m.name in busy or not _can_go_to_town(m):
+            continue
+        if _cooling(m, SEAT_BANK_ACTION, recent):
+            continue
+        guids = m.muster_fire_banked[: max(0, int(m.free_slots) - MUSTER_FIRE_FREE)]
+        if not guids or m.banker is None:
+            continue
+        steps.append(
+            guildcorps.Step(
+                m.name,
+                SEAT_BANK_ACTION,
+                int(m.banker.spawn),
+                "%s walks to a banker to take out %d fire resistance piece(s) for Molten Core"
+                % (m.name, len(guids)),
+                rows=tuple(
+                    guildcorps.Row(
+                        "bank",
+                        "withdraw guid:%d" % guid,
+                        "",
+                        source_for(SEAT_BANK_ACTION, m.name),
+                    )
+                    for guid in guids
+                ),
+                walk=guildcorps.Row(
+                    "job",
+                    m.banker.command + _cap_word(cap),
+                    "",
+                    source_for(SEAT_BANK_ACTION + "-walk", m.name),
+                ),
+                goal=m.banker.name or "a banker",
+            )
+        )
+    return steps
 
 
 # The world's word for a refusal it will not lift (SellRetryWord in the module).

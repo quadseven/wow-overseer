@@ -157,7 +157,7 @@ def fits(role, wearer, row) -> bool:
     )
 
 
-def _judge(seat, wearer, owned, banked, held, asks) -> Verdict:
+def _judge(seat, wearer, owned, banked, held, asks, book=None) -> Verdict:
     limit = min(EVENING_SECONDS, seat.order_seconds)
     recent = [r for r in asks if int(r["age_seconds"]) < limit]
     if held:
@@ -173,9 +173,9 @@ def _judge(seat, wearer, owned, banked, held, asks) -> Verdict:
     owned = [row for row in owned if fits(seat.role, wearer, row)]
     banked = [row for row in banked if fits(seat.role, wearer, row)]
     in_bank = {row["item_guid"] for row in banked}
-    best = equipscore.mc_fire_set(seat.role, wearer, [*owned, *banked])
+    best = equipscore.mc_fire_set(seat.role, wearer, [*owned, *banked], book=book)
     better = sum(row["item_guid"] in in_bank for _slot, row in best)
-    chosen = equipscore.mc_fire_set(seat.role, wearer, owned)
+    chosen = equipscore.mc_fire_set(seat.role, wearer, owned, book=book)
     if not chosen:
         return Verdict(seat.family, seat.name, NONE, banked=better)
     if not any(map(_moves, chosen)):
@@ -185,6 +185,29 @@ def _judge(seat, wearer, owned, banked, held, asks) -> Verdict:
     )
 
 
+def own_banked(seats: dict, wearers: dict, gear, banked, book=None) -> set:
+    """(name, item_guid) pairs in each seat's personal bank that belong to its
+    best Molten Core fire resistance set (#4750)."""
+    owned_by = _of(gear, "holder")
+    banked_by = _of(banked, "holder")
+    out = set()
+    for name, role in (seats or {}).items():
+        wearer = wearers.get(name)
+        if wearer is None or role not in fireplan.FIRE_TARGET:
+            continue
+        owned = [r for r in owned_by.get(name, []) if fits(role, wearer, r)]
+        in_bank_rows = [r for r in banked_by.get(name, []) if fits(role, wearer, r)]
+        if not in_bank_rows:
+            continue
+        in_bank = {int(r["item_guid"]) for r in in_bank_rows}
+        best = equipscore.mc_fire_set(role, wearer, [*owned, *in_bank_rows], book=book)
+        for _slot, row in best:
+            guid = int(row["item_guid"])
+            if guid in in_bank:
+                out.add((name, guid))
+    return out
+
+
 def _of(rows, column: str) -> dict:
     out: dict = {}
     for row in rows:
@@ -192,7 +215,7 @@ def _of(rows, column: str) -> dict:
     return out
 
 
-def plan(seated, wearers: dict, gear, banked, holds: dict, asks) -> list:
+def plan(seated, wearers: dict, gear, banked, holds: dict, asks, book=None) -> list:
     """One Verdict per seat.
 
     `gear` is what the seats wear and carry, `banked` what is in their own
@@ -207,6 +230,7 @@ def plan(seated, wearers: dict, gear, banked, holds: dict, asks) -> list:
             banked.get(seat.name, []),
             holds.get(seat.name),
             asks.get(seat.name, []),
+            book=book,
         )
         for seat in seated
     ]
