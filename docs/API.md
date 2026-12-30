@@ -510,11 +510,23 @@ body is read.
 - Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
 - Example: `overseer get /api/v3/clips limit=20`
 
+## `GET /api/v3/economy`
+
+- Query: none
+- Answers: every family guild's totals first: purse, bank, live auctions and trades.
+- Example: `overseer get /api/v3/economy`
+
 ## `GET /api/v3/feed`
 
 - Query: `guild`, `kind`, `limit`, `cursor`
 - Answers: one filtered page of the guild chronicle, newest first.
 - Example: `overseer get /api/v3/feed guild=cave`
+
+## `GET /api/v3/guildbank`
+
+- Query: `guild`, `q`, `limit`, `cursor`
+- Answers: a family guild's bank as searchable text rows, capped and cursor paged.
+- Example: `overseer get /api/v3/guildbank guild=cave`
 
 ## `GET /api/v3/now`
 
