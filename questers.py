@@ -111,7 +111,8 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     summons that object, so it is worked and only a stall breaks it (#1606);
   * UNSOURCED_ITEM: a required item no creature drops, no chest holds and no
     quest hands over, and the quester does not carry, is sold by vendors only
-    (questers cannot buy from a vendor). The take is not made, and a held quest
+    (a quester buys only for a quest that another source also feeds, `_buy`).
+    The take is not made, and a held quest
     is broken as STALLED_UNSOURCED at once, even when its creature objective
     can be hunted (#3149). An item another quest's reward hands over
     (RewardItem1-4) is not such an item: the take waits until the quester has
@@ -217,6 +218,7 @@ import levelroute
 import lootpolicy
 import questledger
 import questlog
+import towntrip
 import vendorsale
 import weaponskill
 
@@ -489,6 +491,28 @@ _USE_ROW = re.compile(r"^use-gameobject (\d+)\s*$")
 TURN_IN_RETRY_MINUTES = 6 * 60
 # The quest ledger's reason column.
 REASON_WIDTH = 255
+# A QUESTER BUYS A HELD QUEST'S ITEM (#2002). Look To The Stars asks for one Bronze
+# Tube, which its best droppers give in under 2 percent of kills and a vendor near
+# its giver sells for 8 silver. The move is the two rows the guild members buy
+# with: the walk to a vendor that sells the item, then the buy.
+BUY = "buy"
+# What one buy may cost: at most this, and at most this share of the purse.
+BUY_MAX_COPPER = 10000
+BUY_PURSE_SHARE = 10
+# An item every dropper gives in fewer kills than this in a hundred is bought even
+# with a dropper nearer than the shop.
+RARE_DROP_PERCENT = 5.0
+# The wait after a buy or its walk, whatever its end: the log's counter is saved
+# some minutes after the item lands.
+BUY_RETRY_MINUTES = 60
+# The module's refusals with a wait of their own. npc_vendor's restock is at most
+# 10800 seconds; a refusal nothing mends holds for the day the rows are read.
+BUY_WAITS = {
+    "vendor is out of stock": 180,
+    "price exceeds the cap the row set": 24 * 60,
+    "item is for the other faction": 24 * 60,
+    "item is not bought with gold": 24 * 60,
+}
 # Quest errands find a live NPC within 20 yards, while spawn walks end at the
 # stored spawn position. Stop near the creature spawn so movement leaves as
 # much of that search radius as possible. Keep object approaches wider to avoid
@@ -547,10 +571,30 @@ STARTERS_SQL = questworld.QUESTER_STARTERS_SQL
 ENDERS_SQL = questworld.ENDERS_SQL
 SUMMONED_NPCS_SQL = questworld.SUMMONED_NPCS_SQL
 
+# THE SHOPS THAT SELL A REQUIRED ITEM (#2002): gold lines of vendors that always
+# stand on a classic continent, one row per (item, spawn). A limited line counts:
+# the module answers "vendor is out of stock" and the buy waits (BUY_WAITS).
+SHOP_SQL = (
+    "SELECT nv.item AS item, cr.guid AS guid, cr.id AS entry, ct.name AS name, "
+    "cr.map AS map_id, cr.position_x AS x, cr.position_y AS y, cr.position_z AS z, "
+    "it.BuyPrice AS price, it.BuyCount AS buy_count, "
+    "COALESCE(ft.FactionGroup, 0) AS faction_group, "
+    "COALESCE(ft.EnemyGroup, 0) AS enemy_group "
+    "FROM acore_world.npc_vendor nv "
+    "JOIN acore_world.creature cr ON cr.id = nv.entry "
+    "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
+    "JOIN acore_world.item_template it ON it.entry = nv.item "
+    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
+    "WHERE nv.item IN ({items}) AND nv.ExtendedCost = 0 AND it.BuyPrice > 0 "
+    "AND cr.map IN (0, 1) AND (ct.npcflag & "
+    + str(towntrip.NPC_FLAG_VENDOR)
+    + ") <> 0 AND "
+    + towntrip.REAL_SPAWN_SQL
+)
 # The questers: where each stands (the snapshot, fresh within two minutes),
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
-    "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, "
+    "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, c.money, "
     "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
     "s.zone_id, s.health, s.in_combat, "
     "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
@@ -880,6 +924,7 @@ def _member_from_row(
         home_x=float(r["home_x"]) if r.get("home_x") is not None else None,
         home_y=float(r["home_y"]) if r.get("home_y") is not None else None,
         taxi_mask=r.get("taximask"),
+        money=_int(r["money"]) if r.get("money") is not None else None,
         quest_log=quest_log,
         quests_done=quests_done,
         quest_progress=quest_progress,
@@ -1009,6 +1054,10 @@ class Catalogue:
     bands: dict = field(default_factory=dict)
     # side -> the guids of quest givers hostile to that side (`hostile_givers`)
     hostile: dict = field(default_factory=dict)
+    # item entry -> the Shops that sell it for gold (`shops_by_item`)
+    shops: dict = field(default_factory=dict)
+    # the item entries no creature drops often (`rare_items`)
+    rare: frozenset = frozenset()
 
     def quest(self, quest_id):
         return self.book.quests.get(int(quest_id))
@@ -1035,6 +1084,7 @@ def catalogue(
     summoner_rows=(),
     focus_rows=(),
     trigger_rows=(),
+    shop_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
     GIVERS_SQL, SPAWNS_SQL and questworld.DROP_SQL rows for these quests, STARTERS_SQL's,
@@ -1050,6 +1100,9 @@ def catalogue(
 
     `trigger_rows` (TRIGGER_SPOTS_SQL's) name the spawns inside each
     exploration quest's area trigger (`_trigger_spots`).
+
+    `shop_rows` (SHOP_SQL's) name the vendors that sell a required item
+    (`shops_by_item`).
     """
     rows = list(quest_rows or ())
     book = classquest.build(
@@ -1130,7 +1183,74 @@ def catalogue(
             }
         )
     bands = {side: levelroute.bands(band_rows, side) for side in levelroute.RACE_MASK}
-    return Catalogue(classquest.Book(kept), facts, bands, hostile_givers(giver_rows))
+    return Catalogue(
+        classquest.Book(kept),
+        facts,
+        bands,
+        hostile_givers(giver_rows),
+        shops_by_item(shop_rows),
+        rare_items(loot_rows),
+    )
+
+
+@dataclass(frozen=True)
+class Shop:
+    """One vendor spawn that sells an item for gold: `price` copper for each
+    purchase of `buy_count` pieces, and the sides it does not deal with."""
+
+    spot: classquest.Spawn
+    price: int
+    buy_count: int
+    closed_to: frozenset = frozenset()
+
+
+@dataclass(frozen=True)
+class BuyMove(classquest.Move):
+    """The move to a shop and the buy made there."""
+
+    item: int = 0
+    purchases: int = 0
+    max_copper: int = 0
+
+
+def shops_by_item(shop_rows) -> dict:
+    """item entry -> its Shops, from SHOP_SQL's rows. A row without a gold price
+    or a spot is no shop."""
+    out: dict = {}
+    for r in shop_rows or ():
+        price = _int(r.get("price"))
+        if price <= 0 or r.get("x") is None or r.get("y") is None:
+            continue
+        spot = classquest.Spawn(
+            guid=_int(r.get("guid")),
+            entry=_int(r.get("entry")),
+            map_id=_int(r.get("map_id")),
+            x=float(r["x"]),
+            y=float(r["y"]),
+            name=str(r.get("name") or ""),
+        )
+        group, enemy = _int(r.get("faction_group")), _int(r.get("enemy_group"))
+        closed = frozenset(
+            side
+            for side in levelroute.RACE_MASK
+            if enemy & levelroute.GROUP_BIT[side]
+            or group & levelroute.GROUP_BIT[levelroute.OTHER[side]]
+        )
+        out.setdefault(_int(r.get("item")), []).append(
+            Shop(spot, price, max(1, _int(r.get("buy_count"))), closed)
+        )
+    return {item: tuple(shops) for item, shops in out.items()}
+
+
+def rare_items(loot_rows) -> frozenset:
+    """The items whose every loot row states a chance under RARE_DROP_PERCENT.
+    A row with no chance (0) is an unknown one, and its item is not rare."""
+    best: dict = {}
+    for r in loot_rows or ():
+        item, chance = _int(r.get("item")), float(r.get("chance") or 0)
+        known = chance if chance > 0 else 100.0
+        best[item] = max(best.get(item, 0.0), known)
+    return frozenset(item for item, c in best.items() if c < RARE_DROP_PERCENT)
 
 
 def _trigger_spots(rows) -> dict:
@@ -1441,6 +1561,8 @@ class Member:
     # item entries the member carries in its bags (a use-item-here source, e.g.
     # Prospector's Pick 4702 for Broken Tools 4703).
     carried: frozenset = frozenset()
+    # The purse in copper; None when not read, and nothing is then bought.
+    money: int | None = None
 
     @property
     def zone(self) -> int:
@@ -3402,6 +3524,9 @@ def next_move(
     # stays left, a held crossing waits, and an aim with no actionable move
     # falls through to the ordinary order, so the pass never pins itself.
     if aim and aim not in skip and aim in member.quest_log:
+        move = _buy(cat, member, skip, left, object_left, idle, tried, only=aim)
+        if move is not None:
+            return move, "", []
         if not bags_full_hunt(member.name, tried, member.free_slots):
             move = _hunt(cat, member, skip, left, object_left, idle, only=aim)
             if move is not None and move.kind == classquest.CROSS:
@@ -3443,6 +3568,11 @@ def next_move(
             % (member.name, BAG_HUNT_RETRY_MINUTES),
             never_held,
         )
+    # 4a. An item a held quest still needs, bought when that is the shorter way
+    # (#2002), the quest due its turn first.
+    move = _buy(cat, member, skip, left, object_left, idle, tried, only=due)
+    if move is not None:
+        return move, "", never_held
     # 4. A quest it holds: the nearest objective spawn within its level, the
     # quest due its turn first (`due`).
     move = _hunt(cat, member, skip, left, object_left, idle, first=due)
@@ -3808,6 +3938,125 @@ def _hunt(
     return _move(classquest.HUNT, member, quest, spot, said)
 
 
+def purchases(shop: Shop, short: int) -> int:
+    """How many purchases of `shop` cover `short` pieces."""
+    return -(-int(short) // shop.buy_count)
+
+
+def _buy_waits(name, item, tried) -> bool:
+    """Whether a buy of `item`, or the walk to one, is too young to ask again:
+    BUY_RETRY_MINUTES after any end, longer after a refusal of BUY_WAITS."""
+    starts = ("entry:%d " % item, "walk-to-vendor item:%d " % item)
+    return any(
+        a.name == name
+        and (a.command + " ").startswith(starts)
+        and a.age_minutes < BUY_WAITS.get(a.reason, BUY_RETRY_MINUTES)
+        for a in tried or ()
+    )
+
+
+def _source_yards(member, qid, quest, item, left, object_left, idle):
+    """The yards to the nearest creature or chest on the quester's map that gives
+    `item`, or None when there is none to go to."""
+    droppers = {entry for i, entry in quest.drops if i == item}
+    spots = [
+        s
+        for s in _held_objective_fields(member, qid, quest)
+        if s.entry in droppers and s.guid not in left and s.entry not in idle
+    ]
+    near = _nearest(member, spots, left)
+    chests = [
+        spot
+        for use, spot in chest_spots(member, qid, quest)
+        if use.item == item
+        and spot.guid not in object_left
+        and int(spot.map_id) == int(member.map_id)
+    ]
+    yards = [_yards(member, s) for s in (*chests, near) if s is not None]
+    return min(yards) if yards else None
+
+
+def _nearest_shop(cat: Catalogue, member, item):
+    """The nearest Shop of `item` on the quester's map that deals with its side,
+    or None."""
+    side = side_of(member.race)
+    shops = {
+        s.spot.guid: s
+        for s in cat.shops.get(item, ())
+        if side not in s.closed_to and not on_other_sides_ground(member, s.spot)
+    }
+    spot = _nearest(member, [s.spot for s in shops.values()])
+    return shops[spot.guid] if spot is not None else None
+
+
+def _short_items(cat: Catalogue, member, skip, only=0):
+    """(quest id, quest, item, pieces short) of each item a held incomplete quest
+    still needs by its own counter. An item already in the bags waits for the
+    counter, which the log saves later."""
+    for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
+        if only and qid != only:
+            continue
+        have = member.quest_item_objectives.get(qid, {})
+        for item, count in quest.items:
+            short = int(count) - int(have.get(item, 0))
+            if short > 0 and not member.carries(item):
+                yield qid, quest, item, short
+
+
+def _buy(cat: Catalogue, member, skip, left, object_left, idle, tried, only=0):
+    """The buy of an item a held incomplete quest still needs, at the nearest
+    shop of the quester's map that deals with its side, or None (#2002).
+
+    ONLY FOR A QUEST IN THE LOG, never to stock up. It pays at most
+    BUY_MAX_COPPER and at most a BUY_PURSE_SHARE-th of its purse, so it still has
+    its trainer's money. A creature or chest nearer than the shop is worked
+    instead, unless the item is a rare drop."""
+    if not member.placed or not member.free_slots or not member.money:
+        return None
+    budget = min(BUY_MAX_COPPER, int(member.money) // BUY_PURSE_SHARE)
+    options = []
+    for qid, quest, item, short in _short_items(cat, member, skip, only):
+        shop = _nearest_shop(cat, member, item)
+        if shop is None or _buy_waits(member.name, item, tried):
+            continue
+        cost = shop.price * purchases(shop, short)
+        if cost > budget:
+            continue
+        yards = _yards(member, shop.spot)
+        source = _source_yards(member, qid, quest, item, left, object_left, idle)
+        if source is not None and source <= yards and item not in cat.rare:
+            continue
+        options.append((yards, qid, item, _buy_move(member, quest, shop, item, short)))
+    return min(options, key=lambda o: o[:3])[3] if options else None
+
+
+def _buy_move(member, quest, shop: Shop, item, short) -> BuyMove:
+    """The move that buys `short` pieces of `item` at `shop`."""
+    count = purchases(shop, short)
+    cost = shop.price * count
+    said = "%s walks to %s and buys %d of item %d for %s, for up to %dc" % (
+        member.name,
+        shop.spot.name or "a vendor",
+        short,
+        item,
+        quest.title,
+        cost,
+    )
+    return BuyMove(
+        BUY,
+        quest.id,
+        quest.klass,
+        shop.spot,
+        said,
+        "",
+        "quester",
+        title=quest.title,
+        item=item,
+        purchases=count,
+        max_copper=cost,
+    )
+
+
 def _due_turn(cat, member, clock, skip, left, object_left, idle) -> int:
     """The quest id of the held incomplete quest due its turn, or 0 when none
     is: the quest whose objectives have been still the longest at half the
@@ -3975,6 +4224,32 @@ def step_for(member, move, cap, quest=None, hunt=True, item_form=True):
             move.said,
             rows=(row,),
             walk=walk,
+            goal=move.spot.name,
+        )
+    if move.kind == BUY:
+        # The module picks the vendor of the item nearest the quester, as for a
+        # guild member's own buy, so the walk names the item and not the spot.
+        return guildcorps.Step(
+            member.name,
+            ACTION,
+            int(move.quest),
+            move.said,
+            rows=(
+                guildcorps.Row(
+                    "buy",
+                    "entry:%d count:%d max:%d"
+                    % (move.item, move.purchases, move.max_copper),
+                    "",
+                    source,
+                ),
+            ),
+            walk=guildcorps.Row(
+                "buy",
+                "walk-to-vendor item:%d%s"
+                % (move.item, guildroute.errand_cap_word(cap)),
+                "",
+                guildjobs.source_for(WALK_ACTION, member.name),
+            ),
             goal=move.spot.name,
         )
     if move.kind == classquest.HUNT:

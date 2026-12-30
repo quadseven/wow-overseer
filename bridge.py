@@ -672,6 +672,18 @@ def _on_family_roster(cur, name: str) -> bool:
     return bool(cur.fetchone())
 
 
+def _cursor_stone_stander(cur) -> bool:
+    """Whether `overseer_build` reports `stone_stander = stone` on `cur`."""
+    try:
+        cur.execute(_MODULE_STONE_STANDER_SQL)
+        row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return False
+        raise
+    return stonegather.family_clickers_supported((row or {}).get("value"))
+
+
 def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     """Is `command` a walk the world would refuse `holder` as a follower? (#995)
 
@@ -681,10 +693,12 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     for a quester at questers.SELL_FLOOR free slots or fewer) is let through
     for a follower, as the module's gate does (#1962), and says so. So are a
     raid seat's bag-loop sale walk and its walk to a banker (#3745): a seat
-    follows the raid head whenever a raid order stands. So is a family member's
-    class quest walk (#4431): the plan gives a follower one only to a quest
-    giver, in individual mode and between runs (familyclass.py), and the
-    module's gate lets a walk to a quest giver through.
+    follows the raid head whenever a raid order stands. A raid-stone walk or
+    release (`source == stonegather.SOURCE`) passes only when the module
+    reports `stone_stander = stone` (#2571). A family member's class
+    quest walk passes (#4431): the plan gives a follower one only to a quest giver, in
+    individual mode and between runs (familyclass.py), and the module's gate
+    lets a walk to a quest giver through.
     """
     if not followhold.is_walk(command):
         return False
@@ -697,16 +711,30 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     lesson = (action == classquest.ACTION + "-walk"
               and followhold.is_spawn_walk(command) and _on_family_roster(cur, holder))
     bank = bank or lesson
-    why = _FOLLOWERS.held(holder, command, group, time.monotonic(), sale=sale, bank=bank)
+    stone = (
+        source == stonegather.SOURCE
+        and stonegather.is_stone_walk(command)
+        and _cursor_stone_stander(cur)
+    )
+    why = _FOLLOWERS.held(
+        holder, command, group, time.monotonic(), sale=sale, bank=bank, stone=stone
+    )
     following = group is not None and group.follows
     if why:
         log.info("follower errand: %s", why)
-    elif following and followhold.passes_following(command, sale, bank):
+    elif following and followhold.passes_following(command, sale, bank, stone=stone):
         if quester_sale:
             log.info("questers: %s is grouped as a follower and sells with full bags", holder)
         elif lesson:
             log.info("guild jobs: %s is grouped as a follower and walks to its class quest "
                      "giver (%s)", holder, command)
+        elif stone:
+            log.info(
+                "raid stone: %s is grouped as a follower and walks to the meeting "
+                "stone (%s)",
+                holder,
+                command,
+            )
         else:
             log.info("seat bags: %s is grouped as a follower and walks to make bag room "
                      "(%s)", holder, command)
@@ -18067,16 +18095,36 @@ class Bridge(discord.Client):
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(
             seats, stone, walks, tries, allow_family=allow_family)
+        written = []
+        held = []
         for name in step.walkers:
             row_id = await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
                 "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
             if row_id:
                 pending.add(name)
-        _RAID_STONE_HELD[family] = set(step.names)
+                written.append(name)
+            else:
+                held.append(name)
+        _RAID_STONE_HELD[family] = set(step.names) - set(held)
         self._raid_stone_hold()
-        if step.walkers:
+        if written and not held:
             log.info("raid stone: %s: %s",
                      campaignqueue._family(family), step.why)
+        elif written and held:
+            log.info(
+                "raid stone: %s: %s (written: %s; held: %s)",
+                campaignqueue._family(family),
+                step.why,
+                ", ".join(written),
+                ", ".join(held),
+            )
+        elif held:
+            log.info(
+                "raid stone: %s: walk to the stone held for %s (no row written; "
+                "follower guard or module lacks stone_stander)",
+                campaignqueue._family(family),
+                ", ".join(held),
+            )
 
     async def _raid_stone_summon(self, step) -> dict:
         """Write one summon at the stone and wait for its answer."""
@@ -28390,6 +28438,9 @@ class Bridge(discord.Client):
         # said here, once (#2611).
         for holder, source, hold in plan.bag_holds:
             _say_retry_hold(self, "guild jobs", holder, source, hold)
+        # The seats left without a bag turn are named, uncapped (#3731).
+        for line in plan.bag_waits:
+            log.info("guild jobs: %s", line)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
             log.info("guild jobs: %s", line)
@@ -54023,7 +54074,8 @@ def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
                          if r.walk and r.action == classquest.ACTION and r.name in names])
                 if window is not None:
                     out[family] = window
-    except pymysql.err.MySQLError:
+    except Exception:
+        # An optional step never costs the pass its plan.
         log.exception("class window: the windows could not be read; no family member "
                       "walks further than the ordinary gap this pass")
         return {}
@@ -54031,16 +54083,22 @@ def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
 
 
 def _note_class_trip(step, now: float) -> None:
-    """A family member set off on a class quest walk inside its window."""
-    seen = _CLASS_OPEN.get(step.holder)
-    spot = getattr(step.move, "spot", None)
-    if (seen is None or spot is None or step.walk is None
-            or step.action != classquest.ACTION):
+    """A family member set off on a class quest walk inside its window. One that
+    cannot be noted is no trip: the step goes on and nothing waits for it."""
+    try:
+        seen = _CLASS_OPEN.get(step.holder)
+        spot = getattr(step.move, "spot", None)
+        if (seen is None or spot is None or step.walk is None
+                or step.action != classquest.ACTION):
+            return
+        seconds = min(seen.window.left, classwindow.trip_seconds(
+            familyclass._yards(seen.member, spot), seen.window))
+        _CLASS_TRIPS[step.holder] = classwindow.Trip(
+            step.holder, seen.family, seen.window.kind, now + seconds, time.time())
+    except Exception:
+        log.exception("class window: %s's trip could not be noted; no run waits for it",
+                      step.holder)
         return
-    seconds = min(seen.window.left, classwindow.trip_seconds(
-        familyclass._yards(seen.member, spot), seen.window))
-    _CLASS_TRIPS[step.holder] = classwindow.Trip(
-        step.holder, seen.family, seen.window.kind, now + seconds, time.time())
     log.info("class window: %s sets off for its class quest (%s); it is given %d minutes",
              step.holder, seen.window.kind, int(seconds // 60))
 
@@ -54053,34 +54111,35 @@ def _class_trip_names(names) -> set:
 
 def _class_trips_now(names) -> list:
     """The trips of `names` that go on, read against the walk's own rows: one
-    that failed, or was answered with nobody to bring back, is forgotten."""
-    trips = classwindow.under_way(
-        list(_CLASS_TRIPS.values()), names, time.monotonic())
-    if not trips:
-        return []
+    that failed, or was answered with nobody to bring back, is forgotten. Trips
+    that cannot be read are no trips: nothing waits for them."""
     going = []
-    with _connect() as conn, conn.cursor() as cur:
-        for trip in trips:
-            cur.execute(classwindow.TRIP_ROW_SQL, (
-                trip.name, guildjobs.source_for(classquest.ACTION, trip.name),
-                guildjobs.source_for(classquest.ACTION + "-walk", trip.name),
-                int(trip.began)))
-            if classwindow.over(trip, cur.fetchone()):
-                _CLASS_TRIPS.pop(trip.name, None)
-                log.info("class window: %s's class quest step is over", trip.name)
-            else:
-                going.append(trip)
+    try:
+        trips = classwindow.under_way(
+            list(_CLASS_TRIPS.values()), names, time.monotonic())
+        if not trips:
+            return []
+        with _connect() as conn, conn.cursor() as cur:
+            for trip in trips:
+                cur.execute(classwindow.TRIP_ROW_SQL, (
+                    trip.name, guildjobs.source_for(classquest.ACTION, trip.name),
+                    guildjobs.source_for(classquest.ACTION + "-walk", trip.name),
+                    int(trip.began)))
+                if classwindow.over(trip, cur.fetchone()):
+                    _CLASS_TRIPS.pop(trip.name, None)
+                    log.info("class window: %s's class quest step is over", trip.name)
+                else:
+                    going.append(trip)
+    except Exception:
+        log.exception("class window: the trips could not be read; the run is not held")
+        return []
     return going
 
 
 def _class_trip_withholds(names, move) -> str:
     """Why the campaign planner's next run waits for a class quest trip, or ""
-    (classwindow.hold_line). An unread trip holds nothing."""
-    try:
-        return classwindow.hold_line(_class_trips_now(names), move, time.monotonic())
-    except pymysql.err.MySQLError:
-        log.exception("class window: the trips could not be read; the run is not held")
-        return ""
+    (classwindow.hold_line)."""
+    return classwindow.hold_line(_class_trips_now(names), move, time.monotonic())
 
 
 def _idle_family_members(facts) -> list:
@@ -60079,6 +60138,12 @@ def _quester_catalogue():
             creature_npc_entries=questers.creature_npc_entries,
             giving_objects=classquest.giving_objects,
         )
+        # The vendors of the items these quests ask for (#2002).
+        shops = _class_rows(
+            cur, "quester shops", questers.SHOP_SQL, "items",
+            {int(q.get("item%d" % n) or 0) for q in loaded.quests
+             for n in range(1, 7)} - {0},
+        ) if loaded is not None else []
     if loaded is None:
         return None
     (
@@ -60113,6 +60178,7 @@ def _quester_catalogue():
         links, chests, object_rows, conditions,
         summoner_rows=summoners,
         trigger_rows=triggers,
+        shop_rows=shops,
     )
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))

@@ -117,18 +117,18 @@ class WhenAWindowIsOpen(unittest.TestCase):
 
 class WhatFits(unittest.TestCase):
     def test_the_measured_hand_in_fits_the_half_hour(self):
-        # 4,465 yards at 7 a second with a third for bends is 14.2 minutes.
+        # 4,465 yards at 5 a second with a third for bends is 19.8 minutes.
         self.assertEqual(
-            int(classwindow.trip_seconds(HAND_IN_YARDS, RUN_WINDOW)), 5 * 60 + 850
+            int(classwindow.trip_seconds(HAND_IN_YARDS, RUN_WINDOW)), 5 * 60 + 1190
         )
         self.assertEqual(classwindow.refusal(HAND_IN_YARDS, RUN_WINDOW), "")
 
     def test_the_way_back_counts_after_a_missed_quorum(self):
-        # 4,973 yards: 15.8 minutes each way and five for the talk.
-        self.assertEqual(classwindow.refusal(GIVER_YARDS, quorum_window(37)), "")
-        why = classwindow.refusal(GIVER_YARDS, quorum_window(36))
-        self.assertIn("36 minutes there and back", why)
-        self.assertIn("has 36 left", why)
+        # 4,973 yards: 22.1 minutes each way and five for the talk.
+        self.assertEqual(classwindow.refusal(GIVER_YARDS, quorum_window(50)), "")
+        why = classwindow.refusal(GIVER_YARDS, quorum_window(49))
+        self.assertIn("49 minutes there and back", why)
+        self.assertIn("has 49 left", why)
 
     def test_a_way_that_is_too_long_for_the_half_hour_is_named(self):
         why = classwindow.refusal(9711.0, RUN_WINDOW)
@@ -295,6 +295,22 @@ class TheBridgeReadsTheWindows(BridgeTest):
         ):
             self.assertEqual(bridge._class_windows({"Boss": {"Boss"}}, {}, []), {})
 
+    def test_a_window_that_throws_leaves_the_pass_its_plan(self):
+        for broken in ("ordered_first", "after_run"):
+            with (
+                self.subTest(broken=broken),
+                mock.patch.object(classwindow, broken, side_effect=TypeError("odd")),
+                self.assertLogs(bridge.log, "ERROR"),
+            ):
+                near = member(name="Dwarf", follows=True, free_slots=9)
+                idle, _holds = self.state(near, errands=())
+                self.assertEqual([m.name for m in idle], ["Dwarf", "Boss"])
+                self.assertEqual([m.class_window for m in idle], [None, None])
+                plan = guildjobs.plan(
+                    [], classes=book(), family_members=idle, now=1000.0, far_slots=None
+                )
+                self.assertIn("Dwarf", [s.holder for s in plan.steps])
+
     def state(self, m, errands=("Dwarf", "Boss"), leader_map=0):
         self.database(run_age=90)
         roster = [
@@ -339,11 +355,11 @@ class TheTrip(BridgeTest):
         now = bridge.time.monotonic()
         with self.assertLogs(bridge.log, "INFO") as said:
             bridge._note_class_trip(step, now)
-        self.assertIn("it is given 19 minutes", said.output[0])
+        self.assertIn("it is given 24 minutes", said.output[0])
         return bridge._CLASS_TRIPS["Dwarf"].until - now
 
     def test_it_lasts_as_long_as_the_way_takes(self):
-        self.assertAlmostEqual(self.set_off(), 5 * 60 + 850, delta=1)
+        self.assertAlmostEqual(self.set_off(), 5 * 60 + 1190, delta=1)
 
     def test_a_step_with_no_window_is_no_trip(self):
         step, _doing, _note = guildjobs.class_step(member(), book(), [], CAP)
@@ -359,7 +375,7 @@ class TheTrip(BridgeTest):
         walking = {"source": "guildjobs:classquest-walk:Dwarf", "status": "verifying"}
         why = self.held(walking)
         self.assertIn("Dwarf on a class quest step", why)
-        self.assertIn("at most 20 more minute(s)", why)
+        self.assertIn("at most 25 more minute(s)", why)
 
     def test_a_raid_and_an_ordered_run_never_wait(self):
         self.set_off()
@@ -381,6 +397,25 @@ class TheTrip(BridgeTest):
                 self.set_off()
                 self.assertEqual(self.held(row), "")
                 self.assertEqual(bridge._CLASS_TRIPS, {})
+
+    def test_a_trip_that_cannot_be_noted_or_read_is_no_trip(self):
+        m = member(class_window=RUN_WINDOW, free_slots=9, **FAR)
+        bridge._CLASS_OPEN["Dwarf"] = bridge._ClassOpen(RUN_WINDOW, "Boss", m, True)
+        step, _doing, _note = guildjobs.class_step(m, book(), [], CAP)
+        with (
+            mock.patch.object(
+                classwindow, "trip_seconds", side_effect=TypeError("odd")
+            ),
+            self.assertLogs(bridge.log, "ERROR"),
+        ):
+            bridge._note_class_trip(step, 0.0)
+        self.assertEqual(bridge._CLASS_TRIPS, {})
+        self.set_off()
+        with (
+            mock.patch.object(classwindow, "over", side_effect=TypeError("odd")),
+            self.assertLogs(bridge.log, "ERROR"),
+        ):
+            self.assertEqual(self.held(None), "")
 
     def test_after_a_missed_quorum_the_way_back_is_waited_for_too(self):
         answered = {"source": "guildjobs:classquest:Bork", "status": "delivered"}
