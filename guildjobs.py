@@ -502,9 +502,14 @@ SEAT_DUE_MIN_SALES = 3
 SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_ACTION})
 SEAT_BAG_STEPS_PER_GUILD = 6
 # Honor-bought raid combat potions (18839 / 18841, #2425): at most 6 buyers per
-# guild per pass, only in the faction's honor-vendor capital city.
+# guild per pass, on the continent of the faction's honor vendor.
 HONOR_POTION_ACTION = "honor-potion"
 HONOR_POTION_STEPS_PER_GUILD = 6
+# A seat outside the vendor's city makes the walk only for this many potions.
+HONOR_POTION_WALK_FOR = 5
+# Free slots the buy leaves. Less than SEAT_BAG_FLOOR, which is room for the
+# raid's loot: a seat with fewer potions than it needs has a use for the slot.
+HONOR_POTION_FREE = 2
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
 # Free slots a member keeps when it takes a gift out of its bank.
@@ -3011,12 +3016,23 @@ def flightpoint_step(m, recent, cap, far=None):
     )
 
 
-def honor_potion_step(m, recent, cap):
-    """Buy Combat Healing (18839) and Combat Mana (18841) potions for honor
-    while a raid seat stands in its faction's honor-vendor capital city (#2425).
+def _honor_potion_walk(m, cap) -> bool:
+    """Whether a seat outside the vendor's city may walk to it: on its own, and
+    with the cap the module asks for a walk that long."""
+    if m.grouped or not _free_alone(m):
+        return False
+    return float(cap) > guildroute.TRAINER_WALK_YARDS
 
-    Never crosses a continent, never pulls a seat off a class quest, attunement,
-    or raid, and keeps free bag slots at or above SEAT_BAG_FLOOR.
+
+def honor_potion_step(m, recent, cap, far=None):
+    """Buy Combat Healing (18839) and Combat Mana (18841) potions for honor from
+    the faction's honor vendor, for a raid seat on that vendor's continent
+    (#2425). They bind and a character holds ten of each, so every seat goes for
+    itself and fills up at once.
+
+    Never crosses a continent and never pulls a seat off a class quest,
+    attunement, or raid. A walk from outside the vendor's city takes one of the
+    realm's far walk slots (`far`), and each one that fails doubles the wait.
     """
     if m.role != RAIDER or not m.eligible or not m.online or not m.alive or m.in_combat:
         return None
@@ -3025,9 +3041,12 @@ def honor_potion_step(m, recent, cap):
     if _cooling(m, HONOR_POTION_ACTION, recent):
         return None
     vendor = raidsupply.HONOR_POTION_VENDORS.get(guildlevel.side_of(m.race))
-    if not vendor:
+    if not vendor or m.map_id != vendor["map_id"]:
         return None
-    if m.map_id != vendor["map_id"] or m.zone_id != vendor["zone_id"]:
+    in_city = m.zone_id == vendor["zone_id"]
+    if not in_city and not _honor_potion_walk(m, cap):
+        return None
+    if _walk_cooling(m.name, recent, HONOR_POTION_ACTION):
         return None
     have_heal = sum(m.count(e) for e in raidsupply.HEALING_POTIONS)
     need_heal = max(0, raidsupply.HONOR_POTION_TARGET - have_heal)
@@ -3043,12 +3062,16 @@ def honor_potion_step(m, recent, cap):
     if not buys:
         return None
     new_slots = sum(1 for entry, _ in buys if m.count(entry) == 0)
-    if int(m.free_slots) - new_slots < SEAT_BAG_FLOOR:
+    if int(m.free_slots) - new_slots < HONOR_POTION_FREE:
         return None
     total_count = sum(n for _, n in buys)
+    if not in_city and total_count < HONOR_POTION_WALK_FOR:
+        return None
     need_honor = total_count * raidsupply.HONOR_POTION_PRICE_HONOR
     need_copper = total_count * raidsupply.HONOR_POTION_PRICE_COPPER
     if int(m.honor or 0) < need_honor or int(m.money or 0) < need_copper:
+        return None
+    if not in_city and far is not None and not far.take(m.name):
         return None
     rows = tuple(
         guildcorps.Row(
@@ -3093,12 +3116,12 @@ def honor_potion_step(m, recent, cap):
 
 
 def raid_seat_step(m, recent, cap, far=None):
-    """The flight point Thorium Point, Molten Core attunement, then capital
-    honor combat potions (#2425)."""
+    """The flight point Thorium Point, Molten Core attunement, then honor combat
+    potions (#2425)."""
     return (
         flightpoint_step(m, recent, cap, far)
         or attune_step(m, recent, cap, far)
-        or honor_potion_step(m, recent, cap)
+        or honor_potion_step(m, recent, cap, far)
     )
 
 
@@ -14670,11 +14693,11 @@ PVP_STEPS_PER_GUILD = 10
 PVP_WALK_BACKOFF_MINUTES = 60
 
 
-def pvp_walk_cooldown(name, recent) -> int:
-    """Minutes to wait after this member's failed walks to a PvP vendor, 0
-    when its newest such walk did not fail."""
+def pvp_walk_cooldown(name, recent, action=pvpgear.ACTION) -> int:
+    """Minutes to wait after this member's failed walks to an honor vendor for
+    `action`, 0 when its newest such walk did not fail."""
     rows = sorted(
-        (r for r in recent or () if r.name == name and r.action == pvpgear.ACTION
+        (r for r in recent or () if r.name == name and r.action == action
          and r.walk),
         key=lambda r: int(r.age_minutes),
     )  # fmt: skip
@@ -14688,10 +14711,10 @@ def pvp_walk_cooldown(name, recent) -> int:
     return min(PVP_WALK_BACKOFF_MINUTES * 2 ** (failed - 1), TRAIN_BACKOFF_CAP_MINUTES)
 
 
-def _pvp_walk_cooling(name, recent) -> bool:
-    minutes = pvp_walk_cooldown(name, recent)
+def _walk_cooling(name, recent, action=pvpgear.ACTION) -> bool:
+    minutes = pvp_walk_cooldown(name, recent, action)
     return any(
-        r.name == name and r.action == pvpgear.ACTION and r.walk
+        r.name == name and r.action == action and r.walk
         and int(r.age_minutes) < minutes
         for r in recent or ()
     )  # fmt: skip
@@ -14822,7 +14845,7 @@ def _pvp_first(
         return None, "", False
     if _cooling(m, pvpgear.ACTION, recent):
         return None, "", False
-    if move.kind == pvpgear.BUY and _pvp_walk_cooling(m.name, recent):
+    if move.kind == pvpgear.BUY and _walk_cooling(m.name, recent):
         return None, "", False
     if move.kind == pvpgear.BUY and buy_room_short(m, pvpgear.ACTION, recent):
         return _pvp_room(m, aim, recent, cap, kept, book, crafters, master)

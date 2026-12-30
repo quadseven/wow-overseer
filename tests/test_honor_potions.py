@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
+import classquest
 import guildjobs
 import itemplan
 import raidsupply
-from test_guildjobs import member
+from test_guildjobs import member, stack
 
 
 def _seat(
@@ -23,6 +25,7 @@ def _seat(
     money: int = 50000,
     carried=(),
     guild: str = "GuildA",
+    grouped: bool = False,
 ):
     return member(
         name,
@@ -38,18 +41,26 @@ def _seat(
         honor=honor,
         money=money,
         carried=tuple(carried),
+        grouped=grouped,
     )
 
 
+def _away(name: str, **over):
+    """A Horde seat in Tanaris: Orgrimmar's continent, far from its vendor."""
+    seat = _seat(name, zone_id=440, **{k: v for k, v in over.items() if k == "carried"})
+    rest = {k: v for k, v in over.items() if k != "carried"}
+    return replace(seat, x=-7000.0, y=-3700.0, **rest)
+
+
 class HonorPotionStepTests(unittest.TestCase):
-    def test_horde_warrior_in_orgrimmar_buys_five_combat_healing_potions(self):
+    def test_horde_warrior_in_orgrimmar_buys_ten_combat_healing_potions(self):
         m = _seat("Bram", race=2, class_id=1, map_id=1, zone_id=1637, free_slots=9)
         step = guildjobs.honor_potion_step(m, (), 20000)
         self.assertIsNotNone(step)
         self.assertEqual(guildjobs.HONOR_POTION_ACTION, step.action)
         self.assertEqual("walk-to-vendor item:18839 max:20000", step.walk.command)
         self.assertEqual(
-            ("entry:18839 count:5 max:5000 honor:5",),
+            ("entry:18839 count:10 max:10000 honor:10",),
             tuple(r.command for r in step.rows),
         )
         self.assertEqual("Brave Stonehide", step.goal)
@@ -60,8 +71,8 @@ class HonorPotionStepTests(unittest.TestCase):
         self.assertIsNotNone(step)
         self.assertEqual(
             (
-                "entry:18839 count:5 max:5000 honor:5",
-                "entry:18841 count:5 max:5000 honor:5",
+                "entry:18839 count:10 max:10000 honor:10",
+                "entry:18841 count:10 max:10000 honor:10",
             ),
             tuple(r.command for r in step.rows),
         )
@@ -86,23 +97,89 @@ class HonorPotionStepTests(unittest.TestCase):
             )
         )
 
-    def test_respects_bag_floor_honor_and_gold(self):
-        # At floor (8) needing 1 new slot -> refused.
+    def test_never_crosses_a_continent(self):
+        # A Horde seat in the Eastern Kingdoms, an Alliance seat in Kalimdor.
+        for seat in (
+            _seat("East", race=2, map_id=0, zone_id=1519),
+            _seat("West", race=1, map_id=1, zone_id=1637),
+        ):
+            self.assertIsNone(guildjobs.honor_potion_step(seat, (), 20000))
+
+    def test_a_seat_elsewhere_on_the_vendors_continent_walks_there(self):
+        far = classquest.FarSlots(1)
+        step = guildjobs.honor_potion_step(_away("Tanaris"), (), 20000, far)
+        self.assertEqual("walk-to-vendor item:18839 max:20000", step.walk.command)
+        self.assertEqual({"Tanaris"}, far.holders)
+
+    def test_a_far_walk_waits_for_a_free_slot_and_a_far_cap(self):
+        full = classquest.FarSlots(0)
         self.assertIsNone(
-            guildjobs.honor_potion_step(_seat("Full", free_slots=8), (), 600)
+            guildjobs.honor_potion_step(_away("Tanaris"), (), 20000, full)
         )
-        # Priest at 9 needing 2 new slots -> would drop to 7 (< 8) -> refused.
+        # The module takes no walk of that length under the near cap.
+        self.assertIsNone(guildjobs.honor_potion_step(_away("Tanaris"), (), 600))
+
+    def test_a_seat_in_a_group_buys_in_the_city_and_walks_nowhere(self):
         self.assertIsNone(
-            guildjobs.honor_potion_step(
-                _seat("Tight", class_id=5, free_slots=9), (), 600
+            guildjobs.honor_potion_step(_away("Led", grouped=True), (), 20000)
+        )
+        self.assertIsNone(
+            guildjobs.honor_potion_step(_away("Led", follows=True), (), 20000)
+        )
+        self.assertIsNotNone(
+            guildjobs.honor_potion_step(_seat("Led", grouped=True), (), 20000)
+        )
+
+    def test_a_far_walk_is_not_made_for_a_few_potions(self):
+        def step(maker, held):
+            carried = (stack(1, raidsupply.COMBAT_HEALING, held, 1, 0),)
+            return guildjobs.honor_potion_step(
+                maker("Half", carried=carried), (), 20000
             )
+
+        self.assertIsNone(step(_away, 6))
+        self.assertIsNotNone(step(_away, 5))
+        self.assertEqual(
+            ("entry:18839 count:4 max:4000 honor:4",),
+            tuple(r.command for r in step(_seat, 6).rows),
         )
-        # Short on honor or copper -> refused.
+        self.assertIsNone(step(_seat, 10))
+
+    def test_a_failed_walk_doubles_the_wait(self):
+        def rows(*ages):
+            return tuple(
+                guildjobs.Recent(
+                    "Tanaris", guildjobs.HONOR_POTION_ACTION, age, "error", walk=True
+                )
+                for age in ages
+            )
+
+        def step(recent):
+            return guildjobs.honor_potion_step(_away("Tanaris"), recent, 20000)
+
+        self.assertIsNone(step(rows(59)))
+        self.assertIsNotNone(step(rows(60)))
+        self.assertIsNone(step(rows(60, 200)))
+        self.assertIsNotNone(step(rows(120, 200)))
+
+    def test_two_free_slots_are_left(self):
+        def step(free, **over):
+            return guildjobs.honor_potion_step(
+                _seat("Bags", free_slots=free, **over), (), 20000
+            )
+
+        self.assertIsNone(step(2))
+        self.assertIsNotNone(step(3))
+        # A priest needs a slot for each kind.
+        self.assertIsNone(step(3, class_id=5))
+        self.assertIsNotNone(step(4, class_id=5))
+
+    def test_a_seat_short_of_honor_or_gold_does_not_buy(self):
         self.assertIsNone(
-            guildjobs.honor_potion_step(_seat("NoHonor", honor=4), (), 600)
+            guildjobs.honor_potion_step(_seat("NoHonor", honor=9), (), 600)
         )
         self.assertIsNone(
-            guildjobs.honor_potion_step(_seat("NoGold", money=4999), (), 600)
+            guildjobs.honor_potion_step(_seat("NoGold", money=9999), (), 600)
         )
 
     def test_at_most_six_buyers_per_guild_per_pass(self):
