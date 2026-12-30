@@ -20015,10 +20015,14 @@ class Bridge(discord.Client):
             report, [str(r.get("name") or "") for r in wearers])
         positions = await asyncio.to_thread(_fetch_positions, who)
         free_slots = await asyncio.to_thread(_fetch_free_slots, who)
-        # A holder on a mail run is asked first, so the cycle it arrives is the
-        # cycle its letter is written (#185, #2503).
+        # A holder on a mail run is asked first, then roster family members
+        # (#3745) so a family member standing at a mailbox is never cut off
+        # behind the GUILD_ROUTE_MAILBOX_CHECKS cap across both guilds.
+        family_set = frozenset(family)
         holders = list(dict.fromkeys(
             [h for h in self._guild_mail_runs if h in positions]
+            + [r.holder for r in report.routes
+               if r.holder in positions and r.holder in family_set]
             + [r.holder for r in report.routes if r.holder in positions]))
         at_mailbox = await asyncio.to_thread(
             _holders_at_mailbox, holders[:GUILD_ROUTE_MAILBOX_CHECKS], positions)
@@ -20130,10 +20134,21 @@ class Bridge(discord.Client):
         routes, notes = gearroutingexec.walkable(waiting, busy=busy, held=held)
         _log_capped("gear routing", notes)
         own = sorted((await asyncio.to_thread(_protected_guids)).values())
+        roster_names = sorted(name for name in family_of if name)
+        busy_leaders = set(busy)
+        for cohort in townslot.other_cohorts(
+            rows, (), raidteams.quester_names()
+        ):
+            slot_key = None if cohort.leader in own else cohort.key
+            if self._cohort_town_slot(slot_key).holder:
+                busy_leaders.add(cohort.leader)
         await self._walk_route_holders(
             routes, own, family_only=False,
             per_day=GEAR_ROUTING_WALKS_PER_DAY,
-            per_pass=GEAR_ROUTING_WALKS_PER_PASS)
+            per_pass=GEAR_ROUTING_WALKS_PER_PASS,
+            busy_leaders=frozenset(busy_leaders),
+            priority_names=roster_names,
+            via_leader=True)
 
     async def _gear_fetch_pass(self, result, fetch: bool = True) -> None:
         """Bring a waiting route's two guild bots together at a mailbox (#2503).
@@ -20273,7 +20288,10 @@ class Bridge(discord.Client):
     async def _walk_route_holders(self, waiting: list, family_names: list,
                                   escort=None, family_only: bool = True,
                                   per_day: int = guildroute.MAIL_RUNS_PER_DAY,
-                                  per_pass: int | None = None) -> None:
+                                  per_pass: int | None = None,
+                                  busy_leaders=frozenset(),
+                                  priority_names=None,
+                                  via_leader: bool = False) -> None:
         """Walk a waiting route's holder to the nearest mailbox (#185).
 
         guildroute.plan_mail_runs decides who walks, within its bounds: one
@@ -20294,11 +20312,18 @@ class Bridge(discord.Client):
         ]
         if not waiting:
             return
-        holders = list(dict.fromkeys(r.holder for r in waiting))
+        if priority_names:
+            roster_set = set(priority_names)
+            holders = list(dict.fromkeys(
+                [r.holder for r in waiting if r.holder in roster_set]
+                + [r.holder for r in waiting]))
+        else:
+            holders = list(dict.fromkeys(r.holder for r in waiting))
         holders = holders[:GUILD_ROUTE_MAILBOX_CHECKS]
         row_walks = now >= self._mail_walk_unsupported_until
         walkers = await asyncio.to_thread(
-            _route_walkers, holders, family_names, row_walks, escort
+            _route_walkers, holders, family_names, row_walks, escort,
+            busy_leaders=busy_leaders, via_leader=via_leader,
         )
         posted = max(
             await asyncio.to_thread(_route_letters_today),
@@ -49987,37 +50012,138 @@ def _holders_at_mailbox(holders: list, positions: dict) -> set:
 
 # A holder's fresh snapshot row, with what a mail run is gated on (#185).
 _ROUTE_WALKER_SQL = (
-    "SELECT name, map_id, zone_id, pos_x, pos_y, pos_z, in_combat "
+    "SELECT name, map_id, zone_id, pos_x, pos_y, pos_z, in_combat, health "
     "FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
 
+# Maximum distance between a roster follower and its leader to let the leader
+# walk the follower to a mailbox (#3745).
+FOLLOWER_BESIDE_LEADER_YARDS = 100.0
+NOT_BESIDE_LEADER = "not beside its leader"
+
+
+def _holder_beside_leader(holder_state, leader_state,
+                          max_yards: float = FOLLOWER_BESIDE_LEADER_YARDS) -> bool:
+    """Whether `holder_state` is alive, out of combat, on the same map as
+    `leader_state`, and within `max_yards` of it (#3745)."""
+    if not holder_state or not leader_state:
+        return False
+    try:
+        health = holder_state.get("health")
+        if health is None or int(health) <= 0:
+            return False
+        if bool(int(holder_state.get("in_combat") or 0)):
+            return False
+        h_map = int(holder_state["map_id"])
+        l_map = int(leader_state["map_id"])
+        hx = float(holder_state["pos_x"])
+        hy = float(holder_state["pos_y"])
+        lx = float(leader_state["pos_x"])
+        ly = float(leader_state["pos_y"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if h_map != l_map:
+        return False
+    return math.hypot(hx - lx, hy - ly) <= float(max_yards)
+
+
+def _busy_family_leaders(leaders: list) -> set:
+    """Leaders currently owned by a town errand, dungeon run, or raid (#3745).
+
+    Fails closed (returns all `leaders`) when `overseer_roster` cannot be read
+    so a follower mail walk never fights an active town trip, run, or raid.
+    """
+    names = [str(n) for n in leaders or () if str(n)]
+    if not names:
+        return set()
+    marks = ",".join(["%s"] * len(names))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT name, job, travel_npc FROM overseer_roster "  # noqa: S608
+                "WHERE name IN (%s)" % marks,
+                names,
+            )
+            rows = list(cur.fetchall())
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("guild route: leader jobs unreadable; holding follower walks")
+        return set(names)
+    busy = set()
+    seen = set()
+    for row in rows:
+        name = str(row.get("name") or "")
+        seen.add(name)
+        travel_npc = str(row.get("travel_npc") or "").strip()
+        job = str(row.get("job") or "").strip().lower()
+        if travel_npc or job.startswith(("dungeon", "raid", "run")):
+            busy.add(name)
+    for name in names:
+        if name not in seen:
+            busy.add(name)
+    return busy
+
 
 def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
-                   escort=None, row_walkers=frozenset()) -> dict:
+                   escort=None, row_walkers=frozenset(),
+                   busy_leaders=frozenset(), via_leader: bool = False) -> dict:
     """holder -> guildroute.Walker; guildroute decides everything.
 
     Which roster family each holder leads comes from the same roster read the
-    town slot uses (`townslot.other_cohorts`). The nearest mailbox is only
-    looked up for a holder that can be walked at all: a roster leader, or a
-    bot off the roster while `row_walks` says the worldserver can walk one
-    (#185). A roster follower costs no spawn read.
+    town slot uses (`townslot.other_cohorts`). When `via_leader=True`, a
+    roster follower may be walked by its family's leader only when that
+    leader is idle (no town errand, dungeon run, or raid) and the follower is
+    alive, out of combat, and beside the leader on the same map (#3745). When
+    `via_leader=False` (default for all other callers), behavior matches the
+    original contract: own family is left out and followers stay NOT_LEADING.
     """
     if not holders and not escort:
         return {}
     rows = _roster_cohort_rows()
     roster = {str(row.get("name") or "") for row in rows}
-    leader_of = {
-        cohort.leader: cohort.key
-        for cohort in townslot.other_cohorts(rows, family_names,
-                                             raidteams.quester_names())
-    }
+    if via_leader:
+        own_set = {str(n) for n in family_names or ()}
+        all_cohorts = townslot.other_cohorts(rows, (), raidteams.quester_names())
+        leader_of = {}
+        member_leader = {}
+        for cohort in all_cohorts:
+            # Primary family uses cohort "" (slot_for(None)); other families use cohort.key.
+            cohort_key = "" if cohort.leader in own_set else cohort.key
+            leader_of[cohort.leader] = cohort_key
+            for member in cohort.names:
+                member_leader[member] = cohort.leader
+    else:
+        leader_of = {
+            cohort.leader: cohort.key
+            for cohort in townslot.other_cohorts(rows, family_names,
+                                                 raidteams.quester_names())
+        }
+        member_leader = {}
     if escort:
         escort_leader, escort_cohort = escort
         leader_of[escort_leader] = escort_cohort
         query_names = list(dict.fromkeys([*holders, escort_leader]))
+        owned_leaders = set(busy_leaders or ())
+    elif via_leader:
+        escort_leader = ""
+        follower_leaders = sorted({
+            member_leader[h] for h in holders
+            if h in member_leader and h not in leader_of
+        })
+        owned_leaders = set(busy_leaders or ())
+        if follower_leaders:
+            owned_leaders |= _busy_family_leaders(follower_leaders)
+        walker_names = [
+            member_leader[h]
+            if (h in member_leader and h not in leader_of
+                and member_leader[h] not in owned_leaders)
+            else h
+            for h in holders
+        ]
+        query_names = list(dict.fromkeys([*holders, *walker_names]))
     else:
         escort_leader = ""
+        owned_leaders = set()
         query_names = list(holders)
     sql = _ROUTE_WALKER_SQL % ",".join(["%s"] * len(query_names))
     with _connect() as conn, conn.cursor() as cur:
@@ -50031,7 +50157,28 @@ def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
         states = {row["name"]: dict(row) for row in cur.fetchall()}
     out = {}
     for holder in holders:
-        walker_name = escort_leader or holder
+        if escort_leader:
+            walker_name = escort_leader
+        elif (via_leader and holder in member_leader
+              and holder not in leader_of
+              and member_leader[holder] not in owned_leaders):
+            leader = member_leader[holder]
+            holder_state = states.get(holder)
+            if not _holder_beside_leader(holder_state, states.get(leader)):
+                try:
+                    h_map = int(holder_state["map_id"]) if holder_state else None
+                except (KeyError, TypeError, ValueError):
+                    h_map = None
+                out[holder] = guildroute.Walker(
+                    name=holder,
+                    map_id=h_map,
+                    in_combat=bool(int((holder_state or {}).get("in_combat") or 0)),
+                    unwalkable=NOT_BESIDE_LEADER,
+                )
+                continue
+            walker_name = leader
+        else:
+            walker_name = holder
         state = states.get(walker_name)
         walkable = walker_name in leader_of or (
             row_walks and (walker_name not in roster or walker_name in row_walkers)
