@@ -14405,7 +14405,12 @@ def _use_rows(m, move, cap) -> tuple:
 
 def _rows_after_talk(m, move, cap) -> tuple:
     """The walk to the quest's ender and the hand-in there, in the same visit as
-    the talk that completes it (#4431). () for every other use."""
+    the talk that completes it (#4431), or the talk with the spirit a use brings.
+    () for every other use."""
+    if move.use.verb == classquest.USE_HERE and move.use.quest:
+        source = source_for(classquest.ACTION, m.name)
+        spoken = classquest.talk_command(move.use.quest)
+        return (guildcorps.Row("quest", spoken, "", source),)
     ender = move.use.ender if move.use.verb == classquest.TALK else None
     if ender is None or int(ender.map_id) != int(move.spot.map_id):
         return ()

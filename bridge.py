@@ -30616,6 +30616,9 @@ class Bridge(discord.Client):
         if classuse.is_use_row(row.command):
             went = await self._class_use_row(step, row, cap)
             rest = jobwalks.rows_after(step, row)
+            if went and rest and classuse.is_talk_row(rest[0].command):
+                await self._hear_the_spirit(step, rest[0], cap)
+                return False
             if went and rest and classuse.is_talk_row(row.command):
                 # The hand-in of a quest that was heard out, with its own walk
                 # (guildjobs._rows_after_talk).
@@ -30868,6 +30871,9 @@ class Bridge(discord.Client):
                     await self._class_rewalk(step, cap)
                 return True
             if classuse.is_talk_row(row.command):
+                if classuse.walks_up(answer):
+                    await asyncio.sleep(classuse.SPIRIT_WAIT_SECONDS)
+                    continue
                 self._talk_failed(step, answer, verdict)
                 return False
             if verdict.state == classuse.UNSUPPORTED:
@@ -30917,6 +30923,33 @@ class Bridge(discord.Client):
             else:
                 await asyncio.sleep(verdict.wait)
         return False
+
+    async def _hear_the_spirit(self, step, row, cap: float) -> None:
+        """Ask the talk with the spirit a use brings until it is heard: it rises
+        only when the fight is won. The walk back keeps the member at the place;
+        one that fights is refused it (#4431)."""
+        began = self._job_steps[step.holder] = time.monotonic()
+        answer, verdict = {}, None
+        while time.monotonic() - began < classuse.SPIRIT_SECONDS:
+            await asyncio.sleep(classuse.SPIRIT_WAIT_SECONDS)
+            if not classuse.walks_up(answer):
+                await self._class_rewalk(step, cap)
+            row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
+            if not row_id:
+                return
+            answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS) or {}
+            verdict = classuse.judge(
+                step.holder, answer.get("status"), answer.get("detail"),
+                answer.get("result"), command=row.command)
+            log.info("guild jobs: talk row %d for %s (%s): %s", row_id, step.holder,
+                     row.command, verdict.said)
+            if verdict.state in classuse.DONE:
+                self._class_use_streaks.done(step.holder, step.key)
+                return
+            if verdict.state == classuse.NEVER:
+                break
+        if verdict is not None and not classuse.walks_up(answer):
+            self._talk_failed(step, answer, verdict)
 
     def _talk_failed(self, step, answer, verdict) -> None:
         """A talk that did not complete its quest. It is not asked again in this

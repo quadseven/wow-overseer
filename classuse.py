@@ -102,6 +102,13 @@ STREAK_LIMIT = 9
 # A talk is asked once a step, and given up after this many that did not
 # complete the quest, whatever each one said (#4431).
 TALK_LIMIT = 3
+# A spirit that a use brings rises when the fight is won and stays two minutes:
+# the talk is asked every few seconds for this long, fight included.
+SPIRIT_SECONDS = 300.0
+SPIRIT_WAIT_SECONDS = 10.0
+# The module's words while it takes a member up to a creature that is near but
+# out of a dialogue's reach: on its way, so no failed talk.
+WALKS_UP = "walking up to the quest creature"
 
 
 class RefusalStreaks:
@@ -148,6 +155,11 @@ def is_use_row(command) -> bool:
         classquest.FLY_EYE,
         classquest.TALK,
     )
+
+
+def walks_up(answer) -> bool:
+    """Whether a talk row's answer says the member is walking up to it."""
+    return str((answer or {}).get("detail") or "") == WALKS_UP
 
 
 def is_talk_row(command) -> bool:
