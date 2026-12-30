@@ -342,10 +342,13 @@ def build_stacks(
     return out
 
 
-def _context(extras: Extras, verdicts) -> itemplan.Context:
+def _context(
+    extras: Extras, verdicts, verdict_keys: frozenset | None = None
+) -> itemplan.Context:
     return itemplan.Context(
         open_quest_items=extras.open_quest_items,
         gear_verdict=verdicts or {},
+        gear_verdict_keys=verdict_keys,
         market=extras.market or {},
         history_unread=bool(extras.history_unread),
         guild_free=extras.guild_free or {},
@@ -409,7 +412,8 @@ def banked_plan(
         room if extras.bank_free is not None else None,
         skills=extras.family_skills,
     )
-    ctx = _context(extras, _verdicts(extras, stacks, characters))
+    verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
+    ctx = _context(extras, verdicts, verdict_keys)
     plan_ = itemplan.plan(stacks, members, ctx)
     return plan_, list(zip(stacks, banked_rows, strict=True))
 
@@ -710,17 +714,25 @@ _ABSENT_NOTE = {
 }
 
 
+def _verdicts_and_keys(extras: Extras, stacks, characters):
+    """The gear verdicts and winning stack keys: given, or worked out from
+    worn gear and templates. `(None, None)` when they cannot be known."""
+    if extras.gear_verdict is not None:
+        return extras.gear_verdict, None
+    if extras.worn is None or extras.templates is None:
+        return None, None
+    bag = itemplan_data.verdict_rows(stacks, extras.templates, characters)
+    return itemplan_data.upgrade_verdict_selection(
+        extras.worn, bag, extras.drive_verdict
+    )
+
+
 def _verdicts(extras: Extras, stacks, characters):
     """The gear verdicts: given, or worked out from worn gear and templates.
 
     None when they cannot be known: worn gear or templates were not read.
     """
-    if extras.gear_verdict is not None:
-        return extras.gear_verdict
-    if extras.worn is None or extras.templates is None:
-        return None
-    bag = itemplan_data.verdict_rows(stacks, extras.templates, characters)
-    return itemplan_data.upgrade_verdicts(extras.worn, bag, extras.drive_verdict)
+    return _verdicts_and_keys(extras, stacks, characters)[0]
 
 
 def _missing(extras: Extras, verdicts=None) -> tuple:
@@ -865,8 +877,8 @@ def shadow(
         extras.bank_free,
         skills=extras.family_skills,
     )
-    verdicts = _verdicts(extras, stacks, characters)
-    ctx = _context(extras, verdicts)
+    verdicts, verdict_keys = _verdicts_and_keys(extras, stacks, characters)
+    ctx = _context(extras, verdicts, verdict_keys)
     plan_ = itemplan.plan(stacks, members, ctx)
     rows_by_key = {s.key: r for s, r in zip(stacks, rows, strict=True)}
     opinions = _opinions(rows, sales, keep_names, bank_keeps, clear)

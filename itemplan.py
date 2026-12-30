@@ -308,44 +308,47 @@ def disenchant_need(s) -> int | None:
 
 # Armor each class wears, by item level of the member (classic proficiencies).
 CLOTH, LEATHER, MAIL, PLATE, SHIELD = 1, 2, 3, 4, 6
-WARRIOR, PALADIN, HUNTER, ROGUE, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID = (
-    1,
-    2,
-    3,
-    4,
-    5,
-    7,
-    8,
-    9,
-    11,
-)
+(
+    WARRIOR,
+    PALADIN,
+    HUNTER,
+    ROGUE,
+    PRIEST,
+    DEATH_KNIGHT,
+    SHAMAN,
+    MAGE,
+    WARLOCK,
+    DRUID,
+) = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
 
 
 def preferred_armor(class_id: int, level: int) -> int:
-    """The armor type a class actually wants at a level."""
+    """The armor type a class actually wants at a level (0 for unknown class)."""
     if class_id in (PRIEST, MAGE, WARLOCK):
         return CLOTH
     if class_id in (ROGUE, DRUID):
         return LEATHER
     if class_id in (HUNTER, SHAMAN):
         return MAIL if level >= 40 else LEATHER
+    if class_id == DEATH_KNIGHT:
+        return PLATE
     if class_id in (WARRIOR, PALADIN):
         return PLATE if level >= 40 else MAIL
-    return CLOTH
+    return 0
 
 
 _SHIELD_CLASSES = frozenset({WARRIOR, PALADIN, SHAMAN})
-# Weapon subclass -> proficient classes (classic).
+# Weapon subclass -> proficient classes (classic + Death Knight).
 _WEAPON_CLASSES = {
-    0: {WARRIOR, PALADIN, HUNTER, SHAMAN},
-    1: {WARRIOR, PALADIN, HUNTER, SHAMAN},
+    0: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT, SHAMAN},
+    1: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT, SHAMAN},
     2: {WARRIOR, HUNTER, ROGUE},
     3: {WARRIOR, HUNTER, ROGUE},
-    4: {WARRIOR, PALADIN, ROGUE, PRIEST, SHAMAN, DRUID},
-    5: {WARRIOR, PALADIN, SHAMAN, DRUID},
-    6: {WARRIOR, PALADIN, HUNTER, DRUID},
-    7: {WARRIOR, PALADIN, HUNTER, ROGUE, MAGE, WARLOCK},
-    8: {WARRIOR, PALADIN, HUNTER},
+    4: {WARRIOR, PALADIN, ROGUE, PRIEST, DEATH_KNIGHT, SHAMAN, DRUID},
+    5: {WARRIOR, PALADIN, DEATH_KNIGHT, SHAMAN, DRUID},
+    6: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT, DRUID},
+    7: {WARRIOR, PALADIN, HUNTER, ROGUE, DEATH_KNIGHT, MAGE, WARLOCK},
+    8: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT},
     10: {WARRIOR, HUNTER, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID},
     13: {WARRIOR, HUNTER, ROGUE, SHAMAN, DRUID},
     15: {WARRIOR, HUNTER, ROGUE, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID},
@@ -460,6 +463,9 @@ class Context:
     open_quest_items: Mapping[str, frozenset] | None = None
     # (holder, entry) -> "wear" | "not better": the gear passes' own verdict.
     gear_verdict: Mapping[tuple, str] = field(default_factory=dict)
+    # Exact winning Stack.keys when per-slot/per-copy verdicts were chosen;
+    # None preserves the legacy (holder, entry) lookup for direct callers.
+    gear_verdict_keys: frozenset | None = None
     # entry -> (copper per unit, live listings). Absent means no price data.
     market: Mapping[int, tuple] = field(default_factory=dict)
     # True when auction history failed, or the whole price read did. The
@@ -698,16 +704,25 @@ def band_need(member: Member, stack: Stack) -> str | None:
 # Who wears what.
 
 
-def wearable(stack: Stack, member: Member) -> bool:
+def wearable(stack: Stack, member: Member, *, inventory_type: int = 0) -> bool:
+    if member.class_id <= 0:
+        return False
+    if stack.allowable_class > 0 and not _matches_class(
+        member.class_id, stack.allowable_class
+    ):
+        return False
     if stack.item_class == C_WEAPON:
         return member.class_id in _WEAPON_CLASSES.get(stack.subclass, ())
     if stack.item_class != C_ARMOR:
         return False
-    if stack.subclass == 0:  # rings, necklaces, trinkets
+    if stack.subclass == 0:  # rings, necklaces, trinkets, off-hand frills
         return True
-    if stack.subclass == SHIELD:
+    if inventory_type == 16:  # cloaks: any class
+        return True
+    if stack.subclass == SHIELD or inventory_type == 14:
         return member.class_id in _SHIELD_CLASSES
-    return stack.subclass == preferred_armor(member.class_id, member.level)
+    pref = preferred_armor(member.class_id, member.level)
+    return pref > 0 and stack.subclass == pref
 
 
 def wanted_by(stack: Stack, member: Member) -> str | None:
@@ -1112,7 +1127,12 @@ def _rule_bag(w: _World, s: Stack, me: Member):
 def _rule_gear_now(w: _World, s: Stack, me: Member):
     if not s.gear:
         return None
-    verdict = w.ctx.gear_verdict.get((s.holder, s.entry))
+    if w.ctx.gear_verdict_keys is not None:
+        if s.key not in w.ctx.gear_verdict_keys:
+            return None
+        verdict = "wear"
+    else:
+        verdict = w.ctx.gear_verdict.get((s.holder, s.entry))
     if verdict == "wear":
         return [
             _opt(
