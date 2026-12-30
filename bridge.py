@@ -8574,6 +8574,30 @@ def _reset_campaign_done(names: list) -> int:
     return reset
 
 
+def _post_run_job(names: list, default_source: str) -> tuple:
+    """(mode, source) to write when returning a family from a run or order.
+
+    When any member is at or below bag_pressure.TOWN_RUN_FREE_SLOTS, write
+    jobs.TOWN_RUN under TOWN_ERRAND_SOURCE at once instead of jobs.DEFAULT so
+    the module's quest drive never scatters the family during the gap before
+    the town-errand pass starts (#2117). If no errand starts on that pass,
+    _town_errand_release_orphans returns TOWN_ERRAND_SOURCE to jobs.DEFAULT.
+    """
+    if not names:
+        return jobs.DEFAULT, default_source
+    try:
+        free_slots = _fetch_free_slots(names)
+    except Exception:
+        log.exception(
+            "post-run bag check failed for %s; falling back to %s",
+            names, jobs.DEFAULT,
+        )
+        return jobs.DEFAULT, default_source
+    if bag_pressure.family_town_run_needed(free_slots):
+        return jobs.TOWN_RUN, TOWN_ERRAND_SOURCE
+    return jobs.DEFAULT, default_source
+
+
 def _apply_queue_move(
     move, names: list, family: str = "", claim_store=None
 ) -> str:
@@ -8590,15 +8614,21 @@ def _apply_queue_move(
     check was holding back (#217).
     """
     def _release_to_quest() -> None:
+        post_job = globals().get("_post_run_job")
+        target_job, target_source = (
+            post_job(names, campaignqueue.SOURCE)
+            if post_job is not None
+            else (jobs.DEFAULT, campaignqueue.SOURCE)
+        )
         current = _jobs_of(names)
         for name in names:
             job = (current.get(name) or "").strip().lower()
             if jobs.is_raid_job(job) and job != move.released_raid_job:
                 continue
             try:
-                _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
+                _insert_job(name, target_job, target_source)
             except Exception:
-                log.exception("queue: quest job insert failed for %s", name)
+                log.exception("queue: %s job insert failed for %s", target_job, name)
 
     if move.finish and not move.yield_to_raid:
         finish_sql = campaignqueue.FINISH_ITEM_SQL if move.acquired_item else campaignqueue.FINISH_SQL
@@ -9199,11 +9229,17 @@ def _pace_jobs(names: list, mode: str) -> int:
     family back to the campaign, which is not coming while it quests, so that
     one is taken here.
     """
+    post_job = globals().get("_post_run_job")
+    target_job, target_source = (
+        post_job(names, dungeonpace.JOB_SOURCE)
+        if mode == jobs.DEFAULT and post_job is not None
+        else (mode, dungeonpace.JOB_SOURCE)
+    )
     errand = globals().get("_town_errand_active")
     on_errand = bool(errand(names)) if errand is not None else False
     written = 0
     for name, job in _jobs_of(names).items():
-        if job == mode or job != jobs.TOWN_RUN and not jobs.is_dungeon_job(job):
+        if job == target_job or job != jobs.TOWN_RUN and not jobs.is_dungeon_job(job):
             continue
         source = _last_job_source(name) if job == jobs.TOWN_RUN else ""
         waiting = source == TOWN_FIRST_SOURCE or (
@@ -9211,10 +9247,10 @@ def _pace_jobs(names: list, mode: str) -> int:
         if not (jobs.is_dungeon_job(job) or waiting):
             continue
         try:
-            _insert_job(name, mode, dungeonpace.JOB_SOURCE)
+            _insert_job(name, target_job, target_source)
             written += 1
         except Exception:
-            log.exception("pace: %s job insert failed for %s", mode, name)
+            log.exception("pace: %s job insert failed for %s", target_job, name)
     return written
 
 
@@ -42671,18 +42707,24 @@ def _finish_family_carry(names: list) -> bool:
     active = _guild_run_members_out()
     if set(names) & active:
         return False
+    post_job = globals().get("_post_run_job")
+    target_job, target_source = (
+        post_job(names, familycarry.SOURCE)
+        if post_job is not None
+        else (jobs.DEFAULT, familycarry.SOURCE)
+    )
     with _connect() as conn, conn.cursor() as cur:
         holes = ",".join(["%s"] * len(names))
         cur.execute(
             "SELECT COUNT(*) AS n FROM overseer_command WHERE kind = 'job' "  # noqa: S608 - placeholders only
             "AND source = %s AND command = %s AND status IN ('pending', 'claimed') "
             "AND target_name IN (" + holes + ")",
-            (familycarry.SOURCE, jobs.DEFAULT, *names),
+            (target_source, target_job, *names),
         )
         if int((cur.fetchone() or {}).get("n") or 0):
             return False
     for name in names:
-        _insert_job(name, jobs.DEFAULT, familycarry.SOURCE)
+        _insert_job(name, target_job, target_source)
     return True
 
 
