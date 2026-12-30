@@ -543,7 +543,9 @@ def _fetch_fire_best() -> list:
         if not names:
             return []
         gear = _fetch_scored_gear(names) + _fetch_scored_gear(names, banked=True)
-        return firegift.best_rows(seats, _fetch_wearers(names), gear)
+        return firegift.best_rows(
+            seats, _fetch_wearers(names), gear, book=_jev_item_book()
+        )
     except Exception as exc:
         log.warning("fire gifts: the seats' own best pieces could not be read (%s); "
                     "the last list stands", exc)
@@ -27657,6 +27659,19 @@ class Bridge(discord.Client):
         for line in plan.class_instead:
             log.info("guild jobs: %s", line)
         self._log_class_ask_yields(members, plan.ask_yields)
+        other_busy = {
+            n
+            for kind, names in self._claims.walks.holders().items()
+            if kind != claims.RAID_ORDER
+            for n in names
+        } | set(self._job_steps)
+        muster_steps = guildjobs.muster_fire_steps(
+            members, facts["recent"], other_busy, cap
+        )
+        if muster_steps:
+            plan = dataclasses.replace(
+                plan, steps=tuple(plan.steps) + tuple(muster_steps)
+            )
         sale_walks = now >= self._job_walks_unsupported.get("sale", 0.0)
         started = self._start_guild_job_steps(plan, now, cap, sale_walks)
         await self._say_pvp_lines(plan, facts["recent"])
@@ -44689,10 +44704,42 @@ def _seat_bag_relief(members, cap):
         if pieces:
             members = seatbags.attach_gifts(
                 members, _FIRE_GIFTS["banked"], _fetch_banker_spots, cap, pieces)
+        mustering = _mustering_raid_seats()
+        if mustering:
+            own_banked = _muster_own_fire_banked(mustering)
+            if own_banked:
+                members = seatbags.attach_muster_fire(
+                    members, own_banked, _fetch_banker_spots, cap)
         return members, lines
     except Exception:
         log.exception("seat bags: the plan failed; the pass carries on without it")
         return list(members), ()
+
+
+def _muster_own_fire_banked(mustering: frozenset) -> set:
+    """(name, item_guid) pairs in personal banks for mustering MC tank/healer
+    seats whose own best fire set includes those banked pieces (#4750)."""
+    seats = {
+        name: role
+        for name, role in _fire_seat_roles().items()
+        if name in mustering
+    }
+    if not seats:
+        return set()
+    names = sorted(seats)
+    tanks = _fetch_shield_tanks(names)
+    wearers = {}
+    for row in _fetch_wearers(names):
+        wearer = equipscore.wearer_from_row(row, tanks)
+        if wearer is not None:
+            wearers[wearer.name] = wearer
+    return fireoutfit.own_banked(
+        seats,
+        wearers,
+        _fetch_scored_gear(names),
+        _fetch_scored_gear(names, banked=True),
+        book=_jev_item_book(),
+    )
 
 
 # A quester's own plan memo (#3995): the seats' memo is the guild job pass's,
@@ -47985,7 +48032,8 @@ def _fire_outfit_once() -> int:
         seats, wearers, _fetch_scored_gear(names),
         _fetch_scored_gear(names, banked=True),
         {row["name"]: bool(row["returning_gear"]) for row in holds},
-        _fetch_fire_asks(names))
+        _fetch_fire_asks(names),
+        book=_jev_item_book())
     wrote = 0
     try:
         for v in verdicts:
@@ -52319,7 +52367,8 @@ def _routing_report(family, wearers, gear_rows, bank_rows, barred, handed):
     try:
         gifts = firegift.plan(
             _fire_seat_roles(), wearers, gear_rows, _read_banked_fire(family),
-            keep_names=gearroutingread.KEEPS, handed=handed, barred=barred)
+            keep_names=gearroutingread.KEEPS, handed=handed, barred=barred,
+            book=_jev_item_book())
         _note_fire_gifts(gifts)
     except (pymysql.err.MySQLError, OSError):
         log.exception("fire gifts: not planned this pass")

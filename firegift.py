@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import armory
 import bag_pressure
 import disposition
 import equipscore
@@ -33,20 +34,22 @@ def _guid(row) -> int:
     return int(row["item_guid"])
 
 
-def _fire(row) -> int:
-    return int(row.get("fire_res") or 0)
+def _fire(row, book=None) -> int:
+    return armory.fire_resistance(row, book)
 
 
-def _best(role, wearer, rows) -> tuple:
+def _best(role, wearer, rows, book=None) -> tuple:
     """(guids, fire resistance) of the best set `rows` make for the seat."""
     usable = [row for row in rows if fireoutfit.fits(role, wearer, row)]
-    chosen = [row for _slot, row in equipscore.mc_fire_set(role, wearer, usable)]
-    return {_guid(row) for row in chosen}, sum(map(_fire, chosen))
+    chosen = [
+        row for _slot, row in equipscore.mc_fire_set(role, wearer, usable, book=book)
+    ]
+    return {_guid(row) for row in chosen}, sum(_fire(r, book) for r in chosen)
 
 
-def _free(row, held, handed, keep_names) -> bool:
+def _free(row, held, handed, keep_names, book=None) -> bool:
     return (
-        _fire(row) > 0
+        _fire(row, book) > 0
         and row.get("equipment_slot") is None
         and bag_pressure.item_binding(row) == disposition.BIND_ON_EQUIP
         and _guid(row) not in held
@@ -81,18 +84,26 @@ def _seated(seats, wearer_rows, rows) -> tuple:
     return wearers, owned
 
 
-def best_rows(seats, wearer_rows, rows) -> list:
+def best_rows(seats, wearer_rows, rows, book=None) -> list:
     """keep.from_rows rows for what each seat's own best set names."""
     wearers, owned = _seated(seats, wearer_rows, rows)
     return [
         {"character_name": name, "item_entry": 0, "item_guid": guid}
         for name, wearer in wearers.items()
-        for guid in _best(seats[name], wearer, owned[name])[0]
+        for guid in _best(seats[name], wearer, owned[name], book=book)[0]
     ]
 
 
 def plan(
-    seats, wearer_rows, gear, banked, *, keep_names=(), handed=frozenset(), barred=()
+    seats,
+    wearer_rows,
+    gear,
+    banked,
+    *,
+    keep_names=(),
+    handed=frozenset(),
+    barred=(),
+    book=None,
 ):
     """The Gifts for `seats`, name -> a fireplan.FIRE_TARGET key.
 
@@ -106,9 +117,9 @@ def plan(
     wearers, owned = _seated(seats, wearer_rows, rows)
     has, held = {}, set()
     for name, wearer in wearers.items():
-        guids, has[name] = _best(seats[name], wearer, owned[name])
+        guids, has[name] = _best(seats[name], wearer, owned[name], book=book)
         held |= guids
-    pool = [row for row in rows if _free(row, held, handed, keep_names)]
+    pool = [row for row in rows if _free(row, held, handed, keep_names, book=book)]
     pairs = [
         (row, name)
         for row in pool
@@ -121,15 +132,18 @@ def plan(
     def gain(row, name) -> int:
         if has[name] >= fireplan.FIRE_TARGET[seats[name]]:
             return 0
-        more = _best(seats[name], wearers[name], [*owned[name], row])[1]
+        more = _best(seats[name], wearers[name], [*owned[name], row], book=book)[1]
         return more - has[name]
 
     gains = {(_guid(row), name): gain(row, name) for row, name in pairs}
 
     def rank(pair) -> tuple:
         row, name = pair
-        share = has[name] / fireplan.FIRE_TARGET[seats[name]]
-        return -gains[_guid(row), name], share, name, _guid(row)
+        role = seats[name]
+        added = gains[_guid(row), name]
+        tier = 0 if role in (fireplan.MAIN_TANK, fireplan.TANK) else 1
+        share = has[name] / fireplan.FIRE_TARGET[role]
+        return added <= 0, tier, -added, share, name, _guid(row)
 
     routes = []
     while pairs:
