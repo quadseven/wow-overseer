@@ -59769,6 +59769,12 @@ def _quester_catalogue():
             creature_npc_entries=questers.creature_npc_entries,
             giving_objects=classquest.giving_objects,
         )
+        # The vendors of the items these quests ask for (#2002).
+        shops = _class_rows(
+            cur, "quester shops", questers.SHOP_SQL, "items",
+            {int(q.get("item%d" % n) or 0) for q in loaded.quests
+             for n in range(1, 7)} - {0},
+        ) if loaded is not None else []
     if loaded is None:
         return None
     (
@@ -59803,6 +59809,7 @@ def _quester_catalogue():
         links, chests, object_rows, conditions,
         summoner_rows=summoners,
         trigger_rows=triggers,
+        shop_rows=shops,
     )
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
