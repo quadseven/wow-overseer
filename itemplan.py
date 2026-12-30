@@ -516,6 +516,10 @@ class Context:
     # policy instead of judging "nobody wants it" on its own. None means the
     # policy is not wired in (a pure test), and the plan judges alone.
     loot_route: Callable | None = None
+    # True when auction.house_state judged the realm's house closed (#2605):
+    # no AUCTION route is emitted, and eligible uncommon/common recipes skip
+    # the two-failure auction loop and go straight to SELL_VENDOR.
+    house_closed: bool = False
 
 
 @dataclass(frozen=True)
@@ -859,8 +863,26 @@ def _certainly_useless(s: Stack) -> bool:
 
 
 def _listing_options(w: _World, s: Stack, rule: str, why: str, goal: str) -> list:
-    """List a real carried item, then use its vendor only after two failures."""
+    """List a real carried item, then use its vendor after two failures (or
+    immediately when the auction house is closed, for priced common/uncommon
+    non-Darkmoon items; #2605)."""
     if not s.tradable:
+        return []
+    if w.ctx.house_closed:
+        if (
+            s.sell > 0
+            and s.quality <= 2
+            and not bag_pressure.is_darkmoon(s.name)
+            and not s.name.startswith("Libram of ")
+        ):
+            return [
+                _opt(
+                    SELL_VENDOR,
+                    goal,
+                    "auction house is closed: vendor fallback without failed listings",
+                    rule,
+                )
+            ]
         return []
     failed = w.ctx.failed_listings.get((s.holder, s.entry), 0)
     if failed >= FAILED_LISTINGS_BEFORE_VENDOR:
@@ -1532,6 +1554,8 @@ def _surplus_material(w: _World, s: Stack, me: Member) -> list:
 
 
 def _market_options(w: _World, s: Stack, rule: str) -> list:
+    if w.ctx.house_closed:
+        return []
     quote = w.ctx.market.get(s.entry)
     if not quote or s.sell <= 0 or not s.tradable:
         return []
@@ -1741,8 +1765,12 @@ def _member_knows(w: _World, name: str, s: Stack) -> bool:
     return spells is not None and s.spell_id in spells
 
 
-def _within_next_skill_range(skill: int, rank: int) -> bool:
+def within_next_skill_range(skill: int, rank: int) -> bool:
+    """True when a crafter at `skill` can reach `rank` now or in the next skill tier."""
     return skill > 0 and rank <= range_top(skill) + RANGE
+
+
+_within_next_skill_range = within_next_skill_range
 
 
 def _matches_class(class_id: int, allowable_class: int) -> bool:
