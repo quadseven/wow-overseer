@@ -27054,7 +27054,9 @@ class Bridge(discord.Client):
         # A carried weapon that waits on a weapon skill (#793).
         weapons = await self._job_weapon_offers(members, facts["recent"])
         mail = await asyncio.to_thread(_job_mail_commands, members)
-        pvp = await self._job_pvp_moves(members, facts["recent"], busy)
+        pvp = await self._job_pvp_moves(
+            members, facts["recent"], busy,
+            facts.get("class_book") if spawn_walks else None)
         # The level step is a spawn walk too (guildlevel.py).
         leveling = (await asyncio.to_thread(_job_leveling, facts)
                     if spawn_walks else None)
@@ -27195,7 +27197,7 @@ class Bridge(discord.Client):
             return book.plain()
         return book
 
-    async def _job_pvp_moves(self, members, recent, busy=()) -> dict:
+    async def _job_pvp_moves(self, members, recent, busy=(), classes=None) -> dict:
         """name -> (pvpgear.Aim, pvpgear.Move) for members playing PvP for an
         upgrade (#589). pvpgear decides; this reads.
 
@@ -27232,12 +27234,20 @@ class Bridge(discord.Client):
                                     facts["crossings"].get(name))
             for name, aim in aims.items()
         }
-        # A seat that owes the attunement stays free for the runs it needs.
-        owing = await asyncio.to_thread(
-            _unattuned, [m.name for m in wanted if seatbags.is_seat(m)])
+        # A seat that owes the attunement stays free for the runs it needs, and
+        # one with a class quest to work on (`classes`, the book) for its steps.
+        seats = [m for m in wanted if seatbags.is_seat(m)]
+        owing = await asyncio.to_thread(_unattuned, [m.name for m in seats])
+        # In a thread, so on a copy of the owing clock: the clock itself belongs
+        # to the event loop and saves every change (#833).
+        clock = getattr(self, "_class_owing", None)
+        questing = await asyncio.to_thread(
+            guildjobs.class_quest_first, seats, classes, recent, time.time(),
+            clock.copy() if clock is not None else None,
+            getattr(self, "_class_hunts", None))
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
-            owing)
+            owing, questing)
         aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)

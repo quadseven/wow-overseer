@@ -2496,6 +2496,52 @@ def with_class_leave(members, classes, recent=(), now=0.0, owing=None) -> list:
     return [replace(m, raid_map=None) if m.name in away else m for m in members]
 
 
+# A CLASS QUEST COMES BEFORE A BATTLEGROUND. A queue holds a seat for up to
+# hours, and a class step that waited one pass (its cooldown, a boat, the guild's
+# allowance) was enough to put the seat in one.
+def works_class_quest(m, classes, recent, now=0.0, hunts=None) -> bool:
+    """Whether a member has a class quest step it can make now or as soon as a
+    short hold ends. False for one that can only wait: no move, a step that
+    keeps failing (class_yield), a walk the realm refused, a way that kills or
+    just failed, a creature still to respawn, or a crossing just refused.
+
+    Reads only: the hunt clock `hunts` is not advanced."""
+    if classes is None or not _class_readable(m, classes) or not m.alive:
+        return False
+    if class_yield(m, recent) or class_walk_backoff(m.name, recent):
+        return False
+    m = with_walls(with_recent_takes(m, recent), recent)
+    avoid, off = class_avoid(m, classes, recent, hunts, now)
+    move, _blocked = classquest.next_move(classes, m, avoid, off)
+    if move is None:
+        return False
+    if move.kind in (classquest.CROSS, classquest.ISLE_ORB):
+        last = _newest_crossing(m.name, recent)
+        refused = last is not None and last.status in TRAIN_FAILED
+        return not (refused and class_crossing_cooling(m.name, recent))
+    if deadly_way_note(m, move, recent):
+        return False
+    if move.spot is None:
+        return True
+    spot = _class_spot(move)
+    resting = resting_entries(m.name, recent, classes)
+    if _respawn_note(m, move, spot, resting, None, now):
+        return False
+    step = guildcorps.Step(m.name, classquest.ACTION, int(move.quest), move.said)
+    return not _failed_road_note(m, step, (spot.command,), recent)
+
+
+def class_quest_first(members, classes, recent=(), now=0.0, owing=None, hunts=None):
+    """The names of the raid seats in `members` that queue for no battleground
+    because they can work on a class quest (works_class_quest), judged with the
+    leave from the raid's continent the plan gives (with_class_leave)."""
+    return frozenset(
+        m.name
+        for m in with_class_leave(members, classes, recent, now, owing)
+        if works_class_quest(m, classes, recent, now, hunts)
+    )
+
+
 def _attune_free(m) -> bool:
     """A seat with an attunement row, in the world and free to go alone. A
     seat still levelling goes too: its row means the quest admits it (#4211)."""
@@ -10781,6 +10827,8 @@ def _leave_resting(m, book, resting, merged) -> None:
     """Add to `merged` (quest -> places) the spawns of a creature still
     respawning, for a quest with another dropper to go to at once; a quest
     whose only droppers are resting keeps them, and the member waits."""
+    if not resting:
+        return
     for quest in book.quests.values() if book is not None else ():
         places = tuple(
             (int(s.map_id), float(s.x), float(s.y))
