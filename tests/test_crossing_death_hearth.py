@@ -193,5 +193,82 @@ class CrossingDeathHearthEscape(unittest.TestCase):
         self.assertEqual(step_nz.action, "hearth")
 
 
+class ClassQuestCrossingDeathHearth(unittest.TestCase):
+    def setUp(self):
+        self.move = classquest.Move(
+            kind=classquest.CROSS,
+            quest=1498,
+            to_map=1,
+            said="Ezzo crosses to Kalimdor for its class quest",
+        )
+
+    def _died(self, age: int = 25, row_id: int = 10) -> guildjobs.Recent:
+        return guildjobs.Recent(
+            name="Ezzo",
+            action=classquest.CROSS_ACTION,
+            age_minutes=age,
+            status="error",
+            refusal=classquest.CROSS_DIED_REFUSAL,
+            reason=classquest.CROSS_DIED_REFUSAL,
+            retryable=False,
+            dest=1,
+            row_id=row_id,
+        )
+
+    def test_died_once_returns_hearth_alone_then_crosses_after_hearth(self):
+        m = _member(name="Ezzo")
+        died = (self._died(age=25),)
+        step, doing, note = guildjobs._cross_step(m, self.move, died)
+        self.assertIsNotNone(step)
+        self.assertEqual(step.action, "hearth")
+        self.assertEqual([(r.kind, r.command) for r in step.rows], [("hearth", "use")])
+        self.assertIn("hearths home", doing)
+        self.assertEqual(note, "")
+
+        # Once the hearth lands (and class_crossing_cooling is past), crossing proceeds.
+        hearthed = guildjobs.Recent(
+            name="Ezzo",
+            action="hearth",
+            age_minutes=5,
+            status="applied",
+            row_id=20,
+        )
+        older_died = (self._died(age=classquest.CROSS_COOLDOWN_MINUTES + 1),)
+        step2, _d2, _n2 = guildjobs._cross_step(m, self.move, older_died + (hearthed,))
+        self.assertIsNotNone(step2)
+        self.assertEqual(step2.action, classquest.ACTION)
+        self.assertEqual(step2.rows[0].command, "cross-to-map map:1")
+
+    def test_no_usable_stone_falls_back_to_normal_crossing_without_holding_boat_queue(
+        self,
+    ):
+        m = _member(name="Ezzo")
+        died = self._died(age=classquest.CROSS_COOLDOWN_MINUTES + 1)
+        cooling_hearth = guildjobs.Recent(
+            name="Ezzo",
+            action="hearth",
+            age_minutes=20,
+            status="applied",
+            row_id=5,
+        )
+        step, _d, _n = guildjobs._cross_step(m, self.move, (died, cooling_hearth))
+        self.assertIsNotNone(step)
+        self.assertEqual(step.action, classquest.ACTION)
+        self.assertEqual(step.rows[0].command, "cross-to-map map:1")
+
+        # Same-zone bind: also falls through without 180m boat-queue hold.
+        same_zone = _member(
+            name="Ezzo",
+            zone_id=139,
+            home_map=0,
+            home_zone=139,
+            home_x=2200.0,
+            home_y=-4200.0,
+        )
+        step_sz, _d_sz, _n_sz = guildjobs._cross_step(same_zone, self.move, (died,))
+        self.assertIsNotNone(step_sz)
+        self.assertEqual(step_sz.rows[0].command, "cross-to-map map:1")
+
+
 if __name__ == "__main__":
     unittest.main()

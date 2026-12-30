@@ -10467,16 +10467,20 @@ def _hearthed_since(name, recent, minutes: int) -> bool:
     )
 
 
-def _crossing_died_row(name, recent, to_map=None, skip=frozenset()):
-    """The newest level crossing row for `name` when it ended in death on the
-    way within CROSS_DEATH_HOLD_MINUTES and no hearth has landed since, else
-    None (#3844)."""
+def _crossing_died_row(
+    name,
+    recent,
+    to_map=None,
+    skip=frozenset(),
+    action: str = guildlevel.CROSS_ACTION,
+):
+    """The newest crossing row of `action` for `name` when it ended in death on
+    the way within CROSS_DEATH_HOLD_MINUTES and no hearth has landed since,
+    else None (#3844)."""
     rows = [
         r
         for r in recent or ()
-        if r.name == name
-        and r.action == guildlevel.CROSS_ACTION
-        and r.action not in skip
+        if r.name == name and r.action == action and r.action not in skip
     ]
     if not rows:
         return None
@@ -12159,9 +12163,39 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
     `cross-to-map map:<id>` row, no walk before it (the module walks to the
     berth), and after it what the member does ashore (_landing_rows). The member
     is held where it is, with no row, while its last crossing is young or while
-    it is dead."""
+    it is dead.
+
+    After a class quest crossing that ended in death on the way (#3844), the
+    member hearths home first when its stone is ready and bound outside the
+    zone it stands in (taking no boat slot and never holding the boat queue);
+    with no usable stone, class_crossing_cooling and the boat queue run as
+    usual."""
     if not m.alive:
         return None, move.said, _held_note(m, 0)
+    goal = classquest.MAP_WORDS.get(int(move.to_map), "")
+    if (
+        _crossing_died_row(
+            m.name, recent, int(move.to_map), action=classquest.CROSS_ACTION
+        )
+        is not None
+    ):
+        home = _home_zone(m)
+        outside = home is not None and (
+            m.zone_id is None or int(home) != int(m.zone_id)
+        )
+        if (
+            m.online
+            and not m.in_combat
+            and outside
+            and not _cooling(m, "hearth", recent)
+        ):
+            hearth = stone_step(
+                m,
+                "%s hearths home: its class quest crossing to %s ended in "
+                "death on the way" % (m.name, goal),
+            )
+            if hearth is not None:
+                return hearth, hearth.said, ""
     if class_crossing_cooling(m.name, recent):
         return None, move.said, ""
     step = guildcorps.Step(
@@ -12178,7 +12212,7 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
             ),
             *_landing_rows(m, move, book, recent, cap),
         ),
-        goal=classquest.MAP_WORDS.get(int(move.to_map), ""),
+        goal=goal,
     )
     return step, move.said, ""
 
