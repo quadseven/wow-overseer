@@ -10460,13 +10460,15 @@ def _hearthed_since(name, recent, minutes: int) -> bool:
 
 
 def _crossing_died_row(name, recent, to_map=None, skip=frozenset()):
-    """The newest crossing row for `name` when it ended in death on the way
-    within CROSS_DEATH_HOLD_MINUTES and no hearth has landed since, else None
-    (#3844)."""
+    """The newest level crossing row for `name` when it ended in death on the
+    way within CROSS_DEATH_HOLD_MINUTES and no hearth has landed since, else
+    None (#3844)."""
     rows = [
         r
         for r in recent or ()
-        if r.name == name and r.action in CROSS_ACTIONS and r.action not in skip
+        if r.name == name
+        and r.action == guildlevel.CROSS_ACTION
+        and r.action not in skip
     ]
     if not rows:
         return None
@@ -11990,7 +11992,10 @@ def crossing_cooling(name, recent, skip=frozenset()) -> bool:
         ]
         if len(gave_up) >= classquest.CROSS_GROUND_ATTEMPTS:
             minutes = classquest.CROSS_GROUND_HOLD_MINUTES
-    if (newest.refusal or newest.reason) == classquest.CROSS_DIED_REFUSAL:
+    if (
+        newest.action == guildlevel.CROSS_ACTION
+        and (newest.refusal or newest.reason) == classquest.CROSS_DIED_REFUSAL
+    ):
         if _hearthed_since(name, recent, int(newest.age_minutes)):
             return False
         minutes = max(minutes, classquest.CROSS_DEATH_HOLD_MINUTES)
