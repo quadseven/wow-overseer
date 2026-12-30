@@ -357,6 +357,7 @@ class TheRoute(unittest.TestCase):
                 "/api/v3/economy",
                 "/api/v3/feed",
                 "/api/v3/guildbank",
+                "/api/v3/map",
                 "/api/v3/now",
             ],
         )
@@ -1223,6 +1224,7 @@ class Dispatch(unittest.TestCase):
                 "/api/v3/economy",
                 "/api/v3/feed",
                 "/api/v3/guildbank",
+                "/api/v3/map",
                 "/api/v3/now",
             ],
         )

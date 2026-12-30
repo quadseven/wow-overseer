@@ -528,6 +528,12 @@ body is read.
 - Answers: a family guild's bank as searchable text rows, capped and cursor paged.
 - Example: `overseer get /api/v3/guildbank guild=cave`
 
+## `GET /api/v3/map`
+
+- Query: `continent`
+- Answers: every fresh member with a named placement, instance and unplaced members explicit.
+- Example: `overseer get /api/v3/map continent=0`
+
 ## `GET /api/v3/now`
 
 - Query: none

@@ -1,0 +1,17 @@
+/* The Map preview. Repo theme tokens only, phone first: one column that
+   wraps inside a 375px phone, and 44px targets. */
+.nextmap { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 1040px; width: 100%; }
+.nextmap p, .nextmap li { min-width: 0; overflow-wrap: anywhere; }
+.nm-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.nm-scope { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: var(--radius-md); background: var(--color-surface); }
+.nm-scope[aria-current="page"] { box-shadow: inset 0 0 0 1px var(--color-accent-200); }
+.nm-legend, .nm-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.nm-card, .nm-row { min-width: 0; padding: 8px 12px 12px; border-radius: var(--radius-md); background: var(--color-surface); }
+.nm-meta, .nm-note { color: var(--color-neutral-400); }
+.nm-notice { padding: 10px 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.nm-dot { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: middle; }
+.nm-dot--measured { border-radius: 50%; background: var(--color-accent-200); }
+.nm-dot--clamped { border-radius: 0; background: var(--warn); }
+.nm-dot--instance { border-radius: 50%; box-shadow: inset 0 0 0 2px var(--color-accent-200); background: transparent; }
+.nm-dot--instance-clamped { border-radius: 0; box-shadow: inset 0 0 0 2px var(--warn); background: transparent; }
+@media (min-width: 760px) { .nm-legend { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
