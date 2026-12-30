@@ -664,6 +664,18 @@ def _follower_group_row(cur, holder: str):
     return cur.fetchone()
 
 
+def _cursor_stone_stander(cur) -> bool:
+    """Whether `overseer_build` reports `stone_stander = stone` on `cur`."""
+    try:
+        cur.execute(_MODULE_STONE_STANDER_SQL)
+        row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return False
+        raise
+    return stonegather.family_clickers_supported((row or {}).get("value"))
+
+
 def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     """Is `command` a walk the world would refuse `holder` as a follower? (#995)
 
@@ -673,7 +685,9 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     for a quester at questers.SELL_FLOOR free slots or fewer) is let through
     for a follower, as the module's gate does (#1962), and says so. So are a
     raid seat's bag-loop sale walk and its walk to a banker (#3745): a seat
-    follows the raid head whenever a raid order stands.
+    follows the raid head whenever a raid order stands. A raid-stone walk or
+    release (`source == stonegather.SOURCE`) passes only when the module
+    reports `stone_stander = stone` (#2571).
     """
     if not followhold.is_walk(command):
         return False
@@ -683,13 +697,27 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     seat_sale = action == guildjobs.SEAT_SELL_ACTION + "-walk"
     bank = action == guildjobs.SEAT_BANK_ACTION + "-walk"
     sale = quester_sale or seat_sale
-    why = _FOLLOWERS.held(holder, command, group, time.monotonic(), sale=sale, bank=bank)
+    stone = (
+        source == stonegather.SOURCE
+        and stonegather.is_stone_walk(command)
+        and _cursor_stone_stander(cur)
+    )
+    why = _FOLLOWERS.held(
+        holder, command, group, time.monotonic(), sale=sale, bank=bank, stone=stone
+    )
     following = group is not None and group.follows
     if why:
         log.info("follower errand: %s", why)
-    elif following and followhold.passes_following(command, sale, bank):
+    elif following and followhold.passes_following(command, sale, bank, stone=stone):
         if quester_sale:
             log.info("questers: %s is grouped as a follower and sells with full bags", holder)
+        elif stone:
+            log.info(
+                "raid stone: %s is grouped as a follower and walks to the meeting "
+                "stone (%s)",
+                holder,
+                command,
+            )
         else:
             log.info("seat bags: %s is grouped as a follower and walks to make bag room "
                      "(%s)", holder, command)
@@ -18044,16 +18072,36 @@ class Bridge(discord.Client):
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(
             seats, stone, walks, tries, allow_family=allow_family)
+        written = []
+        held = []
         for name in step.walkers:
             row_id = await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
                 "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
             if row_id:
                 pending.add(name)
-        _RAID_STONE_HELD[family] = set(step.names)
+                written.append(name)
+            else:
+                held.append(name)
+        _RAID_STONE_HELD[family] = set(step.names) - set(held)
         self._raid_stone_hold()
-        if step.walkers:
+        if written and not held:
             log.info("raid stone: %s: %s",
                      campaignqueue._family(family), step.why)
+        elif written and held:
+            log.info(
+                "raid stone: %s: %s (written: %s; held: %s)",
+                campaignqueue._family(family),
+                step.why,
+                ", ".join(written),
+                ", ".join(held),
+            )
+        elif held:
+            log.info(
+                "raid stone: %s: walk to the stone held for %s (no row written; "
+                "follower guard or module lacks stone_stander)",
+                campaignqueue._family(family),
+                ", ".join(held),
+            )
 
     async def _raid_stone_summon(self, step) -> dict:
         """Write one summon at the stone and wait for its answer."""
