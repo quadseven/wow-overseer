@@ -20,7 +20,13 @@ SHAPES = {
         "aspect": 1.2,
         "coast": ["M0 0 L1000 0 L1000 1200 L0 1200 Z"],
         "zones": [
-            {"name": "ElwynnForest", "label": "Elwynn Forest", "d": "M10 10 L100 100 Z"}
+            {
+                "name": "ElwynnForest",
+                "label": "Elwynn Forest",
+                "d": "M10 10 L100 100 Z",
+                "cx": 55.5,
+                "cy": 44.5,
+            }
         ],
     },
     "1": {
@@ -275,6 +281,65 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
             f"nextmap 2600-member draw: {got['drawMs']:.1f} ms, 50 list rows, 2550 more"
         )
         self.assertLess(got["drawMs"], 2000.0)
+
+    def crowd(self, sides, zone="ElwynnForest", **over):
+        return [
+            member("%s%d" % (zone, n), faction=side, zone=zone, **over)
+            for n, side in enumerate(sides)
+        ]
+
+    def drawn(self, members, **kw):
+        payload = map_payload(data={"members": members})
+        return render(payloads={EK_PATH: payload}, **kw)["markup"]
+
+    def test_dots_and_counts_take_the_side_of_the_member(self):
+        out = self.drawn(self.crowd(["alliance", "horde", "horde", None]))
+        dot = 'class="nm-svg-dot--measured" data-side="%s"'
+        self.assertEqual(
+            [1, 2, 1],
+            [out.count(dot % side) for side in ("alliance", "horde", "none")],
+        )
+        self.assertIn('<span class="v">1</span><span class="k">Alliance</span>', out)
+        self.assertIn('<span class="v">2</span><span class="k">Horde</span>', out)
+        self.assertIn("1 with no side measured", out)
+
+    def test_an_unknown_side_never_reaches_the_markup_as_a_side(self):
+        out = self.drawn(self.crowd(["constructor"]))
+        self.assertIn('data-side="none"', out)
+        self.assertNotIn("constructor", out)
+
+    def test_fighting_is_counted_and_never_zero_when_not_measured(self):
+        fighting = '<span class="k">Fighting now</span>'
+        some = self.drawn(
+            self.crowd(["horde"], combat=True) + self.crowd(["horde"], zone="Swamp")
+        )
+        self.assertIn('<span class="v">1</span>' + fighting, some)
+        none = self.drawn(self.crowd(["horde"], combat=None))
+        self.assertNotIn('<span class="v">0</span>' + fighting, none)
+
+    def test_the_picture_and_the_list_name_a_zone_by_its_label(self):
+        out = self.drawn(self.crowd(["horde"]))
+        self.assertIn(
+            '<text class="nm-zonename" x="55.5" y="44.5">Elwynn Forest</text>', out
+        )
+        self.assertNotIn("ElwynnForest,", out)
+        self.assertIn("Level 60; Elwynn Forest;", out)
+
+    def test_a_shape_with_no_place_for_its_name_draws_no_name(self):
+        shapes = {"0": dict(SHAPES["0"], zones=[{"name": "A", "label": "A Zone"}])}
+        self.assertNotIn("nm-zonename", self.drawn([member()], shapes=shapes))
+
+    def test_the_busiest_zones_come_first_and_the_rest_sit_behind_a_tap(self):
+        members = self.crowd(["alliance", "horde", "horde"], zone="Busy")
+        for n in range(11):
+            members += self.crowd(["horde"], zone="Quiet%02d" % n)
+        out = self.drawn(members)
+        zones = out[out.index('aria-label="Busiest zones"') :]
+        self.assertLess(zones.index("Busy"), zones.index("Quiet00"))
+        self.assertIn("1 Alliance, 2 Horde", zones)
+        self.assertIn("Show 2 more", zones)
+        self.assertLess(zones.index("Quiet08"), zones.index("Show 2 more"))
+        self.assertLess(zones.index("Show 2 more"), zones.index("Quiet09"))
 
     def test_null_partial_empty_saved_and_failed_states_are_honest(self):
         null_payload = map_payload(
