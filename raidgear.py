@@ -48,7 +48,7 @@ WORN_COLUMNS = (
 )
 WORN_SQL = (
     "SELECT c.name, ci.slot, it.fire_res, it.ItemLevel AS item_level, "  # noqa: S608 - constants only
-    "it.Quality AS quality, it.InventoryType AS inventory_type, "
+    "it.Quality AS quality, "
     "ii.randomPropertyId AS random_property_id, ii.enchantments AS enchantments, "
     + WORN_COLUMNS
     + " FROM characters c JOIN character_inventory ci ON ci.guid = c.guid "
