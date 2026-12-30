@@ -1240,10 +1240,14 @@ def retry_passing(source) -> frozenset:
     if action_of(source) == classquest.MOONGLADE_ACTION:
         return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
-        # A full realm is no failure of the member's crossing (#4400): five
-        # refusals at the ceiling held a finished quest for three hours.
+        # A full realm (#4400) or an in-flight character (#4431) is no failure
+        # of the member's crossing; the step waits for landing and
         # crossing_cooling still spaces the asks.
-        return FULL_REALM
+        return FULL_REALM | frozenset({guildroute.CROSS_IN_FLIGHT_REASON})
+    if action_of(source) == classquest.ACTION + "-walk":
+        # A class-quest walk refused in flight waits for landing inside the
+        # step (#4431), so in-flight refusals do not trip the retry gate.
+        return frozenset({guildroute.WALK_IN_FLIGHT_REASON})
     if action_of(source) == hunterpet.ACTION + "-walk":
         # A tame walk refused for the hunter's own state asks again on the
         # short clock (_step_row_wait), so the gate must not give it up (#3499).
