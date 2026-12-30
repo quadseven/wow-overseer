@@ -543,6 +543,93 @@ class BoundDAndBridgeWiringAndLogging(unittest.TestCase):
         )
         self.assertIn('"_class_hold_since"', text)
 
+    def test_restored_clock_survives_startup_before_first_jobs_pass(self):
+        """A hold that began 5.5h ago, restored across a restart, must NOT be
+        wiped by a guild run pass before the first guild jobs pass runs; one
+        hour later (6.5h total without progress) the seat must be runnable."""
+        mark = (7623, ("step-1",))
+        t0 = 100_000.0
+        # 1. Original hold began 5.5 hours before restart (t0 - 5.5h)
+        saved_start = t0 - 5.5 * HOUR
+        restored = {"Dusk": (saved_start, mark)}
+
+        this = _Self()
+        this._class_hold_since = dict(restored)
+        this._class_hold_due_by = {}
+        this._class_hold_seen_by = {}
+
+        # 2. First guild run pass right after restart (at t0), while
+        #    _class_hold_due_by is still empty: must NOT erase Dusk's clock!
+        with mock.patch.object(bridge.time, "monotonic", lambda: t0):
+            social_startup = social_pass(this, due_by={})
+        self.assertIn("Dusk", this._class_hold_since)
+        self.assertEqual(this._class_hold_since["Dusk"], (saved_start, mark))
+        self.assertIsNotNone(social_startup.form)
+
+        # 3. Guild jobs pass runs and reports Dusk still owing the same quest/mark.
+        due_after_jobs = {None: {"Dusk": mark}}
+        this._class_hold_seen_by = {
+            None: frozenset({"Alder", "Bramble", "Cedar", "Dusk", "Elm"})
+        }
+
+        # 4. Guild run pass 1 hour later (t0 + 1h = 6.5h since hold began):
+        #    Dusk is past the 6h hold ceiling and MUST be runnable!
+        with mock.patch.object(bridge.time, "monotonic", lambda: t0 + 1.0 * HOUR):
+            social_later = social_pass(this, due_by=due_after_jobs)
+        self.assertIsNotNone(social_later.form)
+        self.assertIn("Dusk", social_later.form.composition.names)
+
+    def test_clock_survives_missing_row_and_dropped_cohort_and_forgets_when_cleared(
+        self,
+    ):
+        mark = (7623, ("step-1",))
+        t0 = 100_000.0
+        this = _Self()
+        this._class_hold_since = {"Dusk": (t0 - 2 * HOUR, mark)}
+        this._class_hold_due_by = {None: {"Dusk": mark}}
+        this._class_hold_seen_by = {None: frozenset({"Dusk", "Cedar"})}
+
+        # Missing from rows for one pass -> clock entry kept
+        with mock.patch.object(bridge.time, "monotonic", lambda: t0):
+            bridge._class_quest_held(
+                this,
+                {
+                    "rows": [
+                        mc_row(
+                            "Cedar",
+                            class_id=8,
+                            target_tree="Frost",
+                            has_shield=0,
+                            has_tank_kit=0,
+                        )
+                    ]
+                },
+            )
+        self.assertIn("Dusk", this._class_hold_since)
+
+        # Cohort dropped after failed plan -> clock entry still kept
+        bridge._drop_class_plan(this, None)
+        with mock.patch.object(bridge.time, "monotonic", lambda: t0):
+            bridge._class_quest_held(this, {"rows": invented_party_rows()})
+        self.assertIn("Dusk", this._class_hold_since)
+
+        # Cohort jobs pass runs and confirms Dusk no longer owes -> forgotten
+        this._class_hold_due_by = {None: {}}
+        this._class_hold_seen_by = {None: frozenset({"Dusk", "Cedar"})}
+        with mock.patch.object(bridge.time, "monotonic", lambda: t0):
+            bridge._class_quest_held(this, {"rows": invented_party_rows()})
+        self.assertNotIn("Dusk", this._class_hold_since)
+
+    def test_attune_clock_survives_startup_before_first_jobs_pass(self):
+        t0 = 100_000.0
+        this = _Self()
+        this._attune_hold_since = {"Dusk": t0 - 30 * MINUTE}
+        this._attune_due = frozenset()
+        with mock.patch.object(bridge.time, "monotonic", lambda: t0):
+            held = bridge._attune_held(this, {"rows": invented_party_rows()})
+        self.assertEqual(held, frozenset())
+        self.assertIn("Dusk", this._attune_hold_since)
+
 
 if __name__ == "__main__":
     unittest.main()

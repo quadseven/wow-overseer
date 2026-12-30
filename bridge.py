@@ -13681,9 +13681,13 @@ class Bridge(discord.Client):
         # cohort key -> {name: (quest_id, progress_mark)} for seats with an
         # actionable class quest, populated by _plan_guild_jobs (#4431).
         self._class_hold_due_by: dict = {}
+        # cohort key -> frozenset of member names read by _plan_guild_jobs;
+        # only confirmed-clear names are forgotten from _class_hold_since.
+        self._class_hold_seen_by: dict = {}
         # The seats the last guild jobs pass named due at Lothos
         # (guildjobs.attune_due), which the guild run passes hold (#4152).
         self._attune_due: frozenset = frozenset()
+        self._attune_seen: frozenset = frozenset()
         # Equip rows whose outcome has already been logged, by row id, so each
         # answer is said once (#146).
         self._equip_reported: set = set()
@@ -28209,6 +28213,7 @@ class Bridge(discord.Client):
                      ("flightpoint", _cohort_key(cohort)), capped=False)
         # Those seats are held out of the next guild run while they go (#4152).
         self._attune_due = guildjobs.attune_due(members)
+        self._attune_seen = frozenset(m.name for m in members)
         # Level-60 solo jobless shut zones (#4341): computed before writing
         # death_avoid_zones so native idle movement and guildjobs see the same
         # shut set; raid seats of an order under way are left alone (Guard 4).
@@ -28519,6 +28524,10 @@ class Bridge(discord.Client):
             for m in members
             if m.name in all_owed
         }
+        seen_by = getattr(self, "_class_hold_seen_by", None)
+        if seen_by is None:
+            seen_by = self._class_hold_seen_by = {}
+        seen_by[_cohort_key(cohort)] = frozenset(m.name for m in members)
         working = guildjobs.working_class_quest_here(
             members,
             facts.get("class_book") if spawn_walks else None,
@@ -43996,6 +44005,7 @@ def _drop_class_plan(owner, cohort) -> None:
         *_class_plans_by(owner),
         getattr(owner, "_class_owed_by", {}),
         getattr(owner, "_class_hold_due_by", {}),
+        getattr(owner, "_class_hold_seen_by", {}),
     ):
         by.pop(key, None)
     _fold_class_plans(owner)
@@ -44088,6 +44098,16 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
 ATTUNE_HOLD_MEMO_SECONDS = guildrun.ATTUNE_HOLD_EVERY_SECONDS + 3600
 
 
+def _sync_hold_clock(book: dict, clock: dict, confirmed_clear) -> None:
+    """Update a hold-clock book in place, forgetting only names whose guild
+    jobs pass ran since start and confirmed them clear (not owing/due)."""
+    for name in [n for n in book if n not in clock and n in confirmed_clear]:
+        del book[name]
+    for name, entry in clock.items():
+        if name not in book or book[name] != entry:
+            book[name] = entry
+
+
 def _attune_held(owner, facts: dict) -> frozenset:
     """The raid seats held this pass for their walk to Lothos before a run
     (guildrun.attune_holds, #4152): the seats the last guild jobs pass named
@@ -44096,14 +44116,12 @@ def _attune_held(owner, facts: dict) -> frozenset:
     book = getattr(owner, "_attune_hold_since", None)
     if book is None:
         book = owner._attune_hold_since = {}
+    due = getattr(owner, "_attune_due", ()) or ()
     held, clock = guildrun.attune_holds(
-        getattr(owner, "_attune_due", ()) or (), dict(book), time.monotonic(),
+        due, dict(book), time.monotonic(),
         exempt=guildrun.levelling_seats(facts.get("rows")))
-    for name in [n for n in book if n not in clock]:
-        del book[name]
-    for name, start in clock.items():
-        if name not in book or book[name] != start:
-            book[name] = start
+    seen = getattr(owner, "_attune_seen", None) or frozenset()
+    _sync_hold_clock(book, clock, set(seen) - set(due))
     return held
 
 
@@ -44164,19 +44182,20 @@ def _class_quest_held(owner, facts: dict, already_held=frozenset()) -> frozenset
     book = getattr(owner, "_class_hold_since", None)
     if book is None:
         book = owner._class_hold_since = {}
+    due = _class_hold_due(owner)
     held, clock = guildrun.class_quest_holds(
-        _class_hold_due(owner),
+        due,
         dict(book),
         time.monotonic(),
         rows=facts.get("rows") or (),
         already_held=already_held,
         mc_seats=raidteams.seat_names(),
     )
-    for name in [n for n in book if n not in clock]:
-        del book[name]
-    for name, entry in clock.items():
-        if name not in book or book[name] != entry:
-            book[name] = entry
+    seen = {
+        n for names in (getattr(owner, "_class_hold_seen_by", None) or {}).values()
+        for n in names
+    }
+    _sync_hold_clock(book, clock, seen - set(due))
     log.info("guild runs: class-quest hold (%d): %s", len(held),
              ", ".join(sorted(held)) or "none")
     return held
