@@ -83,6 +83,10 @@ class TheStep(unittest.TestCase):
                     ],
                 )
 
+    def test_full_bags_are_no_reason_to_sell_first(self):
+        step = step_of(6002, free_slots=0)
+        self.assertEqual(step.rows[0].command, "use-item-here item:15710")
+
     def test_a_spent_dust_is_taken_again(self):
         step = step_of(6002, carried=())
         self.assertEqual([r.command for r in step.rows], ["abandon quest:6002"])

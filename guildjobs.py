@@ -14544,7 +14544,9 @@ def class_room_needed(m, move, book) -> int:
         classquest.TAKE,
     ):
         return 0
-    if getattr(move.use, "verb", "") == classquest.TALK:
+    verb = getattr(move.use, "verb", "")
+    if verb == classquest.TALK or (verb == classquest.USE_HERE and move.use.quest):
+        # Neither a talk nor what brings the creature to it leaves an item.
         return 0
     if move.kind == classquest.TAKE:
         return min(ROOM_CAP, len(quest.provided))
