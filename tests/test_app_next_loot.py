@@ -276,6 +276,87 @@ class NextLootPagingAndIdentity(unittest.TestCase):
             ["item_guid:99", "item_guid:10", "item_guid:20", "item_guid:15", "event:5"],
         )
 
+    def test_refresh_keeps_pushed_off_page1_tail_when_one_new_story_arrives(self):
+        cursor1 = "cursor_page_2"
+        s0 = story(100, "item_guid", at="2031-03-10T12:10:00Z", line="Brand new drop.")
+        s1 = story(10, "item_guid", at="2031-03-10T12:05:00Z")
+        s2 = story(20, "item_guid", at="2031-03-10T12:00:00Z")  # tail pushed off page 1
+        s3 = story(30, "item_guid", at="2031-03-10T11:55:00Z")
+        s4 = story(40, "event", at="2031-03-10T11:50:00Z")
+        p1 = envelope(page_data([s1, s2], page={"limit": 2, "next_cursor": cursor1}))
+        p2 = envelope(page_data([s3, s4], page={"limit": 2, "next_cursor": None}))
+        # One new story arrives: page 1 now carries [s0, s1]; s2 fell off page 1
+        # and is not in extras, so held must retain s2 (5 rows total, not 4).
+        p1_shifted = envelope(
+            page_data([s0, s1], page={"limit": 2, "next_cursor": "cursor_shifted"})
+        )
+        script = (
+            "const p1 = %s; const p2 = %s; const p1s = %s;\n"
+            "const makeCtx = (payload) => ({ params: {}, query: {}, now: %s, "
+            "get() { return { data: payload, at: %s, error: null, failures: 0, loading: false, saved: false }; } });\n"
+            "M.default.render(makeCtx(p1));\n"
+            "await M.loadNextPage(%s, async () => ({ ok: true, status: 200, async json() { return p2; } }));\n"
+            "const afterShift = String(M.default.render(makeCtx(p1s)));\n"
+            'const keys = [...afterShift.matchAll(/data-story-key="([^"]+)"/g)].map((m) => m[1]);\n'
+            "console.log(JSON.stringify({ keys, summaryMatch: afterShift.includes('5 notable loot stories shown') }));"
+            % (
+                json.dumps(p1),
+                json.dumps(p2),
+                json.dumps(p1_shifted),
+                json.dumps(NOW_MS),
+                json.dumps(AT_SEC * 1000),
+                json.dumps(cursor1),
+            )
+        )
+        out = node_module("views/nextloot.js", script)
+        self.assertEqual(
+            out["keys"],
+            [
+                "item_guid:100",
+                "item_guid:10",
+                "item_guid:20",
+                "item_guid:30",
+                "event:40",
+            ],
+        )
+        self.assertTrue(out["summaryMatch"])
+
+    def test_refresh_with_disjoint_page1_drops_held_and_extras_to_avoid_hole(self):
+        cursor1 = "cursor_page_2"
+        cursor_fresh = "cursor_fresh_page_2"
+        s1 = story(10, "item_guid", at="2031-03-10T12:05:00Z")
+        s2 = story(20, "item_guid", at="2031-03-10T12:00:00Z")
+        s3 = story(30, "item_guid", at="2031-03-10T11:55:00Z")
+        n1 = story(201, "item_guid", at="2031-03-10T13:05:00Z")
+        n2 = story(202, "item_guid", at="2031-03-10T13:00:00Z")
+        p1 = envelope(page_data([s1, s2], page={"limit": 2, "next_cursor": cursor1}))
+        p2 = envelope(page_data([s3], page={"limit": 2, "next_cursor": None}))
+        p1_disjoint = envelope(
+            page_data([n1, n2], page={"limit": 2, "next_cursor": cursor_fresh})
+        )
+        script = (
+            "const p1 = %s; const p2 = %s; const p1d = %s;\n"
+            "const makeCtx = (payload) => ({ params: {}, query: {}, now: %s, "
+            "get() { return { data: payload, at: %s, error: null, failures: 0, loading: false, saved: false }; } });\n"
+            "M.default.render(makeCtx(p1));\n"
+            "await M.loadNextPage(%s, async () => ({ ok: true, status: 200, async json() { return p2; } }));\n"
+            "const afterReset = String(M.default.render(makeCtx(p1d)));\n"
+            'const keys = [...afterReset.matchAll(/data-story-key="([^"]+)"/g)].map((m) => m[1]);\n'
+            "console.log(JSON.stringify({ keys, hasFreshCursor: afterReset.includes('data-cursor=\"' + %s + '\"') }));"
+            % (
+                json.dumps(p1),
+                json.dumps(p2),
+                json.dumps(p1_disjoint),
+                json.dumps(NOW_MS),
+                json.dumps(AT_SEC * 1000),
+                json.dumps(cursor1),
+                json.dumps(cursor_fresh),
+            )
+        )
+        out = node_module("views/nextloot.js", script)
+        self.assertEqual(out["keys"], ["item_guid:201", "item_guid:202"])
+        self.assertTrue(out["hasFreshCursor"])
+
 
 @needs_node
 class NextLootStatesAndSafety(unittest.TestCase):

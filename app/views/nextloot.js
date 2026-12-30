@@ -20,10 +20,32 @@ const CURSOR_RE = /^[A-Za-z0-9_-]{1,512}$/;
 const present = (v) => v !== null && v !== undefined && v !== "";
 const storyList = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object") : null);
 
-let pagerState = { baseCursor: "", extras: [], nextCursor: undefined };
+let pagerState = { baseCursor: "", held: [], extras: [], nextCursor: undefined };
 
 export function resetPager() {
-  pagerState = { baseCursor: "", extras: [], nextCursor: undefined };
+  pagerState = { baseCursor: "", held: [], extras: [], nextCursor: undefined };
+}
+
+function syncPager(list) {
+  if (!list) return null;
+  if (!pagerState.extras.length) {
+    pagerState.held = list.slice();
+    return pagerState.held;
+  }
+  if (!pagerState.held.length) {
+    pagerState.held = list.slice();
+    return mergeStories(pagerState.held, pagerState.extras);
+  }
+  const heldKeys = new Set(pagerState.held.map(storyKey).filter(Boolean));
+  const sharesKey = list.some((row) => heldKeys.has(storyKey(row)));
+  if (!sharesKey) {
+    pagerState.held = list.slice();
+    pagerState.extras = [];
+    pagerState.nextCursor = undefined;
+    return pagerState.held;
+  }
+  pagerState.held = mergeStories(list, pagerState.held);
+  return mergeStories(pagerState.held, pagerState.extras);
 }
 
 export function storyKey(story) {
@@ -181,16 +203,14 @@ function pagerMarkup(nextCursor) {
   </div>`;
 }
 
-function storiesBody(payload, nowMs) {
+function storiesBody(payload, combined, nowMs) {
   const data = payload.data || {};
-  const list = storyList(data.stories);
   const page = data.page && typeof data.page === "object" ? data.page : {};
   const basis = present(data.basis) ? html`<p class="nl-meta">${data.basis}</p>` : "";
   const cap = capLine(payload);
-  if (!list) {
+  if (!combined) {
     return html`<p class="nl-note">Loot stories ${notMeasured()}.</p>${cap}${basis}`;
   }
-  const combined = mergeStories(list, pagerState.extras);
   if (!combined.length) {
     const emptyText = present(data.empty)
       ? data.empty
@@ -206,13 +226,9 @@ function storiesBody(payload, nowMs) {
     ${basis}`;
 }
 
-function summaryFor(wait, payload) {
+function summaryFor(wait, payload, combined) {
   if (wait) return "Loading notable loot stories...";
-  if (!payload) return html`Loot stories ${notMeasured()}.`;
-  const data = payload.data || {};
-  const list = storyList(data.stories);
-  if (!list) return html`Loot stories ${notMeasured()}.`;
-  const combined = mergeStories(list, pagerState.extras);
+  if (!payload || !combined) return html`Loot stories ${notMeasured()}.`;
   if (!combined.length) return "0 notable loot stories in this read, beside the current Chronicle loot surface.";
   const count = combined.length;
   return `${count} notable loot ${count === 1 ? "story" : "stories"} shown, beside the current Chronicle loot surface.`;
@@ -241,16 +257,17 @@ export default {
   render(ctx) {
     const baseCursor = cleanCursor(ctx && ctx.query && ctx.query.cursor);
     if (baseCursor !== pagerState.baseCursor) {
-      pagerState = { baseCursor, extras: [], nextCursor: undefined };
+      pagerState = { baseCursor, held: [], extras: [], nextCursor: undefined };
     }
     const read = ctx.get(readsFor(ctx)[0]);
     const wait = pendingRead(read, 3);
     const payload = wait ? null : answer(read);
+    const combined = payload ? syncPager(storyList((payload.data || {}).stories)) : null;
     const nowMs = typeof ctx.now === "number" ? ctx.now : Date.now();
-    const head = pageHead("Loot preview", summaryFor(wait, payload));
+    const head = pageHead("Loot preview", summaryFor(wait, payload, combined));
     if (wait) return html`<div class="nextloot">${head}${wait}</div>`;
     if (!payload) return html`<div class="nextloot">${head}${refused()}</div>`;
-    return html`<div class="nextloot">${head}${notices(read, payload, nowMs)}${storiesBody(payload, nowMs)}</div>`;
+    return html`<div class="nextloot">${head}${notices(read, payload, nowMs)}${storiesBody(payload, combined, nowMs)}</div>`;
   },
   after(main, ctx) {
     bindShelf(main);
