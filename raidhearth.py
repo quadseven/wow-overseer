@@ -35,6 +35,7 @@ STUCK_UNREACHABLE_RELEASES = 2
 STUCK_PROGRESS_YARDS = 30.0
 STUCK_SECONDS = 10 * 60.0
 AT_DOOR_YARDS = 60.0
+AT_STONE_YARDS = 40.0
 
 NEARER_ALREADY = "stone_saves_too_little"
 INSIDE = "inside_an_instance"
@@ -105,15 +106,45 @@ def _clear_stuck_member(
         state.releases.pop(name, None)
 
 
+def _near_stone(at: dict, stone) -> bool:
+    """Whether `at` is within AT_STONE_YARDS of `stone` (Stone or dict)."""
+    if stone is None:
+        return False
+    here = at.get("map_id")
+    if None in (here, at.get("pos_x"), at.get("pos_y")):
+        return False
+    if isinstance(stone, dict):
+        smap, sx, sy = (
+            stone.get("map", stone.get("map_id")),
+            stone.get("x"),
+            stone.get("y"),
+        )
+    else:
+        smap, sx, sy = (
+            getattr(stone, "map_id", None),
+            getattr(stone, "x", None),
+            getattr(stone, "y", None),
+        )
+    if None in (smap, sx, sy) or int(here) != int(smap):
+        return False
+    return math.hypot(at["pos_x"] - sx, at["pos_y"] - sy) <= AT_STONE_YARDS
+
+
 def _observe_stuck_member(
     state: StuckOrderState,
     member: hearthcast.Member,
     door: dict,
     aims: dict | None,
     now: float,
+    *,
+    stone=None,
+    stone_held=(),
 ) -> bool:
     """Update per-member stuck progress/unreachable counters; return True when stuck."""
     name = member.name
+    if name in stone_held:
+        _clear_stuck_member(state, name, clear_releases=True)
+        return False
     at = member.at or {}
     here = at.get("map_id")
     if None in (here, at.get("pos_x"), at.get("pos_y")) or int(here) != int(
@@ -122,7 +153,7 @@ def _observe_stuck_member(
         _clear_stuck_member(state, name, clear_releases=False)
         return False
     dist = math.hypot(at["pos_x"] - door["x"], at["pos_y"] - door["y"])
-    if dist <= AT_DOOR_YARDS:
+    if dist <= AT_DOOR_YARDS or _near_stone(at, stone):
         _clear_stuck_member(state, name, clear_releases=True)
         return False
     prev = state.progress.get(name)
@@ -149,6 +180,8 @@ def plan_stuck(
     aims: dict | None = None,
     backed_off=(),
     now: float = 0.0,
+    stone=None,
+    stone_held=(),
 ) -> tuple:
     """(names to hearth now, [(name, reason)] to log once) for stuck raid family
     members under Rule 3b (#2571)."""
@@ -158,7 +191,9 @@ def plan_stuck(
         name = member.name
         if name not in family_set or name in state.hearthed:
             continue
-        if not _observe_stuck_member(state, member, door, aims, now):
+        if not _observe_stuck_member(
+            state, member, door, aims, now, stone=stone, stone_held=stone_held
+        ):
             continue
         why = BACKING_OFF if name in backed_off else why_not_stuck(member, door)
         if not why:

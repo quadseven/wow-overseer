@@ -363,6 +363,49 @@ class StuckRaidFamilyMemberRule3b(unittest.TestCase):
                 )
                 self.assertEqual((go2, notices2), ([], []))
 
+    def test_stone_stander_never_stuck_and_clock_restarts_when_let_go(self):
+        """A family member standing at the meeting stone (or in _RAID_STONE_HELD)
+        stays 20m with no hearth; 390y off on a ledge gets one hearth after 10m."""
+        stone = {"map": 0, "x": -7625.35, "y": -1226.51}
+        at_stone = at(0, -7620.0, -1225.0)
+        on_ledge = at(0, -7392.0, -863.0)
+        state = rh.StuckOrderState()
+        stander = seat("Hunter", where=at_stone, bind=TOWN)
+        # 20 minutes standing at the stone (101y from door, within 40y of stone): no hearth.
+        for t in (0.0, 600.0, 1200.0):
+            go, notices = rh.plan_stuck(
+                state, [stander], DOOR, HEAD, FOLLOWERS, now=t, stone=stone
+            )
+            self.assertEqual((go, notices), ([], []))
+        # Also protected by _RAID_STONE_HELD even if away from the stone while walking to it.
+        ledge_stander = seat("Hunter", where=on_ledge, bind=TOWN)
+        for t in (1260.0, 1860.0, 2460.0):
+            go, _ = rh.plan_stuck(
+                state,
+                [ledge_stander],
+                DOOR,
+                HEAD,
+                FOLLOWERS,
+                now=t,
+                stone=stone,
+                stone_held={"Hunter"},
+            )
+            self.assertEqual(go, [])
+        # Let go from stone_held on the ledge: clock starts NEW at t=2500 (not stuck at 2500 or 3099).
+        go, _ = rh.plan_stuck(
+            state, [ledge_stander], DOOR, HEAD, FOLLOWERS, now=2500.0, stone=stone
+        )
+        self.assertEqual(go, [])
+        go, _ = rh.plan_stuck(
+            state, [ledge_stander], DOOR, HEAD, FOLLOWERS, now=3099.0, stone=stone
+        )
+        self.assertEqual(go, [])
+        # Full 10m later on the ledge (390y from door): one hearth.
+        go, _ = rh.plan_stuck(
+            state, [ledge_stander], DOOR, HEAD, FOLLOWERS, now=3100.0, stone=stone
+        )
+        self.assertEqual(go, ["Hunter"])
+
     def test_bridge_hearths_stuck_family_member_once_and_resets_on_new_order(self):
         owner = types.SimpleNamespace()
         names = frozenset({"Head", "Hunter"})

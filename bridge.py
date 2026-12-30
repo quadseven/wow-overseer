@@ -6875,6 +6875,21 @@ def _raid_stone(cur, keyword: str):
                                guildjobs.spots_from_rows(_JOB_STONES))
 
 
+def _raid_stone_now(keyword: str):
+    """The meeting stone beside `keyword`'s door, or None when unread."""
+    if _JOB_STONES:
+        return guildjobs.stone_for(
+            keyword, guildjobs.entrances(), guildjobs.spots_from_rows(_JOB_STONES)
+        )
+    if not hasattr(pymysql, "connect"):
+        return None
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            return _raid_stone(cur, keyword)
+    except pymysql.err.MySQLError:
+        return None
+
+
 def _raid_door(inside_map: int):
     """The raid door's outside coordinates from entrances.json, or None."""
     door = (guildjobs.entrances() or {}).get(str(inside_map))
@@ -23758,6 +23773,7 @@ class Bridge(discord.Client):
             stuck_state = stuck_books.setdefault(
                 (family, keyword), raidhearth.StuckOrderState())
             stuck_state.hearthed.update(go)
+            stone = await asyncio.to_thread(_raid_stone_now, keyword)
             stuck_go, stuck_notices = raidhearth.plan_stuck(
                 stuck_state,
                 members,
@@ -23767,6 +23783,8 @@ class Bridge(discord.Client):
                 aims=reads.get("aims"),
                 backed_off=backed_off,
                 now=now,
+                stone=stone,
+                stone_held=_RAID_STONE_HELD.get(family, ()),
             )
             all_go = list(dict.fromkeys((*go, *stuck_go)))
             for name in all_go:
