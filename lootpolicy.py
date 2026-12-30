@@ -61,6 +61,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import bag_pressure
+import raidsupply
 
 VENDOR = "VENDOR"
 UPGRADE = "UPGRADE"
@@ -201,15 +202,27 @@ def _is_class_book(row: dict) -> bool:
     )
 
 
-def _class_book_or_recipe_fallback(row: dict, failed_listings, surplus_class_book):
+def _class_book_or_recipe_fallback(
+    row: dict,
+    failed_listings,
+    surplus_class_book,
+    house_closed: bool = False,
+    recipe_learnable=None,
+):
     """Vendor fallback for a confirmed surplus class book or repeatedly unsold recipe."""
-    if _is_class_book(row) and surplus_class_book is not None:
-        if surplus_class_book(row):
+    if _is_class_book(row):
+        if surplus_class_book is not None and surplus_class_book(row):
             return Verdict(
                 VENDOR,
                 "surplus class book; every guild member of that class already knows it",
             )
-    return _recipe_vendor_fallback(row, failed_listings)
+        return None
+    return _recipe_vendor_fallback(
+        row,
+        failed_listings,
+        house_closed=house_closed,
+        recipe_learnable=recipe_learnable,
+    )
 
 
 def decide(
@@ -223,6 +236,8 @@ def decide(
     reach=None,
     surplus_class_book=None,
     surplus_green_gear=None,
+    house_closed: bool = False,
+    recipe_learnable=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -312,7 +327,11 @@ def decide(
             return green
     if _int(row.get("item_class")) == _RECIPE_CLASS:
         fallback = _class_book_or_recipe_fallback(
-            row, failed_listings, surplus_class_book
+            row,
+            failed_listings,
+            surplus_class_book,
+            house_closed=house_closed,
+            recipe_learnable=recipe_learnable,
         )
         if fallback is not None:
             return fallback
@@ -537,24 +556,46 @@ def _truly_trash(row: dict, auction_value, enchanters):
     return _breakable_by(row, skills)
 
 
-def _recipe_vendor_fallback(row: dict, failed_listings):
-    """The item plan's R9 exit, honored at the write gate (#3731).
+def _recipe_vendor_fallback(
+    row: dict,
+    failed_listings,
+    house_closed: bool = False,
+    recipe_learnable=None,
+):
+    """The item plan's R9 exit, honored at the write gate (#3731, #2605).
 
     The plan routes a recipe nobody in the guild can reach to the auction
     house and, after FAILED_LISTINGS_BEFORE_VENDOR listings came back
-    unsold, to SELL_VENDOR. This policy shelved every recipe as
-    BANK_OR_AUCTION, so that route could never be written and the recipe
-    filled the bags for ever. A bound recipe never lists, so it never
-    falls back; R9 lists only common or uncommon recipes, so a rare or
-    better one banks here (a raid recipe is never sold); a recipe with no
-    vendor price gains nothing at the counter; an unread count shelves
-    the recipe (fail closed).
+    unsold (or immediately when the auction house is closed and no guildmate
+    can learn it), to SELL_VENDOR. A bound recipe never lists, so it never
+    falls back; a rare or better recipe, class book, libram or raid-drop
+    recipe is never vendored here; a recipe with no vendor price gains
+    nothing at the counter; when the house is closed, a learnable or unread
+    guildmate check keeps the recipe (fail closed).
     """
-    if failed_listings is None or is_bound(row):
+    if is_bound(row):
         return None
     if (_int(row.get("quality")) or 0) > UNCOMMON:
         return None
     if (_int(row.get("sell_price")) or 0) <= 0:
+        return None
+    if _is_class_book(row) or str(row.get("name") or "").startswith("Libram of "):
+        return None
+    if (
+        _int(row.get("entry") or row.get("item_entry")) or 0
+    ) in raidsupply.DROP_RECIPES:
+        return None
+    if house_closed:
+        if recipe_learnable is None:
+            return None
+        learnable = recipe_learnable(row)
+        if learnable is None or learnable:
+            return None
+        return Verdict(
+            VENDOR,
+            "auction house is closed and no guildmate can learn it: recipe vendor fallback (R9)",
+        )
+    if failed_listings is None:
         return None
     failed = _int(failed_listings(row))
     if failed is None or failed < FAILED_LISTINGS_BEFORE_VENDOR:

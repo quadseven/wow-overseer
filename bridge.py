@@ -18588,18 +18588,20 @@ class Bridge(discord.Client):
                 holder_house[holder] = house
         return holder_house
 
-    async def _house_is_closed(self, house: int) -> bool:
-        """Whether `house` sold nothing in its last finished lots (#778).
+    async def _house_state(self, house: int) -> "auction.HouseState":
+        """Whether `house` is closed and whether today's probe is due (#2605).
 
         Logs the verdict when it changes, so a closed house is named once
         rather than every pass.
         """
-        outcomes = await asyncio.to_thread(
-            _fetch_house_outcomes, house, housedemand.RECENT)
-        shut, _sold, total = housedemand.closed(outcomes)
-        _log_changed("auction-house", [housedemand.closed_line(house, total)]
-                     if shut else [], key=(house,), capped=False)
-        return shut
+        state = await asyncio.to_thread(_house_state_for_house, house)
+        _log_changed("auction-house", [housedemand.closed_line(house, state.total)]
+                     if state.closed else [], key=(house,), capped=False)
+        return state
+
+    async def _house_is_closed(self, house: int) -> bool:
+        """Whether `house` sold nothing in its last finished lots (#778, #2605)."""
+        return (await self._house_state(house)).closed
 
     async def _auction_sell_house(self, house: int, house_candidates: list,
                                   seen: set, cohort=None) -> int:
@@ -18610,7 +18612,8 @@ class Bridge(discord.Client):
         wrong pool is a row `DoAuction` refuses as `WrongHouse`. Returns the
         number of rows queued.
         """
-        if await self._house_is_closed(house):
+        state = await self._house_state(house)
+        if state.closed and not auction.house_allows_probe(state):
             return 0
         house_entries = sorted({int(c["entry"]) for c in house_candidates})
         listings = await asyncio.to_thread(
@@ -18619,6 +18622,8 @@ class Bridge(discord.Client):
         # A HOUSE WITH NO LIVE LISTING OF THE ENTRY prices a clearance stack
         # at the price its route was judged at (auction.price_candidates).
         sales = auction.plan_sales(auction.price_candidates(house_candidates, market))
+        if state.closed:
+            sales = auction.pick_probe_sale(sales, market=market)
         house_queued = 0
         for sale in sales:
             if (sale.candidate.holder, sale.command) in seen:
@@ -18628,6 +18633,10 @@ class Bridge(discord.Client):
                 house_queued += 1
                 log.info("auction: %s %s - %s", sale.candidate.holder,
                          sale.command, sale.candidate.label or "surplus BoE")
+        if house_queued and state.closed:
+            cache = globals().get("_HOUSE_STATE_CACHE")
+            if isinstance(cache, dict):
+                cache.clear()
         log.info("auction: listed %d surplus BoE item(s) at house %s%s",
                  house_queued, house, _family_label(cohort))
         return house_queued
@@ -22866,12 +22875,19 @@ class Bridge(discord.Client):
         # nothing else sent one there: a day of AUCTION decisions wrote no row.
         # The walk is the pass's own, asked only for stacks the plan prices.
         await self._itemplan_auction_walk(
-            candidates, holder_house, names, family, cohort)
+            candidates, holder_house, names, family, cohort,
+            house_closed=bool(extras.house_closed))
         candidates = [candidate for candidate in candidates
                       if candidate["holder"] in holder_house]
         sales = auction.plan_sales(candidates)
         if not sales:
             return
+        house_closed = bool(extras.house_closed)
+        if house_closed:
+            state = await asyncio.to_thread(_house_state_for_family, names)
+            if not auction.house_allows_probe(state):
+                return
+            sales = auction.pick_probe_sale(sales)
         seen = await asyncio.to_thread(_recent_auction_keys, GIVE_RETRY_MINUTES)
         queued = 0
         for sale in sales:
@@ -22883,15 +22899,26 @@ class Bridge(discord.Client):
                 log.info("itemplan: auction %s - %s", sale.candidate.holder,
                          sale.candidate.label)
         if queued:
+            if house_closed:
+                cache = globals().get("_HOUSE_STATE_CACHE")
+                if isinstance(cache, dict):
+                    cache.clear()
             await self._keep_at_auctioneer(family, cohort)
 
     async def _itemplan_auction_walk(self, candidates: list, holder_house: dict,
-                                     names: list, leader: str, cohort) -> None:
+                                     names: list, leader: str, cohort,
+                                     house_closed: bool | None = None) -> None:
         """Ask the auction pass's walk for the planned stacks nobody can list yet.
 
         Only stacks `auction.plan_sales` accepts at the plan's own price count,
-        so the walk is never taken for a listing that would be refused.
+        so the walk is never taken for a listing that would be refused. When
+        the house is closed, nobody walks to a counter (#2605).
         """
+        if house_closed is None:
+            house_closed = (await asyncio.to_thread(
+                _house_state_for_family, names)).closed
+        if house_closed:
+            return
         stranded = [candidate for candidate in candidates
                     if candidate["holder"] not in holder_house]
         sales = auction.plan_sales(stranded)
@@ -45100,8 +45127,13 @@ def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
         roster=_fetch_guild_roster, spell_reagents=_fetch_spell_reagents)
     # The plan asks the guild loot policy, so it and the writers cannot differ.
     # THE SLOTS A CRAFTER'S OWN FETCH NEEDS (#2502): the plan clears them first.
+    house_closed = False
+    try:
+        house_closed = _house_state_for_family(names).closed
+    except (OSError, pymysql.err.MySQLError) as exc:
+        log.warning("itemplan: could not read the auction house state: %s", exc)
     extras = dataclasses.replace(
-        extras, loot_route=_loot_route,
+        extras, loot_route=_loot_route, house_closed=house_closed,
         inbound=reagentplan.inbound_slots(_craft_plans_of(names)))
     try:
         roster = set(_fetch_enabled_roster_names())
@@ -46765,7 +46797,8 @@ _EPIC_FACTS_SQL = (
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
-    "it.RequiredSkill AS required_skill, it.spellid_2 AS spell_id, "
+    "it.RequiredSkill AS required_skill, "
+    "it.RequiredSkillRank AS required_skill_rank, it.spellid_2 AS spell_id, "
     "it.startquest AS start_quest, "
     "it.RequiredReputationFaction AS required_reputation, "
     # What the policy cannot judge about a bound piece (boundgear.py, #1592).
@@ -47241,6 +47274,80 @@ def _is_surplus_green_gear(row: dict) -> bool:
     return bankforecast.is_uncommon_surplus_gear_row(row, book=_jev_item_book())
 
 
+GUILD_RECIPE_TRADES_CACHE_SECONDS = 60.0
+_GUILD_RECIPE_TRADES_CACHE: dict = {}
+
+
+def _guild_recipe_trades(holder: str) -> list | None:
+    """Cached guild roster with trade skills for `holder`, or None on read failure."""
+    now = time.monotonic()
+    hit = _GUILD_RECIPE_TRADES_CACHE.get(holder)
+    if hit is not None and now - hit[0] < GUILD_RECIPE_TRADES_CACHE_SECONDS:
+        return hit[1]
+    try:
+        roster = _fetch_guild_roster([holder])
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("loot policy: guild trades unreadable for %s; recipe kept", holder)
+        return None
+    if not roster:
+        return None
+    _GUILD_RECIPE_TRADES_CACHE[holder] = (now, roster)
+    return roster
+
+
+def _members_knowing_spell(names: list, spell_id: int) -> set | None:
+    """Subset of `names` who already know `spell_id`, or None on read failure."""
+    if not names or spell_id <= 0:
+        return set()
+    marks = ",".join(["%s"] * len(names))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT c.name AS name FROM characters c "  # noqa: S608
+                "JOIN character_spell cs ON cs.guid = c.guid "
+                "WHERE c.name IN (%s) AND cs.spell = %%s" % marks,
+                list(names) + [int(spell_id)],
+            )
+            return {str(r["name"]) for r in cur.fetchall()}
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("loot policy: known spells unreadable for spell %s", spell_id)
+        return None
+
+
+def _is_recipe_learnable(holder: str, row: dict) -> bool | None:
+    """Whether any unlearned guildmate is within `itemplan.within_next_skill_range`
+    of this recipe (#2605).
+
+    `guildshare.Member.skills` is keyed by integer skill line id (`req_skill`).
+    Returns True when at least one unlearned guildmate can reach it now or in
+    the next skill range, False when trades were read and none can reach it,
+    and None when facts or trades are unread (fail closed -> keep).
+    """
+    req_skill = lootpolicy._int(row.get("required_skill"))
+    req_rank = lootpolicy._int(row.get("required_skill_rank"))
+    if req_skill is None or req_rank is None or req_skill <= 0:
+        return None
+    roster = _guild_recipe_trades(holder)
+    if not roster:
+        return None
+    in_reach = [
+        m.name
+        for m in roster
+        if itemplan.within_next_skill_range(
+            int((m.skills or {}).get(req_skill, 0) or 0), req_rank
+        )
+    ]
+    if not in_reach:
+        return False
+    spell_id = lootpolicy._int(row.get("spell_id")) or 0
+    if spell_id <= 0:
+        return True
+    known = _members_knowing_spell(in_reach, spell_id)
+    if known is None:
+        return None
+    return any(name not in known for name in in_reach)
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -47260,6 +47367,18 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     item = dict(row, holder=holder)
     book_judge = globals().get("_is_surplus_class_book")
     green_judge = globals().get("_is_surplus_green_gear")
+    recipe_judge = globals().get("_is_recipe_learnable")
+    house_state_fn = globals().get("_house_state_for_family")
+    house_closed = False
+    if (
+        lootpolicy._int(item.get("item_class")) == lootpolicy._RECIPE_CLASS
+        and house_state_fn is not None
+    ):
+        try:
+            house_closed = bool(house_state_fn([holder]).closed)
+        except (pymysql.err.MySQLError, OSError):
+            log.exception("loot policy: cannot read auction house state for %s",
+                          holder)
     verdict = lootpolicy.decide(
         item,
         classes,
@@ -47271,6 +47390,8 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         copies=lambda item: _carried_copies(holder, item),
         surplus_class_book=(lambda item: book_judge(holder, item)) if book_judge else None,
         surplus_green_gear=green_judge,
+        house_closed=house_closed,
+        recipe_learnable=(lambda item: recipe_judge(holder, item)) if recipe_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -54523,6 +54644,7 @@ def _bank_forecast(names: list, fresh: bool = False) -> "bankforecast.Forecast":
     try:
         teams = _fetch_teams(list(key)[:1])
         house = auction.TEAM_HOUSE.get(teams.get(key[0], ""), 0)
+        house_closed = _house_state_for_house(house).closed
         with _connect() as conn, conn.cursor() as cur:
             facts = bankforecast.read(cur, list(key))
         upgrades_fn = globals().get("_gear_bank_upgrade_guids")
@@ -54530,7 +54652,10 @@ def _bank_forecast(names: list, fresh: bool = False) -> "bankforecast.Forecast":
             upgrades_fn(facts.guild) if upgrades_fn is not None else None
         )
         forecast = facts.plan(
-            house, gear_upgrades=gear_upgrades, book=_jev_item_book()
+            house,
+            gear_upgrades=gear_upgrades,
+            book=_jev_item_book(),
+            house_closed=house_closed,
         )
     except (pymysql.err.MySQLError, OSError):
         # THE READ'S OWN FAILURES ONLY: a bug in the model raises, and the
@@ -59647,27 +59772,98 @@ def _insert_auction(member: str, command: str, source: str = "auction") -> int:
         return cur.lastrowid or 0
 
 
-def _fetch_house_outcomes(house: int, limit: int) -> list:
-    """The outcomes of a house's last `limit` finished lots, newest first.
+def _fetch_house_outcomes(
+    house: int,
+    limit: int,
+    window_days: int = auction.HOUSE_CLOSED_WINDOW_DAYS,
+) -> list:
+    """The outcomes of a house's last `limit` finished lots inside `window_days`,
+    newest first.
 
-    Empty when the history table is unreadable, so a world image without it
-    leaves the house open as before.
+    Falls back to all houses in the window when the named house has zero rows
+    (a single cross-faction pool writes every row under house 7). Empty when
+    the history table is unreadable, so a world image without it leaves the
+    house open as before.
     """
-    if int(house) <= 0:
-        return []
+    days = max(1, int(window_days))
+    cap = max(1, int(limit))
     with _connect() as conn, conn.cursor() as cur:
         try:
-            cur.execute(
-                "SELECT outcome FROM overseer_auction_history "
-                "WHERE house = %s AND outcome IN ('sold', 'expired') "
-                "ORDER BY occurred_at DESC LIMIT %s",
-                (int(house), int(limit)),
-            )
+            rows = []
+            if int(house) > 0:
+                cur.execute(
+                    "SELECT outcome FROM overseer_auction_history "
+                    "WHERE house = %s AND outcome IN ('sold', 'expired') "
+                    "AND occurred_at >= NOW() - INTERVAL %s DAY "
+                    "ORDER BY occurred_at DESC LIMIT %s",
+                    (int(house), days, cap),
+                )
+                rows = cur.fetchall()
+            if not rows:
+                cur.execute(
+                    "SELECT outcome FROM overseer_auction_history "
+                    "WHERE outcome IN ('sold', 'expired') "
+                    "AND occurred_at >= NOW() - INTERVAL %s DAY "
+                    "ORDER BY occurred_at DESC LIMIT %s",
+                    (days, cap),
+                )
+                rows = cur.fetchall()
         except pymysql.err.MySQLError as exc:
             if exc.args and exc.args[0] in (1054, 1146, 1265):
                 return []
             raise
-        return [row["outcome"] for row in cur.fetchall()]
+        return [row["outcome"] for row in rows]
+
+
+def _fetch_last_probe_age_seconds(house: int) -> float | None:
+    """Seconds since the newest non-failed auction `list ` command, or None."""
+    _ = house
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()) AS age_s "
+                "FROM overseer_command "
+                "WHERE kind = 'auction' AND command LIKE 'list %%' "
+                "AND status IN ('pending', 'applied', 'delivered')"
+            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146, 1265):
+                return None
+            raise
+        row = cur.fetchone()
+        if not row or row.get("age_s") is None:
+            return None
+        return max(0.0, float(row["age_s"]))
+
+
+HOUSE_STATE_CACHE_SECONDS = 60.0
+_HOUSE_STATE_CACHE: dict = {}
+
+
+def _house_state_for_house(house: int) -> "auction.HouseState":
+    """Cached unified `auction.HouseState` for `house` (#2605); blocking."""
+    key = int(house or 0)
+    now = time.monotonic()
+    hit = _HOUSE_STATE_CACHE.get(key)
+    if hit is not None and now - hit[0] < HOUSE_STATE_CACHE_SECONDS:
+        return hit[1]
+    outcomes = _fetch_house_outcomes(
+        key, auction.HOUSE_CLOSED_MIN_OUTCOMES, auction.HOUSE_CLOSED_WINDOW_DAYS
+    )
+    probe_age = _fetch_last_probe_age_seconds(key)
+    state = auction.house_state(outcomes, last_probe_age_seconds=probe_age)
+    _HOUSE_STATE_CACHE[key] = (now, state)
+    return state
+
+
+def _house_state_for_family(names: list) -> "auction.HouseState":
+    """Unified `auction.HouseState` for a family's home house (#2605); blocking."""
+    members = [str(n) for n in names or () if str(n)]
+    house = 0
+    if members:
+        teams = _fetch_teams(members[:1])
+        house = auction.TEAM_HOUSE.get(teams.get(members[0], ""), 0)
+    return _house_state_for_house(house)
 
 
 def _recent_auction_keys(minutes: int) -> set:

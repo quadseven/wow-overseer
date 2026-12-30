@@ -191,6 +191,7 @@ class Extras:
     # (holder, item guid) -> the guild loot policy's route, or None; see
     # itemplan.Context.loot_route. None means no policy is wired in.
     loot_route: Callable | None = None
+    house_closed: bool = False
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -356,6 +357,7 @@ def _context(extras: Extras, verdicts) -> itemplan.Context:
         class_reagents=extras.class_reagents,
         banker_free=extras.banker_free or {},
         loot_route=extras.loot_route,
+        house_closed=bool(extras.house_closed),
         worn_bags=extras.worn_bags,
         fishers=extras.fishers,
         inbound=extras.inbound or {},

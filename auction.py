@@ -920,6 +920,88 @@ def listable(candidates, listings) -> tuple:
     return plan_sales(price_candidates(candidates, lowest_asks(listings)))
 
 
+# ---------------------------------------------------------------------------
+# THE ONE CLOSED-HOUSE RULE (#2605). Every listing pass, the item plan, the
+# bank forecast and the guild loot policy ask this one rule instead of keeping
+# separate copies. A house whose last HOUSE_CLOSED_MIN_OUTCOMES finished lots
+# inside HOUSE_CLOSED_WINDOW_DAYS include zero sales is closed: nobody walks to
+# a counter for it, surplus recipes and uncommon gear skip the two-failure
+# auction loop and go to the vendor after guildmates and enchanters, and at
+# most one probe listing per HOUSE_PROBE_INTERVAL_SECONDS is allowed from a
+# holder already at a counter so a sale reopens the house automatically.
+
+HOUSE_CLOSED_MIN_OUTCOMES = 30
+HOUSE_CLOSED_WINDOW_DAYS = 30
+HOUSE_PROBE_INTERVAL_SECONDS = 24 * 3600
+OUTCOME_SOLD = "sold"
+OUTCOME_EXPIRED = "expired"
+
+
+@dataclass(frozen=True)
+class HouseState:
+    """Whether an auction house is closed and whether today's probe is due."""
+
+    closed: bool = False
+    sold: int = 0
+    total: int = 0
+    probe_allowed: bool = False
+
+
+def house_state(
+    outcomes,
+    *,
+    min_outcomes: int = HOUSE_CLOSED_MIN_OUTCOMES,
+    last_probe_age_seconds: float | None = None,
+    probe_interval_seconds: int = HOUSE_PROBE_INTERVAL_SECONDS,
+) -> HouseState:
+    """Judge one house from its newest finished lots (`sold` or `expired`)."""
+    need = max(1, int(min_outcomes))
+    verdicts = [
+        str(o) for o in outcomes or () if str(o) in (OUTCOME_SOLD, OUTCOME_EXPIRED)
+    ]
+    window = verdicts[:need]
+    sold = sum(1 for o in window if o == OUTCOME_SOLD)
+    shut = len(window) >= need and sold == 0
+    probe_due = shut and (
+        last_probe_age_seconds is None
+        or float(last_probe_age_seconds) >= float(probe_interval_seconds)
+    )
+    return HouseState(
+        closed=shut,
+        sold=sold,
+        total=len(window),
+        probe_allowed=probe_due,
+    )
+
+
+def house_accepts_listings(state: HouseState) -> bool:
+    """True when the house is open for ordinary listings."""
+    return not state.closed
+
+
+def house_allows_probe(state: HouseState) -> bool:
+    """True when a closed house is due its one daily probe listing."""
+    return bool(state.closed and state.probe_allowed)
+
+
+def pick_probe_sale(sales, market=None) -> tuple:
+    """Choose at most one daily probe listing: the item with the best history."""
+    items = tuple(sales or ())
+    if not items:
+        return ()
+    prices = market or {}
+    best = max(
+        items,
+        key=lambda sale: (
+            int(prices.get(sale.candidate.entry, 0) or 0),
+            int(sale.candidate.market_price),
+            int(sale.buyout),
+            -int(sale.candidate.item_guid),
+        ),
+    )
+    return (best,)
+
+
 def sales_by_house(candidates, holder_houses) -> dict:
     """Group sale candidates by the auction house each holder can reach.
 
