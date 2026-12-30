@@ -457,6 +457,44 @@ def why_not_inside(
     )
 
 
+def head_first(
+    leader, states, stranded, maps: dict, binds: dict, dungeon_maps, done_map
+):
+    """Where the head's own stone takes it before the others can leave a run that
+    is over, as {"map_id": map}, or None when the head stays.
+
+    The way out of some wings is the hearthstone, and mod-overseer withholds it
+    from a member whose stone would land far from its leader. A leader that died
+    and stood up outside then keeps the others in. When most of the family is
+    `stranded` (observe_inside()) on `done_map`, the head stands outside on
+    another map than their stones lead to, and its own stone lands within
+    MIN_YARDS of every one of theirs, the head goes there first and the others
+    follow by the rules that stand. A bind that was not read moves nobody.
+    """
+    here = maps.get(leader)
+    family = {leader, *states}
+    if (
+        done_map is None
+        or here is None
+        or here in dungeon_maps
+        or 2 * len(stranded) <= len(family)
+        or any(maps.get(n) != done_map for n in stranded)
+    ):
+        return None
+    home = binds.get(leader)
+    if home is None or home.map == here or home.map in dungeon_maps:
+        return None
+    for name in stranded:
+        bind = binds.get(name)
+        if (
+            bind is None
+            or bind.map != home.map
+            or math.hypot(bind.x - home.x, bind.y - home.y) > MIN_YARDS
+        ):
+            return None
+    return {"map_id": home.map}
+
+
 # HOW OFTEN THE PASS RUNS, on its own loop. It used to sit at the end of the
 # economy loop, behind a vendor, bag hand-over and purchase pass for every family.
 CYCLE_SECONDS = 60.0
