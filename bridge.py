@@ -2797,7 +2797,8 @@ def _bank_trip_wanted(names, unasked, bag_steps) -> bool:
     (`_bank_passing_once`) or on its next family turn.
     """
     travelling = set(_standin_running(names))
-    return (any(m.character in travelling for m in unasked)
+    return (any(m.character in travelling
+                and not bank.is_personal_clear_move(m) for m in unasked)
             or any(s.name in travelling for s in bag_steps))
 
 
@@ -52939,7 +52940,7 @@ def _bank_plan_leaves(names: list) -> tuple:
                 | {m[0] for m in (extras.guild_crafters or ())}
                 | {m[0] for m in (extras.guild_class_members or ())}
             )
-            gift_books, stays = {}, frozenset()
+            gift_books, stays, clear_leaves = {}, frozenset(), {}
             judged = frozenset(int(r["item_guid"]) for r in banked_rows)
             leaves = itemplan_shadow.leaving(
                 report.plan, list(zip(stacks, rows, strict=True)), routes, key,
@@ -52958,15 +52959,69 @@ def _bank_plan_leaves(names: list) -> tuple:
                     guid: taker for guid, taker in
                     itemplan_shadow.class_book_gifts_from_bank(
                         banked, pairs, routes).items() if guid in leaves}
+                clear_leaves = itemplan_shadow.personal_bank_clearance(
+                    banked, pairs, routes)
             unread = False
         except Exception:
             log.exception("bank: the item plan could not be read; nothing new is "
                           "stored on the keeper rule's word this pass")
-            leaves, unread, gift_books, stays = {}, True, {}, frozenset()
+            leaves, unread, gift_books, stays, clear_leaves = {}, True, {}, frozenset(), {}
             judged = None
         _BANK_LEAVES_CACHE[key] = (
-            now, routes, leaves, unread, gift_books, stays, judged)
+            now, routes, leaves, unread, gift_books, stays, judged, clear_leaves)
         return leaves, unread, gift_books
+
+
+def _bank_personal_clear_leaves(names: list) -> dict:
+    """item guid -> (priority, why) cached by `_bank_plan_leaves` (#3731)."""
+    hit = _BANK_LEAVES_CACHE.get(tuple(sorted(str(n) for n in names or ())))
+    if hit is None or len(hit) < 8:
+        return {}
+    return dict(hit[7] or {})
+
+
+def _fetch_personal_clear_history(names: list) -> tuple:
+    """(cooldown_guids, expired_grace_guids) for personal bank withdrawals (#3731).
+
+    `cooldown_guids` were withdrawn within 24h and are not fetched again.
+    `expired_grace_guids` were withdrawn past the visit grace window (1h) so
+    if no pass took them they go back into the bank once and stay there.
+    """
+    if not names:
+        return frozenset(), frozenset()
+    holes = campaignplan.holes(len(names))
+    sql = (
+        "SELECT command, TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age "  # noqa: S608 - placeholders only, values bound
+        "FROM overseer_command WHERE kind = 'bank' AND status = 'delivered' "
+        "AND source = %s AND command LIKE 'withdraw guid:%%' "
+        "AND created_at > NOW() - INTERVAL %s HOUR "
+        "AND target_name IN (" + holes + ")"
+    )
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                sql,
+                (
+                    bank.PERSONAL_BANK_CLEAR_SOURCE,
+                    bank.PERSONAL_BANK_CLEAR_COOLDOWN_HOURS,
+                    *tuple(names),
+                ),
+            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146, 1265):
+                return frozenset(), frozenset()
+            raise
+        rows = cur.fetchall()
+    cooldown, expired = set(), set()
+    for row in rows:
+        match = re.search(r"withdraw guid:(\d+)", str(row.get("command") or ""))
+        if not match:
+            continue
+        guid = int(match.group(1))
+        cooldown.add(guid)
+        if int(row.get("age") or 0) >= bank.PERSONAL_BANK_CLEAR_GRACE_SECONDS:
+            expired.add(guid)
+    return frozenset(cooldown), frozenset(expired)
 
 
 def _bank_plan_stays(names: list, rows=()) -> frozenset:
@@ -53108,6 +53163,20 @@ def _plan_bank(names: list) -> "bank.Plan":
         rows = _fetch_bank_items(names)
         held = _fetch_trade_skills(names)
         plan_leaves, plan_unread, gift_books = _bank_plan_leaves(names)
+        clear_leaves = globals().get("_bank_personal_clear_leaves", lambda _n: {})(names)
+        clear_cooldown, expired_grace = (
+            globals().get(
+                "_fetch_personal_clear_history",
+                lambda _n: (frozenset(), frozenset()),
+            )(names)
+            if (clear_leaves or plan_leaves)
+            else (frozenset(), frozenset())
+        )
+        if expired_grace:
+            plan_leaves = {
+                guid: why for guid, why in plan_leaves.items()
+                if guid not in expired_grace
+            }
         # A recipe the designated crafters route to somebody stays in the bags
         # for the hand-off, and comes back out of the bank for it (#248).
         storage = bank.storage_from(
@@ -53134,6 +53203,8 @@ def _plan_bank(names: list) -> "bank.Plan":
                 for p in _fetch_lock_pickers(names, {})
                 if p.class_id == lockbox.ROGUE
             },
+            clear_leaves=clear_leaves,
+            clear_cooldown=clear_cooldown,
         )
         # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
         # the resume floor puts its trade goods down, and nothing is fetched back
@@ -56695,13 +56766,18 @@ def _insert_bank(move, command: str) -> int:
             _quest_log_holds(move.character, command)
             or _outfit_keeps(move.character, command)):
         return 0
+    source = (
+        bank.PERSONAL_BANK_CLEAR_SOURCE
+        if bank.is_personal_clear_move(move)
+        else "economy"
+    )
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(
                 "INSERT INTO overseer_command "
                 "(target_name, command, kind, target_arg, source) "
                 "VALUES (%s, %s, 'bank', '', %s)",
-                (move.character, command, "economy"),
+                (move.character, command, source),
             )
         except pymysql.err.MySQLError as exc:
             if exc.args and exc.args[0] in (1146, 1265):
