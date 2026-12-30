@@ -15,6 +15,7 @@ from unittest import mock
 
 import jev
 import jev_choices
+import campaignplan
 import levelroute
 import questbook
 import questshare
@@ -438,6 +439,27 @@ class TheWiring(unittest.TestCase):
     def test_the_shares_are_held_to_the_zone(self):
         self.assertIn("members = levelroute.share_members(members, zone)", BRIDGE)
         self.assertIn("_share_family_quests, names, hub.zone_id", self.pass_body())
+
+
+class AZoneThatSeveralWingsShare(unittest.TestCase):
+    """Dire Maul's three wings carry one zone number, so the number alone names
+    no wing: deaths in the West wing were told as the East wing's (#2422)."""
+
+    def test_it_is_named_without_a_wing(self):
+        self.assertEqual(levelroute.zone_name(2557, 429), "Dire Maul")
+        self.assertEqual(levelroute.zone_name(2557), "Dire Maul")
+        self.assertEqual(levelroute.zone_name(796, 189), "Scarlet Monastery")
+
+    def test_a_zone_with_one_run_keeps_its_place(self):
+        by_zone = {}
+        for run in campaignplan.RUNS:
+            by_zone.setdefault(run.zone, []).append(run)
+        alone = [runs[0] for runs in by_zone.values() if len(runs) == 1]
+        self.assertTrue(alone)
+        for run in alone:
+            if levelroute.zone_name(run.zone) != run.place:
+                hubs = levelroute.HUBS + levelroute.STARTING_LAND_HUBS
+                self.assertIn(run.zone, {h.zone_id for h in hubs}, run.place)
 
 
 if __name__ == "__main__":

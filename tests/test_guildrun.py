@@ -28,8 +28,10 @@ SERVER = (HERE / "map_server.py").read_text(encoding="utf-8")
 FACTS = (HERE / "guildfacts.py").read_text(encoding="utf-8")
 
 WARRIOR, PALADIN, ROGUE, PRIEST, MAGE, WARLOCK, DRUID = 1, 2, 4, 5, 8, 9, 11
+SHAMAN = 7
 PROTECTION_TALENT = "12301"
 HOLY_TALENT = "14913"
+RESTORATION_TALENT = "16188"
 
 
 def row(name, level, class_id, **kw):
@@ -1406,6 +1408,36 @@ class TheCompositions(unittest.TestCase):
         comps = guildrun.compositions(cave_band())
         self.assertEqual(len({frozenset(c.names) for c in comps}), len(comps))
         self.assertLessEqual(len(comps), guildrun.MAX_OPTIONS)
+
+    def test_a_restoration_shaman_heals_only_when_nobody_else_can(self):
+        """Its bot hardly heals (#2422), and the name put it first: "Bluk"
+        stands before "Healy" in the alphabet, at the higher level too."""
+        shaman = member("Bluk", 20, SHAMAN, talent_spells=RESTORATION_TALENT)
+        self.assertTrue(shaman.plays(guildrun.HEALER))
+        band = cave_band()
+        self.assertEqual(
+            {c.healer.name for c in guildrun.compositions([shaman] + band)},
+            {"Healy", "Pally"},
+        )
+        one_priest = [m for m in band if m.name != "Pally"]
+        self.assertEqual(
+            {c.healer.name for c in guildrun.compositions([shaman] + one_priest)},
+            {"Healy"},
+        )
+        nobody = [m for m in band if m.name not in ("Healy", "Pally")]
+        self.assertEqual(
+            {c.healer.name for c in guildrun.compositions([shaman] + nobody)},
+            {"Bluk"},
+        )
+
+    def test_a_healer_who_may_not_go_does_not_keep_the_shaman_out(self):
+        shaman = member("Bluk", 20, SHAMAN, talent_spells=RESTORATION_TALENT)
+        band = [m for m in cave_band() if m.name != "Pally"]
+        with mock.patch.object(
+            guildrun, "covered", side_effect=lambda m: m.name != "Healy"
+        ):
+            comps = guildrun.compositions([shaman] + band)
+        self.assertEqual({c.healer.name for c in comps}, {"Bluk"})
 
     def test_no_healer_no_group(self):
         crowd = [m for m in cave_band() if m.class_id not in (PRIEST, PALADIN)]

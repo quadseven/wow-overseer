@@ -69,6 +69,7 @@ import math
 import os
 from dataclasses import dataclass, replace
 
+import achievements
 import campaignplan
 import classic
 import council
@@ -1055,9 +1056,12 @@ def zone_name(zone_id, map_id=None) -> str:
     for hub in HUBS + STARTING_LAND_HUBS:
         if hub.zone_id == zone_id:
             return hub.zone
-    for run in campaignplan.RUNS:
-        if run.zone == zone_id:
-            return run.place
+    runs = [run for run in campaignplan.RUNS if run.zone == zone_id]
+    if len(runs) == 1:
+        return runs[0].place
+    if runs:
+        # Several wings share this number, so it names the dungeon and no wing.
+        return achievements.dungeon_name(council.DUNGEON_KEYWORDS[runs[0].keyword][0])
     drawn = GEO.zone_by_id(zone_id)
     if drawn:
         return drawn
