@@ -27705,19 +27705,19 @@ class Bridge(discord.Client):
         # WHAT A MEMBER SELLS AND WHAT IT SAVES FOR (#771): its guild's bank
         # forecast's reserved materials (vendorsale.py) and its purchase order
         # (purse.py), laid on each member before the plan reads them.
+        raid_called = await asyncio.to_thread(_fetch_active_raid_seats)
         members = await asyncio.to_thread(
-            _with_purses_and_reserves, members, facts.get("masters") or {})
+            _with_purses_and_reserves,
+            members,
+            facts.get("masters") or {},
+            raid_called,
+        )
         self._log_purses(members)
         # GUILD_FOCUS: a craft-focus guild's members all farm and craft
         # (guildjobs.THE GUILD FOCUS); unset keeps every guild's jobs.
         focus = guildjobs.focus_from_env()
-        fields = (
-            await self._job_fields(
-                members, focus, busy, avoided=_merged_death_avoided(facts)
-            )
-            if spawn_walks
-            else {}
-        )
+        self._job_avoided = _merged_death_avoided(facts)
+        fields = await self._job_fields(members, focus, busy) if spawn_walks else {}
         campaign_door = ""
         if spawn_walks:
             # An unread queue only costs the on-call stand: the pass keeps
@@ -28522,7 +28522,11 @@ class Bridge(discord.Client):
         out = {}
         surveys = {}
         busy = set(busy or ())
-        avoided = avoided or {}
+        avoided = (
+            avoided
+            if avoided is not None
+            else (getattr(self, "_job_avoided", None) or {})
+        )
         unreachable = []
         for m in members:
             if not guildjobs.wants_field(m, focus):
@@ -49781,7 +49785,7 @@ def _forecast_reserved(master: str):
     return _master_forecast(master).reserved
 
 
-def _with_purses_and_reserves(members, masters) -> list:
+def _with_purses_and_reserves(members, masters, raid_called=()) -> list:
     """The guild members with their guild's reserved materials and their
     purchase orders laid on (vendorsale.py, purse.py); blocking.
 
@@ -49815,7 +49819,7 @@ def _with_purses_and_reserves(members, masters) -> list:
                 raid_seat=m.name in seats_by_guild.get(m.guild, ()),
             )
         out.append(dataclasses.replace(m, reserved=reserved.get(m.guild), purse=order))
-    return _with_low_rung_feeds(out, masters, raid_called=_fetch_active_raid_seats())
+    return _with_low_rung_feeds(out, masters, raid_called=raid_called)
 
 
 def _low_rung_room(guild, master, crafter_names) -> "lowrung.Room":
