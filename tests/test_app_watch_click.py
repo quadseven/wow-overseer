@@ -219,7 +219,8 @@ def live_section(read):
 class TheLiveList(unittest.TestCase):
     def test_a_live_run_is_listed_with_progress_and_seat_chips(self):
         m = live_section({"data": envelope([RUN]), "at": 1})
-        self.assertIn("Bonkers | Scarlet Monastery", m)
+        self.assertIn(">Scarlet Monastery</a>", m)
+        self.assertIn('<span class="lr-guild">Bonkers</span>', m)
         self.assertIn("1 of 4 bosses down", m)
         self.assertIn("2 deaths", m)
         self.assertIn("15m inside", m)
@@ -238,7 +239,8 @@ class TheLiveList(unittest.TestCase):
         # boss progress, seat chips, time inside), and no row of any
         # band offers the camera any more.
         m = live_section({"data": envelope([RAID]), "at": 1})
-        self.assertIn("Cave | Molten Core", m)
+        self.assertIn(">Molten Core</a>", m)
+        self.assertIn('<span class="lr-guild">Cave</span>', m)
         self.assertIn("2 of 10 bosses down", m)
         self.assertIn("30m inside", m)
         self.assertIn("seat-chips", m)
@@ -252,7 +254,8 @@ class TheLiveList(unittest.TestCase):
         # left the Now page, so the live list neither marks a run as
         # being watched nor offers a Jump in for it.
         m = live_section({"data": envelope([RUN]), "at": 1})
-        self.assertIn("Bonkers | Scarlet Monastery", m)
+        self.assertIn(">Scarlet Monastery</a>", m)
+        self.assertIn('<span class="lr-guild">Bonkers</span>', m)
         self.assertNotIn("Now watching", m)
         self.assertNotIn("Jump in", m)
         self.assertNotIn("data-spectate", m)

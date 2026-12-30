@@ -260,6 +260,13 @@ class TheNextMemberIsAsked(unittest.TestCase):
     def test_a_crossing_under_way_keeps_its_slot(self):
         self.assertEqual(self.asked({"Wukk": ("verifying", "")}, ["Sogg"]), ["Wukk"])
 
+    def test_died_on_the_way_passes_the_slot_on(self):
+        answers = {
+            "Wukk": ("error", "the character died on the way"),
+            "Sogg": ("verifying", ""),
+        }
+        self.assertEqual(self.asked(answers, ["Sogg"]), ["Wukk", "Sogg"])
+
     def test_a_full_realm_ends_the_asking(self):
         self.assertEqual(self.asked({"Wukk": ("error", AT_ONCE)}, ["Sogg"]), ["Wukk"])
 

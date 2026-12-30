@@ -317,6 +317,64 @@ def _connect() -> pymysql.connections.Connection:
     )
 
 
+_DECREE_DB_LOCK = "wow_map_decree"
+_SPECTATE_RECOVER_DB_LOCK = "wow_map_spectate_recover"
+_STREAM_SWEEP_DB_LOCK = "wow_map_stream_sweep"
+_CLIP_SCAN_DB_LOCK = "wow_map_clip_scan"
+# Strictly below _connect()'s read_timeout (10 s) so MySQL returns 0 cleanly
+# before the socket read timeout fires; a wait that cannot acquire the lock
+# within 8 s refuses the request with 503 rather than running unlocked.
+_DB_LOCK_TIMEOUT_SECONDS = 8
+
+
+class LockNotAcquiredError(RuntimeError):
+    """A MySQL advisory lock was not acquired within its timeout."""
+
+
+@contextlib.contextmanager
+def _mysql_lock(name: str, timeout: int = _DB_LOCK_TIMEOUT_SECONDS, connect=None):
+    """Hold a MySQL GET_LOCK on one dedicated connection for the block.
+
+    The connection stays open across the entire critical section because MySQL
+    ties an advisory lock to the session that acquired it. If GET_LOCK does not
+    return 1 (0 on timeout, None on error), the connection is closed without
+    RELEASE_LOCK and LockNotAcquiredError is raised so the caller never runs
+    unlocked.
+    """
+    conn = (connect or _connect)()
+    acquired = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT GET_LOCK(%s, %s) AS acquired", (name, timeout))
+            row = cur.fetchone()
+        val = (
+            row.get("acquired")
+            if isinstance(row, dict)
+            else (row[0] if row else None)
+        )
+        if val != 1:
+            if val is None:
+                log.warning(
+                    "MySQL GET_LOCK(%r, %s) returned NULL (server error)",
+                    name,
+                    timeout,
+                )
+            raise LockNotAcquiredError(
+                f"could not acquire MySQL lock {name!r} within {timeout}s (got {val!r})"
+            )
+        acquired = True
+        yield
+    finally:
+        try:
+            if acquired:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT RELEASE_LOCK(%s)", (name,))
+        except Exception:
+            log.exception("failed to release MySQL lock %r", name)
+        finally:
+            conn.close()
+
+
 # WHO THE FAMILIES ARE, their guilds, and who a read may answer about
 # (families.py). Read at most once per GET: do_GET opens FAMILIES.request()
 # around every handler. The lambda keeps _connect late-bound.
@@ -1999,6 +2057,9 @@ def _fetch_achievements(names=None, maps=None) -> dict:
             "quest_rewards": quest_rewards, "roster": names, "now": db_now}
 
 
+LOOT_EVENT_LIMIT = 2000
+
+
 def _fetch_loot() -> dict:
     """Every notable item the families' guilds looted, handed over or put on
     (tracker-0bb456fa), as rows for lootstory.build_loot.
@@ -2027,7 +2088,7 @@ def _fetch_loot() -> dict:
             "WHERE e.kind IN ('item_loot', 'item_given', 'item_equip') "
             "AND e.subject_quality >= %s "
             "AND e.last_seen >= NOW() - INTERVAL 14 DAY "
-            "ORDER BY e.last_seen DESC LIMIT 2000"
+            f"ORDER BY e.last_seen DESC LIMIT {LOOT_EVENT_LIMIT}"
         )
         rows = rd.rows(
             base.format(story="e.item_guid, e.counterpart, e.via, e.source, "),
@@ -2056,6 +2117,33 @@ def _fetch_loot() -> dict:
     return {"rows": rows, "items": items, "icons": ITEMS.icons, "book": ITEMS,
             "council_rows": council_rows,
             "clips": {r["event_key"]: r for r in clip_rows}}
+
+
+def loot_read(
+    ctx=None,
+    *,
+    limit: int | None = lootstory.STORY_LIMIT,
+    include_council: bool = False,
+) -> dict:
+    """The notable loot stories /api/loot and /api/v3/loot share.
+
+    One public read seam over _fetch_loot and lootstory.build_loot so no
+    query or sentence is copied. The council board is attached only when
+    the legacy /api/loot route asks for it.
+    """
+    fetched = _fetch_loot()
+    council = fetched.get("council_rows") or []
+    payload = lootstory.build_loot(
+        fetched["rows"], ZONE_NAMES,
+        items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
+        limit=limit,
+        council=lootcouncil.by_item_guid(council),
+        clips=fetched.get("clips"))
+    payload["source_rows"] = len(fetched["rows"])
+    payload["source_limit"] = LOOT_EVENT_LIMIT
+    if include_council:
+        payload["council"] = lootcouncil.board(council)
+    return payload
 
 
 # THE LOOT COUNCIL'S ROWS (#194), newest first, for the Chronicle and Bags.
@@ -2487,7 +2575,7 @@ def _fetch_council() -> dict:
         # S608: `holes` is a run of placeholders sized by the roster, and
         # every VALUE is bound by the driver on the line below.
         thought_rows = rd.rows(
-            "SELECT character_name, text, created_at "  # noqa: S608
+            "SELECT id, character_name, text, created_at "  # noqa: S608
             "FROM overseer_thought "
             f"WHERE source = %s AND character_name IN ({holes}) "
             f"ORDER BY id DESC LIMIT {_COUNCIL_LINES}",
@@ -2519,7 +2607,34 @@ def _fetch_council() -> dict:
         db_now = rd.db_now()
     return {"thought_rows": thought_rows, "goal_rows": goal_rows,
             "level_rows": level_rows, "quest_titles": quest_titles,
-            "roster_rows": roster_rows, "now": db_now}
+            "roster_rows": roster_rows, "now": db_now,
+            "thought_limit": _COUNCIL_LINES}
+
+
+def council_read() -> dict:
+    """Every family's sitting and consensus, with the source cap said.
+
+    The public seam a transcript read composes: the same fetch and the
+    same council judgement /api/council serves, without the Chronicle
+    cards or the prospects a sitting page never draws. The thought
+    read's rows, cap and whether it arrived at that cap ride along, so
+    a caller can name earlier lines unknown rather than absent.
+    """
+    rows = _fetch_council()
+    limit = rows.get("thought_limit") or _COUNCIL_LINES
+    at_limit = len(rows["thought_rows"]) >= limit
+    # No db_now: naive UTC, exactly as build_council stands in for it.
+    now = rows["now"] or datetime.now(timezone.utc).replace(tzinfo=None)
+    return {
+        "families": [
+            council.family_sitting(
+                fam, names, rows["thought_rows"], rows["goal_rows"],
+                rows["level_rows"], rows["quest_titles"],
+                rows["roster_rows"], now, thought_at_limit=at_limit)
+            for fam, names in council.families_of(rows["roster_rows"])],
+        "source_rows": len(rows["thought_rows"]),
+        "source_limit": limit,
+        "source_at_limit": at_limit}
 
 
 # THE CHRONICLE RUN CARDS FOR THE COUNCIL (#2051). The council reads one
@@ -2580,6 +2695,16 @@ def _fetch_eye(rd: realmread.Reader | None = None) -> dict:
         row["family"] = family_of.get(row["name"], "")
     return {"snapshot_rows": snapshot_rows, "family_rows": family_rows,
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
+
+
+def map_read() -> dict:
+    """Every fresh snapshot row as placed dots, as one public read.
+
+    The route and the v3 map share this read, so the snapshot window,
+    geometry, placement kinds and named unplaced members are decided
+    once and no caller reaches into a private handler or copies a query.
+    """
+    return build_payload(_fetch_rows(), GEO)
 
 
 def eye_reading(rd: realmread.Reader | None = None) -> dict:
@@ -4563,13 +4688,18 @@ def sweep_quiet_streams(clock=time.time) -> list:
     """Expire every stream nobody is watching. Returns the names expired.
 
     The same read and the same write GET /api/watch makes on every read, run
-    by the server itself, because nothing polls that endpoint any more.
+    by the server itself, because nothing polls that endpoint any more. Holds a
+    non-blocking MySQL GET_LOCK so only one replica sweeps at a time.
     """
-    expired = stream_expire(_fetch_streams(), clock())
-    if expired:
-        log.info("stream: expiring %d stale row(s): %s",
-                 len(expired), ", ".join(expired))
-    return expired
+    try:
+        with _mysql_lock(_STREAM_SWEEP_DB_LOCK, timeout=0):
+            expired = stream_expire(_fetch_streams(), clock())
+            if expired:
+                log.info("stream: expiring %d stale row(s): %s",
+                         len(expired), ", ".join(expired))
+            return expired
+    except LockNotAcquiredError:
+        return []
 
 
 def _sweep_until(stop: threading.Event, every: float, sweep,
@@ -5153,14 +5283,19 @@ def _clip_cursor():
         yield cur
 
 
-def sweep_clips() -> dict:
+def _sweep_partial_uploads() -> int:
+    root = _clips_root()
+    return clipcutter.sweep_partials(root) if root else 0
+
+
+def sweep_clips(*, sweep_partials: bool = True) -> dict:
     """The sweeps that hold whether or not any stream is live: a cutting row
     whose cutter went silent fails, and an expired row loses its file. Without
     a clip folder nothing is deleted and no row is marked. The partial uploads
     a dead process left are removed first: they need no database, so a
     database that is down does not keep them."""
     root = _clips_root()
-    partial = clipcutter.sweep_partials(root) if root else 0
+    partial = clipcutter.sweep_partials(root) if (root and sweep_partials) else 0
     with _connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT NOW() AS now")
         timed_out = clipledger.time_out(cur, now=cur.fetchone()["now"])
@@ -5170,18 +5305,41 @@ def sweep_clips() -> dict:
 
 
 def clip_tick() -> dict:
-    """One timer pass: the scan, then the sweeps, even when the scan fails.
+    """One timer pass: partial uploads first (needs no database), then the
+    DB-locked scan and DB sweeps, even when the scan fails.
 
     A pass that planned, expired, timed out or removed anything logs one line
-    with its counts; a pass that did nothing logs nothing."""
-    scan = None
+    with its counts; a pass that did nothing logs nothing. Holds a non-blocking
+    MySQL GET_LOCK so two replicas starting or ticking together never double-scan
+    or double-delete clips.
+    """
+    partial = _sweep_partial_uploads()
+    logged = False
     try:
-        scan = scan_clips()
-        return scan
-    finally:
-        line = clipledger.tick_line(scan, sweep_clips())
+        with _mysql_lock(_CLIP_SCAN_DB_LOCK, timeout=0):
+            scan = None
+            try:
+                scan = scan_clips()
+                return scan
+            finally:
+                raw = sweep_clips(sweep_partials=False)
+                swept = dict(raw) if isinstance(raw, dict) else {}
+                swept["partial"] = int(swept.get("partial") or 0) + partial
+                logged = True
+                line = clipledger.tick_line(scan, swept)
+                if line:
+                    log.info(line)
+    except LockNotAcquiredError:
+        line = clipledger.tick_line(None, {"partial": partial})
         if line:
             log.info(line)
+        return {}
+    except Exception:
+        if not logged:
+            line = clipledger.tick_line(None, {"partial": partial})
+            if line:
+                log.info(line)
+        raise
 
 
 def start_clip_scanner(every: float = CLIP_SCAN_SECONDS, scan=None,
@@ -6339,7 +6497,9 @@ def _apply_order(order) -> int:
 _CLIENT_INVENTORY = (
     "SELECT ci.bag, ci.slot, ci.item AS item_guid, ii.itemEntry AS entry, "
     "ii.count, it.name AS item_name, it.Quality AS quality, it.displayid, "
-    "it.ContainerSlots AS container_slots "
+    "it.ContainerSlots AS container_slots, "
+    # What the page groups the stacks by (vclient.item_category).
+    "it.class AS item_class, it.subclass AS item_subclass "
     "FROM characters c "
     "JOIN character_inventory ci ON ci.guid = c.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -6545,7 +6705,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
-                    self._v2(path, parse_qs(urlsplit(self.path).query))
+                    # Keep explicit empty v3 filters so validation can
+                    # refuse them before a scoped request widens.
+                    self._v2(path, parse_qs(urlsplit(self.path).query,
+                                            keep_blank_values=path in (
+                                                "/api/v3/chat",
+                                                "/api/v3/council",
+                                                "/api/v3/feed")))
                 return
             self._send(404, "text/plain", b"not found")
             return
@@ -6792,7 +6958,7 @@ class Handler(BaseHTTPRequestHandler):
         A failed read is _answer's 503: the page shows its stale banner on
         failed polls, so a dead database reads as "stale", never a blank page.
         """
-        return 200, build_payload(_fetch_rows(), GEO)
+        return 200, map_read()
 
     @_get_route("family query failed")
     def _family(query: dict, ctx) -> tuple[int, dict]:
@@ -7005,15 +7171,7 @@ class Handler(BaseHTTPRequestHandler):
         # A failed read answers 503 (_answer).
         # The Chronicle keeps the list it has drawn and says it may be
         # stale, like every other poll on the page.
-        fetched = _fetch_loot()
-        council = fetched.get("council_rows") or []
-        payload = lootstory.build_loot(
-            fetched["rows"], ZONE_NAMES,
-            items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
-            council=lootcouncil.by_item_guid(council),
-            clips=fetched.get("clips"))
-        payload["council"] = lootcouncil.board(council)
-        return 200, payload
+        return 200, loot_read(_ctx, include_council=True)
 
     @_get_route("thought query failed")
     def _thoughts(query: dict, _ctx) -> tuple[int, dict]:
@@ -7603,21 +7761,22 @@ class Handler(BaseHTTPRequestHandler):
             # socket, which is a queue nobody asked for on a page polled every
             # ten seconds.
             with _DECREE_LOCK:
-                _note_module_crossing()
-                roster_rows = _fetch_roster_rows()
-                members, guild_names = (
-                    _fetch_guild_members(request.get("guild"))
-                    if request.get("section") == decree.MUSTER
-                    else ([], {})
-                )
-                facts = (
-                    _fetch_guildrun_facts(request.get("guild"))
-                    if request.get("section") == decree.GUILDRUN
-                    else {}
-                )
-                order = decree.plan_order(request, roster_rows, members, guild_names,
-                                          guild_facts=facts)
-                changed = 0 if order.refusal else _apply_order(order)
+                with _mysql_lock(_DECREE_DB_LOCK, _DB_LOCK_TIMEOUT_SECONDS):
+                    _note_module_crossing()
+                    roster_rows = _fetch_roster_rows()
+                    members, guild_names = (
+                        _fetch_guild_members(request.get("guild"))
+                        if request.get("section") == decree.MUSTER
+                        else ([], {})
+                    )
+                    facts = (
+                        _fetch_guildrun_facts(request.get("guild"))
+                        if request.get("section") == decree.GUILDRUN
+                        else {}
+                    )
+                    order = decree.plan_order(request, roster_rows, members, guild_names,
+                                              guild_facts=facts)
+                    changed = 0 if order.refusal else _apply_order(order)
             if order.refusal:
                 log.info("decree: refused section=%r", order.section)
                 self._send(400, "application/json", json.dumps({
@@ -7632,6 +7791,9 @@ class Handler(BaseHTTPRequestHandler):
                      order.section, order.asked, changed)
             self._send(200, "application/json",
                        json.dumps(decree.order_result(order, changed)).encode())
+        except LockNotAcquiredError:
+            log.warning("decree order refused: lock %r busy", _DECREE_DB_LOCK)
+            self._send(503, "application/json", b'{"error": "order busy, retry"}')
         except Exception:
             # Same contract as every other endpoint, and it matters on a write
             # more than on a read: a console that reported an order it could
@@ -8264,10 +8426,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 with _SPECTATE_RECOVER_LOCK:
-                    row = _watcher_stream_row(_fetch_streams())
-                    verdict = director.recovery_verdict(row, time.time())
-                    if verdict.queue:
-                        _request_stream(director.WATCHER_NAME, stream.CAM)
+                    with _mysql_lock(
+                        _SPECTATE_RECOVER_DB_LOCK, _DB_LOCK_TIMEOUT_SECONDS
+                    ):
+                        row = _watcher_stream_row(_fetch_streams())
+                        verdict = director.recovery_verdict(row, time.time())
+                        if verdict.queue:
+                            _request_stream(director.WATCHER_NAME, stream.CAM)
                 self._send(200, "application/json", json.dumps({
                     "ok": True,
                     "recovering": True,
@@ -8275,6 +8440,14 @@ class Handler(BaseHTTPRequestHandler):
                     "retry_in": verdict.retry_in,
                     "estimate_seconds": verdict.estimate_seconds,
                 }).encode())
+            except LockNotAcquiredError:
+                log.warning(
+                    "spectate recovery refused: lock %r busy",
+                    _SPECTATE_RECOVER_DB_LOCK,
+                )
+                self._send(
+                    503, "application/json", b'{"error": "recovery busy, retry"}'
+                )
             except Exception:
                 log.exception("spectate recovery failed")
                 self._send(503, "application/json", b'{"error": "world unreachable"}')

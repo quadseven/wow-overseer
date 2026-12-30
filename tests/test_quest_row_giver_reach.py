@@ -10,10 +10,12 @@ once more and is asked once more. The evidence is in #3150.
 
 import asyncio
 import json
+import types
 import unittest
 from unittest import mock
 
 import classquest
+import classuse
 import guildjobs
 import guildroute
 import questers
@@ -342,6 +344,107 @@ class AQuesterWalksCloseToTheLiveQuestGiver(unittest.TestCase):
             hand_in_step.walk.command,
             "walk-to-spawn creature:999002 near:1 max:2000",
         )
+
+
+class TheRowsAfterATake(unittest.TestCase):
+    """The Binding's circle is gone about two minutes after the take, so the
+    take's step walks to it and uses the tome at once."""
+
+    ARRIVED = guildroute.WalkAnswer(guildroute.ARRIVED, "", "a giver", yards=2.0)
+    NOTHING = {"status": "unchanged", "detail": "the use changed nothing"}
+    MOVING = {"status": "error", "detail": "character is moving"}
+    SUMMONED = {"status": "applied", "result": json.dumps({"outcome": "spent"})}
+    OWN_PET = {
+        "status": "applied",
+        "result": json.dumps(
+            {
+                "outcome": "progressed",
+                "pet_gained": True,
+                "counter_before": 7,
+                "counter_after": 7,
+            }
+        ),
+    }
+
+    def run_step(self, answers):
+        loop = _Loop([self.ARRIVED] * 9, answers)
+        loop._class_use_streaks = classuse.RefusalStreaks()
+        loop._class_hunts = classquest.Hunts()
+        loop._run_rest = types.MethodType(bridge.Bridge._run_rest, loop)
+        loop._class_use_row = types.MethodType(bridge.Bridge._class_use_row, loop)
+        loop._class_rewalk = types.MethodType(bridge.Bridge._class_rewalk, loop)
+        row = guildjobs.guildcorps.Row
+        source = "guildjobs:classquest:Mok"
+        step = guildjobs.guildcorps.Step(
+            "Mok",
+            classquest.ACTION,
+            1795,
+            "Mok takes The Binding",
+            rows=(
+                row("quest", "take quest:1795", "", source),
+                row("job", "walk-to-spawn creature:14384 near:1 max:2000", "", source),
+                row("quest", "use-item-here item:6999", "", source),
+            ),
+            walk=row("job", "walk-to-spawn creature:14366 max:2000", "", source),
+        )
+        written, slept = [], []
+
+        def insert(holder, one):
+            written.append(one.command)
+            return len(written)
+
+        def insert_walk(step, walk, rows, cap):
+            return insert(step.holder, walk)
+
+        async def nap(seconds):
+            slept.append(seconds)
+
+        async def answer(row_id, seconds):
+            return loop.answers.pop(0)
+
+        loop._await_corps_answer = answer
+
+        with (
+            mock.patch.object(bridge, "_insert_corps_row", insert),
+            mock.patch.object(bridge, "_insert_job_walk", insert_walk),
+            mock.patch.object(bridge, "_memo_delete", lambda kind, name: None),
+            mock.patch.object(bridge.asyncio, "sleep", nap),
+        ):
+            asyncio.run(loop._run_job_step(step, 2000.0))
+        return [c.split(" max:")[0] for c in written], slept
+
+    CHAIN = [
+        "walk-to-spawn creature:14366",
+        "take quest:1795",
+        "walk-to-spawn creature:14384 near:1",
+    ]
+    USE = "use-item-here item:6999"
+    BACK = CHAIN[-1]
+
+    def test_the_tome_is_used_at_once_and_the_member_stays_for_the_demon(self):
+        written, slept = self.run_step([TAKEN, self.SUMMONED])
+        self.assertEqual(written, [*self.CHAIN, self.USE, self.BACK])
+        self.assertEqual(slept, [])
+
+    def test_a_use_before_the_circle_stands_is_asked_again_beside_it(self):
+        for early in (self.NOTHING, self.MOVING):
+            with self.subTest(early=early["detail"]):
+                written, slept = self.run_step([TAKEN, early, self.SUMMONED])
+                self.assertEqual(
+                    written, [*self.CHAIN, self.USE, self.BACK, self.USE, self.BACK]
+                )
+                self.assertEqual(slept, [classuse.LATER_WAIT_SECONDS])
+
+    def test_the_members_own_pet_back_is_not_the_demon(self):
+        written, _slept = self.run_step([TAKEN, self.OWN_PET, self.SUMMONED])
+        self.assertEqual(written.count(self.USE), 2)
+
+    def test_the_asks_end_and_a_refused_take_uses_nothing(self):
+        written, _slept = self.run_step([TAKEN] + [self.NOTHING] * 9)
+        self.assertEqual(written.count(self.USE), classuse.FOCUS_ATTEMPTS)
+        self.assertEqual(written[-1], self.USE)
+        written, _slept = self.run_step([{"status": "error", "detail": "not eligible"}])
+        self.assertEqual(written, self.CHAIN[:2])
 
 
 if __name__ == "__main__":

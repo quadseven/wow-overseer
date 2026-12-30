@@ -34,6 +34,7 @@ import unittest
 from test_classquest_use import carried, giver, qrow, spawn, who
 
 import classquest
+import guildjobs
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
@@ -292,7 +293,12 @@ class TheSummonerRead(unittest.TestCase):
         body = body[: body.index("def _class_rows")]
         self.assertIn("classquest.SUMMONERS_SQL", body)
         self.assertIn("classquest.HELD_SQL", body)
-        self.assertIn('{int(r["entry"]) for r in summon_rows}', body)
+        self.assertIn("questworld.load_class_uses", body)
+        world = (HERE / "questworld.py").read_text(encoding="utf-8")
+        loader = world[
+            world.index("def load_class_uses(") : world.index("def load_class_book(")
+        ]
+        self.assertIn('{int(r["entry"]) for r in summon_rows}', loader)
         class_book = BRIDGE[BRIDGE.index("def _class_book():") :]
         class_book = "".join(class_book.split())
         self.assertIn(
@@ -330,6 +336,31 @@ class TheWickermanEffigy(unittest.TestCase):
         move, blocked = classquest.next_move(book(), m)
         self.assertIsNone(move)
         self.assertIn("the quest log has not caught up", blocked[0])
+
+    def test_a_lost_torch_is_taken_again_with_the_quest(self):
+        """The ashes are there and the torch the take handed over is gone: no log
+        catches up with that, and no use brings it."""
+        m = draenei(9467, carried=carried((ASHES, 1)))
+        move, blocked = classquest.next_move(book(), m)
+        self.assertEqual((move.kind, move.quest), (classquest.ABANDON, 9467))
+        self.assertEqual(blocked, [])
+        self.assertIn("lost", move.said)
+        step, _said, _note = guildjobs._abandon_step(m, move, [], "")
+        self.assertEqual([r.command for r in step.rows], ["abandon quest:9467"])
+
+    def test_a_torch_still_in_its_satchel_is_not_lost(self):
+        m = draenei(9467, carried=carried((SATCHEL, 1), (ASHES, 1)))
+        move, blocked = classquest.next_move(book(), m)
+        self.assertIsNone(move)
+        self.assertIn("item %d" % TORCH, blocked[0])
+        self.assertNotIn("caught up", blocked[0])
+
+    def test_the_drop_keeps_to_the_brake_of_every_other_drop(self):
+        m = draenei(9467, carried=carried((ASHES, 1)))
+        move, _blocked = classquest.next_move(book(), m)
+        self.assertEqual(
+            classquest.drop_hold_minutes(move), classquest.ABANDON_HOLD_MINUTES
+        )
 
     def test_the_ashes_and_the_torch_are_handed_in(self):
         m = draenei(9467, quest_log={9467: 1}, carried=carried((TORCH, 1), (ASHES, 1)))

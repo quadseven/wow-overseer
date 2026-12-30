@@ -349,10 +349,47 @@ READS = {"/api/v2/roster": ROSTER, "/api/guildgear": GUILDGEAR}
 
 def card_of(markup, name):
     """The one card chunk (of the cards grid) that links to `name`."""
-    for chunk in markup.split('<div class="card ro-card'):
+    for chunk in markup.split('<div class="card ro-card')[1:]:
         if ('href="#/m/' + name + '"') in chunk:
             return chunk
     raise AssertionError("no card for " + name + " in " + markup[:400])
+
+
+def family_cards(roster=ROSTER, start="#/members"):
+    """The family card chunks of the page, one per family."""
+    reads = dict(READS, **{"/api/v2/roster": roster})
+    script = (
+        "const c = ctx(undefined, %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+    ) % (json.dumps(reads),)
+    page = run(start, script).split('data-region="roster"', 1)[0]
+    return page.split('<section class="fm-card"')[1:]
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheFamilyCards(unittest.TestCase):
+    def test_each_family_has_a_card_with_its_members_in_order(self):
+        cards = family_cards()
+        self.assertEqual(len(cards), 2)
+        for card, names in zip(cards, ROSTER["families"].values(), strict=True):
+            self.assertIn("<h3>%s family</h3>" % names[0], card)
+            links = [c.split('"', 1)[0] for c in card.split('href="#/m/')[1:]]
+            self.assertEqual(links, names)
+        self.assertIn("Waiting on Grug to move on", cards[0])
+        self.assertIn("Rogue 60 | Stormwind", cards[0])
+
+    def test_a_stalled_family_says_how_long_and_why(self):
+        moving = dict(ROSTER, stalled_families=ROSTER["stalled_families"][:1])
+        grug, zug = family_cards(moving)
+        self.assertIn("Stalled 53m", grug)
+        self.assertIn(SHARED_GRUG, grug)
+        self.assertNotIn("Stalled", zug)
+        self.assertNotIn(SHARED_ZUG, zug)
+        self.assertIn("Moving on", zug)
+
+    def test_a_filtered_page_goes_straight_to_the_list(self):
+        for query in ("stuck=1", "guild=cave", "q=og", "lvl=50-59"):
+            with self.subTest(query=query):
+                self.assertEqual(family_cards(start="#/members?" + query), [])
 
 
 def region(markup):

@@ -78,8 +78,14 @@ def ekka(**over):
     return bonk(**base)
 
 
+# The loot policy's answer for this pass: a bound piece is sold only when the
+# read names it (tests/test_boundgear.py holds that rule).
+LETS_GO = {"Ekka": frozenset({HAMMER.guid, SHOULDERS.guid})}
+
+
 def sold(member, kept=None):
-    return {c.name for c in guildjobs.vendor_stacks(member, kept)}
+    with guildjobs.sale_policy(LETS_GO):
+        return {c.name for c in guildjobs.vendor_stacks(member, kept)}
 
 
 class ABoundBlueItOutgrewSells(unittest.TestCase):
@@ -89,7 +95,8 @@ class ABoundBlueItOutgrewSells(unittest.TestCase):
         self.assertIn("outgrown", verdict[1])
 
     def test_a_full_member_with_only_bound_blues_to_spare_walks_to_sell(self):
-        step = guildjobs._full_bags_first(ekka(), None, (), 600.0)
+        with guildjobs.sale_policy(LETS_GO):
+            step = guildjobs._full_bags_first(ekka(), None, (), 600.0)
         self.assertIsNotNone(step)
         self.assertEqual("sell", step.action)
         self.assertEqual(

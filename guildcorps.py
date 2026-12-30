@@ -58,6 +58,7 @@ import json
 from dataclasses import dataclass, field
 
 import classic
+import classreagents
 import corpstickets
 import craft
 import craft_supply
@@ -272,6 +273,15 @@ CRAFT_BATCH = 10
 # Walks and letters one guild starts in one pass.
 SUPPLY_LETTERS_PER_GUILD = 2
 
+# A FAMILY MAGE WITHOUT A RUNE OF PORTALS GETS ONE BY POST. Its family's bag-room
+# errand goes on to a capital's bank by its portal (bankportal.py), and a family
+# bound in a camp has no rune seller of its side near the camp, so it could never
+# buy the first one. A guild mage that carries some posts them; one always keeps
+# its own, for the raid's ferry.
+RUNE_OF_PORTALS = classreagents.RUNE_OF_PORTALS
+MAGE_CLASS = 8
+PORTAL_LEVEL = 40
+
 # How long one step waits before it is tried again for the same holder and
 # the same thing, whatever the last one answered. Counted from the command log,
 # so a restart forgets nothing.
@@ -472,11 +482,10 @@ def plan_corps(members) -> dict:
 
 
 # THE kind='guild' VERBS MOD-OVERSEER HANDLES (#967): the first word of every
-# guild row the bridge may write. A cohort whose queue did not pop stays queued;
-# guild jobs write no `bg-leave` row because the module does not handle that verb.
-# Only a leave the module accepted can count toward the leave cooldown.
-# Read from quadseven/mod-overseer's src/overseer_decisions.cpp (BG_QUEUE_VERB)
-# and the *_VERB constants beside it in src/overseer_decisions.h (PARTY_UP_VERB,
+# guild row the bridge may write. Only a `bg-leave` the module accepted counts
+# toward the leave cooldown.
+# Read from quadseven/mod-overseer's src/overseer_decisions.cpp (BG_QUEUE_VERB,
+# IsBattlegroundLeaveRow) and the *_VERB constants beside it in src/overseer_decisions.h (PARTY_UP_VERB,
 # PARTY_DISBAND_VERB, GUILD_FINDER_VERB), which mod_overseer.cpp routes before
 # DoGuild, and DoGuild's own words in ParseGuildRequest (overseer_decisions.cpp).
 # A builder that writes a new verb lands here once the module handles it;
@@ -484,6 +493,7 @@ def plan_corps(members) -> dict:
 MODULE_GUILD_VERBS = frozenset(
     {
         "bg-queue",
+        "bg-leave",
         "party-up",
         "party-disband",
         # A guild bot leaves a group a stranger's bot led it into
@@ -1145,6 +1155,57 @@ def supply_steps(
     return steps
 
 
+def rune_steps(crew, busy, recent, mailbox_yards=None, cap=NEAR) -> list:
+    """At most one letter a pass: a guild mage's runes for a family mage that
+    carries none and has none on the way. Marks the sender busy."""
+    entry = RUNE_OF_PORTALS
+    holders = [m for m in crew if not m.family and m.count(entry) > 0]
+    senders = [
+        m
+        for m in holders
+        if m.online and m.name not in busy and not classic.stands_outside(m)
+    ]
+    if len(holders) < 2 or not senders:
+        return []
+    for mage in sorted(crew, key=lambda m: m.name):
+        asked = (recent or {}).get(("to:" + mage.name, "supply", entry))
+        if (
+            not mage.family
+            or not mage.online
+            or mage.class_id != MAGE_CLASS
+            or mage.level < PORTAL_LEVEL
+            or mage.count(entry)
+            or mage.incoming(entry)
+            or (asked is not None and asked < COOLDOWN_MINUTES["supply"])
+        ):
+            continue
+        sender = min(senders, key=lambda m: _near_key(m, entry, mailbox_yards))
+        stack = min(
+            (h for h in sender.carried if int(h.entry) == entry),
+            key=lambda h: (int(h.count), int(h.guid)),
+        )
+        busy.add(sender.name)
+        return [
+            Step(
+                sender.name,
+                "supply",
+                entry,
+                "%s posts %d Rune of Portals to %s, whose family has no way to "
+                "a bank without one" % (sender.name, int(stack.count), mage.name),
+                rows=(
+                    Row(
+                        "mail",
+                        "send item:%d subject:Rune of Portals" % int(stack.guid),
+                        mage.name,
+                        source_for("supply", entry),
+                    ),
+                ),
+                walk=_walk_to_mailbox("supply", entry, cap),
+            )
+        ]
+    return []
+
+
 # THE CREW SHOPS FOR THE MASTERS (operator, 2026-10-05: "getting thread and
 # stuff for crafting is for the maintenance guild members, coordinating
 # shopping and farming"). A family master never walks to a vendor for the
@@ -1645,6 +1706,9 @@ def plan(
             frozenset(at_mailbox or ()),
             waits,
         )
+    # After every tailor, so a letter of runes never takes a bag's courier.
+    for _guild, crew in sorted(by_guild.items()):
+        steps += rune_steps(crew, busy, recent, mailbox_yards, travel[0])
     return CorpsPlan(
         corps=corps,
         steps=tuple(steps),

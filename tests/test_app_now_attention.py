@@ -86,9 +86,7 @@ def render(reads, families=("Grug",)):
 
 def chip_text(markup, tone):
     m = re.search(
-        r'<a class="nchip" href="[^"]*" data-tone="'
-        + tone
-        + r'"[^>]*>.*?</i>(.*?)</a>',
+        r'<a class="nchip" href="[^"]*" data-tone="' + tone + r'"[^>]*>(.*?)</a>',
         markup,
         re.S,
     )
@@ -102,7 +100,7 @@ def summary_text(markup):
 
 
 def count(text, noun):
-    m = re.match(r"(\d+) " + noun, text)
+    m = re.fullmatch(noun + r" (\d+)", text)
     return None if m is None else int(m.group(1))
 
 
@@ -150,7 +148,7 @@ def row(kind, subject, problem, since=None, zone=None):
         "since": since,
         "guild": "Cave",
         "family": "Grug",
-        "to": "#/m/" + subject,
+        "to": {"type": "member", "id": subject},
         "zone": zone,
     }
 
@@ -221,14 +219,14 @@ class GhostsAreOneCount(unittest.TestCase):
 
     def test_the_chip_is_the_only_ghost_count_and_no_fold_attention_row_exists(self):
         markup = render3(self.payload())["markup"]
-        self.assertEqual(count(chip_text(markup, "ghost"), "ghost"), 4)
+        self.assertEqual(count(chip_text(markup, "ghost"), "Ghosts"), 4)
         self.assertNotIn('class="arow"', markup)
         self.assertNotIn('class="needs-note', markup)
 
     def test_it_is_every_corpse_and_spirit_of_both_guilds(self):
         # Not the families only, and a corpse counts with a released spirit.
         markup = render3(self.payload())["markup"]
-        self.assertEqual(chip_text(markup, "ghost"), "4 ghosts")
+        self.assertEqual(chip_text(markup, "ghost"), "Ghosts 4")
         self.assertIn("4 ghosts (Grug, Og, Mate, Corpse)", summary_text(markup))
 
     def test_a_capped_attention_list_names_nobody(self):
@@ -288,7 +286,7 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
         p = v3(guilds=[guild("Cave", stuck=3)], families=[family("Grug", stalled=True)])
         markup = render3(p)["markup"]
         # The Members badge counts every stuck member; the chip does too.
-        self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 3)
+        self.assertEqual(count(chip_text(markup, "stuck"), "Stuck"), 3)
         text = summary_text(markup)
         self.assertIn("3 stuck", text)
         self.assertIn("1 leads a stalled family", text)
@@ -302,7 +300,7 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
             ],
         )
         markup = render3(p, families=("Grug", "Zug"))["markup"]
-        self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 2)
+        self.assertEqual(count(chip_text(markup, "stuck"), "Stuck"), 2)
         text = summary_text(markup)
         self.assertIn("2 stuck", text)
         self.assertIn("2 lead stalled families", text)
@@ -310,7 +308,7 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
     def test_no_stall_adds_nothing(self):
         p = v3(guilds=[guild("Cave", stuck=1)], families=[family("Grug")])
         markup = render3(p)["markup"]
-        self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 1)
+        self.assertEqual(count(chip_text(markup, "stuck"), "Stuck"), 1)
         text = summary_text(markup)
         self.assertIn("1 stuck", text)
         self.assertNotIn("stalled", text)
@@ -363,17 +361,17 @@ class UnifiedStatusSummary(unittest.TestCase):
             live=runs,
         )
 
-    def test_page_head_renders_now_heading_summary_and_realm_strip_in_order(self):
+    def test_page_head_renders_now_heading_and_summary_before_the_chips(self):
         markup = render3(self._healthy())["markup"]
         self.assertIn('<header class="page-head now-head">', markup)
         self.assertNotIn('class="needs-note', markup)
         h1 = markup.index("<h1>Now</h1>")
         summ = markup.index('<p class="summary summary-ok" data-tone="ok">')
-        realm = markup.index('<a class="realm"')
         chips = markup.index('<div class="nchips"')
         self.assertLess(h1, summ)
-        self.assertLess(summ, realm)
-        self.assertLess(realm, chips)
+        self.assertLess(summ, chips)
+        # The realm line is the bar's pill now (shell.js), said once.
+        self.assertNotIn('<a class="realm"', markup)
 
     def test_calm_realm_renders_explicit_calm_sentence(self):
         markup = render3(self._healthy(runs=2))["markup"]
@@ -406,10 +404,10 @@ class UnifiedStatusSummary(unittest.TestCase):
         )
         markup = render3(p)["markup"]
         text = summary_text(markup)
-        self.assertEqual(chip_text(markup, "stalled"), "1 family stalled")
-        self.assertEqual(chip_text(markup, "ghost"), "2 ghosts")
-        self.assertEqual(chip_text(markup, "stuck"), "2 stuck")
-        self.assertEqual(chip_text(markup, "inside"), "1 run inside")
+        self.assertEqual(chip_text(markup, "stalled"), "Families stalled 1")
+        self.assertEqual(chip_text(markup, "ghost"), "Ghosts 2")
+        self.assertEqual(chip_text(markup, "stuck"), "Stuck 2")
+        self.assertEqual(chip_text(markup, "inside"), "Runs inside 1")
         i_ws = text.index("Worldserver is not answering")
         i_stalled = text.index("1 family stalled")
         i_ghost = text.index("2 ghosts (Grug, Og)")

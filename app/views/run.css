@@ -1,0 +1,29 @@
+/* One run (#/runs/<id>): the operator's Stitch layout. The boss list and the
+   seats are drawn as cells; the marks and tones stay guild.css's. */
+.g-r-grid.rd { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; }
+.rd .g-r-col { gap: 16px; }
+.rd .card { border: 1px solid var(--color-line); border-radius: 12px; box-shadow: none; }
+.rd .g-r-lead { gap: 12px; }
+.rd .g-r-pip-name { display: none; }
+.rd .g-r-pips { margin: 0; }
+/* Counted but not named: grey, because the header already says so. */
+.rd .g-pips > .unknown { background: var(--color-muted); }
+.rd .g-r-groups { gap: 12px; }
+.rd .g-r-group { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); }
+.rd .g-r-group-h { grid-column: 1 / -1; padding-top: 0; color: var(--color-muted); }
+.rd .g-r-boss {
+  flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 2px; min-width: 0; padding: 8px 10px;
+  border: 1px solid var(--color-line); border-radius: 8px;
+}
+.rd .g-r-boss-name { font-weight: 600; overflow-wrap: anywhere; }
+.rd .g-r-boss.killed { background: var(--color-surface-high); }
+.rd .g-r-boss.next { border-color: var(--color-accent); }
+.rd .g-r-more .g-r-boss { margin-top: 8px; }
+.rd-seats { display: grid; gap: 8px; padding: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 130px), 1fr)); }
+.rd-seats .g-seat-row {
+  flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 8px 10px;
+  border: 1px solid var(--color-line); border-radius: 8px; box-shadow: none;
+}
+.rd-seats .g-seat-row:hover { background: var(--color-surface-high); }
+.rd-seats .g-seat-name { font-weight: 600; }
+@media (max-width: 899.98px) { .g-r-grid.rd { grid-template-columns: minmax(0, 1fr); } }

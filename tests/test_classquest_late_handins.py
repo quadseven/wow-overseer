@@ -201,6 +201,20 @@ class LateHandIns(unittest.TestCase):
             state,
             over.pop("free_slots", None),
         )
+        if "inventory" in over:
+            facts = {"members": members}
+            with (
+                mock.patch.object(
+                    self.bridge, "_fetch_bank_items", return_value=over.pop("inventory")
+                ),
+                mock.patch.object(
+                    self.bridge,
+                    "_fetch_banker_spots",
+                    return_value=over.pop("spots", ()),
+                ),
+            ):
+                self.bridge._class_bank_visits(facts, book)
+            members = facts["members"]
         plan = guildjobs.plan(
             members, masters={}, classes=book, cap=guildroute.FAR_WALK_YARDS, **over
         )
@@ -346,6 +360,87 @@ class LateHandIns(unittest.TestCase):
             [c.guid for c in guildjobs._room_rows(member, stacks, None, book)], [52]
         )
         self.assertNotIn("51", " ".join(self.commands(plan)))
+
+    def delivery(
+        self,
+        slots,
+        free=3,
+        place=BESIDE_OGTINC,
+        banker=True,
+        entries=None,
+        objectives=None,
+        **over,
+    ):
+        # The fixture names the objective count and the bag and bank stacks.
+        entries = entries or {}
+        objectives = objectives or {"RequiredItemId2": 123, "RequiredItemCount2": 2}
+        rows = [
+            dict(
+                holder="Seatone",
+                item_guid=i,
+                name="Token",
+                entry=entries.get(i, 123),
+                slot=slot,
+                bag=0,
+                count=count,
+            )
+            for i, (slot, count) in enumerate(slots, 1)
+        ]
+        spot = guildjobs.Spot(
+            "creature", 222, place[0], place[1], place[2], name="Clerk", near=6
+        )
+        return self.plan(
+            (PRIEST, 8, place),
+            {CENARION_AID: COMPLETE},
+            rewards={CENARION_AID: objectives},
+            inventory=rows,
+            spots=[spot] if banker else [],
+            free_slots={"Seatone": free},
+            **over,
+        )[0]
+
+    def test_bank_credit_requires_a_withdrawal_before_the_hand_in(self):
+        # Player.h puts slot 38 in the backpack and 39 onward in the bank.
+        plan = self.delivery([(38, 1), (39, 1), (40, 1)])
+        self.assertEqual(self.commands(plan), ["withdraw guid:2"])
+        self.assertEqual(plan.steps[0].rows[0].kind, "bank")
+        self.assertIn("walk-to-spawn creature:222 near:6", plan.steps[0].walk.command)
+        # One stack of two suffices, so skip the smaller bank stack.
+        self.assertEqual(
+            self.commands(self.delivery([(39, 1), (40, 2)])), ["withdraw guid:2"]
+        )
+        # A fresh bag read covers both tokens even with another in the bank.
+        self.assertEqual(
+            self.commands(self.delivery([(38, 2), (39, 1)])), ["turnin quest:8254"]
+        )
+
+    def test_one_visit_recovers_each_missing_objective_once(self):
+        # Four distinct one-item objectives in slots 2..5 of the quest template.
+        entries = {i: 120 + i for i in range(1, 5)}
+        objectives = {}
+        for slot, entry in enumerate(entries.values(), 2):
+            objectives["RequiredItemId%d" % slot] = entry
+            objectives["RequiredItemCount%d" % slot] = 1
+        plan = self.delivery(
+            [(39, 1), (40, 1), (41, 1), (42, 1)],
+            free=4,
+            entries=entries,
+            objectives=objectives,
+        )
+        self.assertEqual(self.commands(plan), ["withdraw guid:%d" % i for i in entries])
+
+    def test_the_bank_trip_waits_for_a_banker_and_room(self):
+        self.assertEqual(self.commands(self.delivery([(39, 2)], banker=False)), [])
+        spare = guildjobs.Carried(
+            guid=50, entry=456, quality=0, sell_price=5, name="Rag"
+        )
+        plan = self.delivery([(39, 1), (40, 1)], free=0, carried={7: (spare,)})
+        self.assertEqual([s.action for s in plan.steps], [guildjobs.ROOM_ACTION])
+        self.assertIn("2 needed", plan.steps[0].said)
+
+    def test_a_landing_waits_for_the_banked_objective(self):
+        plan = self.delivery([(39, 2)], place=(EASTERN, -8168.0, -1268.0))
+        self.assertEqual(self.commands(plan), ["cross-to-map map:1"])
 
     def full_seat(self, free=0, rewards=None):
         """The commands of a seat beside its ender with nothing it may sell."""

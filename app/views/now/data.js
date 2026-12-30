@@ -3,7 +3,7 @@
 // read models of their own (app/models/), and every time is read by
 // models/time.js, in unix seconds.
 
-import { ready } from "../../ui.js";
+import { ready, memberHref } from "../../ui.js";
 import { ageOf } from "../../models/time.js";
 
 // familyKeys(): "Grug", "Zug", every family the realm reports, default first.
@@ -216,7 +216,8 @@ export function doingWaiting(member) {
 // measured. A guild whose readiness source says none has no approved raid
 // and gets no numbers at all.
 export function guildProgress(model) {
-  const states = (model && model.sources && model.sources.readiness) || {};
+  const read = (model && model.sources && model.sources.readiness) || {};
+  const states = read.guilds || read;
   return (model ? model.guilds : []).filter(Boolean).map((g) => {
     const entry = states[g.name] || {};
     const state = entry.state || "none";
@@ -232,9 +233,19 @@ export function guildProgress(model) {
     };
     row.seats_at_60 = pick((label) => label.includes("at level 60"));
     row.fire = pick((label) => label.toLowerCase().includes("fire resistance"));
-    row.blocker = g.readiness.top_blocker || null;
+    const top = g.readiness.top_blocker;
+    row.blocker = top && typeof top === "object" ? top.text || top.label || top.reason || null : top || null;
     return row;
   });
+}
+
+// The page of what an attention row names: a run, a family or a member.
+export function attentionHref(to) {
+  if (!to || !to.id) return null;
+  if (to.type === "run") return "#/runs/" + encodeURIComponent(to.id);
+  if (to.type === "family") return "#/now/family/" + encodeURIComponent(String(to.id).toLowerCase());
+  if (to.type === "member") return memberHref(to.id);
+  return null;
 }
 
 // The watcher line: the single worst attention row, or null when the
@@ -247,7 +258,7 @@ export function watcherLine(model) {
   const top = model.attention[0];
   return {
     text: (top.subject || "") + " " + (top.problem || ""),
-    href: top.to || null,
+    href: attentionHref(top.to),
     total: model.attentionTotal !== null ? model.attentionTotal : model.attention.length,
   };
 }

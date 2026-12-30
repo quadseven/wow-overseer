@@ -731,8 +731,8 @@ class TheRunPageHead(unittest.TestCase):
         now = datetime.datetime.now(datetime.timezone.utc)
         page = draw(live_run(now))
         self.assertIn('<header class="page-head">', page)
-        self.assertIn('<a class="page-head-back" href="#/guilds/cave/runs">', page)
-        self.assertIn("Cave runs</a>", page)
+        self.assertIn('<a class="page-head-back" href="#/runs">', page)
+        self.assertIn("Runs</a>", page)
         self.assertIn('<div class="page-head-row">', page)
         self.assertIn("<h1>Lower Blackrock Spire</h1>", page)
         self.assertIn('<span class="page-head-aside">run #7098 | Cave', page)
@@ -740,6 +740,25 @@ class TheRunPageHead(unittest.TestCase):
         self.assertIn('<p class="summary summary-bad" data-tone="bad">', page)
         self.assertIn("Inside now, 2 of 23 bosses down", page)
         self.assertRegex(page, r"Last boss 4[78]m ago\.")
+
+    def test_the_page_puts_the_seats_in_cells_beside_the_timeline(self):
+        page = draw(live_run(datetime.datetime.now(datetime.timezone.utc)))
+        seats = page.index('<div class="rd-seats">')
+        self.assertIn('class="g-seat-row" href="#/m/Grug"', page[seats:])
+        columns = page.split('<div class="g-r-col">')
+        self.assertEqual(len(columns), 3)
+        self.assertIn('id="g-r-timeline"', columns[2])
+        self.assertNotIn('id="g-r-timeline"', columns[1])
+
+    def test_the_page_says_the_header_warning_once(self):
+        run = live_run(datetime.datetime.now(datetime.timezone.utc))
+        run["bosses"] = []
+        self.assertEqual(draw(run).count("Treat this run as unverified."), 1)
+        alone = render(
+            "views/run.js",
+            "console.log(JSON.stringify(String(M.leadCard(%s))));" % json.dumps(run),
+        )
+        self.assertIn("Treat this run as unverified.", alone)
 
     def test_run_summary_tones_and_not_measured_boss_count(self):
         cleared = {

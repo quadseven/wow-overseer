@@ -7,7 +7,7 @@
 
 import { isFamily, isGuild, firstFamily, firstGuild } from "./families.js";
 
-export const SECTIONS = ["now", "guilds", "members", "quests", "raid", "economy", "gaming"];
+export const SECTIONS = ["now", "guilds", "runs", "members", "quests", "raid", "economy", "gaming"];
 
 // The default family's or guild's page under `prefix`, or the Now page while
 // the realm has not said which families and guilds there are.
@@ -103,15 +103,16 @@ export function resolve(route) {
     return { view: "now", section: "now", params: {} };
   }
   if (top === "guilds") {
-    const g = (p[1] || "").toLowerCase();
+    if (!p[1]) return { view: "guilds", section: "guilds", params: {} };
+    const g = p[1].toLowerCase();
     if (!isGuild(g)) return { redirect: guildHome("#/guilds/") };
     const tab = p[2] === "runs" || p[2] === "chronicle" ? p[2] : "progress";
     if (p[2] && tab === "progress" && p[2] !== "progress") return { redirect: "#/guilds/" + g };
-    return { view: "guild", section: "guilds", params: { guild: g, tab } };
+    return { view: "guild", section: tab === "runs" ? "runs" : "guilds", params: { guild: g, tab } };
   }
   if (top === "runs") {
-    if (!p[1]) return { redirect: guildHome("#/guilds/", "/runs") };
-    return { view: "run", section: "guilds", params: { id: p[1] } };
+    if (!p[1]) return { view: "runs", section: "runs", params: {} };
+    return { view: "run", section: "runs", params: { id: p[1] } };
   }
   if (top === "members") {
     if (p[1] === "gear") {
@@ -136,12 +137,34 @@ export function resolve(route) {
     if (p[1] !== "mc" || !isGuild(g)) return { redirect: guildHome("#/raid/mc/") };
     return { view: "raid", section: "raid", params: { guild: g } };
   }
+  if (top === "attention") return { view: "attention", section: "now", params: {} };
   if (top === "economy") {
     const tab = ["auction", "trades", "professions", "bank"].includes(p[1]) ? p[1] : "gold";
     return { view: "economy", section: "economy", params: { tab } };
   }
   if (top === "gaming") return { view: "gaming", section: "gaming", params: {} };
+  // A preview of the server verdict. It is not a section in the nav, and
+  // #/now/server stays the current page (#4125).
+  if (top === "next" && p[1] === "server") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextserver", section: "", params: {} };
+  }
   if (top === "operator") return { view: "operator", section: "", params: {} };
+  // A preview beside production, with no section or nav entry of its own.
+  if (top === "next" && p[1] === "economy") {
+    if (p.length > 3) return { view: "notfound", section: "", params: {} };
+    const g = (p[2] || "").toLowerCase();
+    if (g && !isGuild(g)) return { view: "notfound", section: "", params: {} };
+    return { view: "nexteconomy", section: "", params: g ? { guild: g } : {} };
+  }
+  if (top === "next" && p[1] === "loot") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextloot", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "map") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextmap", section: "", params: {} };
+  }
   return { view: "notfound", section: "", params: {} };
 }
 

@@ -99,7 +99,7 @@
   .ach-toast { top: auto; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px); }
 }
 @media (min-width: 760px) {
-  .ach-toast { left: auto; right: calc(24px + env(safe-area-inset-right)); top: 20px; width: min(420px, calc(100vw - var(--sidebar-w) - 48px)); }
+  .ach-toast { left: auto; right: calc(24px + env(safe-area-inset-right)); top: 20px; width: min(420px, calc(100vw - 48px)); }
 }
 .ach-toast-card {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 2px 12px;

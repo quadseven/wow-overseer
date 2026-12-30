@@ -72,7 +72,7 @@ function ghostNames(m) {
 
 export function buildSummary(m, c) {
   const tiers = (m && m.realm && m.realm.tiers) || [];
-  const realmTier = tiers.find((t) => t && t.key === "REALM") || null;
+  const realmTier = tiers.find((t) => t && (t.tier || t.key) === "REALM") || null;
   const wsState = !m || !realmTier ? null : realmTier.state;
   const wsUp = wsState === null ? null : wsState === "ON";
   let online = null;
@@ -167,7 +167,7 @@ export function buildSummary(m, c) {
 
 export function summaryTone(m, c) {
   const tiers = (m && m.realm && m.realm.tiers) || [];
-  const realmTier = tiers.find((t) => t && t.key === "REALM") || null;
+  const realmTier = tiers.find((t) => t && (t.tier || t.key) === "REALM") || null;
   const wsState = !m || !realmTier ? null : realmTier.state;
   if (wsState === "OFF" || (c && c.ghosts > 0)) return "bad";
   if (wsState === "PARTIAL" || (c && (c.stalled > 0 || c.stuck > 0))) return "warn";

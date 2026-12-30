@@ -102,7 +102,9 @@ import craft_supply
 import disposition
 import guildbank
 import guildshare
+import lootpolicy
 import raidsupply
+import raidteams
 
 log = logging.getLogger("wow-overseer.itemplan")
 
@@ -783,6 +785,16 @@ class _World:
         self.darkmoon_counts = darkmoon_counts
         self.darkmoon_aces = darkmoon_aces
         self.enchanters = self._enchanters()
+        self._loot_routes: dict = {}
+
+    def loot_route(self, holder: str, guid: int):
+        """Cached policy route per (holder, guid) so one plan asks at most once."""
+        if self.ctx.loot_route is None:
+            return None
+        key = (holder, guid)
+        if key not in self._loot_routes:
+            self._loot_routes[key] = self.ctx.loot_route(holder, guid)
+        return self._loot_routes[key]
 
     def siblings(self, holder: str) -> list:
         me = self.members[holder]
@@ -1320,6 +1332,46 @@ def _food(s: Stack) -> bool:
     return s.item_class == C_CONSUMABLE and s.subclass == 5
 
 
+# What a class makes with its own spells, by name: one of each is worth its
+# slot. A stone may have one word before it, its rank ("Major Healthstone"),
+# which leaves out "Glyph of Healthstone". Each mana gem is its own kind.
+SPELL_MADE = {
+    WARLOCK: ("Healthstone", "Soulstone", "Spellstone", "Firestone"),
+    MAGE: ("Mana Agate", "Mana Jade", "Mana Citrine", "Mana Ruby"),
+}
+
+
+def _spell_made_kind(s: Stack, class_id: int) -> str:
+    """The kind in SPELL_MADE this stack is for a member of the class, or ""."""
+    kinds = SPELL_MADE.get(class_id, ())
+    rankless = s.name.split(" ", 1)[-1]
+    return next((k for k in kinds if k in (s.name, rankless)), "")
+
+
+def _rule_spell_made(w: _World, s: Stack, me: Member):
+    """A warlock's stones and a mage's mana gems stay with their maker, one of
+    each kind, the best; a spare goes the way it went before. Destroyed for
+    room they are made again within minutes, so the slot is never gained, and
+    each round spends one of the guild's bag steps. Forced for that reason."""
+    kind = _spell_made_kind(s, me.class_id)
+    if not kind or not s.carried:
+        return None
+    best = max(
+        (
+            o
+            for o in w.stacks
+            if o.holder == s.holder
+            and o.carried
+            and _spell_made_kind(o, me.class_id) == kind
+        ),
+        key=lambda o: (o.req_level, o.entry, -o.index),
+    )
+    if s.key != best.key:
+        return None
+    why = "its own class spell makes it again"
+    return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
+
+
 def _rule_consumable(w: _World, s: Stack, me: Member):
     if s.item_class != C_CONSUMABLE:
         return None
@@ -1555,10 +1607,7 @@ def expected_auction_copper(quote, sell: int) -> int:
 def _disenchant_option(w: _World, s: Stack, me: Member):
     if s.quality < 2 or s.quality > 4 or not s.gear:
         return None
-    if (
-        w.ctx.loot_route is not None
-        and w.ctx.loot_route(s.holder, s.guid) != DISENCHANT
-    ):
+    if w.ctx.loot_route is not None and w.loot_route(s.holder, s.guid) != DISENCHANT:
         # The guild loot policy decides what is trash: an upgrade for a
         # guildmate, or a piece worth shelving, is not broken down here.
         return None
@@ -1608,6 +1657,20 @@ def _give_to_enchanter(w: _World, s: Stack, need: int):
 def _rule_gear(w: _World, s: Stack, me: Member):
     if not s.gear:
         return None
+    if (
+        s.quality == 2
+        and s.tradable
+        and s.sell > 0
+        and w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    ):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "uncommon gear nobody in the guild wears as an upgrade",
+                "R8",
+            )
+        ]
     own = wanted_by(s, me)
     sibs = []
     if s.tradable:
@@ -1820,8 +1883,17 @@ def _outside_class_book_route(w: _World, s: Stack, future_taker: bool):
     """Route a class book via outside guildmates, banking when roster or spells are unread."""
     if w.ctx.guild_class_members is None:
         return [_opt(BANK_PERSONAL, RECIPE, "class book, guild roster unread", "R9")]
+    guild = raidteams.guild_of(w.members) or raidteams.guild_of(
+        m[0] for m in w.ctx.guild_class_members
+    )
+    raid_seats = (
+        frozenset(seat.name for seat in raidteams.seats(guild))
+        if guild
+        else frozenset()
+    )
     for name, cls_id, level, _online in sorted(
-        w.ctx.guild_class_members, key=lambda m: (not m[3], m[0])
+        w.ctx.guild_class_members,
+        key=lambda m: (m[0] not in raid_seats, not m[3], m[0]),
     ):
         if not _matches_class(cls_id, s.allowable_class) or _member_knows(w, name, s):
             continue
@@ -1953,6 +2025,7 @@ def _rule_misc(w: _World, s: Stack, me: Member):
 _RULES = (
     _rule_basics,
     _rule_quest,
+    _rule_spell_made,
     _rule_bag,
     _rule_gear_now,
     _rule_tool,

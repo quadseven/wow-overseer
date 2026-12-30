@@ -99,10 +99,11 @@ def reserved(reservations: Reservations, holder: str, command: str) -> bool:
 
 
 class Keep:
-    """The reservations, read through `fetch` at most every RELOAD_SECONDS."""
+    """The reservations, read through `fetch` at most every `seconds`."""
 
-    def __init__(self, fetch, clock=time.monotonic):
+    def __init__(self, fetch, clock=time.monotonic, seconds=RELOAD_SECONDS):
         self._fetch = fetch
+        self._seconds = self._wait = seconds
         self._clock = clock
         self._read_at = None
         self._reservations = Reservations()
@@ -110,7 +111,7 @@ class Keep:
 
     def now(self) -> Reservations:
         at = self._clock()
-        if self._read_at is None or at - self._read_at >= RELOAD_SECONDS:
+        if self._read_at is None or at - self._read_at >= self._wait:
             try:
                 rows = self._fetch()
             except Exception:  # noqa: BLE001 - a failed read keeps the last list
@@ -121,7 +122,13 @@ class Keep:
             # Asked again a minute later either way, so a failing database is
             # not asked on every row a pass writes.
             self._read_at = at
+            self._wait = self._seconds if rows is not None else RELOAD_SECONDS
         return self._reservations
+
+    def expire(self) -> None:
+        """Read again at the next question: the caller has just written what
+        the list must know."""
+        self._read_at = None
 
     @property
     def unread(self) -> bool:

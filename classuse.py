@@ -84,6 +84,9 @@ MAX_ATTEMPTS = 3
 REWALKS = 1
 # Seconds to wait before asking again, by what refused.
 LATER_WAIT_SECONDS = 20.0
+# Asks at a circle a script summons, each after a walk back to it: they fit into
+# the two minutes it stands.
+FOCUS_ATTEMPTS = 4
 DEAD_WAIT_SECONDS = 60.0
 
 
@@ -162,6 +165,18 @@ def _retry_word(detail, body) -> str:
     if detail in ELSEWHERE_REASONS:
         return ELSEWHERE
     return "later"
+
+
+def only_a_pet(result) -> bool:
+    """Whether all a use changed is that the member has a pet it had not.
+
+    That is the whole success of a tame. At a summoning circle it is the
+    member's own demon back at its side: the quest's demon is no pet, and it
+    has not come."""
+    body = _body(result)
+    return bool(body.get("pet_gained")) and body.get("counter_before") == body.get(
+        "counter_after"
+    )
 
 
 def _applied(holder, body) -> UseAnswer:

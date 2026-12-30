@@ -1,7 +1,6 @@
 import { ready } from "../ui.js";
 import { toSeconds } from "./time.js";
 
-export const RAID_SIZE = 40;
 export const MAJOR_QUALITY = 4;
 export const REFRESH_MS = 86400000;
 
@@ -21,7 +20,8 @@ function rosterMembers(read) {
 
 function memberActivity(m, rm) {
   if (m.present === false || (m.present == null && m.online === false)) return "offline";
-  const parts = [m.zone || ""];
+  // The family read writes a zone's name without its spaces.
+  const parts = [String(m.zone || "").replace(/([a-z])([A-Z])/g, "$1 $2")];
   if (rm && rm.doing) parts.push(rm.doing);
   else if (m.present) {
     parts.push(m.condition === "dead" ? "dead" : m.combat ? "in combat"
@@ -67,9 +67,8 @@ export function guilds(realm, roster) {
       href: slug ? "#/guilds/" + encodeURIComponent(slug) : "",
       size: measured ? own.length : null,
       at60,
-      needed: measured ? Math.max(0, RAID_SIZE - at60) : null,
-      headline: measured ? at60 + " of " + RAID_SIZE + " raid-ready (level 60)"
-        : "raid readiness not measured",
+      // Level alone is not raid readiness: the Guilds page judges that.
+      headline: measured ? at60 + " at level 60" : "levels not measured",
     };
   });
 }
