@@ -75,6 +75,7 @@ import disposition
 import goals
 import guildbank
 import itemplan
+import lockbox
 import materials
 import reagentplan
 import recipebook
@@ -649,6 +650,9 @@ class Storage:
     # the spare-copy sale and the guild vault do not fetch them back out. A
     # stack banked since that plan was read is among them until the next one.
     plan_stays: frozenset = frozenset()
+    # Rogue name -> Lockpicking skill, so an able rogue keeps a box it can
+    # pick in its bags rather than re-depositing it (#2261).
+    lockpickers: dict = field(default_factory=dict)
 
 
 def _craft_wanted(holding, storage):
@@ -754,6 +758,7 @@ def storage_from(
     plan_unread=False,
     gift_books=None,
     plan_stays=(),
+    lockpickers=None,
 ):
     """The Storage this family is today, from what the bridge already reads.
 
@@ -794,6 +799,7 @@ def storage_from(
         plan_unread=bool(plan_unread),
         gift_books=dict(gift_books or {}),
         plan_stays=frozenset(plan_stays or ()),
+        lockpickers={str(k): int(v) for k, v in (lockpickers or {}).items()},
     )
 
 
@@ -922,6 +928,12 @@ def storage_reason(holding, storage, surplus=frozenset()):
             "in storage rather than in a bag slot" % (item.name, holding.holder)
         )
     if item.item_class == ITEM_CLASS_MISC and holding.lock_id > 0:
+        skill = (storage.lockpickers or {}).get(holding.holder)
+        needed = lockbox.LOCK_SKILL.get(
+            int(holding.lock_id), lockbox.UNKNOWN_LOCK_SKILL
+        )
+        if skill is not None and int(skill) >= needed:
+            return ""
         return "%s is a lockbox, and a closed box is not used from the bags" % item.name
     own = _claims(holding, trades, storage.named)
     if own:

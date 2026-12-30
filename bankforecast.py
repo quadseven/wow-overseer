@@ -79,6 +79,7 @@ import guildbank
 import guildjobs
 import guildshare
 import itemplan
+import lockbox
 import raidsupply
 
 # How far ahead the bank keeps. Two weeks of measured eating: long enough to
@@ -141,6 +142,7 @@ class Member:
     skills: dict = field(default_factory=dict)
     family: bool = False
     spells: frozenset = frozenset()
+    class_id: int = 0
 
     def skill(self, skill_id) -> int:
         try:
@@ -173,6 +175,7 @@ class Item:
     required_reputation: int = 0
     start_quest: int = 0
     bonding: int = 0
+    lock_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -223,6 +226,7 @@ class Decision:
     worth: int = 0
     item_class: int = -1
     quality: int = 0
+    lock_id: int = 0
 
     @property
     def line(self) -> str:
@@ -741,6 +745,57 @@ def _judge_trade_good(item: Item, held: int, members) -> tuple:
     )
 
 
+def _is_lockbox(item: Item) -> bool:
+    return item.item_class == lockbox.LOCKBOX_CLASS and item.lock_id > 0
+
+
+def _lockbox_pickers(item: Item, members) -> list:
+    """Guild rogues whose Lockpicking skill opens `item`, best first."""
+    needed = lockbox.LOCK_SKILL.get(int(item.lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+    able = [
+        m
+        for m in members or ()
+        if int(m.class_id) == lockbox.ROGUE and m.skill(lockbox.LOCKPICKING) >= needed
+    ]
+    return sorted(
+        able,
+        key=lambda m: (not m.family, -m.skill(lockbox.LOCKPICKING), m.name),
+    )
+
+
+def _judge_lockbox(item: Item, held: int, members) -> tuple:
+    """A vault lockbox goes to an able guild rogue, or is surplus when none exists."""
+    needed = lockbox.LOCK_SKILL.get(int(item.lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+    pickers = _lockbox_pickers(item, members)
+    if pickers:
+        return (
+            NOW,
+            held,
+            "%s can pick lock skill %d" % (pickers[0].name, needed),
+        )
+    return (
+        SURPLUS,
+        0,
+        "no guild rogue can pick lock skill %d" % needed,
+    )
+
+
+def _give_lockboxes(stacks, item: Item, members) -> dict:
+    """guid -> (taker, why) for vault lockboxes an able guild rogue can open."""
+    pickers = _lockbox_pickers(item, members)
+    if not pickers:
+        return {}
+    needed = lockbox.LOCK_SKILL.get(int(item.lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+    taker = pickers[0]
+    why = "%s has Lockpicking %d and %s needs %d" % (
+        taker.name,
+        taker.skill(lockbox.LOCKPICKING),
+        item.name,
+        needed,
+    )
+    return {stack.guid: (taker.name, why) for stack in stacks}
+
+
 def judge(item: Item, held: int, members, need: Need | None) -> tuple:
     """(kind, target units, why) for one item the guild holds `held` of.
 
@@ -760,6 +815,8 @@ def judge(item: Item, held: int, members, need: Need | None) -> tuple:
         return SURPLUS, 0, "no member still climbs a rung that eats it"
     if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
         return _judge_recipe(item, held, members)
+    if _is_lockbox(item):
+        return _judge_lockbox(item, held, members)
     if item.item_class == ITEM_CLASS_GEM:
         return _judge_gem(item, held, members)
     if item.item_class == ITEM_CLASS_TRADE_GOODS:
@@ -855,7 +912,18 @@ def _kept(keep_stacks, item, kind, why, gives) -> list:
         if stack.guid in gives:
             taker, because = gives[stack.guid]
             out.append(
-                Decision(stack, item.name, GIVE, kind, why, taker=taker, note=because)
+                Decision(
+                    stack,
+                    item.name,
+                    GIVE,
+                    kind,
+                    why,
+                    taker=taker,
+                    note=because,
+                    item_class=item.item_class,
+                    quality=item.quality,
+                    lock_id=item.lock_id,
+                )
             )
         else:
             out.append(Decision(stack, item.name, KEEP, kind, why))
@@ -953,8 +1021,11 @@ def _plan_item(acc, item, mine, outside, members, need, history, house, carried)
         mine, item, kind, target, why, effective_outside, price, price_why
     )
     gives = {}
-    if need is not None and kind == NOW:
-        gives = _give(keep_stacks, need, carried, item, acc.given)
+    if kind == NOW:
+        if _is_lockbox(item):
+            gives = _give_lockboxes(keep_stacks, item, members)
+        elif need is not None:
+            gives = _give(keep_stacks, need, carried, item, acc.given)
     decisions += _kept(keep_stacks, item, kind, why, gives)
     acc.lines.append(
         Line(
@@ -1032,7 +1103,8 @@ _TEMPLATE_COLUMNS = (
     "it.SellPrice AS sell_price, it.RequiredSkill AS required_skill, "
     "it.RequiredSkillRank AS required_rank, it.spellid_2 AS spell_id, "
     "it.RequiredReputationFaction AS required_reputation, "
-    "it.startquest AS start_quest, it.bonding AS bonding"
+    "it.startquest AS start_quest, it.bonding AS bonding, "
+    "it.lockid AS lock_id"
 )
 
 # S608: every piece of these strings is a module constant or a run of `%s`
@@ -1052,12 +1124,17 @@ VAULT_SQL = (
 )
 
 MEMBERS_SQL = (
-    "SELECT c.name AS name, c.level AS level, cs.skill AS skill, cs.value AS value "
+    "SELECT c.name AS name, c.level AS level, c.class AS class_id, "
+    "cs.skill AS skill, cs.value AS value "
     "FROM guild_member gm JOIN characters c ON c.guid = gm.guid "
     "LEFT JOIN character_skills cs ON cs.guid = c.guid AND cs.skill IN ("
     + ", ".join(
         str(s)
-        for s in sorted(set(craft.RECIPES) | set(guildshare.SKILL_LINES.values()))
+        for s in sorted(
+            set(craft.RECIPES)
+            | set(guildshare.SKILL_LINES.values())
+            | {lockbox.LOCKPICKING}
+        )
     )
     + ") WHERE gm.guildid = %s"
 )
@@ -1141,6 +1218,7 @@ def item_from_row(row) -> Item:
         required_reputation=_int(row.get("required_reputation")),
         start_quest=_int(row.get("start_quest")),
         bonding=_int(row.get("bonding")),
+        lock_id=_int(row.get("lock_id")),
     )
 
 
@@ -1149,11 +1227,13 @@ def members_from_rows(rows, family=(), spells_by_member=None) -> tuple:
     known = spells_by_member or {}
     levels: dict = {}
     skills: dict = {}
+    classes: dict = {}
     for row in rows:
         name = str(row.get("name") or "")
         if not name:
             continue
         levels[name] = _int(row.get("level"))
+        classes[name] = _int(row.get("class_id"))
         skills.setdefault(name, {})
         if row.get("skill") is not None:
             skills[name][_int(row.get("skill"))] = _int(row.get("value"))
@@ -1164,6 +1244,7 @@ def members_from_rows(rows, family=(), spells_by_member=None) -> tuple:
             skills[name],
             name in family,
             frozenset(known.get(name, ())),
+            classes[name],
         )
         for name in sorted(levels)
     )
@@ -1322,6 +1403,8 @@ WITHDRAW_KEEP_FREE = 8
 # How long a withdrawn stack stays the house's: clearance lists it, and the
 # keeper rule never puts it back down, while it is still carried.
 WITHDRAWN_FOR_SALE_HOURS = 48
+LOCKBOX_VISIT_STACKS = 2
+
 # The core's rank 0 and the tab right a withdrawal needs (Guild.h).
 GUILD_MASTER_RANK = 0
 GUILD_BANK_RIGHT_VIEW_TAB = 0x01
@@ -1346,12 +1429,19 @@ class Withdrawer:
     free_slots: int
     # tab -> withdrawals left today, read from the member's rank.
     allowance: dict = field(default_factory=dict)
+    class_id: int = 0
+    lockpicking: int = 0
 
     def left(self, tab):
         """Withdrawals left today from `tab`; None means no limit."""
         if self.rank == GUILD_MASTER_RANK:
             return None
         return max(0, _int(self.allowance.get(int(tab))))
+
+    def can_pick(self, lock_id: int) -> bool:
+        """Whether this member is a rogue whose Lockpicking opens `lock_id`."""
+        needed = lockbox.LOCK_SKILL.get(int(lock_id), lockbox.UNKNOWN_LOCK_SKILL)
+        return int(self.class_id) == lockbox.ROGUE and int(self.lockpicking) >= needed
 
 
 @dataclass(frozen=True)
@@ -1400,11 +1490,15 @@ def withdrawers(rows, free_slots) -> tuple:
     """
     ranks: dict = {}
     allowance: dict = {}
+    classes: dict = {}
+    lockpicking: dict = {}
     for row in rows or ():
         name = str(row.get("name") or "")
         if not name:
             continue
         ranks[name] = _int(row.get("rank_id"), -1)
+        classes[name] = _int(row.get("class_id"))
+        lockpicking[name] = _int(row.get("lockpicking"))
         allowance.setdefault(name, {})
         if row.get("tab") is None:
             continue
@@ -1418,6 +1512,8 @@ def withdrawers(rows, free_slots) -> tuple:
             ranks[name],
             max(0, _int((free_slots or {}).get(name))),
             allowance[name],
+            classes[name],
+            lockpicking[name],
         )
         for name in sorted(ranks)
     )
@@ -1526,6 +1622,8 @@ def plan_surplus_withdrawals(
     pending=frozenset(),
     visit: int = WITHDRAW_VISIT_STACKS,
     keep_free: int = WITHDRAW_KEEP_FREE,
+    busy=frozenset(),
+    lockbox_visit: int = LOCKBOX_VISIT_STACKS,
 ) -> tuple:
     """The vault stacks the forecast vendors or gives, and who takes each.
 
@@ -1536,7 +1634,9 @@ def plan_surplus_withdrawals(
     from the bags: `read_withdrawn` marks it surplus, so clearance hands it to
     a short guildmate, lists it or sells it. A GIVE stack is taken by the
     member the forecast names, and only by it, with `GIVE_SOURCE` so it is
-    never mistaken for stock for sale. A KEEP stack is never taken.
+    never mistaken for stock for sale; a lockbox GIVE may go to any non-busy
+    able rogue in `takers`, capped at `lockbox_visit` boxes per bank pass. A
+    KEEP stack is never taken.
 
     `planned` are withdrawals already chosen this pass (the house's and the
     crafters'): they count against each member's visit, room and daily
@@ -1545,7 +1645,9 @@ def plan_surplus_withdrawals(
     """
     order = sorted(takers or (), key=lambda w: (w.rank, w.name))
     by_name = {w.name: w for w in order}
+    busy_set = frozenset(busy or ())
     room, used = room_after(order, planned, visit, keep_free)
+    lockbox_taken: dict = {}
     out = []
 
     def take(decision, who, source, price=0):
@@ -1565,11 +1667,32 @@ def plan_surplus_withdrawals(
 
     candidates = clearance_candidates(forecast, planned=planned, pending=pending)
     gives = sorted(
-        (d for d in candidates if d.action == GIVE and d.taker in by_name),
+        (d for d in candidates if d.action == GIVE),
         key=lambda d: (-d.stack.count, d.stack.guid),
     )
     for decision in gives:
-        take(decision, by_name[decision.taker], GIVE_SOURCE)
+        if decision.item_class == lockbox.LOCKBOX_CLASS and decision.lock_id > 0:
+            pickers = sorted(
+                (
+                    w
+                    for w in order
+                    if w.name not in busy_set
+                    and w.can_pick(decision.lock_id)
+                    and lockbox_taken.get(w.name, 0) < lockbox_visit
+                ),
+                key=lambda w: (
+                    w.name != decision.taker,
+                    w.rank,
+                    -w.lockpicking,
+                    w.name,
+                ),
+            )
+            for who in pickers:
+                if take(decision, who, GIVE_SOURCE):
+                    lockbox_taken[who.name] = lockbox_taken.get(who.name, 0) + 1
+                    break
+        elif decision.taker in by_name:
+            take(decision, by_name[decision.taker], GIVE_SOURCE)
     vendors = sorted(
         (d for d in candidates if _may_vendor(d)),
         key=lambda d: (-d.stack.count, d.stack.guid),
@@ -1594,12 +1717,16 @@ def withdrawn_guids(commands) -> frozenset:
 
 
 WITHDRAWERS_SQL = (
-    "SELECT c.name AS name, gm.rank AS rank_id, gbr.TabId AS tab, "
+    "SELECT c.name AS name, gm.rank AS rank_id, c.class AS class_id, "
+    "COALESCE(lp.value, 0) AS lockpicking, gbr.TabId AS tab, "
     "gbr.gbright AS rights, gbr.SlotPerDay AS per_day, "
     "COALESCE(CASE gbr.TabId WHEN 0 THEN w.tab0 WHEN 1 THEN w.tab1 "
     "WHEN 2 THEN w.tab2 WHEN 3 THEN w.tab3 WHEN 4 THEN w.tab4 "
     "WHEN 5 THEN w.tab5 END, 0) AS used "
     "FROM guild_member gm JOIN characters c ON c.guid = gm.guid "
+    "LEFT JOIN character_skills lp ON lp.guid = c.guid AND lp.skill = "
+    + str(int(lockbox.LOCKPICKING))
+    + " "
     "LEFT JOIN guild_bank_right gbr ON gbr.guildid = gm.guildid AND gbr.rid = gm.rank "
     "LEFT JOIN guild_member_withdraw w ON w.guid = gm.guid "
     "WHERE c.name IN (%s)"
