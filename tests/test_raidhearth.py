@@ -143,45 +143,63 @@ class TheBridge(unittest.TestCase):
         return wrote
 
     def test_the_head_first_and_then_the_family(self):
+        """Pass after pass, each cast landing before the next: the head alone,
+        then its follower, then nobody."""
+        where = {"Head": FAR, "Healer": FAR}
+        passes = []
+        for _ in range(3):
+            wrote = self.run_pass(where)
+            passes.append(wrote)
+            for name, _source in wrote:
+                where[name] = at(0, TOWN.x, TOWN.y)
         self.assertEqual(
-            self.run_pass({"Head": FAR, "Healer": FAR}), [("Head", rh.SOURCE)]
+            passes, [[("Head", "raid-hearth")], [("Healer", "raid-hearth")], []]
         )
-        self.assertEqual(
-            self.run_pass({"Head": at(0, TOWN.x, TOWN.y), "Healer": FAR}),
-            [("Healer", rh.SOURCE)],
-        )
+
+    def test_a_follower_waits_for_as_long_as_its_head_stays_away(self):
+        stuck = {"Head": at(429, 0.0, 0.0), "Healer": FAR}
+        self.assertEqual([self.run_pass(stuck) for _ in range(2)], [[], []])
 
     def test_a_raid_with_no_known_door_moves_nobody(self):
         self.assertEqual(self.run_pass({"Head": FAR, "Healer": FAR}, "nowhere"), [])
 
     def test_a_fault_is_said_and_neither_loop_nor_strand_hearth_ends(self):
-        ran, turns = [], iter((False, False, True))
+        strand, wrote, turns = [], [], iter((False, False, True))
 
         async def ready():
             return None
 
-        async def strand():
-            ran.append("strand")
+        async def strand_pass():
+            strand.append(1)
 
-        async def raid():
-            ran.append("raid")
+        def lost():
             raise bridge.pymysql.err.OperationalError(2006, "gone")
 
         owner = types.SimpleNamespace(
             wait_until_ready=ready,
             is_closed=lambda: next(turns),
-            _hearth_called_raid_seats=raid,
-            _hearth_stranded_followers=strand,
+            _hearth_stranded_followers=strand_pass,
             _rebind_at_the_inn=ready,
+        )
+        owner._hearth_called_raid_seats = types.MethodType(
+            bridge.Bridge._hearth_called_raid_seats, owner
         )
         with (
             mock.patch.dict(bridge.os.environ, {"STRAND_CYCLE_SECONDS": "0"}),
+            mock.patch.multiple(
+                bridge,
+                _fetch_gathering_raids=lost,
+                _insert_hearth=lambda *row: wrote.append(row),
+            ),
             self.assertLogs(bridge.log, "ERROR") as said,
         ):
             asyncio.run(bridge.Bridge._strand_hearth_loop(owner))
-        self.assertEqual(ran, ["strand", "raid"] * 2)
+        self.assertEqual(len(strand), 2)
+        self.assertEqual(wrote, [])
         self.assertEqual(len(said.output), 2)
-        self.assertIn("gone", said.output[0])
+        for line in said.output:
+            self.assertIn("_hearth_called_raid_seats", line)
+            self.assertIn("gone", line)
 
 
 if __name__ == "__main__":

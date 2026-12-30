@@ -41,9 +41,11 @@ class WhoIsCalled(unittest.TestCase):
                 self.assertEqual(guildrun.live_raid_seats(rows)[0], frozenset())
                 self.assertEqual(guildrun.called_raid_seats(rows), {"Warlock"})
 
-    def test_a_long_gathering_keeps_them(self):
-        rows = [seat("Warlock", "ASSEMBLE", 90, 85)]
-        self.assertEqual(guildrun.called_raid_seats(rows), {"Warlock"})
+    def test_a_long_gathering_keeps_them_for_three_hours(self):
+        for minutes, held in ((84, {"Warlock"}), (179, {"Warlock"}), (181, set())):
+            with self.subTest(minutes=minutes):
+                rows = [seat("Warlock", "ASSEMBLE", 200, minutes)]
+                self.assertEqual(guildrun.called_raid_seats(rows), held)
 
     def test_a_raid_inside_keeps_them(self):
         self.assertEqual(
