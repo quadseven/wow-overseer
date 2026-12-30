@@ -98,6 +98,22 @@ def by_the_sale_vendor_fallback(m):
     return guildjobs._sale_vendor_fallback(m, "sell", step, refused, 1500.0)
 
 
+def by_the_dead_crossing(m):
+    died = guildjobs.Recent(
+        name=m.name,
+        action=guildjobs.guildlevel.CROSS_ACTION,
+        age_minutes=25,
+        status="error",
+        refusal=guildjobs.classquest.CROSS_DIED_REFUSAL,
+        reason=guildjobs.classquest.CROSS_DIED_REFUSAL,
+        retryable=False,
+        dest=1,
+    )
+    choice = guildjobs.guildlevel.Choice(cross_to=1)
+    with mock.patch.object(guildjobs, "_home_zone", return_value=1637):
+        return guildjobs.level_cross_step(m, choice, "outgrown", (died,))[0]
+
+
 RUNGS = {
     "death_loop_hearth": by_the_death_loop,
     "hearth_step": by_the_failed_gear_walk,
@@ -105,6 +121,7 @@ RUNGS = {
     "island_hearth_step": by_the_island,
     "stood_still_step": by_the_stand,
     "_sale_vendor_fallback": by_the_sale_vendor_fallback,
+    "level_cross_step": by_the_dead_crossing,
 }
 
 

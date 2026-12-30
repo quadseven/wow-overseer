@@ -10456,6 +10456,42 @@ def level_orb_step(m, choice, why, recent, cap):
     return step, said, ""
 
 
+def _hearthed_since(name, recent, minutes: int) -> bool:
+    """Whether `name` landed a non-failed hearth row younger than `minutes`."""
+    return any(
+        r.name == name
+        and r.action == "hearth"
+        and r.status not in retrygate.FAILED
+        and int(r.age_minutes) < int(minutes)
+        for r in recent or ()
+    )
+
+
+def _crossing_died_row(name, recent, to_map=None, skip=frozenset()):
+    """The newest level crossing row for `name` when it ended in death on the
+    way within CROSS_DEATH_HOLD_MINUTES and no hearth has landed since, else
+    None (#3844)."""
+    rows = [
+        r
+        for r in recent or ()
+        if r.name == name
+        and r.action == guildlevel.CROSS_ACTION
+        and r.action not in skip
+    ]
+    if not rows:
+        return None
+    newest = min(rows, key=lambda r: (int(r.age_minutes), -int(r.row_id)))
+    if (newest.refusal or newest.reason) != classquest.CROSS_DIED_REFUSAL:
+        return None
+    if int(newest.age_minutes) >= classquest.CROSS_DEATH_HOLD_MINUTES:
+        return None
+    if to_map is not None and int(newest.dest or 0) not in (0, int(to_map)):
+        return None
+    if _hearthed_since(name, recent, int(newest.age_minutes)):
+        return None
+    return newest
+
+
 def level_cross_step(m, choice, why, recent):
     """(step or None, what it does, a note) for a member whose level hub lies
     across the water, from map 530 or from the other continent
@@ -10467,7 +10503,13 @@ def level_cross_step(m, choice, why, recent):
     is young (crossing_cooling) it is held with no row, saying where it goes,
     so no other job is written over the crossing; a crossing the module
     refused for good (class_walls) is named in the notes and not asked again
-    until classquest.CROSS_WALL_MINUTES have passed."""
+    until classquest.CROSS_WALL_MINUTES have passed.
+
+    After a crossing that ended in the member's death on the way (#3844), its
+    next step is its hearthstone alone when ready and bound outside the zone
+    it stands in (so the next crossing starts from its inn); with no usable
+    stone the crossing waits CROSS_DEATH_HOLD_MINUTES and returns no doing
+    line so the member can do something where it stands."""
     if choice.ride_to is not None:
         to_map = int(choice.ride_to[0])
         command = classquest.ride_command(*choice.ride_to)
@@ -10479,6 +10521,32 @@ def level_cross_step(m, choice, why, recent):
     wall = crossing_walls(m, recent).get(to_map)
     if wall:
         return None, "", guildlevel.walled_note(m.name, m.level, why, choice, wall)
+    if _crossing_died_row(m.name, recent, to_map) is not None:
+        home = _home_zone(m)
+        outside = home is not None and (
+            m.zone_id is None or int(home) != int(m.zone_id)
+        )
+        if (
+            m.online
+            and m.alive
+            and not m.in_combat
+            and outside
+            and not _cooling(m, "hearth", recent)
+        ):
+            hearth = stone_step(
+                m,
+                "%s hearths home: its crossing to %s ended in death on the way"
+                % (m.name, goal),
+            )
+            if hearth is not None:
+                return hearth, hearth.said, ""
+        return (
+            None,
+            "",
+            "%s waits %d minutes before crossing to %s again: its last "
+            "crossing died on the way and its hearthstone cannot move it"
+            % (m.name, classquest.CROSS_DEATH_HOLD_MINUTES, goal),
+        )
     said = guildlevel.crossing_said(m.name, m.level, why, choice)
     if crossing_cooling(m.name, recent):
         return None, said, ""
@@ -11932,6 +12000,13 @@ def crossing_cooling(name, recent, skip=frozenset()) -> bool:
         ]
         if len(gave_up) >= classquest.CROSS_GROUND_ATTEMPTS:
             minutes = classquest.CROSS_GROUND_HOLD_MINUTES
+    if (
+        newest.action == guildlevel.CROSS_ACTION
+        and (newest.refusal or newest.reason) == classquest.CROSS_DIED_REFUSAL
+    ):
+        if _hearthed_since(name, recent, int(newest.age_minutes)):
+            return False
+        minutes = max(minutes, classquest.CROSS_DEATH_HOLD_MINUTES)
     return int(newest.age_minutes) < minutes
 
 
