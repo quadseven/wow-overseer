@@ -2576,6 +2576,30 @@ def _class_place_lost(m, recent, owing, now) -> bool:
     return out_ago > RAID_CLASS_AWAY_MINUTES
 
 
+def class_quest_away(
+    name: str,
+    recent,
+    *,
+    raid_map: int | None = None,
+    has_class_quest: bool = True,
+) -> bool:
+    """Whether `name` is within its class-quest leave window
+    (RAID_CLASS_AWAY_MINUTES) on an outward class-quest crossing and still has
+    class-quest work to do."""
+    if not has_class_quest:
+        return False
+    skip = int(raid_map) if raid_map is not None else None
+    applied = [
+        r
+        for r in recent or ()
+        if r.action == classquest.CROSS_ACTION and r.status not in TRAIN_FAILED
+    ]
+    outward = _newest_crossing(name, applied, exclude_map=skip)
+    if outward is None:
+        return False
+    return int(outward.age_minutes) < RAID_CLASS_AWAY_MINUTES
+
+
 def _leaves_for_class(m, classes, recent, now, owing=None) -> tuple | None:
     """The turn of a raid seat that would leave its raid's continent for its
     class quest, the lowest first, or None for one that stays.
