@@ -2325,23 +2325,48 @@ def _seat_lockbox_options(w: _World, s: Stack, me: Member) -> list:
     ]
 
 
+def _family_lockbox_options(w: _World, s: Stack, me: Member) -> list:
+    """Head-family lockbox routing: rogue keeps own, sibling rogue gets GIVE,
+    or a family with no rogue sells under BAG_FLOOR (#3731)."""
+    if me.class_id == ROGUE:
+        return [
+            _opt(
+                KEEP_CARRY,
+                SURPLUS,
+                "family rogue opens its own lockbox",
+                "R7",
+                carry_forced=True,
+            )
+        ]
+    for m in w.members.values():
+        if m.class_id == ROGUE and m.family == me.family and m.name != s.holder:
+            return [
+                _opt(
+                    GIVE,
+                    SURPLUS,
+                    "%s is the family rogue" % m.name,
+                    "R7",
+                    target=m.name,
+                )
+            ]
+    if _seat_lockbox_vendor_allowed(w, s, me):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "no rogue in family; lockbox under bag floor",
+                "R11",
+            )
+        ]
+    return []
+
+
 def _rule_misc(w: _World, s: Stack, me: Member):
     if w.ctx.seat_mode and _is_lockbox(s):
         return _seat_lockbox_options(w, s, me)
     out = []
     if _is_lockbox(s):
-        for m in w.members.values():
-            if m.class_id == ROGUE and m.family == me.family and m.name != s.holder:
-                out.append(
-                    _opt(
-                        GIVE,
-                        SURPLUS,
-                        "%s is the family rogue" % m.name,
-                        "R7",
-                        target=m.name,
-                    )
-                )
-                break
+        out += _family_lockbox_options(w, s, me)
     out += _market_options(w, s, "R11")
     out += _vendor_options(s, "R11", "vendor goods, nobody needs it")
     if not out:

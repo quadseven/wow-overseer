@@ -1110,6 +1110,71 @@ def town_first_trip_worth(
     ) or (stock_up and bool(stock_up_short(free_slots, sellable)))
 
 
+# Two hours before a raid-head bag-floor trip retries for a member that stayed
+# under 8 free slots after the previous trip (#3731).
+RAID_HEAD_FLOOR_COOLDOWN_SECONDS = 7200.0
+
+
+def raid_head_floor_trip_worth(
+    free_slots: dict[str, int],
+    sellable: dict[str, int] | None,
+    heads: Iterable[str] = (),
+    floor: int = CAMPAIGN_RESUME_FREE_SLOTS,
+    levels: dict[str, int] | None = None,
+    cooldown_until: dict[str, float] | None = None,
+    now: float = 0.0,
+) -> bool:
+    """Whether a level-60 raid-leading head family has a member below `floor`
+    (8 free slots) whom a vendor visit can lift to `floor` (#3731).
+
+    Fails closed when `levels` is unread or any present head is under level 60,
+    and skips heads still inside their two-hour post-trip cooldown.
+    """
+    head_set = {str(h) for h in (heads or ()) if h}
+    if not head_set or not free_slots or sellable is None or floor <= 0 or not levels:
+        return False
+    present_heads = {
+        name: free for name, free in free_slots.items() if name in head_set
+    }
+    if not present_heads:
+        return False
+    for name in present_heads:
+        lvl = levels.get(name)
+        if not isinstance(lvl, int) or lvl < LEVEL_CAP:
+            return False
+    cd = cooldown_until or {}
+    eligible = {
+        name: free
+        for name, free in present_heads.items()
+        if float(cd.get(name, 0.0)) <= float(now)
+    }
+    if not eligible:
+        return False
+    return family_town_run_needed(eligible, minimum_free=floor - 1, sellable=sellable)
+
+
+def raid_head_floor_cooldown_update(
+    cooldowns: dict[str, float],
+    free_slots: dict[str, int],
+    finished_names: Iterable[str],
+    now: float,
+    *,
+    floor: int = CAMPAIGN_RESUME_FREE_SLOTS,
+    cooldown_seconds: float = RAID_HEAD_FLOOR_COOLDOWN_SECONDS,
+) -> dict[str, float]:
+    """Clear cooldowns for members now at or above `floor`, and arm a two-hour
+    cooldown for any member in `finished_names` still under `floor` (#3731)."""
+    out = dict(cooldowns or {})
+    for name, free in (free_slots or {}).items():
+        if isinstance(free, int) and free >= floor:
+            out.pop(name, None)
+    for name in finished_names or ():
+        free = (free_slots or {}).get(name)
+        if isinstance(free, int) and 0 <= free < floor:
+            out[name] = float(now) + float(cooldown_seconds)
+    return out
+
+
 # THE HOLD AT THE FLOOR HAS A WAY OUT. A member at or below
 # TOWN_RUN_FREE_SLOTS shuts the dungeon door (the module will not open a run
 # for a party that cannot loot), and the bridge kept the family in town on the
