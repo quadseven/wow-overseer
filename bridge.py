@@ -98,6 +98,7 @@ import deathask
 import deathparty
 import craftpug
 import raidferry
+import raidmuster
 import flasktrip
 import classtrain
 import healerrespec
@@ -6900,6 +6901,190 @@ def _raid_stone_walks(cur) -> dict:
     return walks
 
 
+_RAID_MUSTER_WAIT: dict = {}
+_RAID_MUSTER_HELD: dict = {}
+
+
+def _mustering_raid_seats() -> frozenset:
+    """Seats currently held by an active pre-start Molten Core muster (#4874)."""
+    if not _RAID_MUSTER_HELD:
+        return frozenset()
+    return frozenset().union(*_RAID_MUSTER_HELD.values())
+
+
+def _raid_muster_seats(seats: list, names: list) -> list:
+    """Build raidmuster.Seat rows for every planned seat from live reads."""
+    seat_names = sorted({str(seat[2]) for seat in seats} | set(names))
+    roles = {str(seat[2]): str(seat[4]) for seat in seats}
+    positions = _fetch_positions(seat_names)
+    reads = _movement_reads(seat_names)
+    binds = reads.get("binds") or {}
+    hearthed = reads.get("hearthed") or {}
+    stone_facts = hearthcast_data.read_from(_connect, seat_names, log)
+    in_runs = set(_active_guild_run_names())
+    out = []
+    for name in seat_names:
+        at = positions.get(name) or {}
+        bind = binds.get(name)
+        facts = stone_facts.get(name) or {}
+        online = bool(at)
+        alive = int(at.get("health") or 0) > 0 if online else False
+        in_combat = bool(at.get("in_combat")) if online else False
+        has_stone = bool(facts.get("has_stone", True))
+        hearth_ready = (
+            not hearthcast._cooldown_reason(
+                hearthcast.Member(
+                    name=name,
+                    at=at,
+                    bind=bind,
+                    hearthed=hearthed.get(name),
+                    has_stone=has_stone,
+                )
+            )
+            if online
+            else False
+        )
+        out.append(
+            raidmuster.Seat(
+                name=name,
+                role=roles.get(name, "dps"),
+                online=online,
+                alive=alive,
+                in_combat=in_combat,
+                map_id=at.get("map_id"),
+                x=at.get("pos_x"),
+                y=at.get("pos_y"),
+                home_map=bind.map if bind is not None else None,
+                home_x=bind.x if bind is not None else None,
+                home_y=bind.y if bind is not None else None,
+                in_run=name in in_runs,
+                grouped=bool(at.get("group_leader")),
+                has_stone=has_stone,
+                hearth_ready=hearth_ready,
+            )
+        )
+    return out
+
+
+_MUSTER_LEAVE_BACKOFF_SECONDS = 300
+
+
+def _muster_leave_backed_off_names(cur, names) -> set:
+    """Seats with a pending or recent raid-muster leave-group row."""
+    wanted = {str(n) for n in names or () if n}
+    if not wanted:
+        return set()
+    sql = (
+        "SELECT DISTINCT target_name FROM overseer_command "
+        "WHERE source = %s AND kind = 'guild' AND command = %s "
+        "AND (status IN ('pending', 'claimed', 'verifying') "
+        "OR created_at > NOW() - INTERVAL %s SECOND)"
+    )
+    try:
+        cur.execute(
+            sql,
+            (raidmuster.SOURCE, strayfollow.VERB, _MUSTER_LEAVE_BACKOFF_SECONDS),
+        )
+        return {
+            str(r["target_name"])
+            for r in cur.fetchall()
+            if str(r.get("target_name") or "") in wanted
+        }
+    except pymysql.err.MySQLError as exc:
+        log.warning(
+            "raid muster: leave-group back-off could not be read (%s)",
+            exc.args[:1],
+        )
+        return set()
+
+
+def _muster_elapsed(family: str, queue_id: int) -> float:
+    """Elapsed wall-clock seconds since this queued Molten Core order began
+    mustering, persisted in overseer_bridge_memo so bridge deploys do not reset
+    the 45m/90m clock (#4874)."""
+    subject = raidmuster.memo_subject(family, queue_id)
+    wall_now = time.time()
+    memos = _memo_read(raidmuster.MEMO_KIND) or {}
+    started_at, elapsed, should_write = raidmuster.elapsed_since(
+        memos.get(subject), wall_now
+    )
+    if should_write:
+        _memo_upsert(
+            raidmuster.MEMO_KIND,
+            subject,
+            {
+                "started_at": started_at,
+                "family": str(family),
+                "queue_id": int(queue_id or 0),
+            },
+            started_at,
+            started_at + raidmuster.MEMO_TTL_SECONDS,
+        )
+    return elapsed
+
+
+def _raid_muster_wait(cur, keyword: str, family: str, names: list,
+                      seats: list, queue_id: int = 0) -> str:
+    """Hold a queued Molten Core order until seats muster on the door's
+    continent (raidmuster.py, #4874). Returns "" when FORM may start."""
+    if keyword not in raidmuster.KEYWORDS:
+        return ""
+    door = guildjobs.entrances().get(str(raidrun.MAPS.get(keyword)))
+    if not door:
+        return ""
+    now = time.monotonic()
+    _RAID_MUSTER_WAIT[family] = (now, now)
+    elapsed = 0.0
+    try:
+        elapsed = _muster_elapsed(family, queue_id)
+        muster_seats = _raid_muster_seats(seats, names)
+        seat_names = [s.name for s in muster_seats]
+        backed_hearth = _hearth_backed_off_names(
+            seat_names, raidmuster.SOURCE, guildrun.REGROUP_MOVING_BACKOFF_SECONDS
+        )
+        backed_leave = _muster_leave_backed_off_names(cur, seat_names)
+        head, followers = _fetch_raid_family(family)
+        decision = raidmuster.evaluate(
+            campaignqueue._family(family),
+            keyword,
+            muster_seats,
+            door,
+            elapsed,
+            backed_off_hearth=backed_hearth,
+            backed_off_leave=backed_leave,
+            head=head,
+            family_members=followers,
+        )
+    except Exception:
+        log.exception(
+            "raid muster: %s: the seats could not be read",
+            campaignqueue._family(family),
+        )
+        return raidmuster.read_failure_why(keyword, elapsed)
+    _RAID_MUSTER_HELD[family] = set(decision.held)
+    if decision.log_line:
+        log.info("%s", decision.log_line)
+    if decision.ready:
+        return ""
+    by_name = {s.name: s for s in muster_seats}
+    for name in decision.hearths:
+        _insert_hearth(name, raidmuster.SOURCE)
+    for name in decision.leave_runs:
+        s = by_name.get(name)
+        if s is not None and s.grouped:
+            _insert_corps_row(
+                name, guildcorps.Row("guild", strayfollow.VERB, "", raidmuster.SOURCE)
+            )
+        elif (
+            s is not None
+            and s.has_stone
+            and s.hearth_ready
+            and name not in backed_hearth
+        ):
+            _insert_hearth(name, raidmuster.SOURCE)
+    return decision.why
+
+
 def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                      seats: list) -> str:
     """Why a raid order waits for two at the stone, "" when it may start.
@@ -6945,6 +7130,10 @@ def _raid_stone_forget(under_way) -> None:
         looked = _RAID_STONE_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > _RAID_STONE_STALE_SECONDS:
             _RAID_STONE_HELD.pop(family, None)
+    for family in set(_RAID_MUSTER_HELD) - set(under_way):
+        looked = _RAID_MUSTER_WAIT.get(family, (0.0, -math.inf))[1]
+        if now - looked > raidmuster.STALE_SECONDS:
+            _RAID_MUSTER_HELD.pop(family, None)
 
 
 def _raid_stone_orders() -> list:
@@ -6975,7 +7164,7 @@ def _raid_stone_orders() -> list:
 
 def _drive_raid(keyword: str, family: str, names: list, source: str,
                 withheld: list | None = None, first_kill: bool = False,
-                gather: bool = False) -> int:
+                gather: bool = False, queue_id: int = 0) -> int:
     """Write an ordered raid's seats, then its job. Returns jobs written.
 
     With `gather`, for an order that starts now, it first waits for two seats at
@@ -6999,6 +7188,12 @@ def _drive_raid(keyword: str, family: str, names: list, source: str,
         if planned is None:
             return 0
         lineup, seats = planned
+        why = (
+            _raid_muster_wait(cur, keyword, family, names, seats, queue_id=queue_id)
+            if gather else ""
+        )
+        if why:
+            return _withheld(withheld, why)[0]
         why = _raid_stone_wait(cur, keyword, family, names, seats) if gather else ""
         if why:
             return _withheld(withheld, why)[0]
@@ -7006,6 +7201,10 @@ def _drive_raid(keyword: str, family: str, names: list, source: str,
         # is written, and the job loop below does not run.
         if not _persist_raid_lineup(cur, family, keyword, lineup, seats, withheld):
             return 0
+    _RAID_MUSTER_HELD.pop(family, None)
+    _RAID_MUSTER_WAIT.pop(family, None)
+    if keyword in raidmuster.KEYWORDS:
+        _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
     written = _insert_raid_jobs(names, mode, source)
     log.info("raid: %s ordered into %s - %d seats written in %d groups, %d "
              "job row(s) of %d. %s", campaignqueue._family(family), keyword,
@@ -8347,7 +8546,8 @@ def _apply_queue_move(
     if raidrun.is_raid(move.keyword):
         written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
                               withheld=withheld, first_kill=move.first_kill,
-                              gather=bool(move.start))
+                              gather=bool(move.start),
+                              queue_id=int(move.start or 0))
     else:
         written, _ = _drive_dungeon(move.keyword, move.wanted, names,
                                     campaignqueue.SOURCE, withheld=withheld,
@@ -41217,9 +41417,10 @@ def _raid_seated_names(cur) -> list:
 
 
 def _fetch_called_raid_seats() -> frozenset:
-    """The seats a raid has called (guildrun.called_raid_seats). Blocking."""
+    """The seats a raid has called (guildrun.called_raid_seats) plus seats in a
+    pre-start Molten Core muster (_mustering_raid_seats). Blocking."""
     with _connect() as conn, conn.cursor() as cur:
-        return guildrun.called_raid_seats(_raid_seated_names(cur))
+        return guildrun.called_raid_seats(_raid_seated_names(cur)) | _mustering_raid_seats()
 
 
 def _fetch_gathering_raids() -> dict:
@@ -42535,22 +42736,27 @@ def _raid_ferry_outcome(result) -> str:
 
 
 def _raid_ferry_meetings(cur) -> dict:
-    """faction -> the innkeeper spawn its ferry walks to; without a faction
-    whose spawn was not read."""
-    entries = {route.meeting_entry: faction for faction, route in raidferry.ROUTES.items()}
-    horde = raidferry.ROUTES[raidferry.HORDE].meeting_entry
-    alliance = raidferry.ROUTES[raidferry.ALLIANCE].meeting_entry
+    """(faction, map_id) -> the innkeeper spawn its ferry walks to (and bare
+    `faction` for MEETING_MAP for callers that expect it)."""
     found = {}
-    try:
-        cur.execute(
-            "SELECT c.guid AS guid, c.id AS entry, c.position_x AS x, "
-            "c.position_y AS y FROM acore_world.creature c "
-            "WHERE c.id IN (%s, %s) AND c.map = %s ORDER BY c.guid",
-            (horde, alliance, raidferry.MEETING_MAP))
-        for row in cur.fetchall():
-            found.setdefault(entries[_raid_ferry_int(row["entry"])], row)
-    except Exception:
-        log.exception("raid ferry runner failed for the meeting place")
+    for meet_map, routes in raidferry.ROUTES_BY_MAP.items():
+        entries = {route.meeting_entry: faction for faction, route in routes.items()}
+        horde = routes[raidferry.HORDE].meeting_entry
+        alliance = routes[raidferry.ALLIANCE].meeting_entry
+        try:
+            cur.execute(
+                "SELECT c.guid AS guid, c.id AS entry, c.position_x AS x, "
+                "c.position_y AS y FROM acore_world.creature c "
+                "WHERE c.id IN (%s, %s) AND c.map = %s ORDER BY c.guid",
+                (horde, alliance, meet_map))
+            for row in cur.fetchall():
+                fac = entries[_raid_ferry_int(row["entry"])]
+                found.setdefault((fac, meet_map), row)
+                if meet_map == raidferry.MEETING_MAP:
+                    found.setdefault(fac, row)
+        except Exception:
+            log.exception("raid ferry runner failed for the meeting place (map %d)",
+                          meet_map)
     return found
 
 
@@ -42755,32 +42961,44 @@ def _raid_ferry_assemble(owner, cleared, meetings, members, spells, bags,
         lineup_names, lineup_roles = _raid_ferry_lineup(guild)
         race = _raid_ferry_int(by_guild[guild][0].get("race"))
         faction = raidferry.HORDE if race in core._HORDE_RACES else raidferry.ALLIANCE
-        meeting = meetings.get(faction) or {}
-        meet_guid = _raid_ferry_int(meeting.get("guid")) or None
-        meet_x = float(meeting.get("x") or 0)
-        meet_y = float(meeting.get("y") or 0)
-        seats = []
-        for row in by_guild[guild]:
-            seats.append(_raid_ferry_seat(
-                row, guild, faction, meet_guid, meet_x, meet_y, cleared,
-                lineup_names, lineup_roles, live_names, live_roles,
-                roster_names, family_of, armed, busy, spells, bags))
-        found.append(raidferry.Facts(
-            guild=guild,
-            faction=faction,
-            now=now,
-            seats=tuple(seats),
-            meeting_guid=meet_guid,
-            walk_cap=cap,
-            running=guild in live,
-            failed_at=failed.get(guild),
-            taken=tuple(sorted(busy))))
+        present_maps = {
+            _raid_ferry_int(row.get("map_id")) for row in by_guild[guild]
+        }
+        meet_maps = [raidferry.MEETING_MAP]
+        if raidferry.OUTLAND_MAP in present_maps:
+            meet_maps.append(raidferry.OUTLAND_MAP)
+        for meet_map in meet_maps:
+            meeting = meetings.get((faction, meet_map)) or (
+                meetings.get(faction) if meet_map == raidferry.MEETING_MAP else None
+            ) or {}
+            meet_guid = _raid_ferry_int(meeting.get("guid")) or None
+            meet_x = float(meeting.get("x") or 0)
+            meet_y = float(meeting.get("y") or 0)
+            seats = []
+            for row in by_guild[guild]:
+                seats.append(_raid_ferry_seat(
+                    row, guild, faction, meet_guid, meet_x, meet_y, cleared,
+                    lineup_names, lineup_roles, live_names, live_roles,
+                    roster_names, family_of, armed, busy, spells, bags,
+                    meet_map=meet_map))
+            found.append(raidferry.Facts(
+                guild=guild,
+                faction=faction,
+                now=now,
+                seats=tuple(seats),
+                meeting_guid=meet_guid,
+                walk_cap=cap,
+                running=guild in live,
+                failed_at=failed.get(guild),
+                taken=tuple(sorted(busy)),
+                meeting_map=meet_map))
     return tuple(found)
 
 
 def _raid_ferry_seat(row, guild, faction, meet_guid, meet_x, meet_y, cleared,
                      lineup_names, lineup_roles, live_names, live_roles,
-                     roster_names, family_of, armed, busy, spells, bags):
+                     roster_names, family_of, armed, busy, spells, bags,
+                     *, meet_map: int = raidferry.MEETING_MAP):
     """One member as the planner's Seat. The raid continent is the east."""
     name = str(row.get("name") or "")
     guid = _raid_ferry_int(row.get("guid"))
@@ -42793,7 +43011,7 @@ def _raid_ferry_seat(row, guild, faction, meet_guid, meet_x, meet_y, cleared,
         raid_map = raidferry.DEST_MAP
     role = live_roles.get(name) or lineup_roles.get(name) or ""
     yards = None
-    if meet_guid is not None and map_id == raidferry.MEETING_MAP:
+    if meet_guid is not None and map_id == meet_map:
         yards = math.hypot(
             float(row.get("x") or 0) - meet_x, float(row.get("y") or 0) - meet_y)
     counts = bags.get(guid, {})
@@ -42954,7 +43172,7 @@ def _raid_ferry_stone(name, row_id) -> None:
             cur.execute(_HEARTH_ENDS_SQL, (name,))
             home = cur.fetchone()
         if not home or _raid_ferry_int(home["home_map"], -1) not in (
-                raidferry.MEETING_MAP, raidferry.DEST_MAP):
+                *raidferry.MEETING_MAPS, raidferry.DEST_MAP):
             return
         if _insert_hearth(name, raidferry.SOURCE):
             log.info("raid ferry: %s cannot leave its spot on foot and uses its "
