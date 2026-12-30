@@ -7920,9 +7920,9 @@ def _fetch_module_crossing() -> str:
     return str((row or {}).get("value") or "")
 
 
-# WHETHER THE MODULE KEEPS NON-HEAD FAMILY SEATS AT THE MEETING STONE (#2571,
-# mod-overseer#2039). Its build report carries `stone_stander = stone` when it
-# does; no row or no overseer_build table fails closed to today's behaviour.
+# WHETHER THE MODULE KEEPS NON-HEAD FAMILY SEATS AT THE MEETING STONE (#2571).
+# Its build report carries `stone_stander = stone` when it does; no row or no
+# overseer_build table fails closed to today's behaviour.
 _MODULE_STONE_STANDER_SQL = (
     "SELECT value FROM overseer_build WHERE name = 'stone_stander'"
 )

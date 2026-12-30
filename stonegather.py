@@ -55,8 +55,8 @@ MAX_REGATHER_WALKS = 3
 # Refusal when the module is already walking the seat to the door: loses no try.
 WALK_BUSY = "a walk is already under way for this character"
 # Build-report fact emitted by mod-overseer once it keeps non-head family seats
-# standing at the meeting stone (mod-overseer#2039). Without it, family seats
-# stay excluded so an un-upgraded module does not pull them back off the stone.
+# standing at the meeting stone. Without it, family seats stay excluded so an
+# un-upgraded module does not pull them back off the stone.
 STONE_STANDER_FACT = "stone_stander"
 STONE_STANDER_CAPABILITY = "stone"
 # Matches mod-overseer's FAMILY_MEETING_STONE_MAX_YARDS: only nearby non-head

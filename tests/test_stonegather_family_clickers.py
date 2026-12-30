@@ -1,4 +1,4 @@
-"""Non-head family seats may walk to the meeting stone and click once #2039 is live (#2571).
+"""Non-head family seats may walk to the meeting stone and click once stone_stander is live (#2571).
 
 Invented family and seat names only (Oak, Ash, Elm, Fir, Yew, Birch, Cedar).
 """
