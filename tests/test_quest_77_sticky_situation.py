@@ -9,10 +9,14 @@ level 60 orc in Winterspring on Kalimdor (#2553): the crossing was priced on
 creature fields and gameobject objectives only, so the chest opener never ran.
 """
 
+import dataclasses
+import pathlib
 import unittest
 
 import classquest
 import questers
+from ephemeral import lint
+from ephemeral.miniyaml import loads
 from test_questers import ORC, WARRIOR, ended, giver, mirra, quest
 
 STICKY, HINTERLANDS, WINTERSPRING = 77, 47, 618
@@ -20,6 +24,14 @@ HONEY_RIPPLE, SUPPLY_CRATE, GIVER = 8684, 142191, 7801
 KALIMDOR, EASTERN_KINGDOMS = 1, 0
 FILLER = 9998
 FILLER_GIVER = 9997
+DECREE = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "data"
+    / "decrees"
+    / "sticky-situation-quest-77-opens-supply-crates.yaml"
+)
+CHEST_PASS = "d9e347ce008eead0d121c4fda824846d56054713"
+BOX = "A quester can finish this quest, or the ticket says why no one can"
 # spawn guid, x, y (the world's gameobject rows for entry 142191)
 CRATES = (
     (46245, 376.004, -3884.55),
@@ -121,6 +133,56 @@ class StickySituation(unittest.TestCase):
             sticky_world(crate_map=33), gorvash(), questers.Clock(), 0.0
         ).move
         self.assertNotEqual(getattr(move, "kind", None), classquest.CROSS)
+
+
+class StickySituationDecree(unittest.TestCase):
+    """The first decree seeded no level, aim, position or bag room and proved
+    nothing: neither arm sent a crate row."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = DECREE.read_text(encoding="utf-8")
+        cls.doc = loads(cls.text)
+        cls.cast = cls.doc["cast"][0]
+
+    def at_the_giver(self):
+        """The cast where the decree puts it: at the giver, at its level, with
+        a nearer quest it could take."""
+        start = gorvash(
+            map_id=EASTERN_KINGDOMS, x=219.417, y=-2603.37, zone=HINTERLANDS
+        )
+        return dataclasses.replace(
+            start, level=self.cast["set"]["level"], quests_done=frozenset({650})
+        )
+
+    def test_it_lints_and_names_the_box_and_the_chest_pass(self):
+        self.assertEqual(lint.lint_text(self.text), [])
+        self.assertEqual(
+            self.doc["proves"],
+            [{"repo": "quadseven/wow-overseer", "issue": 2553, "criterion": BOX}],
+        )
+        self.assertEqual(self.doc["fix"]["commit"], CHEST_PASS)
+
+    def test_the_cast_starts_at_the_giver_at_quest_level_with_room(self):
+        seed = self.cast["set"]
+        self.assertEqual(self.cast["who"], "Gorvash")
+        self.assertEqual(seed["level"], 48)
+        self.assertEqual(seed["at"], {"creature": "Gilveradin Sunchaser"})
+        self.assertEqual(seed["quests"], {"77": "incomplete"})
+        self.assertGreater(seed["free_backpack_slots"], 3)
+
+    def test_the_quest_is_the_aim_from_the_first_second(self):
+        self.assertIn(
+            {"at": "0s", "quest_aim": {"who": "Gorvash", "quest": 77}},
+            self.doc["act"],
+        )
+
+    def test_from_that_start_the_aim_goes_to_a_crate_before_a_nearer_take(self):
+        member, clock = self.at_the_giver(), questers.Clock()
+        free = questers.plan(sticky_world(), member, clock, 0.0).move
+        self.assertEqual(free.quest, FILLER)
+        aimed = questers.plan(sticky_world(), member, clock, 0.0, aim=STICKY).move
+        self.assertEqual((aimed.kind, aimed.quest), (classquest.USE, STICKY))
 
 
 if __name__ == "__main__":
