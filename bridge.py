@@ -11200,6 +11200,20 @@ def _release_learn_aim(character: str) -> bool:
         return bool(cur.rowcount)
 
 
+def _is_way_out_of_run(character: str, aim: str) -> bool:
+    """Whether `aim` is a spot on the instance map `character` stands in.
+
+    No errand of the economy lies there. The module walks a party out of a
+    finished run by such an aim, and it has the form of a ground errand, so the
+    passes that hand errands back took the way out each minute. Blocking; the
+    map is read only for an aim on an instance map."""
+    ground = places.parse_ground_aim(aim)
+    if not ground or ground[0] not in (
+            set(dungeonpath.PORTAL_MAPS.values()) | set(raidrun.MAPS.values())):
+        return False
+    return (_fetch_live_maps([character]) or {}).get(character) == ground[0]
+
+
 def _release_trade_errand(character: str, travel_npc: str) -> bool:
     """Give an economy errand back, and only one this process could have written.
 
@@ -11249,6 +11263,10 @@ def _release_trade_errand(character: str, travel_npc: str) -> bool:
             "refusing to release travel_npc=%r for %s - only an economy errand "
             "may be handed back here", travel_npc, character,
         )
+        return False
+    # Looked up: the errand tests load this function alone.
+    way_out = globals().get("_is_way_out_of_run")
+    if way_out is not None and way_out(character, travel_npc):
         return False
     with _connect() as conn, conn.cursor() as cur:
         try:
