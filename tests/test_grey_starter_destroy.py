@@ -459,9 +459,68 @@ class BridgeCapabilityGate(unittest.TestCase):
             ],
         )
 
+    def test_is_grey_starter_caches_for_five_minutes_and_never_caches_unread(self):
+        clock = [100.0]
+        calls = []
+        replies = [None, OSError("db down"), "starter", ""]
+
+        def _fetch():
+            calls.append(clock[0])
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        class _FakeMySQLError(Exception):
+            pass
+
+        ns = {
+            "bag_pressure": bag_pressure,
+            "time": types.SimpleNamespace(monotonic=lambda: clock[0]),
+            "pymysql": types.SimpleNamespace(
+                err=types.SimpleNamespace(MySQLError=_FakeMySQLError)
+            ),
+            "DESTROY_STARTER_CAPABILITY_SECONDS": 300.0,
+            "_DESTROY_STARTER_CACHE": {"at": 0.0, "value": None},
+            "_fetch_module_destroy_starter": _fetch,
+        }
+        mod = ast.Module(
+            body=[
+                _function("_cached_module_destroy_starter"),
+                _function("_is_grey_starter"),
+            ],
+            type_ignores=[],
+        )
+        exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
+        judge = ns["_is_grey_starter"]
+
+        # Non-starter stack makes zero reads.
+        self.assertFalse(judge({"grey_starter": 0}))
+        self.assertEqual(len(calls), 0)
+
+        # Unread answers (None, OSError) return False and are NOT cached.
+        self.assertFalse(judge({"grey_starter": 1}))
+        self.assertEqual(len(calls), 1)
+        clock[0] = 101.0
+        self.assertFalse(judge({"grey_starter": 1}))
+        self.assertEqual(len(calls), 2)
+
+        # Readable answer ("starter") is cached: two stacks make ONE read.
+        clock[0] = 102.0
+        self.assertTrue(judge({"grey_starter": 1}))
+        clock[0] = 250.0
+        self.assertTrue(judge({"grey_starter": 1}))
+        self.assertEqual(len(calls), 3)
+
+        # After 5 minutes (300s), cache expires and reads again.
+        clock[0] = 402.0
+        self.assertFalse(judge({"grey_starter": 1}))
+        self.assertEqual(len(calls), 4)
+
     def test_bridge_wires_sql_and_capability_fact(self):
         self.assertIn("_DESTROY_STARTER_CAPABILITY_SQL", BRIDGE)
         self.assertIn("def _fetch_module_destroy_starter", BRIDGE)
+        self.assertIn("def _cached_module_destroy_starter", BRIDGE)
         self.assertIn("bag_pressure.GREY_STARTER_SQL", BRIDGE)
         self.assertIn('bag_pressure.grey_starter_sql("ii.owner_guid")', BRIDGE)
         self.assertIn("_is_grey_starter", BRIDGE)

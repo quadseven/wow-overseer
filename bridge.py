@@ -21710,19 +21710,22 @@ class Bridge(discord.Client):
         """
         allow_starter = False
         if any(row.get("grey_starter") for row in rows):
+            checker = globals().get("_cached_module_destroy_starter")
             fetcher = globals().get("_fetch_module_destroy_starter")
-            if fetcher is not None:
-                try:
+            try:
+                if checker is not None:
+                    allow_starter = bool(await asyncio.to_thread(checker))
+                elif fetcher is not None:
                     allow_starter = (
                         await asyncio.to_thread(fetcher)
                         == bag_pressure.DESTROY_STARTER_CAPABILITY
                     )
-                except Exception:
-                    log.exception(
-                        "economy: could not read destroy_starter capability; "
-                        "skipping grey quest starters this pass",
-                    )
-                    allow_starter = False
+            except Exception:
+                log.exception(
+                    "economy: could not read destroy_starter capability; "
+                    "skipping grey quest starters this pass",
+                )
+                allow_starter = False
         candidates = bag_pressure.destroy_candidates(
             rows, keep_names=OWNER_KEEPS, allow_starter=allow_starter,
         )
@@ -47263,10 +47266,12 @@ def _is_surplus_green_gear(row: dict) -> bool:
 _DESTROY_STARTER_CAPABILITY_SQL = (
     "SELECT value FROM overseer_build WHERE name = %s"
 )
+DESTROY_STARTER_CAPABILITY_SECONDS = 300.0
+_DESTROY_STARTER_CACHE: dict = {"at": 0.0, "value": None}
 
 
-def _fetch_module_destroy_starter() -> str:
-    """The module's `destroy_starter` build fact, or "" with no row or no table."""
+def _fetch_module_destroy_starter():
+    """The module's `destroy_starter` build fact, "" when absent, or None when unread."""
     try:
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -47276,9 +47281,35 @@ def _fetch_module_destroy_starter() -> str:
             row = cur.fetchone()
     except pymysql.err.MySQLError as exc:
         if exc.args and exc.args[0] in (1054, 1146):
-            return ""
+            return None
         raise
     return str((row or {}).get("value") or "")
+
+
+def _cached_module_destroy_starter() -> bool:
+    """Whether the running module advertises `destroy_starter = 'starter'`,
+    cached for five minutes. An unread answer (`None` or DB/OS error) is never
+    cached and fails closed as False (#3731)."""
+    now = time.monotonic()
+    cached = _DESTROY_STARTER_CACHE.get("value")
+    if (
+        cached is not None
+        and now - float(_DESTROY_STARTER_CACHE.get("at") or 0.0)
+        < DESTROY_STARTER_CAPABILITY_SECONDS
+    ):
+        return cached == bag_pressure.DESTROY_STARTER_CAPABILITY
+    fetcher = globals().get("_fetch_module_destroy_starter")
+    if fetcher is None:
+        return False
+    try:
+        value = fetcher()
+    except (pymysql.err.MySQLError, OSError):
+        return False
+    if value is None:
+        return False
+    _DESTROY_STARTER_CACHE["at"] = now
+    _DESTROY_STARTER_CACHE["value"] = value
+    return value == bag_pressure.DESTROY_STARTER_CAPABILITY
 
 
 def _is_grey_starter(row: dict) -> bool:
@@ -47286,13 +47317,7 @@ def _is_grey_starter(row: dict) -> bool:
     `overseer_build.destroy_starter = 'starter'` (#3731)."""
     if not row.get("grey_starter"):
         return False
-    fetcher = globals().get("_fetch_module_destroy_starter")
-    if fetcher is None:
-        return False
-    try:
-        return fetcher() == bag_pressure.DESTROY_STARTER_CAPABILITY
-    except (pymysql.err.MySQLError, OSError):
-        return False
+    return _cached_module_destroy_starter()
 
 
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
