@@ -136,6 +136,17 @@ FIRST_KILL_INSERT_SQL = (
     "VALUES (%s, %s, %s, %s, %s, 1)"
 )
 
+
+def insert_order(family: str, position: int, entry, source: str) -> tuple:
+    """(statement, values) that write one queue entry, for every surface that
+    writes an order: one that chose the plain statement by itself lost what the
+    entry asks for besides its dungeon, the item or the first kill (#4623)."""
+    values = (family, position, entry.keyword, entry.runs, source)
+    if entry.goal_item:
+        return ITEM_INSERT_SQL, (*values, entry.goal_item)
+    return (FIRST_KILL_INSERT_SQL if entry.first_kill else INSERT_SQL), values
+
+
 # Guarded on the status it moves FROM, so a queue replaced between the read
 # and the write is not revived by a pass that read the old one.
 START_SQL = (

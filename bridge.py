@@ -8490,13 +8490,8 @@ def _write_queue(plan, source: str, new_ids: list | None = None) -> int:
         if plan.entries and campaignqueue.ends_trade_turn(source):
             cur.execute(campaignqueue.TURN_END_SQL, (plan.family,))
         for position, entry in enumerate(plan.entries):
-            params = (plan.family, position, entry.keyword, entry.runs, source[:64])
-            if entry.goal_item:
-                cur.execute(campaignqueue.ITEM_INSERT_SQL, params + (entry.goal_item,))
-            elif entry.first_kill:
-                cur.execute(campaignqueue.FIRST_KILL_INSERT_SQL, params)
-            else:
-                cur.execute(campaignqueue.INSERT_SQL, params)
+            cur.execute(*campaignqueue.insert_order(
+                plan.family, position, entry, source[:64]))
             if new_ids is not None:
                 new_ids.append(cur.lastrowid)
             changed += 1

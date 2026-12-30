@@ -330,7 +330,12 @@ def parse(text: str, families: dict[str, tuple[str, ...] | list[str]]) -> Parsed
             refusal="Name a dungeon before 'with', for example: run UBRS with Grug's family.",
         )
 
-    keyword = campaignqueue.keyword_for(dungeon_raw)
+    words, first_kill = raidrun.strip_first_kill(dungeon_raw.lower().split())
+    keyword = campaignqueue.keyword_for(" ".join(words))
+    if first_kill and keyword != raidrun.MOLTEN_CORE:
+        return ParsedOrder(
+            text=cleaned, refusal="A first kill is an order for Molten Core only."
+        )
     if not keyword:
         return ParsedOrder(
             text=cleaned,

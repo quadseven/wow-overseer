@@ -53,6 +53,7 @@ import individual
 import jobs
 import priorities
 import professions
+import raidrun
 import talkorder
 import travel
 
@@ -1741,9 +1742,13 @@ def _plan_talk(request: dict, roster_rows: list, talk_facts: dict) -> Order:
     )
     if not check.ok:
         return _refuse(TALK, check.refusal)
-    entry = campaignqueue.Entry(keyword=parsed.keyword, runs=1)
-    says = "Ordered %s for %s's family (%d seats)." % (
+    # Molten Core is always ordered as a first kill: that is what the guilds
+    # have before them, and its raid forms from the eligible seats only.
+    first_kill = parsed.keyword == raidrun.MOLTEN_CORE
+    entry = campaignqueue.Entry(keyword=parsed.keyword, runs=1, first_kill=first_kill)
+    says = "Ordered %s%s for %s's family (%d seats)." % (
         parsed.dungeon_label,
+        " as a first kill" if first_kill else "",
         parsed.family,
         len(check.party),
     )

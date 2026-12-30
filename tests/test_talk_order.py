@@ -263,6 +263,47 @@ class OrderWriteSeamTests(unittest.TestCase):
         self.assertEqual(order.talk.extra_members, EXTRAS_FIVE)
         self.assertEqual(order.talk.party, FAMILIES["Grug"] + EXTRAS_FIVE)
 
+    def test_a_molten_core_sentence_is_a_first_kill_and_the_page_says_so(self):
+        characters, presence, active = _healthy_world()
+        facts = dict(characters=characters, presence=presence, active_runs=active)
+        for words, first in (
+            ("Molten Core", True),
+            ("Molten Core First Kill", True),
+            ("UBRS", False),
+        ):
+            with self.subTest(words=words):
+                order = decree.plan_order(
+                    {
+                        "section": decree.TALK,
+                        "text": "run %s with Grug's family" % words,
+                    },
+                    _roster_rows(),
+                    talk_facts=facts,
+                )
+                self.assertEqual(order.refusal, "")
+                self.assertEqual(order.queue.entries[0].first_kill, first)
+                self.assertEqual("as a first kill" in order.says, first)
+        said = talkorder.parse("run UBRS first kill with Grug's family", FAMILIES)
+        self.assertIn("Molten Core only", said.refusal)
+
+    def test_the_page_writes_the_statement_the_entry_asks_for(self):
+        """The plain statement lost the first kill and the item without a word."""
+        entry = campaignqueue.Entry
+        for asked, statement, last in (
+            (entry("mc", 1, first_kill=True), campaignqueue.FIRST_KILL_INSERT_SQL, "w"),
+            (entry("deadmines", 5, goal_item=123), campaignqueue.ITEM_INSERT_SQL, 123),
+            (entry("ubrs", 1), campaignqueue.INSERT_SQL, "w"),
+        ):
+            with self.subTest(keyword=asked.keyword):
+                cur = mock.Mock(rowcount=0)
+                plan = campaignqueue.Plan("Grug", "", (asked,), False, "", source="w")
+                self.assertEqual(map_server._apply_queue(cur, plan), 1)
+                sent = [c.args for c in cur.execute.call_args_list]
+                written = [a for a in sent if a[0] == statement]
+                self.assertEqual(len(written), 1)
+                self.assertEqual(written[0][1][-1], last)
+                self.assertEqual(statement.count("%s"), len(written[0][1]))
+
     def test_refused_talk_order_writes_nothing(self):
         characters, presence, active = _healthy_world()
         presence["Ugga"] = {"online": False, "life": None, "fresh_at": None}
