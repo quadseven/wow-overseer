@@ -552,6 +552,48 @@ class AReplacedQueueIsNotAStop(unittest.TestCase):
         self.assertNotIn("%", sql.replace("%s", ""))
 
 
+class ARaidThatNeverWentInTriesAgainSoon(unittest.TestCase):
+    """The day's rest is for a night of wipes; a raid whose head missed the
+    door only walked."""
+
+    def last(self, age, **kw):
+        return spirerun.Last(finished_at=NOW - age, cleared=False, **kw)
+
+    def test_the_next_order_comes_after_the_short_rest(self):
+        rest = spirerun.AFTER_NO_ENTRY_SECONDS
+        self.assertLess(rest, spirerun.AFTER_FAILURE_SECONDS)
+        early = self.last(rest - 60, entered=False)
+        self.assertIsNone(spirerun.order_slot([], early, NOW))
+        over = self.last(rest + 1, entered=False)
+        self.assertIsNotNone(spirerun.order_slot([], over, NOW))
+
+    def test_a_raid_that_went_in_keeps_the_days_rest(self):
+        age = spirerun.AFTER_NO_ENTRY_SECONDS + 1
+        self.assertIsNone(spirerun.order_slot([], self.last(age, entered=True), NOW))
+
+    def test_a_read_without_the_answer_keeps_the_days_rest(self):
+        row_ = {"finished_at": NOW, "cleared": 0, "status": "done"}
+        self.assertTrue(spirerun.last_of(row_).entered)
+        self.assertFalse(spirerun.last_of(dict(row_, entered=0)).entered)
+        self.assertIsNone(spirerun.last_of(None))
+
+    def test_a_persons_stop_is_not_shortened(self):
+        age = spirerun.AFTER_NO_ENTRY_SECONDS + 1
+        stopped = self.last(age, cancelled=True, entered=False)
+        self.assertIsNone(spirerun.order_slot([], stopped, NOW))
+        self.assertIn("cancelled by a person", spirerun.wait_line(stopped, NOW))
+
+    def test_the_wait_line_says_the_raid_never_went_in(self):
+        line = spirerun.wait_line(self.last(3600, entered=False), NOW)
+        self.assertEqual("waits: its last raid never went in, 2 hours left", line)
+
+    def test_the_read_looks_for_an_entry_inside_the_order_alone(self):
+        sql = " ".join(spirerun.LAST_SQL.split())
+        self.assertIn("i.kind = 'phase' AND i.phase = 'ENTER'", sql)
+        self.assertIn("i.created_at >= q.started_at", sql)
+        self.assertIn("i.created_at <= q.finished_at) AS entered", sql)
+
+
 class TheBridgeReadsTheReplace(unittest.TestCase):
     """_spire_family on the live rows: the family at the floor with ten seats,
     and its last Upper Spire entry cancelled 74 hours ago."""
@@ -615,6 +657,15 @@ class TheBridgeReadsTheReplace(unittest.TestCase):
         self.assertTrue(moved)
         self.assertEqual(1, sum(1 for text, _ in sql if text == spirerun.ORDER_SQL))
         self.assertFalse(any("cancelled by a person" in line for line in said))
+
+    def test_a_missed_door_orders_again_within_the_day(self):
+        done = dict(
+            self.last_row(0),
+            status="done",
+            finished_at=NOW - spirerun.AFTER_NO_ENTRY_SECONDS - 60,
+        )
+        self.assertTrue(self.run_pass(dict(done, entered=0))[0])
+        self.assertFalse(self.run_pass(dict(done, entered=1))[0])
 
     def test_a_plain_cancel_still_waits_and_says_so(self):
         moved, sql, said = self.run_pass(self.last_row(0))

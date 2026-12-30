@@ -7839,11 +7839,7 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(spirerun.LAST_SQL, (family, spirerun.KEYWORD, spirerun.SOURCE))
         done = cur.fetchone()
-    last = None
-    if done:
-        last = spirerun.Last(float(done["finished_at"] or 0), bool(done["cleared"]),
-                             done["status"] == "cancelled",
-                             bool(done.get("replaced")))
+    last = spirerun.last_of(done)
     slot = spirerun.order_slot(rows, last, time.time())
     if slot is None:
         _spire_say(family, spirerun.wait_line(last, time.time())
@@ -7988,11 +7984,7 @@ def _mc_decide(family: str, fam: dict, rows: list) -> mcorder.Decision:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(mcorder.LAST_SQL, (family, mcorder.KEYWORD, mcorder.SOURCE))
         done = cur.fetchone()
-    last = None
-    if done:
-        last = spirerun.Last(float(done["finished_at"] or 0), bool(done["cleared"]),
-                             done["status"] == "cancelled",
-                             bool(done.get("replaced")))
+    last = spirerun.last_of(done)
     why = mcorder.waiting(rows, last, now)
     if why:
         return mcorder.Decision(mcorder.WAIT, why)

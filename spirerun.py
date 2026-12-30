@@ -52,6 +52,11 @@ DEATH_KNIGHT = 6
 CEILING_SECONDS = 4 * 3600
 AFTER_CLEAR_SECONDS = 7 * 86400
 AFTER_FAILURE_SECONDS = 86400
+# A RAID THAT NEVER GOT IN HAS NOTHING TO REST FROM (#2571). The day's rest is
+# for a night of wipes. A raid whose head missed the door only walked, and a
+# day's wait per missed walk left a whole guild with one try a day. Three hours
+# leave the family its trip to town between two tries.
+AFTER_NO_ENTRY_SECONDS = 3 * 3600
 # A PERSON'S STOP STICKS. The run starts itself while nobody is watching, so a
 # cancelled entry holds the family's next order for a week from the cancel.
 AFTER_CANCEL_SECONDS = 7 * 86400
@@ -69,6 +74,15 @@ _CLEARED = (
     "EXISTS(SELECT 1 FROM overseer_dungeon_run_event e WHERE "
     "e.family = q.family COLLATE utf8mb4_unicode_ci "
     "AND e.kind = 'cleared' AND e.created_at >= q.started_at"
+)
+
+# Whether the raid went in at all: the module writes one ENTER phase row.
+_ENTERED = (
+    "EXISTS(SELECT 1 FROM overseer_dungeon_run_event i WHERE "
+    "i.family = q.family COLLATE utf8mb4_unicode_ci "
+    "AND i.kind = 'phase' AND i.phase = 'ENTER' "
+    "AND i.created_at >= q.started_at "
+    "AND i.created_at <= q.finished_at) AS entered, "
 )
 
 # A CANCEL THAT CAME WITH A PERSON'S NEW QUEUE IS A REPLACE, NOT A STOP. A
@@ -92,6 +106,7 @@ LAST_SQL = (
     "SELECT q.id, q.status, UNIX_TIMESTAMP(q.finished_at) AS finished_at, "  # noqa: S608 - constant fragments only
     + _CLEARED
     + " AND e.created_at <= q.finished_at) AS cleared, "
+    + _ENTERED
     + _REPLACED
     + " FROM overseer_dungeon_queue q WHERE q.family = %s AND q.keyword = %s "
     "AND q.source = %s AND q.status IN ('done', 'cancelled') "
@@ -174,11 +189,40 @@ class Last:
     cancelled: bool = False
     # Cancelled by a person's queue order that wrote new entries with it.
     replaced: bool = False
+    # Whether the raid went through its door. True when nobody read it, so a
+    # read without the answer keeps the longer wait.
+    entered: bool = True
 
     @property
     def stopped(self) -> bool:
         """A person's stop: cancelled, and no new queue came with the cancel."""
         return self.cancelled and not self.replaced
+
+    @property
+    def wait(self) -> int:
+        """Seconds from its end until the next order may be written.
+
+        A replace waits out the run's own outcome: the person's new entries
+        already stand in front of this order (_stands_ahead).
+        """
+        if self.stopped:
+            return AFTER_CANCEL_SECONDS
+        if self.cleared:
+            return AFTER_CLEAR_SECONDS
+        return AFTER_FAILURE_SECONDS if self.entered else AFTER_NO_ENTRY_SECONDS
+
+
+def last_of(done: dict | None) -> Last | None:
+    """The Last of a LAST_SQL row, or None when there is no such row."""
+    if not done:
+        return None
+    return Last(
+        float(done["finished_at"] or 0),
+        bool(done["cleared"]),
+        done["status"] == "cancelled",
+        bool(done.get("replaced")),
+        bool(done.get("entered", True)),
+    )
 
 
 def _seat_of(member: dict) -> str:
@@ -312,15 +356,8 @@ def order_slot(
         for r in rows
     ):
         return None
-    if last is not None:
-        # A replace waits out the run's own outcome: the person's new entries
-        # already stand in front of this order (_stands_ahead).
-        if last.stopped:
-            wait = AFTER_CANCEL_SECONDS
-        else:
-            wait = AFTER_CLEAR_SECONDS if last.cleared else AFTER_FAILURE_SECONDS
-        if now - last.finished_at < wait:
-            return None
+    if last is not None and now - last.finished_at < last.wait:
+        return None
     ahead = _stands_ahead(rows)
     behind = [r for r in rows if r not in ahead]
     if ahead:
@@ -357,15 +394,16 @@ def held_line(reason: str) -> str:
 def wait_line(last: Last, now: float) -> str:
     """Why the order waits out the family's last entry, and for how long."""
     if last.stopped:
-        what, wait = "its last order was cancelled by a person", AFTER_CANCEL_SECONDS
+        what = "its last order was cancelled by a person"
     elif last.replaced and not last.cleared:
         what = "its last order was replaced by a person's queue and did not clear"
-        wait = AFTER_FAILURE_SECONDS
     elif last.cleared:
-        what, wait = "its last run cleared", AFTER_CLEAR_SECONDS
+        what = "its last run cleared"
+    elif last.entered:
+        what = "its last run did not clear"
     else:
-        what, wait = "its last run did not clear", AFTER_FAILURE_SECONDS
-    return "waits: %s, %s left" % (what, _span(wait - (now - last.finished_at)))
+        what = "its last raid never went in"
+    return "waits: %s, %s left" % (what, _span(last.wait - (now - last.finished_at)))
 
 
 def behind_line(rows: list, slot: Slot) -> str:
@@ -412,7 +450,8 @@ def ending(
     the door walk RESTAGES_TO_END times without arriving. An operator's own
     order is left to the operator. The next pass starts the family's next
     entry, because the head row has moved on. Ended without a clear, the next
-    order waits out AFTER_FAILURE_SECONDS.
+    order waits out AFTER_FAILURE_SECONDS, or AFTER_NO_ENTRY_SECONDS when the
+    raid never went in.
     """
     if not rows or str(rows[0].get("keyword")) != keyword:
         return None
