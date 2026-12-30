@@ -84,6 +84,88 @@ class ThePair(unittest.TestCase):
         self.assertEqual((step.ready, step.clickers), (False, ("Ana",)))
 
 
+class TheRegather(unittest.TestCase):
+    """Regathering a pair at the stone while a raid order is under way (#2571)."""
+
+    def step(self, seats, walks=None, tries=None):
+        return stonegather.regather(seats, STONE, walks or {}, tries or {})
+
+    def test_four_far_seats_and_one_at_stone_sends_nearest_second(self):
+        # Ticket #2571: one at the stone, four far, two eligible on map 0 -> nearest goes.
+        at_stone = seat("Bonk", 5, group=9)
+        near = seat("Ana", 200, group=9)  # within NEAR_YARDS still walks to stone
+        mid = seat("Bo", 800, group=9)
+        far = [seat("Far%d" % n, map_id=1, group=9) for n in range(4)]
+        head = seat("Zed", 10, head=True, family=True, group=9)
+        step = self.step((head, at_stone, mid, near, *far))
+        self.assertFalse(step.ready)
+        self.assertEqual(step.clickers, ("Bonk",))
+        self.assertEqual(step.walkers, ("Ana",))
+        self.assertEqual(step.names, ("Bonk", "Ana"))
+
+    def test_two_at_the_stone_send_nobody(self):
+        seats = (
+            seat("Zed", 5000, head=True, family=True, group=9),
+            seat("Ana", 5, group=9),
+            seat("Bo", 10, group=9),
+            seat("Cy", 500, group=9),
+        )
+        step = self.step(seats)
+        self.assertTrue(step.ready)
+        self.assertEqual(step.walkers, ())
+        self.assertEqual(step.clickers, ("Ana", "Bo"))
+
+    def test_head_and_family_are_never_sent(self):
+        seats = (
+            seat("Zed", 50, head=True, family=True, group=9),
+            seat("Yan", 60, family=True, group=9),
+        )
+        step = self.step(seats)
+        self.assertEqual(step.walkers, ())
+        self.assertEqual(step.names, ())
+
+    def test_only_seats_of_the_raids_own_group_are_sent(self):
+        # Ticket #2571: an ungrouped seat (group=0) or another group (group=4)
+        # cannot click the meeting stone for raid group 9.
+        seats = (
+            seat("Zed", 5000, head=True, family=True, group=9),
+            seat("Ungrouped", 50, group=0),
+            seat("Other", 60, group=4),
+            seat("Own", 800, group=9),
+        )
+        step = self.step(seats)
+        self.assertEqual(step.walkers, ("Own",))
+        # Before the raid has formed (no head/family group), nobody is sent.
+        unformed = (
+            seat("Zed", 5000, head=True, family=True, group=0),
+            seat("Own", 800, group=0),
+        )
+        self.assertEqual(self.step(unformed).walkers, ())
+
+    def test_rest_is_300_seconds_not_1800_and_capped_at_three_walks(self):
+        # Ticket #2571: 300s rest between walks of one seat, at most 3 walks per seat.
+        seats = (
+            seat("Zed", 5000, head=True, family=True, group=9),
+            seat("Ana", 500, group=9),
+            seat("Bo", 900, group=9),
+        )
+        self.assertEqual(stonegather.REGATHER_REST_SECONDS, 300.0)
+        self.assertEqual(stonegather.MAX_REGATHER_WALKS, 3)
+        resting = {"Ana": Walk(299.0, False)}
+        self.assertEqual(self.step(seats, resting).walkers, ("Bo",))
+        rested = {"Ana": Walk(300.0, False)}
+        self.assertEqual(self.step(seats, rested).walkers, ("Ana", "Bo"))
+        spent = {"Ana": stonegather.MAX_REGATHER_WALKS}
+        self.assertEqual(self.step(seats, rested, spent).walkers, ("Bo",))
+
+    def test_walk_busy_refusal_is_recognized(self):
+        self.assertTrue(
+            stonegather.walk_busy("a walk is already under way for this character")
+        )
+        self.assertFalse(stonegather.walk_busy("no path to destination"))
+        self.assertFalse(stonegather.walk_busy(None))
+
+
 class TheSummon(unittest.TestCase):
     PAIR = (seat("Ana", 2, role="dps"), seat("Bo", 6, role="dps"))
 

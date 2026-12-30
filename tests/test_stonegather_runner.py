@@ -65,6 +65,7 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_raid_stone", lambda cur, keyword: STONE),
             mock.patch.object(bridge, "_errand_names", return_value=set()),
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
+            mock.patch.object(bridge, "_raid_stone_active_walks", return_value={}),
             mock.patch.dict(bridge._RAID_STONE_BUSY, clear=True),
             mock.patch.dict(bridge._RAID_STONE_WAIT, clear=True),
             mock.patch.dict(bridge._RAID_STONE_HELD, clear=True),
@@ -211,6 +212,7 @@ class TheGuildIsPickedByWhoCanCome(_World):
 class _Bridge:
     _raid_stone_once = bridge.Bridge._raid_stone_once
     _raid_stone_step = bridge.Bridge._raid_stone_step
+    _raid_stone_regather = bridge.Bridge._raid_stone_regather
     _raid_stone_summon = bridge.Bridge._raid_stone_summon
     _raid_stone_release = bridge.Bridge._raid_stone_release
     _raid_stone_hold = bridge.Bridge._raid_stone_hold
@@ -364,6 +366,134 @@ class TheRaidIsSummoned(_World):
         bridge._RAID_STONE_WAIT["Zed"] = (now, now)
         self.assertFalse(self.once(order=False))
         self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
+
+    def test_an_active_raid_with_four_far_and_one_at_stone_sends_nearest_second(self):
+        # Ticket #2571: one at the stone, four far seats -> nearest second seat walks.
+        self.seats = {
+            "Bonk": stonegather.Seat("Bonk", "dps", 0, 105.0, 200.0, group=9),
+            "Ana": stonegather.Seat("Ana", "dps", 0, 300.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 800.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+            "Far1": stonegather.Seat("Far1", "healer", 1, group=9),
+            "Far2": stonegather.Seat("Far2", "dps", 1, group=9),
+            "Far3": stonegather.Seat("Far3", "dps", 1, group=9),
+        }
+        bridge._RAID_STONE_HELD["Zed"] = {"Bonk"}
+        self.assertFalse(self.once())
+        walk = "walk-to-spawn gameobject:700 max:20000 stay:2400"
+        self.assertEqual(self.rows, [("Ana", "job", walk, "")])
+        self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Bonk", "Ana"})
+        self.assertEqual(self.this._raid_ferry_names, {"Bonk", "Ana"})
+
+    def test_a_refused_walk_is_asked_again_and_loses_no_try(self):
+        # Ticket #2571: refusal 'a walk is already under way for this character'
+        # is no try, so after 300s the seat is asked again without losing a try.
+        self.seats = {
+            "Bonk": stonegather.Seat("Bonk", "dps", 0, 105.0, 200.0, group=9),
+            "Ana": stonegather.Seat("Ana", "dps", 0, 800.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+        }
+        bridge._RAID_STONE_HELD["Zed"] = {"Bonk"}
+        # Ask Ana 4 times with busy refusal each time: never hits the 3-walk cap.
+        busy = {"Ana": stonegather.Walk(300.0, False, busy=True)}
+        for _ in range(4):
+            self.rows.clear()
+            with mock.patch.object(
+                bridge, "_raid_stone_active_walks", return_value=busy
+            ):
+                self.assertFalse(self.once())
+            self.assertEqual([r[0] for r in self.rows], ["Ana"])
+        self.assertEqual(self.this._raid_stone_asked[7]["walk_tries"].get("Ana", 0), 0)
+        # Normal finished/refused walks DO count and stop at MAX_REGATHER_WALKS (3).
+        done = {"Ana": stonegather.Walk(300.0, False, busy=False)}
+        for _ in range(stonegather.MAX_REGATHER_WALKS):
+            self.rows.clear()
+            with mock.patch.object(
+                bridge, "_raid_stone_active_walks", return_value=done
+            ):
+                self.assertFalse(self.once())
+        self.rows.clear()
+        with mock.patch.object(bridge, "_raid_stone_active_walks", return_value=done):
+            self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+
+    def test_a_raid_inside_sends_nobody(self):
+        # Ticket #2571: when the head is inside the raid map, nobody is sent.
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 800.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 900.0, 200.0, group=9),
+            "Zed": stonegather.Seat(
+                "Zed", "tank", raidrun.MOLTEN_CORE_MAP, head=True, family=True, group=9
+            ),
+        }
+        bridge._RAID_STONE_HELD.clear()
+        self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+
+    def test_head_family_and_other_groups_are_never_sent(self):
+        self.seats = {
+            "Bonk": stonegather.Seat("Bonk", "dps", 0, 105.0, 200.0, group=9),
+            "Yan": stonegather.Seat(
+                "Yan", "dps", 0, 150.0, 200.0, family=True, group=9
+            ),
+            "Ungrouped": stonegather.Seat("Ungrouped", "dps", 0, 160.0, 200.0, group=0),
+            "Other": stonegather.Seat("Other", "dps", 0, 170.0, 200.0, group=4),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+        }
+        bridge._RAID_STONE_HELD["Zed"] = {"Bonk"}
+        self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+
+    def test_a_released_order_does_not_regather(self):
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 800.0, 200.0, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 1, head=True, family=True, group=9),
+        }
+        self.this._raid_stone_asked = {7: {"seats": {}, "released": True}}
+        bridge._RAID_STONE_HELD.clear()
+        self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+
+    def test_raid_stone_walks_reads_busy_detail_on_finished_statuses(self):
+        # Live realm logs 'a walk is already under way for this character' under status='error'.
+        cur = _Cursor(
+            [],
+            [
+                dict(
+                    target_name="Ana",
+                    status="error",
+                    detail="a walk is already under way for this character",
+                    age=300,
+                    since=300,
+                ),
+                dict(
+                    target_name="Bo",
+                    status="refused",
+                    detail="a walk is already under way for this character",
+                    age=300,
+                    since=300,
+                ),
+                dict(
+                    target_name="Cy",
+                    status="unchanged",
+                    detail="a walk is already under way for this character",
+                    age=300,
+                    since=300,
+                ),
+                dict(
+                    target_name="Di",
+                    status="error",
+                    detail="no path to destination",
+                    age=300,
+                    since=300,
+                ),
+            ],
+        )
+        walks = bridge._raid_stone_walks(cur)
+        self.assertTrue(walks["Ana"].busy)
+        self.assertTrue(walks["Bo"].busy)
+        self.assertTrue(walks["Cy"].busy)
+        self.assertFalse(walks["Di"].busy)
 
 
 class TheOrdersUnderWay(_World):
