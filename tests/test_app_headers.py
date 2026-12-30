@@ -82,6 +82,8 @@ SURFACES = [
     ("economy", "#/economy/trades"),
     ("economy", "#/economy/professions"),
     ("economy", "#/economy/bank"),
+    ("nexteconomy", "#/next/economy"),
+    ("nexteconomy", "#/next/economy/cave"),
     ("gaming", "#/gaming"),
     ("operator", "#/operator"),
 ]
@@ -637,6 +639,74 @@ def _populated_reads():
         },
         "/api/v2/operator": {"enabled": True},
         "/api/decree": {"recent": [], "pending": []},
+        "/api/v3/economy": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"guilds": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "guilds": [
+                    {
+                        "name": "Cave",
+                        "members": 2,
+                        "purse_copper": 10000,
+                        "bank_money_copper": 5000,
+                        "bank": {"tabs": 1, "stacks": 2},
+                        "auctions": {
+                            "live_listings": 1,
+                            "listings_with_bid": 0,
+                            "live_bids": 0,
+                            "completed_sales": None,
+                        },
+                        "trades": {
+                            "trades_held": 1,
+                            "holdings": 1,
+                            "professions": [
+                                {
+                                    "skill": 171,
+                                    "name": "Alchemy",
+                                    "holders": 1,
+                                    "best_skill": 300,
+                                    "capped_holders": 1,
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "basis": {"purse": "saved character money"},
+            },
+        },
+        "/api/v3/guildbank": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"guildbank": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "guild": "Cave",
+                "tabs": [{"tab": 0, "name": "Mats", "used_in_read": 1, "total": 98}],
+                "items": [
+                    {
+                        "tab": 0,
+                        "tab_name": "Mats",
+                        "slot": 0,
+                        "entry": 2589,
+                        "name": "Linen Cloth",
+                        "count": 20,
+                        "quality": 1,
+                        "quality_name": "common",
+                        "category": "cloth",
+                        "icon": None,
+                    }
+                ],
+                "item_total": 1,
+                "items_in_read": 1,
+                "matched_in_read": 1,
+                "truncated": False,
+                "next_cursor": None,
+            },
+        },
     }
 
 
@@ -855,7 +925,7 @@ class HeaderStructureContract(unittest.TestCase):
         views = _routed_views()
         # Acceptance criterion (#748): all 16 routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 19, views)
+        self.assertEqual(len(views), 20, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -884,7 +954,7 @@ class HeaderStructureContract(unittest.TestCase):
     )
     def test_surface_matrix_covers_every_dashboard_view(self):
         # Acceptance criterion (#748): every routed dashboard view, 27 routed surfaces.
-        self.assertEqual(len(SURFACES), 27)
+        self.assertEqual(len(SURFACES), 29)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)
