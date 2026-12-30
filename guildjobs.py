@@ -149,6 +149,7 @@ import mountbuy
 import places
 import purse
 import pvpgear
+import questledger
 import raidlineup
 import raidroles
 import raidrun
@@ -898,6 +899,9 @@ class Recent:
     abandoned: int = 0
     # The quest id a `take quest:` row took, 0 for any other row.
     taken: int = 0
+    # For a `take quest:<id>` refused with "already in the quest log", the live
+    # quest status DoQuest reported (1=complete, 3=incomplete, 5=failed).
+    live_quest_status: int = 0
     # Why the module refused the row, "" when it did not, and whether it said
     # the refusal would pass (the realm's far walk walls, a dead character).
     refusal: str = ""
@@ -1233,6 +1237,11 @@ def retry_passing(source) -> frozenset:
         # refusals at the ceiling held a finished quest for three hours.
         # crossing_cooling still spaces the asks.
         return FULL_REALM
+    if action_of(source) == classquest.ACTION:
+        # A duplicate take refused "already in the quest log" feeds its live
+        # status into the quest log (with_recent_takes), so the follow-up
+        # HUNT/USE, TURN_IN, or ABANDON step must not be held by the gate (#4431).
+        return frozenset({questledger.ALREADY_IN_LOG})
     if action_of(source) == hunterpet.ACTION + "-walk":
         # A tame walk refused for the hunter's own state asks again on the
         # short clock (_step_row_wait), so the gate must not give it up (#3499).
@@ -14532,6 +14541,7 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                     map_id = 0
         elif action in ("train", RIDING_ACTION) and map_id_by_name is not None:
             map_id = map_id_by_name.get(name, 0)
+        refusal_info = _refusal_of(row)
         out.append(
             Recent(
                 name=name,
@@ -14546,13 +14556,16 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                 spawn=_spawn_of(command),
                 abandoned=_abandoned_of(command),
                 taken=_taken_of(command, row.get("status")),
+                live_quest_status=_live_quest_status_of(
+                    command, refusal_info.get("refusal", ""), row.get("result")
+                ),
                 dest=_cross_dest_of(command),
                 row_id=_int(row.get("id"), 0),
                 map_id=map_id,
                 walk_route=_walk_route(row.get("walk_route")),
                 end_age=_int(row.get("end_age"), None),
                 **_hunt_of(row),
-                **_refusal_of(row),
+                **refusal_info,
             )
         )
     return tuple(out)
@@ -14587,13 +14600,31 @@ def with_recent_takes(m, recent):
         for r in mine
         if r.taken and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
     )
-    if not taken:
+    live_rows = sorted(
+        (
+            r
+            for r in mine
+            if r.live_quest_status
+            and int(r.age_minutes) < classquest.TAKE_SETTLE_MINUTES
+        ),
+        key=lambda r: (-int(r.age_minutes), int(r.row_id)),
+    )
+    if not taken and not live_rows:
         return m
     log = dict(m.quest_log or {})
     for quest in taken:
         if quest in log or quest in m.quests_done or _dropped_since_take(mine, quest):
             continue
         log[quest] = classquest.STATUS_INCOMPLETE
+    for r in live_rows:
+        quest = _take_quest_id(r.command)
+        if (
+            not quest
+            or quest in m.quests_done
+            or _dropped_since(mine, quest, int(r.age_minutes))
+        ):
+            continue
+        log[quest] = int(r.live_quest_status)
     ages = {
         quest: min(int(r.age_minutes) for r in mine if r.taken == quest)
         for quest in taken
@@ -14601,9 +14632,8 @@ def with_recent_takes(m, recent):
     return replace(m, recently_taken=taken, take_minutes=ages, quest_log=log)
 
 
-def _dropped_since_take(rows, quest) -> bool:
-    """Whether the newest row that dropped `quest` is newer than its newest take."""
-    took = min((int(r.age_minutes) for r in rows if r.taken == quest), default=None)
+def _dropped_since(rows, quest, since_age: int) -> bool:
+    """Whether a delivered abandon of `quest` is at least as new as `since_age`."""
     dropped = min(
         (
             int(r.age_minutes)
@@ -14612,16 +14642,44 @@ def _dropped_since_take(rows, quest) -> bool:
         ),
         default=None,
     )
-    return took is not None and dropped is not None and dropped <= took
+    return dropped is not None and dropped <= since_age
+
+
+def _dropped_since_take(rows, quest) -> bool:
+    """Whether the newest row that dropped `quest` is newer than its newest take."""
+    took = min((int(r.age_minutes) for r in rows if r.taken == quest), default=None)
+    return took is not None and _dropped_since(rows, quest, took)
+
+
+def _take_quest_id(command) -> int:
+    """The quest id of a `take quest:<id>` command, 0 for any other."""
+    found = re.match(r"take quest:(\d+)\b", str(command or ""))
+    return int(found.group(1)) if found else 0
 
 
 def _taken_of(command, status) -> int:
     """The quest id of a `take quest:<id>` row that went through, 0 for any
     other row."""
-    found = re.match(r"take quest:(\d+)\b", str(command or ""))
-    if not found or str(status or "") in TRAIN_FAILED:
+    if str(status or "") in TRAIN_FAILED:
         return 0
-    return int(found.group(1))
+    return _take_quest_id(command)
+
+
+def _live_quest_status_of(command, refusal, result) -> int:
+    """Live quest status reported by DoQuest on a duplicate-take refusal
+    (questledger.ALREADY_IN_LOG): 1 (complete), 3 (incomplete), or 5 (failed).
+    Falls back to STATUS_INCOMPLETE if the result JSON was truncated."""
+    if refusal != questledger.ALREADY_IN_LOG or not _take_quest_id(command):
+        return 0
+    found = re.search(r'"status":(\d+)', str(result or ""))
+    status = int(found.group(1)) if found else 0
+    if status in (
+        classquest.STATUS_COMPLETE,
+        classquest.STATUS_INCOMPLETE,
+        classquest.STATUS_FAILED,
+    ):
+        return status
+    return classquest.STATUS_INCOMPLETE
 
 
 def _abandoned_of(command) -> int:
