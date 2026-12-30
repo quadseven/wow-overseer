@@ -53,6 +53,7 @@ ITEM_TEMPLATE_SQL = (
     "it.spellid_2 AS spell_id, "
     "it.startquest AS start_quest, "
     "it.lockid AS lock_id, "
+    "it.spellcategory_1 AS spell_category, "
     "it.ContainerSlots AS container_slots, "
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
@@ -93,6 +94,7 @@ _OPTIONAL_TEMPLATE_FIELDS = (
     "spell_id",
     "start_quest",
     "lock_id",
+    "spell_category",
 )
 
 MEMBER_GUILDS_SQL = (
