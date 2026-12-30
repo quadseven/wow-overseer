@@ -1141,6 +1141,20 @@ SHADOW_HOLD_SAFE_SQL = (
     "LIMIT 1"
 )
 
+# CALL OF FIRE (1526) AND FIRE SAPTA (6636 / SPELL 8898).
+# Minor Manifestation of Fire (creature 5893, spawn 170 on map 1) is invisible
+# until the shaman drinks Fire Sapta (item 6636, spell 8898). A shaman holding
+# 1526 without a Fire Sapta recovers one from Telf Joolam (creature 5900,
+# spawn 3381 on map 1) via repeatable quest 1464 ("Fire Sapta"), which must
+# not be blocked when 1464 is already in character_queststatus_rewarded.
+CALL_OF_FIRE_QUEST = 1526
+CALL_OF_FIRE_FOLLOWUP = 1527
+FIRE_SAPTA_QUEST = 1464
+FIRE_SAPTA_ITEM = 6636
+FIRE_SAPTA_SPELL = 8898
+FIRE_SAPTA_GIVER_ENTRY = 5900
+FIRE_MANIFESTATION_ENTRY = 5893
+
 
 @dataclass(frozen=True)
 class Book:
@@ -1210,6 +1224,8 @@ class Book:
                 out.update(u.item for u in q.uses if u.item)
         if self.quest(BANEHOLLOW_QUEST) is not None:
             out.add(SHADOWY_POTION_ITEM)
+        if self.quest(CALL_OF_FIRE_QUEST) is not None:
+            out.add(FIRE_SAPTA_ITEM)
         return sorted(out)
 
     def use_entries(self) -> tuple:

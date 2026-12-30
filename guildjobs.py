@@ -12372,15 +12372,28 @@ def _quest_rows(m, move, spot, cap) -> tuple:
 
 def _rows_after_turnin(m, move) -> tuple:
     """Follow-up quest rows taken immediately after a hand-in in the same trip.
-    Lord Banehollow (7623) takes 7624 while the 20-minute disguise lasts."""
-    if (
-        move.kind == classquest.TURN_IN
-        and int(move.quest) == classquest.BANEHOLLOW_QUEST
-    ):
+    Lord Banehollow (7623) takes 7624 while the 20-minute disguise lasts.
+    Call of Fire (1526) takes 1527 at the Brazier of the Dormant Flame."""
+    if move.kind != classquest.TURN_IN:
+        return ()
+    if int(move.quest) == classquest.BANEHOLLOW_QUEST:
         return (
             guildcorps.Row(
                 "quest",
                 "take quest:%d" % classquest.BANEHOLLOW_FOLLOWUP,
+                "",
+                source_for(classquest.ACTION, m.name),
+            ),
+        )
+    if (
+        int(move.quest) == classquest.CALL_OF_FIRE_QUEST
+        and classquest.CALL_OF_FIRE_FOLLOWUP not in m.quests_done
+        and classquest.CALL_OF_FIRE_FOLLOWUP not in (m.quest_log or {})
+    ):
+        return (
+            guildcorps.Row(
+                "quest",
+                "take quest:%d" % classquest.CALL_OF_FIRE_FOLLOWUP,
                 "",
                 source_for(classquest.ACTION, m.name),
             ),
@@ -13545,6 +13558,10 @@ def _class_move_step(
     if held is not None:
         return waiting(None, move.said, _join(note, held))
     if move.kind == classquest.HUNT:
+        sapta = _fire_sapta_recover_step(m, move, book, cap)
+        if sapta is not None:
+            step, doing, why = sapta
+            return step, doing, _join(note, why)
         step, wait = _hunt_step(m, move, spot, book, cap, hunts, arrived)
         if step is None:
             if hunts:
@@ -13934,6 +13951,80 @@ def _held_note(m, wait) -> str:
     )
 
 
+def _fire_sapta_recover_step(m, move, book, cap):
+    """Recover a replacement Fire Sapta (6636) from Telf Joolam (5900) via
+    repeatable quest 1464 before hunting Minor Manifestation of Fire (5893).
+
+    1464 is repeatable, so `1464 in m.quests_done` never blocks recovery.
+    Returns (step, doing, note) when recovery is needed, or None otherwise.
+    """
+    if (
+        int(move.quest) != classquest.CALL_OF_FIRE_QUEST
+        or move.spot is None
+        or int(move.spot.entry) != classquest.FIRE_MANIFESTATION_ENTRY
+        or classquest.FIRE_SAPTA_SPELL in m.auras
+        or m.count(classquest.FIRE_SAPTA_ITEM) > 0
+    ):
+        return None
+    if m.free_slots is not None and int(m.free_slots) < 1:
+        return (
+            None,
+            "",
+            "%s waits for 1 free bag slot for Fire Sapta" % m.name,
+        )
+    quest = book.quest(classquest.CALL_OF_FIRE_QUEST) if book is not None else None
+    starters = quest.starters if quest is not None else ()
+    giver = next(
+        (
+            s
+            for s in starters
+            if int(s.map_id) == 1 and int(s.entry) == classquest.FIRE_SAPTA_GIVER_ENTRY
+        ),
+        next((s for s in starters if int(s.map_id) == 1), None),
+    )
+    if giver is None:
+        return None
+    walk = guildcorps.Row(
+        "job",
+        "walk-to-spawn creature:%d%s" % (int(giver.guid), _cap_word(cap)),
+        "",
+        source_for(classquest.ACTION + "-walk", m.name),
+    )
+    rows = []
+    if int((m.quest_log or {}).get(classquest.FIRE_SAPTA_QUEST, 0)) == 0:
+        rows.append(
+            guildcorps.Row(
+                "quest",
+                "take quest:%d" % classquest.FIRE_SAPTA_QUEST,
+                "",
+                source_for(classquest.ACTION, m.name),
+            )
+        )
+    rows.append(
+        guildcorps.Row(
+            "quest",
+            "turnin quest:%d" % classquest.FIRE_SAPTA_QUEST,
+            "",
+            source_for(classquest.ACTION, m.name),
+        )
+    )
+    said = "%s gets a Fire Sapta from %s (quest %d) for Call of Fire" % (
+        m.name,
+        giver.name or "Telf Joolam",
+        classquest.FIRE_SAPTA_QUEST,
+    )
+    step = guildcorps.Step(
+        m.name,
+        classquest.ACTION,
+        classquest.CALL_OF_FIRE_QUEST,
+        said,
+        rows=tuple(rows),
+        walk=walk,
+        goal=giver.name or "Telf Joolam",
+    )
+    return step, said, ""
+
+
 def _hunt_step(m, move, spot, book, cap, hunts, arrived):
     """(step, note) for a member's hunt. With a hunt slot free, the step is the
     walk to the pack and then the `hunt-spawn` row for the creature there
@@ -13967,12 +14058,27 @@ def _hunt_step(m, move, spot, book, cap, hunts, arrived):
             "",
             source_for(classquest.ACTION + "-walk", m.name),
         )
+    rows = []
+    if (
+        int(move.quest) == classquest.CALL_OF_FIRE_QUEST
+        and int(move.spot.entry) == classquest.FIRE_MANIFESTATION_ENTRY
+        and classquest.FIRE_SAPTA_SPELL not in m.auras
+    ):
+        rows.append(
+            guildcorps.Row(
+                "quest",
+                "%s item:%d" % (classquest.USE_HERE, classquest.FIRE_SAPTA_ITEM),
+                "",
+                source_for(classquest.ACTION, m.name),
+            )
+        )
+    rows.append(guildcorps.Row("job", row, "", source_for(classquest.ACTION, m.name)))
     step = guildcorps.Step(
         m.name,
         classquest.ACTION,
         int(move.quest),
         move.said,
-        rows=(guildcorps.Row("job", row, "", source_for(classquest.ACTION, m.name)),),
+        rows=tuple(rows),
         walk=walk,
         goal=spot.name,
         spot=spot,

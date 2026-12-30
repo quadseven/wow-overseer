@@ -51936,10 +51936,10 @@ def _fetch_job_facts(family_names: list) -> dict:
         aura_rows = _job_read(
             cur,
             "class auras",
-            "SELECT guid, spell FROM character_aura WHERE guid IN ({guids}) AND spell = %s".format(  # noqa: S608
+            "SELECT guid, spell FROM character_aura WHERE guid IN ({guids}) AND spell IN (%s, %s)".format(  # noqa: S608
                 guids=everyone
             ),
-            (classquest.TAINT_OF_SHADOW_SPELL,),
+            (classquest.TAINT_OF_SHADOW_SPELL, classquest.FIRE_SAPTA_SPELL),
         )
         worn_rows = _job_read(cur, "worn gear", _JOB_WORN_SQL.format(guids=everyone))
         rewarded_rows = _job_read(cur, "rewarded quests",
