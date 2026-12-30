@@ -7122,6 +7122,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         )
         backed_leave = _muster_leave_backed_off_names(cur, seat_names)
         head, followers = _fetch_raid_family(family)
+        stone_stander = stonegather.enabled() and _fetch_module_stone_stander()
         decision = raidmuster.evaluate(
             campaignqueue._family(family),
             keyword,
@@ -7132,6 +7133,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
             backed_off_leave=backed_leave,
             head=head,
             family_members=followers,
+            stone_stander=stone_stander,
         )
     except Exception:
         log.exception(
