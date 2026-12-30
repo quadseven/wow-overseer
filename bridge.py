@@ -7276,8 +7276,7 @@ def _raid_bag_wait(
 
 def _drive_raid(keyword: str, family: str, names: list, source: str,
                 withheld: list | None = None, first_kill: bool = False,
-                gather: bool = False, queue_id: int = 0,
-                order_source: str = "", claim_store=None) -> int:
+                gather: bool = False, queue_id: int = 0) -> int:
     """Write an ordered raid's seats, then its job. Returns jobs written.
 
     With `gather`, for an order that starts now, it first waits for two seats at
@@ -7295,10 +7294,6 @@ def _drive_raid(keyword: str, family: str, names: list, source: str,
     mode = jobs.raid_job(keyword)
     if mode is None or not names:
         return _withheld(withheld, "no raid door answers to %s" % keyword)[0]
-    if gather:
-        bag_why = _raid_bag_wait(names, mode, order_source, claim_store)
-        if bag_why:
-            return _withheld(withheld, bag_why)[0]
     with _connect() as conn, conn.cursor() as cur:
         planned = _plan_raid_seats(cur, keyword, family, names, withheld,
                                    first_kill)
@@ -8655,12 +8650,24 @@ def _apply_queue_move(
         return move.why
     withheld: list = []
     if raidrun.is_raid(move.keyword):
-        written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
-                              withheld=withheld, first_kill=move.first_kill,
-                              gather=bool(move.start),
-                              queue_id=int(move.start or 0),
-                              order_source=move.order_source,
-                              claim_store=claim_store)
+        bag_wait = globals().get("_raid_bag_wait")
+        bag_why = (
+            bag_wait(
+                names,
+                jobs.raid_job(move.keyword) or "",
+                move.order_source,
+                claim_store,
+            )
+            if move.start and bag_wait is not None
+            else ""
+        )
+        if bag_why:
+            written = _withheld(withheld, bag_why)[0]
+        else:
+            written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
+                                  withheld=withheld, first_kill=move.first_kill,
+                                  gather=bool(move.start),
+                                  queue_id=int(move.start or 0))
     else:
         written, _ = _drive_dungeon(move.keyword, move.wanted, names,
                                     campaignqueue.SOURCE, withheld=withheld,
@@ -36222,8 +36229,6 @@ class Bridge(discord.Client):
         job = str(leader.get("job") or "")
         if not name or not townslot.campaign_owns_traveller(active, job, False):
             return "", ""
-        if jobs.is_raid_job(active):
-            return name, active
         names = list(fam["names"])
         free = await asyncio.to_thread(_fetch_free_slots, names)
         # A MEMBER THE RUN'S OWN GATE LEFT OUT DOES NOT WITHHOLD THE CAMPAIGN
@@ -36234,12 +36239,14 @@ class Bridge(discord.Client):
         free, _stuck = await asyncio.to_thread(
             _campaign_bags, names, free, lambda _free: _bag_hold_last_stuck(names))
         withheld = jev_activity.withheld(True, free)
-        if not withheld:
+        if not withheld and not jobs.is_raid_job(active):
             wait_withhold = getattr(self, "_vendor_wait_withholds", None)
             if wait_withhold is not None and await wait_withhold(names, name):
                 return "", ""
         phase = await asyncio.to_thread(_staging_phase, name) if withheld else ""
-        if not townslot.campaign_owns_traveller(active, job, withheld, bool(phase)):
+        if (not jobs.is_raid_job(active)
+                and not townslot.campaign_owns_traveller(
+                    active, job, withheld, bool(phase))):
             return "", ""
         if phase:
             return name, "%s, staging in %s through a bag withhold" % (active, phase)
