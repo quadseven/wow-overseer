@@ -21001,10 +21001,6 @@ class Bridge(discord.Client):
         await self._route_lockboxes(names, locks)
         await self._route_clearance(names, leader, clear, free_slots,
                                     cohort=getattr(cohort, "key", None))
-        deliver_books = getattr(self, "_deliver_withdrawn_books", None)
-        if deliver_books is not None:
-            await deliver_books(names, leader, free_slots,
-                                cohort=getattr(cohort, "key", None))
         # AND WHAT JEV CHOSE TO GIVE (#267), through the same gift writer.
         await self._jev_keep_give(names, rows)
 
@@ -22710,6 +22706,9 @@ class Bridge(discord.Client):
         aimed at the nearest mailbox through the town slot, so the stacks
         that withhold a dungeon run are posted on the walk rather than never.
         """
+        deliver_books = getattr(self, "_deliver_withdrawn_books", None)
+        if deliver_books is not None:
+            await deliver_books(names, leader, free_slots, cohort=cohort)
         given = [r for r in routes if r.route in clearance.GIVEN]
         _log_capped("clearance", [
             "%s stays with %s: %s" % (r.stack.name, r.stack.holder, r.why)
