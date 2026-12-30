@@ -66,6 +66,9 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_errand_names", return_value=set()),
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
             mock.patch.object(bridge, "_raid_stone_active_walks", return_value={}),
+            mock.patch.object(
+                bridge, "_fetch_module_stone_stander", return_value=False
+            ),
             mock.patch.dict(bridge._RAID_STONE_BUSY, clear=True),
             mock.patch.dict(bridge._RAID_STONE_WAIT, clear=True),
             mock.patch.dict(bridge._RAID_STONE_HELD, clear=True),
