@@ -158,6 +158,19 @@ class FamilySeatsClickMeetingStoneWithBuildFact(unittest.TestCase):
             )
         self.assertEqual(inserted, ["Birch"])
 
+    def test_fetch_module_stone_stander_logs_and_returns_false_on_db_error(self):
+        class _BoomError(bridge.pymysql.err.MySQLError):
+            pass
+
+        with (
+            mock.patch.object(
+                bridge, "_connect", side_effect=_BoomError(2006, "gone away")
+            ),
+            self.assertLogs(bridge.log, level="WARNING") as logs,
+        ):
+            self.assertFalse(bridge._fetch_module_stone_stander())
+        self.assertTrue(any("stone_stander" in line for line in logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()

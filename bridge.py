@@ -7937,7 +7937,8 @@ def _fetch_module_stone_stander() -> bool:
     except pymysql.err.MySQLError as exc:
         if exc.args and exc.args[0] in (1054, 1146):
             return False
-        raise
+        log.warning("raid stone: reading overseer_build stone_stander failed: %s", exc)
+        return False
     return stonegather.family_clickers_supported((row or {}).get("value"))
 
 
