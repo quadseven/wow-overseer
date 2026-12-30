@@ -777,6 +777,11 @@ class Member:
     # The low rung this member is sent back to farm (lowrung.Feed), None when
     # its guild is short of none it can work.
     feed: object = None
+    # Herb entries the guild's family alchemist is currently starved for
+    # (lowrung.starved_herbs, #2410 Slice 3a).
+    starved_herbs: frozenset = frozenset()
+    # True when this member is seated on an active raid order (#2410 Slice 3a).
+    raid_called: bool = False
     # Somebody else leads the group it is in (the snapshot's group leader is
     # not its own guid): it stands where its leader stands, so its standing
     # still says nothing of it (stood_still_step).
@@ -5030,6 +5035,17 @@ def _bag_inputs(skill: int, value: int) -> frozenset:
     )
 
 
+# Open-world continent maps where a member is not inside a dungeon/raid run.
+_OPEN_WORLD_MAPS = frozenset({0, 1})
+
+# Peacebloom-free trainer-taught Alchemy fallback herbs matching
+# alchbrew.PEACEBLOOM_FREE_FALLBACKS: (min_skill, max_skill, (herb_entries...)).
+_ALCH_FALLBACK_HERBS = (
+    (90, 109, (785, 2450)),  # 3171 Elixir of Wisdom: Mageroyal, Briarthorn
+    (30, 84, (785, 765)),  # 2331 Minor Mana Potion: Mageroyal, Silverleaf
+)
+
+
 def consumes_at(skill: int, value: int, entry: int) -> bool:
     """Whether a recipe of `skill` castable at `value` eats item `entry`.
 
@@ -5041,6 +5057,10 @@ def consumes_at(skill: int, value: int, entry: int) -> bool:
     ahead = guildcorps.LADDER_AHEAD if int(skill) == TAILORING else 0
     if int(entry) in _bag_inputs(skill, value):
         return True
+    if int(skill) == ALCHEMY:
+        for low, high, entries in _ALCH_FALLBACK_HERBS:
+            if low <= int(value) <= high and int(entry) in entries:
+                return True
     for recipe in craft.RECIPES.get(int(skill), ()):
         low = recipe.min_skill
         if int(skill) == COOKING and recipe.spell_id in COOK_BANDS:
@@ -5122,7 +5142,24 @@ def bank_masters(masters: dict, banks, unclaimed) -> dict:
     return out
 
 
-def postable(member: Member, kept, crafting=False, bar=None) -> list:
+# Minimum combined starved herbs in a member's bags before a starved-herb
+# early walk or postage-floor exemption triggers (#2410 Slice 3a).
+STARVED_HERB_POST_MIN = 5
+
+
+def _starved_herb_total(member: Member, herbs: frozenset) -> int:
+    if not herbs:
+        return 0
+    return sum(
+        int(c.count)
+        for c in member.carried
+        if c.material and not c.junk and int(c.entry) in herbs
+    )
+
+
+def postable(
+    member: Member, kept, crafting=False, bar=None, starved_herbs=None
+) -> list:
     """The material stacks this member would post, biggest first.
 
     `crafting` is a member of a guild whose focus is craft (GUILD_FOCUS),
@@ -5130,6 +5167,12 @@ def postable(member: Member, kept, crafting=False, bar=None) -> list:
     """
     if bar is None:
         bar = POST_MIN.get(member.role, POST_MIN[RAIDER])
+    herbs = (
+        frozenset(int(e) for e in starved_herbs)
+        if starved_herbs is not None
+        else member.starved_herbs
+    )
+    enough_starved = _starved_herb_total(member, herbs) >= STARVED_HERB_POST_MIN
     # Materials its own next casts eat stay in the bags, one batch of them
     # (craft_keep, #2397): a member that can still raise a crafting trade does
     # not post away what it would cast, and posts the rest.
@@ -5143,7 +5186,10 @@ def postable(member: Member, kept, crafting=False, bar=None) -> list:
         for c in member.carried
         if c.material
         and not c.junk
-        and int(c.count) >= bar
+        and (
+            int(c.count) >= bar
+            or (enough_starved and int(c.entry) in herbs and int(c.count) >= 1)
+        )
         and int(c.guid) not in held
         and not _kept(member.name, c, kept)
     ]
@@ -5170,13 +5216,33 @@ def worth_its_postage(item) -> bool:
 
 
 def _post_step(
-    member, crafters, master, kept, cap, crafting=False, bar=None, crafter_first=False
+    member,
+    crafters,
+    master,
+    kept,
+    cap,
+    crafting=False,
+    bar=None,
+    crafter_first=False,
+    starved_herbs=None,
 ):
-    stacks = postable(member, kept, crafting, bar)
+    herbs = (
+        frozenset(int(e) for e in starved_herbs)
+        if starved_herbs is not None
+        else member.starved_herbs
+    )
+    stacks = postable(member, kept, crafting, bar, starved_herbs=herbs)
+    enough_starved = _starved_herb_total(member, herbs) >= STARVED_HERB_POST_MIN
     # Only the role's own bar asks a letter to be worth its postage; a
     # make-room post (bar given) clears the bags whatever the stack is worth.
+    # Starved herbs are also exempt once the member carries at least
+    # STARVED_HERB_POST_MIN together (#2410).
     if bar is None and member.role == MAINTENANCE and stacks:
-        worth = [c for c in stacks if worth_its_postage(c)]
+        worth = [
+            c
+            for c in stacks
+            if worth_its_postage(c) or (enough_starved and int(c.entry) in herbs)
+        ]
         if not worth:
             return None, (
                 "%s holds materials worth less than its postage; they wait "
@@ -5227,24 +5293,58 @@ def _post_step(
     return step, ""
 
 
-def crafter_post_first(m, crafters, master, kept, recent, cap, crafting=False):
+def crafter_post_first(
+    m,
+    crafters,
+    master,
+    kept,
+    recent,
+    cap,
+    crafting=False,
+    *,
+    raid_called=None,
+    starved_herbs=None,
+):
     """The post of what a family crafter of its guild can use now, for a
-    maintenance member (or a craft-focus member), ahead of PvP, the mail
-    collection and the level walk (#2397), or None.
+    maintenance member, a craft-focus member, or an idle open-world raider not
+    called to a raid (#2397, #2410), ahead of PvP, mail collection and the
+    level walk, or None.
 
     On the dev realm on 2026-11-13 the family's crafters sat short of Linen,
     Wool and Silk Cloth while the corps carried 1,500 linen and 270 silk: the
     post was the last rung of a member's turn and was rarely reached. Stacks
     only the guild bank takes do not start the early post, but ride along in
     the same stand once it goes."""
+    herbs = (
+        frozenset(int(e) for e in starved_herbs)
+        if starved_herbs is not None
+        else m.starved_herbs
+    )
+    called = (
+        m.name in raid_called
+        if raid_called is not None
+        else bool(getattr(m, "raid_called", False))
+    )
     if m.role != MAINTENANCE and not crafting:
-        return None
+        if m.role != RAIDER:
+            return None
+        if called or m.map_id not in _OPEN_WORLD_MAPS or not herbs:
+            return None
+        if _starved_herb_total(m, herbs) < STARVED_HERB_POST_MIN:
+            return None
     if not m.online or not m.alive or m.in_combat or not m.eligible:
         return None
     if _cooling(m, "post", recent):
         return None
     step, _why = _post_step(
-        m, crafters, master, kept, cap, crafting, crafter_first=True
+        m,
+        crafters,
+        master,
+        kept,
+        cap,
+        crafting,
+        crafter_first=True,
+        starved_herbs=starved_herbs,
     )
     # Decided on the letters the step writes: it goes early only when one of
     # them carries a crafter's stack, never on bank stacks alone or on a
