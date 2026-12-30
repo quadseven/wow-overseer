@@ -27548,6 +27548,8 @@ class Bridge(discord.Client):
         # the owing clock other tasks read, so it is not sent to a thread.
         # Every awaited input is read above, so this timer measures only the
         # synchronous plan, the stretch that once blocked the gateway 40 s.
+        members = await asyncio.to_thread(
+            _with_fallback_vendors, members, facts["recent"])
         plan_started = time.perf_counter()
         plan = guildjobs.plan(
             members, sale_ok=sale_ok,
@@ -44731,6 +44733,46 @@ def _fetch_banker_spots(map_ids) -> tuple:
             x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""),
             near=int(guildjobs.BANKER_NEAR), enemy_group=r["enemy_group"])
         for r in _fetch_banker_rows(map_ids) or ())
+
+
+def _fetch_vendor_spots(map_ids) -> tuple:
+    """guildjobs.Spot for every vendor spawned on these maps, of both sides
+    (guildjobs._fallback_vendor_spot leaves the other side's out), none on a
+    read that failed (#4314)."""
+    maps = [int(m) for m in map_ids]
+    if not maps:
+        return ()
+    sql = _BANKER_SPAWNS_SQL.format(maps=",".join(["%s"] * len(maps)))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, (*maps, towntrip.NPC_FLAG_VENDOR))
+            rows = cur.fetchall()
+    except pymysql.err.MySQLError as exc:
+        log.warning("guild jobs: could not read the fallback vendors: %s", exc)
+        return ()
+    return tuple(
+        guildjobs.Spot(
+            kind="creature", spawn=int(r["spawn"]), map_id=int(r["map_id"]),
+            x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""),
+            near=int(guildjobs.BANKER_NEAR), enemy_group=r["enemy_group"])
+        for r in rows or ())
+
+
+def _with_fallback_vendors(members, recent) -> list:
+    """Attach continent vendor spots only to members with a recent other-side
+    vendor walk refusal (#4314); zero DB reads when none need it."""
+    needing = [m for m in members if guildjobs.needs_vendor_fallback(m, recent)]
+    if not needing:
+        return list(members)
+    maps = sorted({int(m.map_id) for m in needing if m.map_id is not None})
+    spots = _fetch_vendor_spots(maps)
+    if not spots:
+        return list(members)
+    names = {m.name for m in needing}
+    return [
+        dataclasses.replace(m, vendors=spots) if m.name in names else m
+        for m in members
+    ]
 
 
 _SEAT_AUCTIONEERS_SQL = (
