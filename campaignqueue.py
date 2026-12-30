@@ -55,6 +55,16 @@ MC_FIRST_KILL_SOURCE = "overseer:mc-first-kill"
 # step-down campaign are excluded and keep their full turn.
 RAID_YIELD_SOURCES = frozenset({campaignplan.SOURCE, campaignplan.SOURCE_JEV})
 
+
+class StoneWait(str):
+    """A raid withhold reason that is only the meeting-stone wait (#2571).
+
+    Told apart by type rather than by reading its sentence: a stone wait ends
+    by itself, so a yielding planner campaign finishes and returns to quest
+    instead of staying on the dungeon and opening another run during the walk.
+    """
+
+
 # The campaign columns are SMALLINT UNSIGNED (decree.CAMPAIGN_CEILING says
 # why), and an entry's count is written straight into dungeon_runs_wanted.
 RUNS_CEILING = 65535

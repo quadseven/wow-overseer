@@ -6934,7 +6934,7 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
         _insert_corps_row(name, guildcorps.Row(
             "job", stonegather.walk_command(stone), "", stonegather.SOURCE))
     _RAID_STONE_HELD[family] = set(step.names)
-    return step.why
+    return campaignqueue.StoneWait(step.why)
 
 
 def _raid_stone_forget(under_way) -> None:
@@ -8326,11 +8326,7 @@ def _apply_queue_move(
     move before it ran said "starting" every minute for a start that the bag
     check was holding back (#217).
     """
-    if move.finish and not move.yield_to_raid:
-        finish_sql = campaignqueue.FINISH_ITEM_SQL if move.acquired_item else campaignqueue.FINISH_SQL
-        if not _mark_queue(finish_sql, move.finish):
-            return "withheld: the queue entry changed before completion"
-    if move.quest:
+    def _release_to_quest() -> None:
         current = _jobs_of(names)
         for name in names:
             job = (current.get(name) or "").strip().lower()
@@ -8340,6 +8336,13 @@ def _apply_queue_move(
                 _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
             except Exception:
                 log.exception("queue: quest job insert failed for %s", name)
+
+    if move.finish and not move.yield_to_raid:
+        finish_sql = campaignqueue.FINISH_ITEM_SQL if move.acquired_item else campaignqueue.FINISH_SQL
+        if not _mark_queue(finish_sql, move.finish):
+            return "withheld: the queue entry changed before completion"
+    if move.quest:
+        _release_to_quest()
         return move.why
     if not move.keyword:
         return move.why
@@ -8353,6 +8356,14 @@ def _apply_queue_move(
                                     campaignqueue.SOURCE, withheld=withheld,
                                     claim_store=claim_store)
     if not written:
+        if (
+            move.yield_to_raid
+            and withheld
+            and all(isinstance(r, campaignqueue.StoneWait) for r in withheld)
+        ):
+            if move.finish and not _mark_queue(campaignqueue.FINISH_SQL, move.finish):
+                return "withheld: the queue entry changed before completion"
+            _release_to_quest()
         return "withheld: %s" % ("; ".join(withheld) or "no dungeon job insert landed")
     if move.finish and move.yield_to_raid:
         if not _mark_queue(campaignqueue.FINISH_SQL, move.finish):
