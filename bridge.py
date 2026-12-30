@@ -6876,6 +6876,21 @@ def _raid_stone(cur, keyword: str):
                                guildjobs.spots_from_rows(_JOB_STONES))
 
 
+def _raid_stone_now(keyword: str):
+    """The meeting stone beside `keyword`'s door, or None when unread."""
+    if _JOB_STONES:
+        return guildjobs.stone_for(
+            keyword, guildjobs.entrances(), guildjobs.spots_from_rows(_JOB_STONES)
+        )
+    if not hasattr(pymysql, "connect"):
+        return None
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            return _raid_stone(cur, keyword)
+    except pymysql.err.MySQLError:
+        return None
+
+
 def _raid_door(inside_map: int):
     """The raid door's outside coordinates from entrances.json, or None."""
     door = (guildjobs.entrances() or {}).get(str(inside_map))
@@ -10784,8 +10799,14 @@ def _train_hearth_reads(names: list) -> tuple:
 
 
 def _movement_reads(names: list) -> dict:
-    """Hearthstone points and whose stone is still cooling. Reads only."""
-    out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}}
+    """Hearthstone points, standing aims, combat state and whose stone is still cooling. Reads only."""
+    out = {
+        "binds": {},
+        "hearthed": frozenset(),
+        "bind_zones": {},
+        "aims": {},
+        "in_combat": frozenset(),
+    }
     if not names:
         return out
     marks = ", ".join(["%s"] * len(names))
@@ -10803,6 +10824,23 @@ def _movement_reads(names: list) -> dict:
         rows = _situation_try(cur, "hearths", _MOVEMENT_HEARTHED % marks,
                               tuple(names))
         out["hearthed"] = frozenset(str(r["target_name"]) for r in rows or ())
+        rows = _situation_try(
+            cur,
+            "travel aims",
+            "SELECT name, travel_npc FROM overseer_roster WHERE name IN (%s)" % marks,  # noqa: S608 - placeholders from a COUNT, values still bound
+            tuple(names),
+        )
+        out["aims"] = {
+            str(r["name"]): str(r.get("travel_npc") or "") for r in rows or ()
+        }
+        rows = _situation_try(
+            cur,
+            "combat state",
+            "SELECT name FROM overseer_snapshot WHERE in_combat <> 0 AND name IN (%s) "  # noqa: S608 - placeholders from a COUNT, values still bound
+            "AND updated_at > NOW() - INTERVAL 60 SECOND" % marks,
+            tuple(names),
+        )
+        out["in_combat"] = frozenset(str(r["name"]) for r in rows or ())
     return out
 
 
@@ -23725,8 +23763,12 @@ class Bridge(discord.Client):
         that saves it the sea or a long walk, its family's head first
         (raidhearth). The stone is the member's own item; nothing is granted."""
         raids = await asyncio.to_thread(_fetch_gathering_raids)
+        stuck_books = self.__dict__.setdefault("_raid_stuck_hearth", {})
+        for gone in set(stuck_books) - set(raids):
+            del stuck_books[gone]
         doors = await asyncio.to_thread(guildjobs.entrances) if raids else {}
         sent = 0
+        now = time.monotonic()
         for (family, keyword), seats in sorted(raids.items()):
             door = doors.get(str(raidrun.MAPS.get(keyword)))
             if not door:
@@ -23740,14 +23782,43 @@ class Bridge(discord.Client):
                 _hearth_backed_off_names, names, raidhearth.SOURCE,
                 guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
             head, followers = await asyncio.to_thread(_fetch_raid_family, family)
-            go, held = raidhearth.plan(
-                hearthcast.members(names, positions, reads["binds"],
-                                   reads["hearthed"], facts),
-                door, head, followers, backed_off)
-            for name in go:
+            in_combat = reads.get("in_combat") or frozenset()
+            if in_combat:
+                positions = {
+                    n: ({**row, "in_combat": 1} if n in in_combat else row)
+                    for n, row in positions.items()
+                }
+            members = hearthcast.members(
+                names, positions, reads["binds"], reads["hearthed"], facts)
+            go, held = raidhearth.plan(members, door, head, followers, backed_off)
+            stuck_state = stuck_books.setdefault(
+                (family, keyword), raidhearth.StuckOrderState())
+            stuck_state.hearthed.update(go)
+            stone = await asyncio.to_thread(_raid_stone_now, keyword)
+            stuck_go, stuck_notices = raidhearth.plan_stuck(
+                stuck_state,
+                members,
+                door,
+                head,
+                followers,
+                aims=reads.get("aims"),
+                backed_off=backed_off,
+                now=now,
+                stone=stone,
+                stone_held=_RAID_STONE_HELD.get(family, ()),
+            )
+            all_go = list(dict.fromkeys((*go, *stuck_go)))
+            for name in all_go:
                 await asyncio.to_thread(_insert_hearth, name, raidhearth.SOURCE)
-            sent += len(go)
-            log.info("%s", raidhearth.summary_line(family, keyword, go, held))
+            sent += len(all_go)
+            for name, why in stuck_notices:
+                log.info(
+                    "raid hearth: %s (%s) stuck on door walk, %s - leaving it",
+                    name,
+                    keyword,
+                    hearthcast.SAID.get(why, why),
+                )
+            log.info("%s", raidhearth.summary_line(family, keyword, all_go, held))
         return sent
 
     async def _hearth_stranded_followers(self) -> int:
