@@ -5076,6 +5076,11 @@ async def _next_spots(names, before) -> dict:
 # flight across a continent takes with room to spare.
 LANDING_POLL_SECONDS = 10.0
 LANDING_WAIT_SECONDS = 20 * 60
+# A flight path bends, so the straight line between two spots can be slow in the
+# middle of a flight. Landed is LANDED_READINGS in a row not over LANDED_SPEED
+# yards a second, just above the fastest mount (14).
+LANDED_SPEED = 15.0
+LANDED_READINGS = 2
 
 
 async def _read_flying(members) -> list:
@@ -30279,25 +30284,31 @@ class Bridge(discord.Client):
         )
 
     async def _wait_landing(self, name: str) -> bool:
-        """Wait until `name` is off its flight path (standstill.flying); False
+        """Wait until `name` is off its flight path (LANDED_READINGS); False
         when it still flies after LANDING_WAIT_SECONDS or its position is no
         longer read. A failed read ends the wait: the realm refuses a walk in
         flight, and the step asks again (IN_FLIGHT_REASKS)."""
         deadline = time.monotonic() + LANDING_WAIT_SECONDS
         try:
             before = await asyncio.to_thread(_fetch_spots, [name])
+            slow = 0
             while time.monotonic() < deadline:
-                await asyncio.sleep(LANDING_POLL_SECONDS)
                 after = await _next_spots([name], before)
                 if name not in after:
                     log.info("guild jobs: %s waits for its landing no longer: its "
                              "position is not read", name)
                     return False
-                if name not in standstill.flying(before, after):
-                    log.info("guild jobs: %s has landed and is asked to walk", name)
-                    return True
-                before = after
                 self._job_steps[name] = time.monotonic()
+                if name not in standstill.flying(before, after, LANDED_SPEED):
+                    slow += 1
+                    if slow >= LANDED_READINGS:
+                        log.info("guild jobs: %s has landed and is asked to walk", name)
+                        return True
+                    before = after
+                    continue
+                slow = 0
+                await asyncio.sleep(LANDING_POLL_SECONDS)
+                before = await asyncio.to_thread(_fetch_spots, [name])
         except pymysql.err.MySQLError:
             log.exception("guild jobs: %s: whether it has landed could not be read", name)
             return True
