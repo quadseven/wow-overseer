@@ -1064,7 +1064,7 @@ def role_of(member: guildrun.Member) -> str:
     """The seat a member plays by its tree, gated as guildrun gates it."""
     if member.plays(guildrun.TANK) and guildrun.tank_ready(member):
         return TANK
-    if member.plays(guildrun.HEALER) and guildrun.covered(member):
+    if guildrun.may_heal(member) and guildrun.covered(member):
         return HEALER
     return DPS
 
@@ -1082,7 +1082,7 @@ def can_take(member: guildrun.Member, seat: str, door=None) -> bool:
     if seat == TANK:
         return member.plays(guildrun.TANK) and guildrun.tank_ready(member)
     if seat == HEALER:
-        return member.plays(guildrun.HEALER) and guildrun.covered(member)
+        return guildrun.may_heal(member) and guildrun.covered(member)
     return True
 
 
@@ -1090,7 +1090,8 @@ def seatable(member: guildrun.Member) -> bool:
     """Can this member sit in any seat at all: the tank or healer seat its
     tree plays (role_of), or a damage seat when its tree is not a tank or
     healer tree (guildrun.Member.deals_damage). A Protection warrior without a
-    shield plays a tank and takes no damage seat, so it sits out."""
+    shield plays a tank and takes no damage seat, so it sits out, and so does a
+    healer whose class takes no healer seat (guildrun.may_heal)."""
     return role_of(member) != DPS or member.deals_damage()
 
 

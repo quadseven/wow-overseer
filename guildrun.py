@@ -1986,14 +1986,17 @@ def short_of_drink(member: Member) -> bool:
     return member.drinks is not None and int(member.drinks) < restsupply.STACK
 
 
-def _healers_who_heal(healers: list) -> list:
-    """The healers a group may take: no Restoration shaman, not even as the last
-    healer in the window.
+def may_heal(member: Member) -> bool:
+    """May this member take the healer seat of a five-man group: its spent talents
+    heal, and its class is not one whose bot leaves the group to die.
 
-    Its bot leaves nearly all its mana unspent while the tank dies, so a group it
-    heals dies many times as often as any other healer's (#2422). A group without
-    another healer waits for one instead of going in to die."""
-    return [m for m in healers if m.class_id not in NO_HEALER_CLASSES]
+    THE ONE RULE FOR EVERY ROAD TO A GROUP: the coordinator's (compositions), the
+    guild chat's asks and answers, the seat lift and the stand-ins
+    (guildsocial.role_of, can_take) and the family carry. A Restoration shaman's
+    bot leaves nearly all its mana unspent while the tank dies, so a group it heals
+    dies many times as often as any other healer's (#2422). A group without another
+    healer waits for one instead of going in to die."""
+    return member.plays(HEALER) and member.class_id not in NO_HEALER_CLASSES
 
 
 def _dps_rank(member: Member) -> int:
@@ -2009,7 +2012,7 @@ def compositions(window: list) -> list:
     The best tank by fit, the best healer by fit, and three damage dealers
     from the rest; then the same with the next tank, and with the next
     healer, so each alternative changes one seat. A shaman takes no healer
-    seat (_healers_who_heal). Of two healers of one level, one
+    seat (may_heal). Of two healers of one level, one
     with drink goes first (short_of_drink); the level stays ahead of it, for
     the first group's levels choose the doors. A window that cannot seat a
     tank and a healer who fit at least by class gives nothing.
@@ -2019,10 +2022,9 @@ def compositions(window: list) -> list:
         key=lambda m: (_seat_rank(m, TANK), -m.level, m.name),
     )
     healers = sorted(
-        (m for m in window if m.plays(HEALER) and covered(m)),
+        (m for m in window if may_heal(m) and covered(m)),
         key=lambda m: (_seat_rank(m, HEALER), -m.level, short_of_drink(m), m.name),
     )
-    healers = _healers_who_heal(healers)
     out = []
     seen = set()
 
