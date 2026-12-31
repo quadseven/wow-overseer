@@ -1875,6 +1875,22 @@ class SeedRunTest(unittest.TestCase):
         self.assertEqual(len(conn.executed), 1)
         self.assertEqual(conn.commits, 1)
 
+    def test_an_anchor_that_came_with_the_decree_is_known(self):
+        import tempfile
+
+        from ephemeral import seedrun
+
+        out = []
+        with tempfile.TemporaryDirectory() as tmp:
+            decree, anchors = self.files(tmp)
+            seed = lambda: seedrun.run(  # noqa: E731
+                decree, self.ENV, connect=lambda **kw: ScriptedConn(), out=out.append
+            )
+            self.assertEqual(seed(), 0, out)
+            pathlib.Path(anchors).unlink()
+            self.assertEqual(seed(), 3)
+        self.assertIn("good-spot", out[-1])
+
     def test_a_real_run_leaves_the_judge_its_handoff(self):
         import json
         import tempfile

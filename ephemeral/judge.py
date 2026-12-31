@@ -1144,6 +1144,7 @@ def run(
         result = _invalid("", env, "", f"decree unreadable: {exc}")
     else:
         sha = hashlib.sha256(raw).hexdigest()
+        anchors_path = anchors_path or anchors_mod.path_for(decree_path)
         result = _judge(
             raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path
         )

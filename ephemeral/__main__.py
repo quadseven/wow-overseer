@@ -135,7 +135,7 @@ def _submit(args):
     errors = (
         submit.SubmitError, runcfg.ConfigError, kube.KubeError, ghx.GhError, OSError,
     )  # fmt: skip
-    done, _skipped = due_mod.submit_due(
+    done, skipped = due_mod.submit_due(
         cfg,
         gh,
         args.due,
@@ -144,7 +144,10 @@ def _submit(args):
         errors,
     )
     print(f"{len(done)} of {args.due} due decrees processed")
-    return 0
+    # Whatever could be sent is sent by now. A file that does not lint or parse
+    # is skipped again every run, so the run fails until somebody mends it.
+    broken = (submit.LINT_REFUSAL, submit.UNREADABLE_REFUSAL)
+    return 1 if any(s[3].startswith(broken) for s in skipped) else 0
 
 
 def _stop_signal(signum, frame):
