@@ -13472,7 +13472,13 @@ def _class_move(m, book, recent, hunts, now):
     that has stalled sent to another pack, or given up (HUNT_STALL_MINUTES).
 
     The quest's counters and verified drops advance the clock. Kills alone
-    show the pack is reachable (class_avoid)."""
+    show the pack is reachable (class_avoid).
+
+    A member whose place is not read this pass has no move: an old snapshot
+    gives the saved map and no coordinates, and one such seat raised in the
+    distance sum and ended its whole family's pass."""
+    if m.map_id is None or m.x is None or m.y is None:
+        return None, []
     m = with_walls(m, recent)
     avoid, off = class_avoid(m, book, recent, hunts, now)
     released = permanent_refused_quests(m, book, recent)
