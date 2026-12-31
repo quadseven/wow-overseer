@@ -2275,6 +2275,31 @@ class TheCutOffVendorAimAdapter(unittest.TestCase):
         self.assertEqual(self.run_aim(in_run=True), 0)
         self.assertEqual(self.writes, [])
 
+    def test_no_member_is_aimed_while_the_familys_raid_gathers(self):
+        asked = []
+        for phase, aimed in (("ASSEMBLE", 0), ("", 1)):
+            self.ns["_active_raid_phase"] = lambda n, p=phase: asked.append(n) or p
+            self.writes.clear()
+            self.assertEqual(self.run_aim(), aimed)
+            self.assertEqual(len(self.writes), aimed)
+        self.assertEqual(asked, ["Grug", "Grug"])
+
+    def test_the_economy_pass_is_told_the_same(self):
+        self.ns["_active_raid_phase"] = lambda name: "ASSEMBLE"
+        aimed = asyncio.run(
+            self.ns["_aim_stranded_bag_pressure_members"](
+                self.adapter,
+                ["Grug", "Ugga"],
+                "Grug",
+                {},
+                {"Ugga": 0},
+                False,
+                explicit_targets=["Ugga"],
+                claimant="economy",
+            )
+        )
+        self.assertEqual((aimed, self.writes), (0, []))
+
     def test_town_errand_only_calls_it_under_live_bag_pressure(self):
         body = BRIDGE[BRIDGE.index("    async def _town_errand_once(") :]
         body = body[: body.index("    async def _town_errand_yield_for_weapon(")]
