@@ -29615,14 +29615,26 @@ class Bridge(discord.Client):
             GUILD_SUPPLY_READS_PER_PASS)
         if not chosen:
             return {}
+        seats = [m for m in members if m.role == guildjobs.RAIDER]
         members = [m for m in wanted if m.name in chosen]
+        # Every raid seat is read, also one on another job: it may get a bag.
+        names = list(chosen) + [m.name for m in seats if m.name not in chosen]
         containers = bag_upgrade.members_from_rows(
-            await asyncio.to_thread(_fetch_bag_state, chosen), chosen)
+            await asyncio.to_thread(_fetch_bag_state, names), names)
         vendors = {}
         for member in members:
             vendors[member.name] = bag_pressure.bag_vendors_from_rows(
                 await asyncio.to_thread(_fetch_bag_vendors, member, cap))
         steps, notes = guildbags.plan(members, containers, vendors, cap)
+        # The mail is read only when there is a bag to post.
+        posts = guildbags.handovers(seats, containers, (), busy, recent, cap)
+        if posts:
+            in_post = await asyncio.to_thread(
+                _fetch_bags_in_post, [m.name for m in seats])
+            posts = guildbags.handovers(
+                seats, containers, in_post, busy, recent, cap)
+        # A seat's own bag step comes before the bags it hands on.
+        steps = {**posts, **steps}
         # Why a seat without any bag still gets none is said uncapped (#3731).
         bagless = tuple(
             m.name + end for m in members if guildbags.without_a_bag(m)
@@ -57140,6 +57152,32 @@ def _fetch_bag_state(names: list) -> list:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(sql, names)
         return [dict(row) for row in cur.fetchall()]
+
+
+# Who has a general bag waiting in the mail (guildbags.handovers).
+_BAGS_IN_POST_SQL = (
+    "SELECT DISTINCT r.name AS name FROM mail m "
+    "JOIN mail_items mi ON mi.mail_id = m.id "
+    "JOIN characters r ON r.guid = m.receiver "
+    "JOIN item_instance ii ON ii.guid = mi.item_guid "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE it.class = 1 AND it.subclass = 0 AND m.cod = 0 AND r.name IN (%s)"
+)
+
+
+def _fetch_bags_in_post(names: list) -> frozenset:
+    """The names out of `names` that have a bag in the mail. When the mail
+    cannot be read all of them do, so nobody is sent a second one."""
+    if not names:
+        return frozenset()
+    sql = _BAGS_IN_POST_SQL % ",".join(["%s"] * len(names))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, names)  # noqa: S608 - placeholders from a COUNT
+            return frozenset(row["name"] for row in cur.fetchall())
+    except pymysql.err.MySQLError:
+        log.exception("guild bags: the mail cannot be read; no bag is posted")
+        return frozenset(names)
 
 
 # Every enabled roster row with its family and lead flag (#150). The family

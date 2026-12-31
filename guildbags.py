@@ -14,7 +14,10 @@ reserve.
 
 AND THE BEST BAG THE PURSE ALLOWS, not the cheapest: a member that can spare
 a quarter of what it holds above the reserve buys the largest bag in reach at
-that price (`choose_offers`)."""
+that price (`choose_offers`).
+
+AND WHAT ONE SEAT CARRIES UNUSED, ANOTHER WEARS (`handovers`): a raid seat's
+spare bag is posted to the seat of its guild that wears the least."""
 
 from __future__ import annotations
 
@@ -232,6 +235,101 @@ def plan(members, containers, vendors, cap=guildroute.MAIL_RUN_YARDS):
                 yards=trip.vendor.yards,
             )
     return steps, tuple(notes)
+
+
+def _worn_soon(bags) -> tuple:
+    """(the sizes `bags`' owner wears once it put on what it carries, the bags
+    left over, largest first). An empty position counts as 0."""
+    sizes = [b.slots for b in bags.worn]
+    sizes += [0] * max(0, bags.positions - len(sizes))
+    left = []
+    empty = [b for b in bags.carried if b.used == 0 and b.general and b.guid > 0]
+    for bag in sorted(empty, key=lambda b: (-b.slots, b.guid)):
+        if sizes and bag.slots > min(sizes):
+            sizes[sizes.index(min(sizes))] = bag.slots
+        elif not bag.bound:
+            left.append(bag)
+    return sizes, left
+
+
+def handovers(members, containers, in_post, busy, recent, cap) -> dict:
+    """giver -> the walk on which it posts its spare bags to raid seats (#3731).
+
+    A spare is an empty general bag, not bound, that its owner would not wear
+    in place of any it wears. The seat with the smallest worn bag comes first
+    (none at all before any), then the one with the least room, and it gets the
+    largest spare of its guild; a swap has to gain bag_market.MIN_UPGRADE_GAIN
+    slots. One bag for a seat at a time: `in_post` names the seats a bag waits
+    for in the mail. A letter asks nothing of the seat it goes to, so a `busy`
+    seat may get one; the giver has to be free, in the open world and able to
+    pay. The seat takes a bag out of its mail before its other letters
+    (bridge._post_needed) and puts it on by itself (bag_upgrade.self_equips)."""
+    seats = {m.name: m for m in members if m.role == guildjobs.RAIDER}
+    read = {b.name: _worn_soon(b) for b in containers if b.name in seats}
+    spares: dict = {}
+    for name, (_, left) in read.items():
+        giver = seats[name]
+        if (
+            name not in busy
+            and giver.map_id in guildjobs._OPEN_WORLD_MAPS
+            and equip_eligible(giver, recent)
+        ):
+            letters = min(
+                guildjobs.MAX_LETTERS, giver.money // guildjobs.POSTAGE_COPPER
+            )
+            spares.setdefault(giver.guild, []).extend(
+                (bag, name) for bag in left[:letters]
+            )
+    given: dict = {}
+    for name in sorted(read, key=lambda n: (min(read[n][0]), sum(read[n][0]), n)):
+        smallest = min(read[name][0])
+        gain = bag_market.MIN_UPGRADE_GAIN if smallest else 1
+        fits = [
+            (bag, giver)
+            for bag, giver in spares.get(seats[name].guild, ())
+            if giver != name and bag.slots >= smallest + gain
+        ]
+        if name in in_post or not fits:
+            continue
+        best = min(fits, key=lambda f: (-f[0].slots, f[1], f[0].guid))
+        spares[seats[name].guild].remove(best)
+        given.setdefault(best[1], []).append((best[0], name, smallest))
+    return {giver: _handover_step(giver, gifts, cap) for giver, gifts in given.items()}
+
+
+def _handover_step(giver, gifts, cap):
+    """The walk to a mailbox and one letter for each (bag, seat, its smallest)."""
+    return Recovery(
+        guildcorps.Step(
+            giver,
+            guildjobs.BAG_ACTION,
+            gifts[0][0].entry,
+            "%s posts %s"
+            % (
+                giver,
+                ", ".join(
+                    "its spare %s (%d slots) to %s, whose smallest bag has %d"
+                    % (bag.name, bag.slots, seat, smallest)
+                    for bag, seat, smallest in gifts
+                ),
+            ),
+            rows=tuple(
+                guildcorps.Row(
+                    "mail",
+                    "send item:%d subject:%s" % (bag.guid, bag.name),
+                    seat,
+                    guildjobs.source_for(guildjobs.BAG_ACTION, giver),
+                )
+                for bag, seat, _ in gifts
+            ),
+            walk=guildcorps.Row(
+                "mail",
+                guildroute.mailbox_walk_command(cap),
+                "",
+                guildjobs.source_for(guildjobs.BAG_ACTION + "-walk", giver),
+            ),
+        )
+    )
 
 
 def _upgrade_step(member, offer, vendors, cap, source):
