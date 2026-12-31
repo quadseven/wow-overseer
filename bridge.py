@@ -24700,6 +24700,7 @@ class Bridge(discord.Client):
                 now=now,
                 stone=stone,
                 stone_held=_RAID_STONE_HELD.get(family, ()),
+                walks=await asyncio.to_thread(_active_raid_phase, head) == "ASSEMBLE",
             )
             left = await asyncio.to_thread(
                 _left_inside_of_forming_raid, family, keyword, names)
