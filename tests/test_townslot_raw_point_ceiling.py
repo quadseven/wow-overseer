@@ -70,5 +70,57 @@ class TheAlternationBetweenTwoRawPointErrands(unittest.TestCase):
         self.assertEqual(townslot.SLOT_HOLD, hold.verdict)
 
 
+class APointItsOwnPassTookBack(unittest.TestCase):
+    """Only a point left standing holds the next one: a town errand released
+    in the second it was aimed kept every ground walk off for the ceiling."""
+
+    _ask = TheAlternationBetweenTwoRawPointErrands._ask
+
+    def slot(self):
+        slot = townslot.Slot(releasable=economy)
+        self.assertTrue(self._ask(slot, "forge", A, "", 0.0).granted)
+        return slot
+
+    def test_the_next_point_goes_at_once(self):
+        slot = self.slot()
+        slot.handed_back(A)
+        self.assertTrue(self._ask(slot, "mail", B, "", 60.0).granted)
+
+    def test_another_point_taken_back_changes_nothing(self):
+        slot = self.slot()
+        slot.handed_back(B)
+        self.assertEqual(WAIT, self._ask(slot, "mail", B, "", 60.0).verdict)
+
+    def test_a_walk_given_up_takes_its_stamp_only_when_released(self):
+        for released, verdict in ((True, True), (False, False)):
+            slot = self.slot()
+            slot.abandon("forge", A, released, 30.0)
+            self.assertEqual(verdict, self._ask(slot, "mail", B, "", 60.0).granted)
+
+    def test_a_stalled_walk_and_a_lost_lease_do_the_same(self):
+        for released, verdict in ((True, True), (False, False)):
+            slot = self.slot()
+            give_up = townslot.Decision(
+                verdict=townslot.SLOT_GIVE_UP,
+                reason="",
+                claimant="forge",
+                aim=A,
+                character="Leader",
+            )
+            slot.gave_up(give_up, released, 30.0)
+            self.assertEqual(verdict, self._ask(slot, "mail", B, "", 60.0).granted)
+            slot = self.slot()
+            slot.let_go(slot.holder, released, 30.0)
+            self.assertEqual(verdict, self._ask(slot, "mail", B, "", 60.0).granted)
+
+    def test_resting_names_the_aims_of_one_claimant_until_they_are_over(self):
+        slot = self.slot()
+        slot.abandon("forge", A, True, 30.0)
+        self.assertEqual(frozenset({A}), slot.resting("forge", 60.0))
+        self.assertEqual(frozenset(), slot.resting("mail", 60.0))
+        late = 31.0 + townslot.SPENT_SECONDS
+        self.assertEqual(frozenset(), slot.resting("forge", late))
+
+
 if __name__ == "__main__":
     unittest.main()

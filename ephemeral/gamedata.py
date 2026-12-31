@@ -116,6 +116,10 @@ COMMAND_KINDS = (
     "bind hearth summon conjure cast guild quest naturalize disenchant"
 ).split()
 
+# The only word of a hearth order that moves anybody (ParseHearthRequest). The module also reads
+# `recall`, but refuses every one; any other word is refused as malformed.
+HEARTH_VERBS = ("use",)
+
 # Config keys the world baseline owns; a decree must not set them.
 BASELINE_CONFIG_KEYS = {
     "Overseer.RequireClient",

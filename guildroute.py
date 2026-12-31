@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import classic
 import classquest
@@ -56,6 +56,29 @@ _STATUS_WORDS = {
 # the scorer prices at nothing for it: no ratio exists, and it outranks every
 # one. It sits far above any real percentage and is worded, never added up.
 EMPTY_SLOT_GAIN = 100000
+
+
+def settled(routes, wears) -> tuple:
+    """(routes, notes): each hand-over goes to the first ranked member whose own
+    bot would put the piece on (#3731).
+
+    `wears(name, guid)` answers that. A piece nobody ranked would wear stays
+    with its holder: handed over, it would only fill the receiver's bags."""
+    kept, notes = [], []
+    for route in routes:
+        options = [
+            replace(option, alternates=())
+            for option in (route,) + tuple(route.alternates)
+            if wears(option.taker, option.guid)
+        ]
+        if options:
+            kept.append(replace(options[0], alternates=tuple(options[1:])))
+        else:
+            notes.append(
+                "%s stays with %s: %s would not put it on"
+                % (route.name, route.holder, route.taker)
+            )
+    return tuple(kept), tuple(notes)
 
 
 def gain_words(gain) -> str:
@@ -303,6 +326,26 @@ def retry_after_combat(answer, attempt) -> bool:
     )
 
 
+# A WALK OUT OF TIME ON THE RIGHT ROAD GOES ON (#3731). The realm gives a walk
+# its time by the straight line, and a winding road takes longer. Most walks that
+# ran out of time had come closer, and the bot then stood where it was until a
+# later pass planned the walk anew. One that came this share of its way closer is
+# written again from there, so many rows more at most.
+WALK_ONWARD_SHARE = 0.25
+WALK_ONWARD_ROWS = 4
+
+
+def _came_closer(body) -> bool:
+    """Whether a walk's result says that it ran out of time on its way."""
+    if body.get("outcome") != "timed_out":
+        return False
+    try:
+        start, now = float(body["start_yards"]), float(body["yards_now"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return start > 0 and now <= start * (1 - WALK_ONWARD_SHARE)
+
+
 @dataclass(frozen=True)
 class Walker:
     """What the pass knows about one holder it might walk to a mailbox.
@@ -487,8 +530,9 @@ def runs_today(starts, now, posted=0) -> int:
     """Runs spent from today's budget.
 
     `starts` are the start times this process remembers; `posted` is how many
-    route letters the command log holds for the same day, which survives a
-    restart that the memory does not. The larger of the two is spent.
+    mailbox walk rows the command log holds for the same day, which survives a
+    restart that the memory does not. A family leader's walk leaves no row and
+    is in the memory alone. The larger of the two is spent.
     """
     recent = sum(1 for t in starts or () if float(now) - float(t) < DAY_SECONDS)
     return max(recent, int(posted or 0))
@@ -620,6 +664,7 @@ class WalkAnswer:
     FAR_UNSUPPORTED: it knows the walk but not a far cap (#633). `combat` is
     True when a fight ended the walk. `yards` is how far the arrival's result
     put the bot from what it reached (`reached.yards`), None when it says not.
+    `closer` is True when it ran out of time on its way (WALK_ONWARD_SHARE).
     """
 
     state: str
@@ -628,6 +673,7 @@ class WalkAnswer:
     retryable: bool = False
     combat: bool = False
     yards: float | None = None
+    closer: bool = False
 
 
 def _result_of(result) -> dict:
@@ -755,7 +801,9 @@ def judge_walk(
         return _arrival(holder, body)
     if status == "unchanged":
         why = detail or str(body.get("reason") or "did not reach the mailbox")
-        return WalkAnswer(ENDED, "%s %s" % (holder, why), retryable=True)
+        return WalkAnswer(
+            ENDED, "%s %s" % (holder, why), retryable=True, closer=_came_closer(body)
+        )
     return _refusal(holder, status, detail, body, far, goal)
 
 

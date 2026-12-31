@@ -41,6 +41,7 @@ import os
 from dataclasses import dataclass, field, replace
 
 import auction
+import bag_pressure
 import guildjobs
 import itemplan
 import itemplan_shadow
@@ -155,6 +156,24 @@ def carried_of(row) -> guildjobs.Carried:
     )
 
 
+# The free places a raid seat's sale trip aims for (#3731): a dungeon fills
+# itemplan_vendor.RELEASE_TARGET_FREE, and the seat was full again after one.
+SEAT_TARGET_FREE = 24
+
+
+def sale_pressure(names, free_slots) -> dict:
+    """name -> places its held sales still free (itemplan_vendor.pressure_for):
+    up to SEAT_TARGET_FREE for a raid seat."""
+    seats = _all_seat_names()
+    others = [n for n in names if n not in seats]
+    return {
+        **itemplan_vendor.pressure_for(others, free_slots, None),
+        **itemplan_vendor.pressure_for(
+            [n for n in names if n in seats], free_slots, None, SEAT_TARGET_FREE
+        ),
+    }
+
+
 def plan_for(
     names,
     family,
@@ -207,7 +226,7 @@ def plan_for(
         pairs,
         keep_names=keep_names,
         held=[],
-        pressure=itemplan_vendor.pressure_for(names, free_slots, None),
+        pressure=sale_pressure(names, free_slots),
         only_kept=False,
     )
     sold: dict = {}
@@ -233,6 +252,8 @@ def plan_for(
             continue
         into = banked if d.route == itemplan.BANK_PERSONAL else destroyed
         into.setdefault(d.holder, []).append(carried_of(row))
+    if extras.destroy_starter:
+        _release_starters(mine, free_slots, keep_names, sold, banked, destroyed)
     auctions = auction_sales(report.plan, row_of, stacks, extras, names)
     lines = tuple(
         "%s %s: %d free slot(s), the plan sells %d stack(s), banks %d and destroys %d"
@@ -255,6 +276,42 @@ def plan_for(
         auctions,
         {k: frozenset(v) for k, v in free_to_go.items()},
     )
+
+
+def _release_starters(rows, free_slots, keep_names, sold, banked, destroyed) -> None:
+    """Move each grey quest starter of a raid seat under the bag floor to its
+    destroys (#3731).
+
+    The families' heads let these go already (`bag_pressure.destroy_candidates`
+    with `allow_starter`): an unpriced starter of a quest far below its holder's
+    level, that no quest in its log names. No vendor buys one and the seats'
+    banks are full of them, so in a seat's bags it held its place for good. The
+    caller asks only while the running module takes `allow:starter`."""
+    seats = _all_seat_names()
+    short = [
+        r
+        for r in rows
+        if r.get("grey_starter")
+        and str(r.get("holder")) in seats
+        and _int((free_slots or {}).get(str(r.get("holder"))), itemplan.BAG_FLOOR)
+        < itemplan.BAG_FLOOR
+    ]
+    row_of = {_int(r.get("item_guid")): r for r in short}
+    for go in bag_pressure.destroy_candidates(short, keep_names, allow_starter=True):
+        if not go.allow_starter:
+            continue
+        for plan in (sold, banked, destroyed):
+            plan[go.holder] = [
+                c for c in plan.get(go.holder, ()) if c.guid != go.item_guid
+            ]
+        flags = "allow:bound allow:starter" if go.allow_bound else "allow:starter"
+        destroyed[go.holder].append(
+            replace(carried_of(row_of[go.item_guid]), destroy_flags=flags)
+        )
+
+
+def _all_seat_names() -> frozenset:
+    return frozenset().union(*(seat_names(guild) for guild in raidteams.GROUPS))
 
 
 def auction_sales(plan, row_of, stacks, extras, names, environ=None) -> dict:

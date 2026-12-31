@@ -242,6 +242,13 @@ GAMEOBJECT_GIVERS_SQL = (
     "WHERE s.quest IN ({quests})"
 )
 
+# The other end: a quest an object takes back (Call of Fire 1526 at the Brazier of
+# the Dormant Flame, #4431). The class book reads both; the questers read their
+# object enders with ENDERS_SQL.
+GAMEOBJECT_ENDERS_SQL = GAMEOBJECT_GIVERS_SQL.replace(
+    "'start' AS role", "'end' AS role"
+).replace("gameobject_queststarter", "gameobject_questender")
+
 # The other ways a quest starts: a gameobject offers it, or an item starts it
 # when used. Neither has a verb, but the blocker names which one it is.
 STARTERS_SQL = (

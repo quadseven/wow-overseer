@@ -213,6 +213,7 @@ import questworld
 import raidroles
 import raidteams
 import restsupply
+import retrygate
 import guildcorps
 import guildjobs
 import guildlevel
@@ -598,7 +599,11 @@ SHOP_SQL = (
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, c.money, "
-    "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
+    # The snapshot's map while it is fresh, as its position is: characters.map is
+    # saved late, so a quester back from a dungeon still read as inside it and was
+    # sent to a creature in there (#2002).
+    "COALESCE(s.map_id, c.map) AS map_id, "
+    "c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
     "s.zone_id, s.health, s.in_combat, "
     "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse "
@@ -1835,7 +1840,9 @@ def left_spawns(name, tried, kind="creature") -> frozenset:
     """The spawn ids this quester leaves for now: the gone ones, and those a
     walk was refused for a lasting reason (classquest.SPAWN_REFUSALS: a drop on
     the way, the other side's ground, a road through ground far above its
-    level) inside classquest.SPAWN_REFUSED_MINUTES,
+    level) inside classquest.SPAWN_REFUSED_MINUTES, or inside
+    retrygate.PERMANENT_MINUTES when the module said no retry can help, which
+    is as long as the shared retry gate holds a walk there,
     or for a short one (stopped getting nearer, died on the way) inside
     classquest.SPAWN_SHORT_MINUTES. Only the gone ones say the quest is broken:
     the rest say the way there is, for now."""
@@ -1846,11 +1853,12 @@ def left_spawns(name, tried, kind="creature") -> frozenset:
         if a.spawn_kind != kind:
             continue
         short = a.reason in classquest.SPAWN_SHORT_REFUSALS
-        hold = (
-            classquest.SPAWN_SHORT_MINUTES
-            if short
-            else classquest.SPAWN_REFUSED_MINUTES
-        )
+        if short:
+            hold = classquest.SPAWN_SHORT_MINUTES
+        elif a.final:
+            hold = retrygate.PERMANENT_MINUTES
+        else:
+            hold = classquest.SPAWN_REFUSED_MINUTES
         if a.age_minutes < hold:
             out.add(a.spawn)
     return frozenset(out)

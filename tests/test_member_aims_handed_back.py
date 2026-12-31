@@ -133,6 +133,22 @@ class EveryWayAnErrandEnds(World):
         self.assertTrue(done)
         self.assertEqual(self.aims, {LEAD: "", OTHER: ""})
 
+    def test_the_slot_hears_of_the_leaders_point_only_when_it_is_gone(self):
+        self.ends(started=self.errand.now - te.TOTAL_SECONDS)
+        slot = self.errand.fam.slot
+        self.assertEqual(slot.back, ["vendor"])
+        slot.back.clear()
+        self.aims[LEAD] = "vendor"
+        with mock.patch.object(
+            self.bridge, "_release_trade_errand", lambda name, aim: False
+        ):
+            asyncio.run(
+                self.bridge.Bridge._town_errand_release(
+                    self.errand.fam, NAMES, LEAD, slot, ""
+                )
+            )
+        self.assertEqual(slot.back, [])
+
     def test_a_restart_forgot_it(self):
         self.aims[LEAD] = ""
         self.assertEqual(

@@ -284,6 +284,12 @@ Lessons from the runs so far:
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
+- A roster family brings its own campaign queue along from the template, and the
+  queue moves it to its next dungeon within minutes. When a decree orders a whole
+  family (`who: family:<name>`) to `farm` or `farm:<what>`, the seed gives the
+  family the same operator hold in both arms. The farm pass still runs. Under any
+  other order the family keeps its queue. A bridge older than the operator hold
+  does not read it, so such an arm still follows the queue.
 - A decree cannot take an item away. Nothing in `set` removes a named item:
   `spells_remove` drops spells only, and `free_backpack_slots` deletes whatever
   sits in the highest backpack slots, not an item you choose. To test a missing
@@ -325,7 +331,8 @@ SQL are checked against a snapshot of the game databases
     proves: [{repo: owner/name, issue: <n or TODO>, criterion: "<live-check box text>"}]
     # Legacy format: proves: <issue number> and box: "<checkbox text or stable prefix>"
     fix: {repo: owner/name, commit: <sha or TODO>}
-    world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}
+    needs: {repo: owner/name, commit: <full sha>, why: "<one line>"}   # optional, see the no-control rule
+    world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}   # image: see "A candidate build"
     runs: {control: 3, treatment: 3}
     duration: 20m
     cast:      # characters in the template, by name, family:<name> or guild:<Guild>:<role>
@@ -400,7 +407,8 @@ the decree now on the default branch) holds nothing either, so a rewritten decre
 comes due again under the same id instead of needing a rename. A pending
 batch, any other outcome for the current version, or an unreadable decision keeps
 it off the list. It
-prints `owner/name#N <id>` oldest first and writes nothing.
+prints `owner/name#N <id>` oldest first (a candidate build before
+all) and writes nothing.
 `submit --due N --control-history FILE` submits the first N due decrees (read from
 the default branch) with `--control auto`, one batch each. Each is tried as a dry
 run first; a decree whose dry run or submit fails is skipped with the reason
@@ -550,6 +558,12 @@ bound on that count:
 - `{at_most: N}`: N or fewer matching lines.
 - `{at_least: N, at_most: M}`: a range, with N no greater than M.
 
+A family placed inside a dungeon opens its run when it logs in, seconds before `@t0`.
+A decree that starts inside therefore reads its run with
+`started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)`: `started_at >= @t0` misses the run,
+and a check that expects no bad row then holds without having looked at it. Rows of
+the template are older than that.
+
 Use `role: precondition` and `when: end` for a log line that establishes the
 scenario happened in both arms. Its bound must require a positive match and
 its pattern must require nonempty text.
@@ -589,6 +603,19 @@ Settings come from the pod environment: the seed's variables plus
 reasons, the rendered SQL and observed values per assertion, sample rows and
 matched log lines (cut to fit 256 KB, never the verdict). Exit 0 means a verdict
 was written, whatever it was; exit 2 means the harness could not write one.
+
+A run that ends FAIL or INVALID also keeps its logs, because its pod is gone ten
+minutes later. The judge packs the end of the module log and, when there is one,
+of the bridge log into the ConfigMap `eph-result-<run-id>-log`, each up to 300 KB
+gzipped. A log that cannot be kept is said in the judge's output and never changes
+the verdict. Read one with:
+
+    kubectl -n <namespace> get configmap eph-result-<run-id>-log \
+      -o jsonpath='{.binaryData.server\.log\.gz}' | base64 -d | zcat
+
+(`bridge\.log\.gz` for the bridge.) `collect` deletes these logs after
+`log_keep_days` (5 by default), and the oldest first once all of them together
+pass `log_keep_mib` (16 by default).
 
 Two rules keep a PASS honest. A scalar expectation needs exactly one row and one
 column; any other shape is INVALID, so row order can never hide a failing value.
@@ -680,7 +707,7 @@ digest-pinned tools image. A missing or malformed file is an error.
 running image digests and override files, merges the decree's config onto them
 (every changed key becomes a fidelity delta), and creates one SUSPENDED Job per
 run plus a ConfigMap of that run's inputs, owned by the Job. It starts nothing.
-It refuses: a decree that does not lint, an image other than `follow-dev`, a
+It refuses: a decree that does not lint, an image other than `follow-dev` or a candidate, a
 bridge-on decree whose template has no bridge sidecar, a control arm without
 a control worldserver image (with `bridge: on`, also without `--control-bridge`), and a fix that is wrongly present or absent in an arm's image
 (checked by asking GitHub whether the fix commit is an ancestor of the commit
@@ -939,6 +966,30 @@ Submit errors when no entry both lacks the fix and passes those checks. For a
 module fix with the bridge enabled, submit checks the selected entry's bridge
 separately and errors if that digest is missing or no longer resolves.
 
+#### A candidate build
+
+`follow-dev` plays the server image the realm runs at that minute, so a new build could
+be tried only after its roll. A decree can name one that the realm does not run yet:
+
+    world:
+      class: lean
+      image: {candidate: {worldserver: "sha256:<64 hex>", dbimport: "sha256:<64 hex>"}}
+
+- Only the two digests are named. The registry path is the realm's own.
+- The commits are read from labels the build writes into each image, and so is the build's
+  number. An image without them, or two images of two builds, is refused
+  ([candidate](../ephemeral/candidate.py)). `--treatment-pin` is refused beside it.
+- The treatment arm plays the candidate, its database image brings the copy up to date.
+  The control arm is chosen as ever. The settings are the realm's of today: a setting that
+  comes with the roll belongs into `world.config`.
+- The result says "CANDIDATE, NOT THE REALM'S" in its first line. Whatever the outcome,
+  no box is ticked, no label changes and no issue closes: a build that was not live is no
+  proof about the realm.
+- It goes first: its turn comes before every older ticket's, and its worlds start before
+  the ones that already wait. No running world is stopped for it.
+- Once the realm runs that build, submit refuses the candidate. Set `image: follow-dev`
+  again; the changed text is a new trial and proves in the usual way.
+
 The no-control rule (#3596). When every history entry with a readable commit
 holds the fix, the fix predates the whole history and no control can ever be
 found, so retrying each tick changes nothing. Submit (`--arm both`, the runner's
@@ -949,6 +1000,18 @@ open), and `unclear` on an INVALID run. It is never `proven`. The batch record
 also stops the decree from coming due again. An entry whose fix state could not
 be checked still refuses, because one unreadable comparison does not show that
 the fix predates every set.
+
+A trial can need more of an image than the fix: a scene that no image could play
+before some later commit. Its control would then fail, or stay INVALID, for want of
+the scene and not of the fix, and a control that fails for the wrong reason is a false
+proof. `needs` names that later commit, in the fix's own repository, and `why` says what
+an older image cannot do. An image that holds `needs.commit` holds everything before it,
+the fix included, so no control can exist and the no-control rule above applies. Submit
+checks both halves: it refuses when `needs.commit` does not hold the fix (a control may
+exist then), when that cannot be read, and when the treatment image does not hold
+`needs.commit`. The evidence on the issue says "control arm: none, because" and the reason.
+A raid ordered from outside is such a scene: before mod-overseer #1545 a raid formed only
+when a game client was attached to its leader, and a proving world attaches none.
 
 A history entry can carry a `dist_inventory` from its exact worldserver image. It
 records the entry's complete `worldserver` digest reference, `platform: linux/amd64`,

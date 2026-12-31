@@ -49,7 +49,7 @@ class HealersReadFirst(unittest.TestCase):
             guildjobs.supply_healers(
                 [healer("h"), raid_damage, raid_healer("r"), OTHERS[0]]
             ),
-            (("r",), ("h",)),
+            (("r",), ("h",), ()),
         )
 
     def test_a_raid_healer_at_the_end_of_the_list_is_read_at_once(self):

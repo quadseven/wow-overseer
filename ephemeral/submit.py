@@ -23,6 +23,7 @@ from urllib.parse import quote
 from . import anchors as anchors_mod
 from . import (
     batchstore,
+    candidate,
     confmerge,
     controlauto,
     dbschema,
@@ -343,6 +344,17 @@ def default_image_env(cfg, kube):
     return image_env
 
 
+def default_image_labels(cfg, kube):
+    """image_labels(ref): the labels of an image, or a RegistryError."""
+
+    def image_labels(ref):
+        host = imagecommit.parse_ref(ref)[0]
+        secret = kube.get("secrets", BRIDGE_PULL_NAME, missing_ok=True)
+        return imagecommit.image_labels(ref, imagecommit.credentials(secret, host))
+
+    return image_labels
+
+
 def default_resolves(cfg, kube):
     """resolves(ref): True when the registry still serves the image by its digest."""
 
@@ -366,6 +378,40 @@ _CONTROL_FLAGS = (
 )
 
 
+def _refuse_control_by_needs(gh, decree):
+    """Raise NoControlError when the scene needs a commit that already holds the fix.
+
+    An image that holds `needs.commit` holds every ancestor of it. With the fix among
+    them, no image can both play the scene and lack the fix, however long the history.
+    An image without `needs.commit` would fail for want of the scene, not of the fix.
+    """
+    needs, fix = decree["needs"], decree["fix"]
+    state = fix_presence(gh, fix, needs["commit"])
+    if state == "absent":
+        raise SubmitError(
+            f"needs.commit {needs['commit']} does not hold the fix, so a control may "
+            "exist; drop `needs`"
+        )
+    if state != "present":
+        raise SubmitError("whether needs.commit holds the fix could not be checked")
+    raise NoControlError(
+        f"the scene needs {needs['commit'][:12]} ({needs['why'].strip()}), which is newer "
+        f"than the fix {fix['commit'][:12]}, so every image that can play it holds the fix"
+    )
+
+
+def _check_treatment_needs(gh, decree, presence):
+    """The treatment image must hold `needs.commit`, or it cannot play the scene either."""
+    needs, arm = decree.get("needs"), presence.get("treatment")
+    if not needs or arm is None:
+        return
+    state = fix_presence(gh, needs, arm["pin"])
+    if state != "present":
+        raise SubmitError(
+            f"the treatment image is not known to hold needs.commit {needs['commit']}: {state}"
+        )
+
+
 def _control_auto(gh, decree, args, resolves, deltas):
     """args with the control images filled from the history file (`--control auto`)."""
     if args.get("control") != "auto":
@@ -379,6 +425,8 @@ def _control_auto(gh, decree, args, resolves, deltas):
     fix = decree["fix"]
     if not _SHA.match(str(fix.get("commit", ""))):
         raise SubmitError("--control auto needs fix.commit as a full commit sha")
+    if decree.get("needs"):
+        _refuse_control_by_needs(gh, decree)
     path = args.get("control_history")
     if not path:
         raise SubmitError(
@@ -397,7 +445,10 @@ def _control_auto(gh, decree, args, resolves, deltas):
             history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix, key
         )
     except controlauto.NoControlError as exc:
-        raise NoControlError(f"--control auto: {exc}") from exc
+        raise NoControlError(
+            f"--control auto: {exc}; fix {fix['commit']} predates every image set in "
+            "the control history"
+        ) from exc
     except controlauto.AutoError as exc:
         raise SubmitError(f"--control auto: {exc}") from exc
     # control_pin: the bridge commit for a bridge fix, else the overseer pin that
@@ -565,7 +616,7 @@ def default_template_image(cfg, kube):
 
 def submit(
     cfg, kube, gh, decree_path, args=None, clock=time.time, out=print, image_env=None,
-    template_image=None, resolves=None,
+    template_image=None, resolves=None, image_labels=None,
 ):  # fmt: skip
     """Create the suspended Jobs. Returns the submission record (also saved)."""
     args = dict(args or {})
@@ -575,10 +626,13 @@ def submit(
     raw, decree, anchors_text = _load_decree(decree_path, args)
     sha = hashlib.sha256(raw).hexdigest()
     world = decree["world"]
-    if world["image"] != "follow-dev":
+    wanted = candidate.named(world)
+    if world["image"] != "follow-dev" and wanted is None:
         raise SubmitError(
-            "only image: follow-dev can be submitted yet (PR images are not built)"
+            "only image: follow-dev or a candidate can be submitted (PR images are not built)"
         )
+    if wanted and args.get("treatment_pin"):
+        raise SubmitError("a candidate says its own commits; drop --treatment-pin")
     bridge_on = world["bridge"] == "on"
     decree_id = decree["id"]
     if not _LABEL.match(decree_id):
@@ -589,21 +643,37 @@ def submit(
     if klass not in classes:
         raise SubmitError(f"the template has no numbers for class {klass}")
     live_images, pins, base_files = read_live(cfg, kube)
+    build = None
+    if wanted:
+        try:
+            live_images, pins, build = candidate.resolve(
+                wanted, live_images, image_labels or default_image_labels(cfg, kube)
+            )
+        except candidate.CandidateError as exc:
+            raise SubmitError(str(exc)) from exc
     live_bridge = read_bridge_image(cfg, kube) if bridge_on else None
     files, deltas, required = _config_for(
         world, base_files, bridge_on, named_cast(decree)
     )
+    if build:
+        deltas.insert(
+            0,
+            f"{candidate.HEADLINE}: the treatment arm plays server build {build}, which "
+            "the realm did not run at submission; its settings are the realm's of that time",
+        )
     arms = ["control", "treatment"] if arm_arg == "both" else [arm_arg]
     entry = {}
     no_control = False
+    if decree.get("needs") and "control" in arms and args.get("control") is None:
+        raise SubmitError("a decree with `needs` takes its control from --control auto")
     if args.get("control") is not None and "control" in arms:
         resolves = resolves or default_resolves(cfg, kube)
         try:
             args, entry = _control_auto(gh, decree, args, resolves, deltas)
         except NoControlError as exc:
             # THE NO-CONTROL RULE. The fix predates every image set the history
-            # holds, so a control can never be found and asking again each tick
-            # changes nothing. The treatment arm runs alone: a FAIL is
+            # holds, or every image that can play the scene (`needs`), so a control
+            # can never be found and asking again each tick changes nothing. The treatment arm runs alone: a FAIL is
             # `disproven`, three PASSes are `pass-uncontrolled` (evidence, the
             # issue stays open), and the decree stops coming due.
             if arm_arg != "both":
@@ -611,8 +681,7 @@ def submit(
             arms, no_control = ["treatment"], True
             args = {k: v for k, v in args.items() if k != "control"}
             deltas.append(
-                f"control arm: none ({exc}; fix {decree['fix']['commit']} predates every "
-                "image set in the control history), so the treatment arm runs alone and "
+                f"control arm: none, because {exc}. The treatment arm runs alone and "
                 "the batch can at best be pass-uncontrolled"
             )
     # The module pin: the selected history entry's, else --control-pin. For a fix
@@ -630,6 +699,7 @@ def submit(
     image_env = image_env or default_image_env(cfg, kube)
     template_ref = (template_image or default_template_image(cfg, kube))(klass)
     presence = _presence(cfg, gh, decree, arms, args, pins, arm_bridge, image_env)
+    _check_treatment_needs(gh, decree, presence)
 
     batch = hashlib.sha256(f"{sha}:{clock()}".encode()).hexdigest()[:6]
     duration = parse_duration(decree["duration"])
@@ -663,6 +733,8 @@ def submit(
         }  # fmt: skip
         job = kube.dry_run_json(_render(template, values, used))
         _apply_bridge(job, img.get("bridge"))
+        if build:
+            job["metadata"].setdefault("labels", {})[batchstore.JOB_LABEL_FIRST] = "1"
         _check_job(job, rid, nodecfg.claim, cfg.namespace)
         runs.append(
             {
@@ -683,7 +755,7 @@ def submit(
         "template_image": template_ref,
         "fix": decree["fix"], "runs_wanted": {a: decree["runs"][a] for a in arms},
         "presence": presence, "fidelity_deltas": deltas, "runs": runs,
-        "no_control": no_control,
+        "no_control": no_control, "candidate": build,
     }  # fmt: skip
     if args.get("dry_run"):
         out(

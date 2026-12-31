@@ -282,6 +282,7 @@ class TheStepAsksAgainWhileTheMemberIsDead(unittest.TestCase):
         with (
             mock.patch.object(bridge, "_insert_corps_row", insert),
             mock.patch.object(bridge.asyncio, "sleep", nap),
+            mock.patch.object(bridge, "_own_walk_open", return_value={}),
         ):
             went = asyncio.run(bridge.Bridge._recall_row(this, self.STEP, self.ROW))
         return went, asked, slept

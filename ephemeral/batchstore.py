@@ -26,6 +26,8 @@ JOB_LABEL_CLASS = "eph/class"
 JOB_LABEL_DECREE = "eph/decree"
 JOB_LABEL_REALM = "eph/realm"
 JOB_LABEL_RUN = "eph/run"
+# On the Jobs of a candidate build: the dispatcher starts them before older ones.
+JOB_LABEL_FIRST = "eph/first"
 LABEL_WITHDRAW = "eph/withdraw"
 BATCH_RE = re.compile(r"^[a-f0-9]{6}$")
 LEASE_NAME = "eph-dispatcher"

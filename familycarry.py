@@ -96,7 +96,7 @@ def _guest_ready(guest, family_names, guild, taken) -> bool:
 
 def _rosters(head, family, guest):
     tanks = [m for m in family if m.plays(guildrun.TANK)]
-    healers = [m for m in family if m.plays(guildrun.HEALER)]
+    healers = [m for m in family if guildrun.may_heal(m)]
     damage = [m for m in family if m.deals_damage()]
     for tank in tanks:
         for healer in healers:

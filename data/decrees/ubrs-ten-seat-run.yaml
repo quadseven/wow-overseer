@@ -1,7 +1,8 @@
-# Upper Blackrock Spire raid door: one guild's ten seats clear it (mod-overseer issue 1187). The family
-# is placed at the Spire approach and an order for the 'ubrs' raid keyword starts the run; the first
-# precondition witnesses the ten seats. The family must be level 56 or more, which both families are in
-# the template, so nothing is granted.
+# Upper Blackrock Spire: one guild's ten seats walk to the door, go in and clear it (mod-overseer issue 1187).
+# The ten and their roles are the line-up the bridge wrote on the realm for Grug's family: the five of the
+# family and five guild seats. They start at the mountain's meeting stone, about 115 yards from the Spire's door, so
+# the walk to it is part of the run. Nobody starts inside: no copy of the Spire is arranged.
+# Every seat is level 60 in the template, so nothing is granted.
 # Scope: the dungeon brain being accepted for the raid is worldserver log text. The module writes it as
 # "'<member>' is inside map 229 (run <id>) - issuing 'dc on' as '<issuer>': accepted" (229 is the Spire; the
 # line carries the map, not the `ubrs` keyword), and it is required at least once (wow-overseer issue 2767).
@@ -14,28 +15,92 @@ id: ubrs-ten-seat-run
 proves:
   - {repo: quadseven/mod-overseer, issue: 1187, criterion: "the order forms ten seats, walks the approach and enters; and every run started ends with a clear or a named reason, with no ASSERTION FAILED; the worldserver log shows dc on accepted for a member inside the Spire"}
 fix: {repo: quadseven/mod-overseer, commit: "6ed78a52f5ca6e6b73167b60fbf11e571bd70c22"}
-world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+needs: {repo: quadseven/mod-overseer, commit: "bcf003fe765247750174477df05ce36a5c293211", why: "before it a raid forms only when a game client is attached to its leader, and no client runs here"}
+world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 2h
 cast:
-  - who: family:grug
-    set: {alive: true, at: {creature: "Pyroguard Emberseer"}}
+  - who: Grug
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
     ceiling: "nothing granted but position"
-  - who: family:zug
-    set: {alive: true, at: {areatrigger: 1468}}
+  - who: Grog
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Og
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Ugga
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Bork
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Durga
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Embo
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Erg
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Stakk
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Totta
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
     ceiling: "nothing granted but position"
 arrange:
-  - group: {members: family:grug, leader: Grug}
-  - group: {members: family:zug, leader: Zug}
+  - group: {members: [Grug, Grog, Og, Ugga, Bork, Durga, Embo, Erg, Stakk, Totta], leader: Grug}
+  - raid_seats:
+      family: Grug
+      keyword: ubrs
+      seats:
+        - {who: Grug, role: tank}
+        - {who: Ugga, role: healer}
+        - {who: Embo, role: healer}
+        - {who: Bork, role: dps}
+        - {who: Grog, role: dps}
+        - {who: Og, role: dps}
+        - {who: Durga, role: dps}
+        - {who: Erg, role: dps}
+        - {who: Stakk, role: dps}
+        - {who: Totta, role: dps}
 act:
+  # The run reads its order from the head; on the realm the whole family carries it. The five are cast by name, so
+  # each is named here too: `family:grug` finds nobody in a cast that does not use it.
   - at: 0s
-    roster: {who: family:grug, job: "raid:ubrs"}
+    roster: {who: Grug, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Grog, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Og, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Ugga, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Bork, job: "raid:ubrs"}
 observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  # The template holds a Spire line-up for each family, so the count names Grug's.
   - name: ten-seats-were-written
     role: precondition
     when: start
     sql: |
-      SELECT COUNT(*) FROM overseer_raid_seat WHERE keyword = 'ubrs'
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Grug' AND keyword = 'ubrs'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 10"}
+  - name: no-seat-starts-at-the-door-or-inside
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.areatrigger a ON a.entry = 1468
+      WHERE c.guid IN (@cast) AND c.map = a.map
+        AND POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2) + POW(c.position_z - a.z, 2) >= 3600
     expect: {scalar: "= 10"}
   - name: raid-entered-the-spire
     role: precondition

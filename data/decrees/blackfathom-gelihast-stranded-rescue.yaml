@@ -40,7 +40,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 48 AND started_at >= @t0
+      WHERE map_id = 48 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The judge needs the core's own credited-encounter record when an instance is arranged.
   - name: encounter-credited
@@ -74,12 +74,12 @@ observe:
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 48 AND started_at >= @t0 AND state <> 'ended' AND last_progress_at <= DATE_SUB(NOW(), INTERVAL 20 MINUTE)
+      WHERE map_id = 48 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND state <> 'ended' AND last_progress_at <= DATE_SUB(NOW(), INTERVAL 20 MINUTE)
     expect: {rows: 0}
   - name: run-did-not-end-on-the-wait
     role: check
     when: end
     sql: |
       SELECT id, ended_reason FROM overseer_dungeon_run
-      WHERE map_id = 48 AND started_at >= @t0 AND ended_reason LIKE '%never%ready%'
+      WHERE map_id = 48 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND ended_reason LIKE '%never%ready%'
     expect: {rows: 0}

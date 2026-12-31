@@ -262,7 +262,7 @@ class Realm:
             if self.aim and self.mine
             else None
         )
-        return types.SimpleNamespace(holder=holder, abandon=lambda *a: None)
+        return types.SimpleNamespace(holder=holder, abandon=lambda *a, **k: None)
 
     def release(self, leader, aim):
         self.released.append(aim)

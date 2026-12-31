@@ -11,6 +11,8 @@
 # merge kept that disproven ID), so it never comes due again. This aimed-hunt
 # decree has no submission record, so it is due. The old file and its verdict
 # history are preserved untouched; only this new ID is published here.
+# Run again after #4975: before it the seed's cast login was a family to the campaign queue, which could take
+# the quest aim and the job, so an earlier verdict of this decree does not judge the fix.
 decree: v1
 id: study-of-the-elements-rock-quest-712-aimed-hunt
 proves:

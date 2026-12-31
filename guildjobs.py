@@ -142,6 +142,7 @@ import guildroute
 import guildrun
 import guildtrades
 import guineapig
+import headtrip
 import hearthcast
 import hunterpet
 import keep
@@ -463,6 +464,9 @@ POST_VALUE_MULT = 4
 SELL_MIN_STACKS = {MAINTENANCE: 4, SUMMONER: 6, RAIDER: 8}
 SELL_MIN_COPPER = 5000
 MAX_SALES = 12
+# What a raid seat's item plan sells on one trip (#3731). At MAX_SALES a full
+# seat left the vendor with 12 free places at best, and one dungeon filled them.
+SEAT_TRIP_SALES = 24
 # A quarter of the bag slots free or fewer: mod-playerbots stops looting what
 # does not stack past 80% full (loot_room_short).
 LOOT_ROOM_SHARE = (1, 4)
@@ -684,6 +688,10 @@ class Carried:
     # the holder has not been rewarded (bag_pressure.QUEST_NEEDED_SQL). A row
     # that does not say is kept: only an explicit False lets the stack go.
     quest_needed: bool = True
+    # What a destroy row must say beside the stack, as bag_pressure.
+    # destroy_command writes it: "allow:starter" for a grey quest starter,
+    # "allow:bound" with it for a bound piece. '' for every other stack.
+    destroy_flags: str = ""
 
     @property
     def material(self) -> str:
@@ -882,6 +890,9 @@ class Member:
     reagent_entries: frozenset = frozenset()
     # The bridge read this family in individual mode between runs.
     individual_class_walk: bool = False
+    # A family head on its class quest trip (headtrip.py): it makes the class step
+    # of any raid seat, not only the one between two runs.
+    class_trip: bool = False
     # Completed quest -> personal bank stacks missing from the bags (#4400).
     quest_withdrawals: dict = field(default_factory=dict)
     quest_banker: classquest.Spawn | None = None
@@ -1070,6 +1081,10 @@ class JobsPlan:
     # name -> the (skill, skill) each approved raid seat should hold
     # (guildtrades.py), whether or not it holds them yet.
     assigned: dict = field(default_factory=dict)
+
+
+# The refusal of a member another pass has on a walk; the bridge says which.
+ON_ANOTHER_WALK = "is already on another guild walk"
 
 
 def held_reason(plan, name) -> str:
@@ -1314,6 +1329,12 @@ PASSING_MOONGLADE_REASONS = frozenset(
 )
 
 
+# A level walk refused because the member was busy or dead judged neither the road nor
+# the hub: the planner asks again on the short clock (_step_row_wait), and the
+# shared retry gate does not count it (retry_passing, #3844).
+PASSING_LEVEL_REASONS = PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
+
+
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
     step whose first row is `source`: this pass's hearth asks again on the
@@ -1322,6 +1343,8 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) in ("hearth", POTION_LEAVE_ACTION):
         return PASSING_HEARTH_REASONS
+    if action_of(source) == guildlevel.ACTION:
+        return PASSING_LEVEL_REASONS
     if action_of(source) == classquest.MOONGLADE_ACTION:
         return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
@@ -1380,10 +1403,17 @@ SALE_WALK_ACTIONS = frozenset({"sell-walk", SEAT_SELL_ACTION + "-walk", "room-wa
 # another banker, with 293 minutes left. Sale walks join it (#4314) so a
 # fallback walk to a named own-side vendor spawn is not held by the refused
 # `walk-to-vendor any`.
+#
+# A quester's walks too (#2002): a hand-in to a creature of a world event that
+# was not running held the quester from every quest for six hours, again and
+# again. Its planner leaves the refused spawn itself (questers.left_spawns).
+# questers.WALK_ACTION, named here because questers imports this module.
+QUESTER_WALK_ACTION = "quester-walk"
 TARGETED_ACTIONS = frozenset(
     {
         classquest.ACTION,
         classquest.ACTION + "-walk",
+        QUESTER_WALK_ACTION,
         SEAT_BANK_ACTION + "-walk",
         guildlevel.ACTION,
     }
@@ -1413,6 +1443,44 @@ def retry_targeted(source) -> frozenset:
 
 
 ISLE_CLICK = "%s %d" % (classquest.USE_OBJECT, classquest.ISLE_ORB_ENTRY)
+
+
+def _about_the_place(status, reason) -> bool:
+    """Whether a row was refused for the road from where the member stood
+    (#4314). The spawn walks' sentence is not one: there the target itself lies
+    behind the other side's ground, and from a new place such a walk is refused
+    again nearly every time."""
+    return status in retrygate.FAILED and reason == VENDOR_OTHER_SIDE_REFUSAL
+
+
+def names_a_place(rows) -> bool:
+    """Whether any command log row was refused for the place it was asked from,
+    so the retry gate needs to know where the member stands."""
+    return any(
+        _about_the_place(r.get("status"), retrygate.tried(r).reason) for r in rows or ()
+    )
+
+
+def still_there(rows, place) -> list:
+    """The command log rows without the refusals of a place the member, now at
+    `place` (map, x, y), has left. Asked by the bridge and by the plan before
+    `retry_hold`. A place not known, on either side, leaves the row in."""
+    return [
+        r
+        for r in rows or ()
+        if not (
+            _about_the_place(r.get("status"), retrygate.tried(r).reason)
+            and retrygate.left_place(r.get("result"), place)
+        )
+    ]
+
+
+def _place_of(member):
+    """(map, x, y) of a member, None when its position was not read."""
+    spot = tuple(getattr(member, part, None) for part in ("map_id", "x", "y"))
+    if None in spot:
+        return None
+    return int(spot[0]), float(spot[1]), float(spot[2])
 
 
 def retry_hold(source, command, rows):
@@ -1489,7 +1557,7 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
         r.action == guildlevel.ACTION
         and r.status == "error"
         and r.retryable
-        and (r.refusal or r.reason) in PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
+        and (r.refusal or r.reason) in PASSING_LEVEL_REASONS
     ):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     if r.action == "collect" and not r.walk and _refused_for_room(r):
@@ -4095,9 +4163,10 @@ def rotation_start(now, limit, cycle_seconds) -> int:
 
 
 def supply_healers(members) -> tuple:
-    """(raid seats, others): the names of the healers among `members`. A group
-    waits for its healer's mana before every pull, so their food vendor reads
-    go first (test_supply_healers_first)."""
+    """(raid seats, others, raid seats that drink): the names of the healers
+    among `members`, then of the approved seats a raid waits for just as long. A
+    group waits for its healer's mana before every pull, so their food vendor
+    reads go first (test_supply_healers_first)."""
     healers = [
         m
         for m in members
@@ -4106,6 +4175,7 @@ def supply_healers(members) -> tuple:
     return (
         tuple(m.name for m in healers if m.role == RAIDER),
         tuple(m.name for m in healers if m.role != RAIDER),
+        tuple(m.name for m in members if restsupply.raid_drinker(m)),
     )
 
 
@@ -4249,9 +4319,12 @@ def policy_allows(member, stack) -> bool:
     return int(stack.guid) in allowed
 
 
-def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
+def vendor_stacks(
+    member, kept, protected=frozenset(), allow=None, most=MAX_SALES
+) -> list:
     """The stacks this member sells at the counter, priciest first, at most
-    MAX_SALES: every one vendorsale lets go that overseer_keep does not hold.
+    `most` (None: all): every one vendorsale lets go that overseer_keep does
+    not hold.
 
     `allow(stack)`, when given, is asked before the MAX_SALES cut: a stack it
     refuses is left out, so the cut keeps the stacks a sell row can be written
@@ -4292,7 +4365,7 @@ def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     return sorted(
         own,
         key=lambda c: (-int(c.sell_price) * int(c.count), int(c.guid)),
-    )[:MAX_SALES]
+    )[:most]
 
 
 def _junk(member, kept) -> list:
@@ -5447,6 +5520,20 @@ def _lead_reagent_buy(rows, buys):
     )
 
 
+def reagent_vendor_yards(member) -> float:
+    """How far `member` looks for a vendor of its class reagents.
+
+    Most are sold in the capitals and a few towns, so an approved raid seat at
+    level 60 looks as far as a family's mage walks for its runes: it is seldom
+    nearer, and the raid needs what it buys there. Anybody else looks as far as
+    for gear."""
+    if member.name in restsupply.RAID_SEATS and (
+        int(member.level or 0) >= restsupply.RAID_LEVEL
+    ):
+        return classreagents.OWN_WALK_YARDS
+    return GUILD_GEAR_VENDOR_YARDS
+
+
 def class_reagents_step(member, offer, cap, kept=None, spell_reagents=None):
     """(step or None, note): a member short of class reagents for known
     spells walks to a friendly vendor in reach, sells its junk there and buys
@@ -5906,12 +5993,16 @@ def loot_room_short(member) -> bool:
     return int(free) * LOOT_ROOM_SHARE[1] <= int(slots) * LOOT_ROOM_SHARE[0]
 
 
-def _vendor_other_side_refused(name: str, action: str, recent) -> bool:
-    """Whether `name`'s newest sale walk for `action` was refused because the
+def _vendor_other_side_refused(
+    member: Member, action: str, recent, anywhere: bool = False
+) -> bool:
+    """Whether `member`'s newest sale walk for `action` was refused because the
     nearest vendor crossed the other side's ground, with no newer served sale
-    or walk since (#4314)."""
+    or walk since (#4314). A refusal of a place it has left does not count,
+    unless `anywhere`."""
     if action not in SALE_FALLBACK_ACTIONS:
         return False
+    name, place = member.name, None if anywhere else _place_of(member)
     rows = sorted(
         (
             r
@@ -5925,7 +6016,11 @@ def _vendor_other_side_refused(name: str, action: str, recent) -> bool:
     for r in rows:
         if r.status not in retrygate.FAILED:
             return False
-        if _is_walk_row(r) and (r.refusal or r.reason) == VENDOR_OTHER_SIDE_REFUSAL:
+        if (
+            _is_walk_row(r)
+            and _about_the_place(r.status, r.refusal or r.reason)
+            and not retrygate.left_place(r.result, place)
+        ):
             return True
     return False
 
@@ -5979,8 +6074,9 @@ def _sale_cooling(member: Member, action: str, recent) -> bool:
     walk row of `action` is the other-side refusal itself or a spawn refusal
     (so the fallback moves on to the next vendor or hearth), while any other
     failure (combat, realm full, held by another verb) keeps the ordinary
-    cooldown (#4314)."""
-    if _vendor_other_side_refused(member.name, action, recent):
+    cooldown (#4314). So does one refused at a place the member has left: it
+    is asked again from the new place at once."""
+    if _vendor_other_side_refused(member, action, recent, anywhere=True):
         newest = _newest_sale_walk_reason(member.name, action, recent)
         if newest in VENDOR_TARGET_REFUSALS:
             return False
@@ -6002,7 +6098,7 @@ def needs_vendor_fallback(member: Member, recent) -> bool:
     if not _sale_fallback_eligible(member) or member.map_id is None:
         return False
     return bool(_stalled_vendors(member.name, recent)) or any(
-        _vendor_other_side_refused(member.name, action, recent)
+        _vendor_other_side_refused(member, action, recent)
         for action in SALE_FALLBACK_ACTIONS
     )
 
@@ -6034,13 +6130,15 @@ def _refused_vendor_spawns(name: str, recent) -> frozenset:
 
 def _fallback_vendor_spot(member: Member, recent, cap) -> Spot | None:
     """Nearest unrefused vendor spawn of `member`'s own side (or neutral) on
-    its current continent within `cap` yards, or None (#4314)."""
+    its current continent within `cap` yards, or None (#4314). A vendor whose
+    road rests after a walk that failed from here (_failed_road) is passed over:
+    the step would be held for hours, and another vendor never asked (#3731)."""
     if member.map_id is None or member.x is None or member.y is None:
         return None
     refused = _refused_vendor_spawns(member.name, recent) | _stalled_vendors(
         member.name, recent
     )
-    best, best_yards = None, None
+    open_to_it = []
     for spot in getattr(member, "vendors", ()) or ():
         if int(spot.map_id) != int(member.map_id):
             continue
@@ -6049,9 +6147,12 @@ def _fallback_vendor_spot(member: Member, recent, cap) -> Spot | None:
         if not situation.deals_with(spot.enemy_group, member.race):
             continue
         yards = math.hypot(float(member.x) - spot.x, float(member.y) - spot.y)
-        if yards <= float(cap) and (best_yards is None or yards < best_yards):
-            best, best_yards = spot, yards
-    return best
+        if yards <= float(cap):
+            open_to_it.append((yards, spot))
+    for _yards_off, spot in sorted(open_to_it, key=lambda pair: pair[0]):
+        if not _failed_road(member, (spot.command + _cap_word(cap),), recent):
+            return spot
+    return None
 
 
 def _to_vendor_spot(member: Member, action: str, step, spot: Spot, cap):
@@ -6087,7 +6188,7 @@ def _sale_vendor_fallback(member: Member, action: str, step, recent, cap):
     """
     if step is None:
         return step
-    if not _vendor_other_side_refused(member.name, action, recent):
+    if not _vendor_other_side_refused(member, action, recent):
         return _past_the_stalled_vendor(member, action, step, recent, cap)
     if not _sale_fallback_eligible(member):
         return None
@@ -6198,7 +6299,8 @@ def _seat_sell_step(m, kept, cap, recent=()):
     a stack to sell (vendor_stacks also carries the ordinary junk, which the
     ordinary sale rungs ask on their own clock)."""
     planned = {int(c.guid) for c in m.plan_sales or ()}
-    stacks = [c for c in vendor_stacks(m, kept) if int(c.guid) in planned]
+    stacks = [c for c in vendor_stacks(m, kept, most=None) if int(c.guid) in planned]
+    stacks = stacks[:SEAT_TRIP_SALES]
     if not stacks:
         return None
     rows = tuple(
@@ -6430,16 +6532,30 @@ def muster_fire_steps(members, recent, busy, cap) -> list:
 # vendor may lie farther from the raid's door than the seat does.
 MUSTER_SALE_YARDS = 800.0
 MUSTER_SALE_BACK_YARDS = 500.0
+# A family's stand-in guest makes the same trip (#2117), with the family's head
+# in the door's place and this many minutes between two trips.
+GUEST_SALE_EVERY = 60.0
+# A guest's walk that did not arrive says where the guest stood, and it moves on
+# with its family: that trip counts for this many minutes only.
+GUEST_SALE_RETRY = 15.0
+# A member who follows a group is let through by the world to any vendor that
+# buys, at this many free slots or fewer, and to no vendor by name
+# (mod-overseer#1395). So its trip takes that walk, with the world's own near
+# limit, which a cap of MUSTER_SALE_YARDS leaves in force.
+FOLLOWER_SALE_FLOOR = 1
 
 
 @dataclass(frozen=True)
 class Muster:
-    """One waiting Molten Core muster, for the sale trips of its seats."""
+    """One waiting Molten Core muster, for the sale trips of its seats, or one
+    stand-in guest beside its family (bridge._standin_guest_sales)."""
 
     sellers: frozenset  # raidmuster.may_sell
     door: tuple  # (map, x, y)
     minutes: float  # since the muster began
     vendors: tuple = ()  # Spot per vendor on the door's continent
+    below: int = SEAT_BAG_FLOOR  # the trip is for fewer free slots than this
+    retry: float | None = None  # how long a walk that did not arrive counts
 
 
 def _muster_vendor(m, muster, recent):
@@ -6453,14 +6569,17 @@ def _muster_vendor(m, muster, recent):
     return _fallback_vendor_spot(replace(m, vendors=near), recent, MUSTER_SALE_YARDS)
 
 
-def _sold_in_muster(name, minutes, recent) -> bool:
+def _sold_in_muster(name, muster, recent) -> bool:
     """Whether the seat made its trip since the muster began. A walk refused at
-    once for a passing reason was no trip."""
+    once for a passing reason was no trip, and one that did not arrive counts
+    for `muster.retry` minutes where that is set."""
+    failed = muster.minutes if muster.retry is None else muster.retry
     return any(
         r.name == name
         and r.action in SALE_FALLBACK_ACTIONS
         and _is_walk_row(r)
-        and int(r.age_minutes) <= float(minutes)
+        and int(r.age_minutes)
+        <= float(failed if r.status in ("error", "unchanged") else muster.minutes)
         and not (
             r.status == "error" and (r.refusal or r.reason) in PASSING_SALE_REASONS
         )
@@ -6479,16 +6598,21 @@ def muster_sale_steps(members, musters, kept, recent, cap) -> tuple:
         muster = next((q for q in musters or () if m.name in q.sellers), None)
         if muster is None or m.role != RAIDER or m.flying or not _can_go_to_town(m):
             continue
-        if int(m.free_slots) >= SEAT_BAG_FLOOR or _walk_in_flight(m.name, recent):
+        if int(m.free_slots) >= muster.below or _walk_in_flight(m.name, recent):
             continue
-        if _sold_in_muster(m.name, muster.minutes, recent):
+        if _sold_in_muster(m.name, muster, recent):
             continue
         step = _seat_sell_step(m, kept, cap, ())
         if step is None or len(step.rows) < SEAT_DUE_MIN_SALES:
             continue
         spot = _muster_vendor(m, muster, recent)
-        if spot is not None:
+        if spot is None:
+            continue
+        if not m.follows:
             steps.append(_to_vendor_spot(m, SEAT_SELL_ACTION, step, spot, cap))
+        elif int(m.free_slots) <= FOLLOWER_SALE_FLOOR:
+            near = _seat_sell_step(m, kept, min(float(cap), MUSTER_SALE_YARDS), ())
+            steps.append(near)
     return tuple(steps)
 
 
@@ -6548,12 +6672,23 @@ def _seat_destroy_step(m, kept, recent=()):
             m.name,
             len(stacks),
             SEAT_DESTROY_WHY,
-            ", ".join("%s x%d" % (c.name or c.entry, int(c.count)) for c in stacks),
+            ", ".join(
+                "%s x%d%s"
+                % (
+                    c.name or c.entry,
+                    int(c.count),
+                    " (starts a quest far below its level)" if c.destroy_flags else "",
+                )
+                for c in stacks
+            ),
         ),
         rows=tuple(
             guildcorps.Row(
                 "sell",
-                "destroy guid:%d count:%d" % (int(c.guid), int(c.count)),
+                (
+                    "destroy guid:%d count:%d %s"
+                    % (int(c.guid), int(c.count), c.destroy_flags)
+                ).rstrip(),
                 "",
                 source_for(SEAT_DESTROY_ACTION, m.name),
             )
@@ -7656,10 +7791,17 @@ def _plan_ordered_member(member, inputs, state):
             loop=_offer_for(inputs.loops, member.name),
             avoid_zones=_member_value(inputs.avoided, member.name, ()),
             boats=state.boats,
+            hunts=_trip_hunts(member, inputs),
         )
         return
     if member.role in (MAINTENANCE, SUMMONER, RAIDER):
         _plan_roster_member(member, inputs, state)
+
+
+def _trip_hunts(member, inputs):
+    """The hunts' clock for a head on its class quest trip (headtrip.py); between
+    two runs no family member hunts, so any other has none."""
+    return inputs.hunts if member.class_trip else None
 
 
 def _plan_unassigned_escape(member, inputs, state) -> bool:
@@ -8095,10 +8237,19 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
         started, allowance = _allowance(
             step, state.counters, inputs.per_guild, inputs.loops
         )
-    started[member.guild] = started.get(member.guild, 0) + 1
+    step = _spend_turn(member, step, started)
     state.busy.add(member.name)
     state.steps.append(step)
     _count_focus(state.tally, member, step, inputs.fields)
+
+
+def _spend_turn(member, step, started):
+    """The step as it starts, its turn counted in `started`. One that waits for
+    a landing walks later: it takes no turn from a seat on the ground."""
+    if member.flying and _waits_for_landing(step):
+        return replace(step, lands_first=True)
+    started[member.guild] = started.get(member.guild, 0) + 1
+    return step
 
 
 def _step_instead(member, refused, started, allowance, spent, inputs, state):
@@ -8385,6 +8536,7 @@ def _plan_family_class_member(
     avoid_zones=(),
     *,
     boats,
+    hunts=None,
 ) -> None:
     """Plan an idle family member's class step in the shared fair order.
 
@@ -8419,7 +8571,7 @@ def _plan_family_class_member(
         classes,
         recent,
         cap,
-        None,
+        hunts,
         now,
         far,
         kept,
@@ -8441,14 +8593,18 @@ def _plan_family_class_member(
         log_riding_hold(m, family_riding_hold(m, recent))
         mount()
         return
-    gap_hold = familyclass.holds(m, step.move, recent)
+    gap_hold = "" if m.class_trip else familyclass.holds(m, step.move, recent)
     log_riding_hold(m, ("class_step_first", "gap_hold")[bool(gap_hold)])
     if gap_hold:
         class_holds[m.name] = _class_hold_reason(m.name, gap_hold)
         _release_slots(m.name, far, None)
         mount()
         return
-    unsafe = familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+    unsafe = (
+        ""
+        if m.class_trip
+        else familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+    )
     if boats.slots.rations(step):
         why = _queue_class_boat(m, step, recent, boats, busy, unsafe)
         if why:
@@ -8732,7 +8888,7 @@ def _class_hold_for_member(member, owed, busy, planned, notes, recent):
     if unavailable:
         return unavailable
     if busy:
-        return "the member is already on another guild walk"
+        return "the member " + ON_ANOTHER_WALK
     if owed.blocker:
         return owed.said or owed.blocker
     return _class_hold_context(member, planned, notes, recent)
@@ -9914,31 +10070,33 @@ def _bag_first(member, recovery, recent, far):
     return recovery.step
 
 
-def _healer_drink_first(m, recent, cap, kept, supply, book, crafters, master):
-    """The drink of a healer that carries none, ahead of its bag loop, or None.
+def _drink_first(m, recent, cap, kept, supply, book, crafters, master):
+    """The drink of a healer that carries none, or of a raid seat that is short
+    of it (restsupply.low_drink, #2571), ahead of its bag loop, or None.
 
     The bag loop stands ahead of the food rung, so a healer that always had
     something to sell sold at every turn and went into its group dry, and a
     group waits for its healer's mana before every pull. With no slot free the
     bags still come first, and after a try the supply cooldown gives the bag
     loop its turn."""
-    if (
-        m.free_slots is None
-        or int(m.free_slots) <= 0
-        or m.drink is None
-        or int(m.drink) > 0
-        or not raidroles.fits_seat(m.class_id, m.tree, raidroles.SEAT_HEALER)
-    ):
+    if m.free_slots is None or int(m.free_slots) <= 0 or m.drink is None:
+        return None
+    if restsupply.raid_drinker(m):
+        short = int(m.drink) < restsupply.low_drink(m)
+    else:
+        healer = raidroles.fits_seat(m.class_id, m.tree, raidroles.SEAT_HEALER)
+        short = healer and int(m.drink) <= 0
+    if not short:
         return None
     return _supply_first(m, supply, recent, cap, kept, book, crafters, master)[0]
 
 
 def _capacity_first(m, bag, kept, recent, cap, far, rations):
-    """A due bag step, else a dry healer's drink (`rations`: what
-    _healer_drink_first reads), else a raid seat's bag loop (#2609)."""
+    """A due bag step, else the drink of a dry healer or a raid seat short of it (`rations`: what
+    _drink_first reads), else a raid seat's bag loop (#2609)."""
     return (
         _bag_first(m, bag, recent, far)
-        or _healer_drink_first(m, recent, cap, kept, *rations)
+        or _drink_first(m, recent, cap, kept, *rations)
         or seat_loop_first(m, kept, recent, cap)
     )
 
@@ -11148,13 +11306,54 @@ LOOP_HEARTH_WALK_RETRY_SECONDS = 30
 LOOP_HEARTH_WALK_HELD = "character is held by another verb"
 
 
-def is_loop_hearth_walk(step, row) -> bool:
-    """Whether row is the onward level walk in a death-loop hearth step."""
+# THE WORLDSERVER HOLDS A MEMBER LONG AFTER ITS DEATH (#3844), far past the retries
+# above: of all walks asked in the twelve minutes after a death most were refused for
+# it, and none later than this. The walk on is written seconds after the hearth, so it
+# meets that hold, and nobody asked again.
+HOLD_AFTER_DEATH_SECONDS = 960
+
+
+def hold_after_death_left(ago) -> float:
+    """Seconds until no hold of its last death, `ago` seconds back, is left."""
+    return 0.0 if ago is None else max(0.0, HOLD_AFTER_DEATH_SECONDS - float(ago))
+
+
+# A held member stands still, so one that has moved this far is held no more, or was
+# refused with the same words for the ground under it: the walk is asked at once.
+HOLD_MOVED_YARDS = 40.0
+
+
+def refused_at(result):
+    """(map, x, y) a walk was refused at, from its row's result, or None."""
+    try:
+        said = json.loads(result or "{}")
+        return int(said["map"]), float(said["from"]["x"]), float(said["from"]["y"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def has_moved(was, now) -> bool:
+    """Whether a member stands elsewhere than where its walk was refused. Either
+    place unread is no."""
+    if was is None or now is None:
+        return False
+    return was[0] != now[0] or math.dist(was[1:], now[1:]) > HOLD_MOVED_YARDS
+
+
+def is_onward_walk(step, row) -> bool:
+    """Whether row is the level walk on in a hearth step, a death loop's or the
+    way out's."""
     return (
         getattr(step, "action", "") == "hearth"
-        and LOOP_HEARTH_ERRAND in str(getattr(step, "said", ""))
         and str(getattr(row, "source", "")).startswith("guildjobs:level:")
         and str(getattr(row, "command", "")).startswith("walk-to-spawn ")
+    )
+
+
+def is_loop_hearth_walk(step, row) -> bool:
+    """Whether row is the onward level walk in a death-loop hearth step."""
+    return is_onward_walk(step, row) and LOOP_HEARTH_ERRAND in str(
+        getattr(step, "said", "")
     )
 
 
@@ -12262,7 +12461,7 @@ def _gate_line(m, step, recent) -> str:
     """The retry gate's line for the step's first source, whoever planned it
     (retry_held), "" when the gate lets it go."""
     source, command = retrygate.first_source(step), retrygate.first_command(step)
-    rows = _gate_rows(m.name, source, command, recent)
+    rows = still_there(_gate_rows(m.name, source, command, recent), _place_of(m))
     if not rows or (not retry_targeted(source) and rows[0]["command"] != command):
         return ""
     hold = retry_hold(source, command, rows)
@@ -12274,7 +12473,7 @@ def bridge_hold(m, step, recent):
     own rule (retry_hold) on the same rows, read from this pass's recent
     ones."""
     source, command = retrygate.first_source(step), retrygate.first_command(step)
-    rows = _gate_rows(m.name, source, command, recent)
+    rows = still_there(_gate_rows(m.name, source, command, recent), _place_of(m))
     return retry_hold(source, command, rows)
 
 
@@ -12319,14 +12518,30 @@ _FAILED_ROAD_REASONS = frozenset(
 
 
 def _failed_road_note(m, step, walks, recent) -> str:
-    """Back off a long spawn walk from the same approach after a real failure.
+    """The plan note for a road that rests (_failed_road), "" when none does."""
+    road = _failed_road(m, walks, recent)
+    if road is None:
+        return ""
+    left, why = road
+    return "%s leaves %s for %d more minute%s after a walk from nearby: %s" % (
+        m.name,
+        step.goal or "the spawn",
+        left,
+        "" if left == 1 else "s",
+        why,
+    )
+
+
+def _failed_road(m, walks, recent) -> tuple | None:
+    """(minutes left, reason): back off a long spawn walk from the same approach
+    after a real failure; None when none of `walks` rests.
 
     An arrival clears the evidence for that spawn. Nearby work, a different
     starting area, and transient refusals do not inherit a failed road's wait.
     """
     targets = {_walk_spawn_key(c) for c in walks if _far_walk_command(c)} - {None}
     if not targets or m.map_id is None or None in (m.x, m.y, m.z):
-        return ""
+        return None
     at = (m.x, m.y, m.z)
     near = guildroute.TRAINER_WALK_YARDS
     history = (
@@ -12348,15 +12563,8 @@ def _failed_road_note(m, step, walks, recent) -> str:
             continue
         map_id, origin, goal = r.walk_route
         if map_id == m.map_id and math.dist(at, origin) <= near < math.dist(at, goal):
-            left = _FAILED_ROAD_MINUTES - r.end_age
-            return "%s leaves %s for %d more minute%s after a walk from nearby: %s" % (
-                m.name,
-                step.goal or "the spawn",
-                left,
-                "" if left == 1 else "s",
-                r.reason,
-            )
-    return ""
+            return _FAILED_ROAD_MINUTES - r.end_age, r.reason
+    return None
 
 
 def job_walk_held(m, step, recent, loop=None) -> str:
@@ -14554,7 +14762,7 @@ def class_step(
             step, doing, why = bh
             return step, doing, _join(note, why)
         return None, "", note
-    if m.role == FAMILY:
+    if m.role == FAMILY and not m.class_trip:
         # A roster family member takes only a class step it can make in the gap
         # between two runs (familyclass.py, #2336).
         held = familyclass.holds(m, move, recent)
@@ -14584,6 +14792,19 @@ def class_step(
         # orders beside the rows (steps.py, shadow mode).
         step = replace(step, move=move)
     return step, doing, note
+
+
+def class_move_need(m, book, recent, now=0.0) -> str:
+    """What the next class quest move of `m` asks for (headtrip.py): NONE, a STEP on
+    the ground it stands on, or to SAIL to another continent. A move behind an orb
+    or a wall is no trip. UNREAD for a member whose place is not read: an unread
+    pass ends no trip."""
+    if book is None or m.map_id is None or m.x is None or m.y is None:
+        return headtrip.UNREAD
+    move, _blocked = _class_move(with_recent_takes(m, recent), book, recent, None, now)
+    if move is None or move.kind in (classquest.ISLE_ORB, classquest.BLOCKED):
+        return headtrip.NONE
+    return headtrip.SAIL if move.kind == classquest.CROSS else headtrip.STEP
 
 
 def class_move_spot(m, book, recent, now=0.0):
@@ -16609,6 +16830,33 @@ def hearth_asks_again(command) -> bool:
     return str(command or "").strip() in ("recall", "use")
 
 
+# A MEMBER WHOSE FEET DO NOT STOP HAS NO GAP TO WAIT FOR (#3844): after this many
+# "moving" in a row the asking ends, and the next pass asks again.
+MOVING_IN_A_ROW = 3
+
+
+# A HEARTH REFUSED AS MOVING IS ON ITS WAY (#3844). The worldserver holds the member
+# for it, and the hold casts the stone itself some ten seconds later. No row says so:
+# the next ask met "already casting", which was that cast, or a stone on cooldown
+# reported as "moving", and the step let go of a member that was home, with the walk
+# on still unwritten. So after such an answer the step waits this long, the hold, the
+# cast and the landing, and reads where the member stands before it asks again. Such
+# a member landed 27 to 30 seconds after its row; the snapshot follows a little later.
+HOLD_CASTS_SECONDS = 40.0
+
+
+def hold_casts(moving: int, detail) -> bool:
+    """Whether the worldserver's hold is about to cast the refused hearth, or
+    does: "moving", or "already casting" after a "moving" of the same step."""
+    said = str(detail or "")
+    return "is moving" in said or (moving > 0 and "already casting" in said)
+
+
+def moving_run(count: int, detail) -> int:
+    """`count` with this answer: one more "moving" in a row, or none."""
+    return count + 1 if "is moving" in str(detail or "") else 0
+
+
 def is_recall_row(command) -> bool:
     """Whether a corps row is the stranded knight's `hearth recall`."""
     return str(command or "").strip() == "recall"
@@ -16649,6 +16897,17 @@ def _leaves_the_spot(step) -> bool:
     return step is not None and (bool(_step_walks(step)) or _rides_across(step))
 
 
+def _waits_for_landing(step) -> bool:
+    """Whether a member on a flight path starts this step and walks once it lands:
+    a raid seat's planned sale (#3731).
+
+    A member left to itself takes one long flight after another, and is on the
+    ground for a few minutes between two. A pass that comes every few minutes
+    found the same full seats in the air each time, and they sold nothing for
+    hours."""
+    return step.action == SEAT_SELL_ACTION and step.walk is not None
+
+
 def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     if not m.online:
         return "%s is offline" % m.name
@@ -16657,10 +16916,10 @@ def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     # stranded knight fights almost without a pause.
     if m.in_combat and not (_is_recall(step) or _is_loop_hearth(step)):
         return "%s is in combat" % m.name
-    if m.flying and _leaves_the_spot(step):
+    if m.flying and _leaves_the_spot(step) and not _waits_for_landing(step):
         return "%s is on a flight path" % m.name
     if m.name in busy:
-        return "%s is already on another guild walk" % m.name
+        return "%s %s" % (m.name, ON_ANOTHER_WALK)
     if started.get(m.guild, 0) >= int(per_guild):
         return "%s waits: %d guild job steps per guild per pass" % (
             m.name,

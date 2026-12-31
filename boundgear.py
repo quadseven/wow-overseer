@@ -78,6 +78,15 @@ def _kind_hold(fire: int, itemset: int, row: dict, book) -> str:
     return _suffix_hold(row, book)
 
 
+def special(row: dict, book=None) -> bool:
+    """Fire gear, a set piece, or a piece whose facts say neither yes nor no: it
+    is kept for more than the spec it is scored by."""
+    fire, itemset = _int(row.get("fire_res")), _int(row.get("itemset"))
+    if fire is None or itemset is None:
+        return True
+    return bool(_kind_hold(fire, itemset, row, book))
+
+
 def other_specs(wearer) -> tuple:
     """The holder as each other spec of its class."""
     prefix = gearscore.class_prefix(guildrun.raidroles_class_name(wearer.class_id))
@@ -133,6 +142,16 @@ def _rivals(row: dict, worn) -> list:
         group = equipscore.SINGLE.get(kind) or equipscore.PAIRS.get(kind)
         slots = {s for s, name in equipscore.WORN_GROUP.items() if name == group}
     return [w for w in worn if _int(w.get("equipment_slot")) in slots]
+
+
+def newer_than_worn(row: dict, worn) -> bool:
+    """Is `row` of a higher item level than a worn piece it would take the place
+    of, or is there none? An unread level counts as higher."""
+    level = _int(row.get("item_level"))
+    rivals = [_int(w.get("item_level")) for w in _rivals(row, worn)]
+    if level is None or None in rivals:
+        return True
+    return not rivals or level > min(rivals)
 
 
 def _blue_hold(row: dict, wearer, worn, book) -> str:

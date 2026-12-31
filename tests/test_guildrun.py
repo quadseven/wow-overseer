@@ -1409,9 +1409,8 @@ class TheCompositions(unittest.TestCase):
         self.assertEqual(len({frozenset(c.names) for c in comps}), len(comps))
         self.assertLessEqual(len(comps), guildrun.MAX_OPTIONS)
 
-    def test_a_restoration_shaman_heals_only_when_nobody_else_can(self):
-        """Its bot hardly heals (#2422), and the name put it first: "Bluk"
-        stands before "Healy" in the alphabet, at the higher level too."""
+    def test_a_restoration_shaman_takes_no_healer_seat(self):
+        """Its bot hardly heals (#2422), so a group waits for another healer."""
         shaman = member("Bluk", 20, SHAMAN, talent_spells=RESTORATION_TALENT)
         self.assertTrue(shaman.plays(guildrun.HEALER))
         band = cave_band()
@@ -1419,25 +1418,26 @@ class TheCompositions(unittest.TestCase):
             {c.healer.name for c in guildrun.compositions([shaman] + band)},
             {"Healy", "Pally"},
         )
-        one_priest = [m for m in band if m.name != "Pally"]
-        self.assertEqual(
-            {c.healer.name for c in guildrun.compositions([shaman] + one_priest)},
-            {"Healy"},
-        )
         nobody = [m for m in band if m.name not in ("Healy", "Pally")]
-        self.assertEqual(
-            {c.healer.name for c in guildrun.compositions([shaman] + nobody)},
-            {"Bluk"},
-        )
+        self.assertEqual(guildrun.compositions([shaman] + nobody), [])
 
-    def test_a_healer_who_may_not_go_does_not_keep_the_shaman_out(self):
+    def test_a_healer_who_may_not_go_does_not_let_the_shaman_in(self):
         shaman = member("Bluk", 20, SHAMAN, talent_spells=RESTORATION_TALENT)
         band = [m for m in cave_band() if m.name != "Pally"]
         with mock.patch.object(
             guildrun, "covered", side_effect=lambda m: m.name != "Healy"
         ):
-            comps = guildrun.compositions([shaman] + band)
-        self.assertEqual({c.healer.name for c in comps}, {"Bluk"})
+            self.assertEqual(guildrun.compositions([shaman] + band), [])
+
+    def test_a_shaman_still_goes_as_a_damage_dealer(self):
+        """Only the healer seat is shut: the class fills a damage seat as before."""
+        shaman = member("Zapp", 20, SHAMAN)
+        seats = guildrun.compositions(cave_band())[0]
+        comps = guildrun.compositions(
+            [seats.tank, seats.healer, *seats.dps[:2], shaman]
+        )
+        self.assertTrue(comps)
+        self.assertIn("Zapp", {m.name for m in comps[0].dps})
 
     def test_no_healer_no_group(self):
         crowd = [m for m in cave_band() if m.class_id not in (PRIEST, PALADIN)]

@@ -27,6 +27,9 @@ WHAT THIS DECIDES, per family, on the campaign queue's own cycle:
     itself has its turn and then gives way (campaignplan.yielding_entry,
     #4714): the step ends it between runs, and the planner chooses again after
     the walk.
+  * The town slot rests the walk to Lothos: it was given up and is not asked
+    for again yet. The planner has the family back and no entry is ended for
+    it; the walk is tried again when the rest is over.
   * Otherwise the step is the family's: the planner is held so it does not
     queue the next dungeon over the walk; the leader is aimed at the ground
     Lothos stands on, through the town slot; and each member standing within REACH_YARDS
@@ -200,6 +203,7 @@ class Facts:
     due: bool = False  # campaignplan.due has a reason: the queue ran out
     yields: int = 0  # the overseer's own entry this walk may end (#4714)
     recent: frozenset = field(default_factory=frozenset)  # (name, command)
+    resting: frozenset = frozenset()  # aims the town slot refuses the walk now
 
 
 def race_admitted(races_mask: int, race: int) -> bool:
@@ -366,6 +370,33 @@ def _not_now(facts: Facts, members: tuple, needing: list, idle_jobs) -> Step | N
     return None
 
 
+def _way(facts: Facts, members: tuple) -> tuple:
+    """(yards from the leader to Lothos or None, the aim that walks him there)."""
+    leader = next((m for m in members if m.name == facts.leader), None)
+    far = yards(leader, facts.spawn) if leader else None
+    near = far is not None and far <= HOP_YARDS
+    return far, (travel.ground_aim(*facts.spawn) or "") if near else WAY_AIM
+
+
+def _rests(facts: Facts, members: tuple, needing: list, found: Step) -> Step:
+    """`found`, or the wait that holds nobody while its walk may not go.
+
+    Holding the planner for a walk the town slot refuses left the family with
+    neither the walk nor a dungeon until the hold ran out. A family that
+    stands at Lothos, or has a row to write there, needs no walk.
+    """
+    if not found.hold_planner or found.rows or found.release:
+        return found
+    if _way(facts, members)[1] not in facts.resting:
+        return found
+    return Step(
+        WAIT,
+        "%s need%s Lothos Riftwaker, but the walk there could not land and "
+        "rests; the planner goes on until it is tried again"
+        % (_names(needing), _s(needing)),
+    )
+
+
 def _go(facts: Facts, members: tuple, ready: list) -> Step:
     """The walk, and the rows for the members standing at Lothos."""
     needing = [m for m, _ in ready]
@@ -375,11 +406,8 @@ def _go(facts: Facts, members: tuple, ready: list) -> Step:
         for m, said in wanted
         if in_reach(m, facts.spawn) and (m.name, said) not in facts.recent
     )
-    leader = next((m for m in members if m.name == facts.leader), None)
-    far = yards(leader, facts.spawn) if leader else None
+    far, point = _way(facts, members)
     at_lothos = far is not None and far <= BESIDE_YARDS
-    near = far is not None and far <= HOP_YARDS
-    point = (travel.ground_aim(*facts.spawn) or "") if near else WAY_AIM
     if rows:
         line = "at Lothos Riftwaker: %s" % "; ".join("%s %s" % r for r in rows)
     elif at_lothos:
@@ -435,6 +463,7 @@ def step(facts: Facts, idle_jobs=("", "quest")) -> Step:
         return Step(WAIT, "Lothos Riftwaker has no spawn in the world database")
     needing = [m for m, _ in ready]
     found = _not_now(facts, members, needing, idle_jobs) or _go(facts, members, ready)
+    found = _rests(facts, members, needing, found)
     if found.hold_planner:
         found = replace(found, finish=_entry_to_end(facts))
     return _with_note(found, blocked)

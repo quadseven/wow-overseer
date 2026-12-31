@@ -125,6 +125,8 @@ class Pass:
         self.crossings = ()
         # The crossing rows open on the realm; None is a count not read.
         self.open_crossings = None
+        # The members of the guild runs queued or inside.
+        self.in_runs = ()
         self.tried = ()
         self.started, self.recorded, self.shared, self.asked = [], [], [], []
         self.self = types.SimpleNamespace(
@@ -205,6 +207,7 @@ class Pass:
                 _fetch_quester_facts=self._facts,
                 _crossings_open=lambda: self.open_crossings,
                 _crossings_held=dict,
+                _active_guild_run_names=lambda: list(self.in_runs),
                 _fetch_quester_death_facts=self._death_facts,
                 _roster_aims=self._roster_aims,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
@@ -250,6 +253,24 @@ class TheQuesterPass(unittest.TestCase):
 
         self.assertEqual(run.started, [])
         self.assertEqual(run.self._job_steps, {"Hoofa": 100.0})
+
+    def test_a_quester_in_a_guild_run_is_not_sent_home(self):
+        """A run's tank was sent home by hearthstone out of its dungeon."""
+        member = quester(name="Hoofa", level=37, map_id=0, zone_id=405, home_zone=1)
+        loop = deathloop.Loop(
+            name="Hoofa",
+            zone=405,
+            map_id=0,
+            deaths=6,
+            killer="Raging Thunder Lizard",
+            level=37,
+            first_age=3600,
+            last_age=60,
+        )
+        facts = {"loops": {"Hoofa": loop}, "recent": (), "leveling": None}
+        run = Pass([member], death_facts=facts)
+        run.in_runs = ("Hoofa",)
+        self.assertEqual(run.run(now=100.0).started, [])
 
     def test_a_quester_in_a_death_loop_uses_the_shared_hearth_escape(self):
         member = quester(

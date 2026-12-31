@@ -2,6 +2,8 @@
 # quest in its log, starts beside Krazek and works it to a hand-in. Written
 # by `python3 -m ephemeral questdecree` for #3470: no live quester is in
 # this quest's band, so only a proving world can show the live box.
+# Run again after #4975: before it the seed's cast login was a family to the campaign queue, which could take
+# the quest aim and the job, so an earlier verdict of this decree does not judge the fix.
 decree: v1
 id: quest-627-at-quest-level
 proves:
