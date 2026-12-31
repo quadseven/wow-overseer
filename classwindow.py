@@ -60,8 +60,8 @@ DETOUR = 4.0 / 3.0
 # Setting off, the talk with the giver, and the bridge's own passes between them.
 TALK_SECONDS = 5 * 60
 
-# A crossing that lands took 12 minutes on average and 30 at most (two days of
-# class quest crossings on the dev realm). The way home is the hearthstone.
+# A crossing that lands is counted at its longest, half an hour. The way home is
+# the hearthstone.
 CROSSING_SECONDS = 30 * 60
 # The longest leave the module takes on a crossing row, and the build fact that
 # says it takes one (overseer_build `crossing_leave`).
