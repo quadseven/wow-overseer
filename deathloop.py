@@ -75,6 +75,8 @@ SLOW_READ_SECONDS = SLOW_WINDOW_SECONDS + QUIET_SECONDS
 # level-60 member never gains a level, so "until a level gain" alone would ban
 # it from the zone for ever. Under SLOW_READ_SECONDS, which is what is read.
 AVOID_SECONDS = 24 * 3600
+# How the job of a member in a raid or a dungeon begins (_in_run).
+RUN_JOBS = ("raid:", "dungeon:")
 # A risk judged from deaths this fresh only: an old pair of deaths is no risk.
 RISK_READ_SECONDS = WINDOW_SECONDS
 # The stuck reader's kind for the entry.
@@ -404,6 +406,11 @@ def risks(rows, levels=None) -> dict:
     return out
 
 
+def _in_run(d: _Death) -> bool:
+    """Whether the member died on a raid's or a dungeon's job."""
+    return (d.job or "").startswith(RUN_JOBS)
+
+
 def _rover_zones(deaths, level_now) -> set:
     """The zones a day of same-level deaths spread over zones leaves avoided.
 
@@ -412,8 +419,11 @@ def _rover_zones(deaths, level_now) -> set:
     into the same zones. This reads the slow rule's streak over the member's
     whole death list: SLOW_MIN_DEATHS or more hold out every zone that took
     one. A level gain clears it, and so do AVOID_SECONDS without a death
-    anywhere. Pure."""
-    if deaths[0].age > AVOID_SECONDS:
+    anywhere. A death in a run (_in_run) is not counted: a raider's wipes say
+    nothing about the roads, and with them its one death on a road closed that
+    road's whole zone. The per-zone rules still count it. Pure."""
+    deaths = [d for d in deaths if not _in_run(d)]
+    if not deaths or deaths[0].age > AVOID_SECONDS:
         return set()
     streak = _slow_streak(deaths, level_now)
     if len(streak) < SLOW_MIN_DEATHS:

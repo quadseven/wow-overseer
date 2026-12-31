@@ -14958,10 +14958,12 @@ def _spot_hold(m, move, zones, loop) -> str:
     )
     if not on_ground:
         return ""
+    # The spot's own zone: the listed loop can be in another one.
+    held = int(zone or m.zone_id)
     place = (
         loop.place
-        if loop is not None
-        else levelroute.zone_name(next(iter(zones)), m.map_id)
+        if loop is not None and int(loop.zone) == held
+        else levelroute.zone_name(held, spot.map_id)
     )
     return (
         "%s keeps dying in %s, where %s stands: no walk to it while the deaths are fresh"
@@ -15110,6 +15112,22 @@ def class_move_need(m, book, recent, now=0.0) -> str:
     if move is None or move.kind in (classquest.ISLE_ORB, classquest.BLOCKED):
         return headtrip.NONE
     return headtrip.SAIL if move.kind == classquest.CROSS else headtrip.STEP
+
+
+def class_trip_hold(m, book, recent, loop=None, avoid_zones=()) -> str:
+    """The death ground note (_spot_hold) a trip of `m` for its next class move
+    would meet, or "". A crossing carries no spot, so its quest's own spawns on the
+    far shore are asked for (classquest.next_work): one on open ground is enough."""
+    move, _blocked = _class_move(with_recent_takes(m, recent), book, recent, None, 0.0)
+    zones = _death_ground_zones(loop, avoid_zones)
+    if move is None or not zones:
+        return ""
+    spots = [move.spot] if move.spot is not None else []
+    if move.kind == classquest.CROSS:
+        _kind, spawns, _use = classquest.next_work(book.quests[move.quest], m)
+        spots = [s for s in spawns if int(s.map_id) == int(move.to_map)]
+    notes = [_spot_hold(m, replace(move, spot=s), zones, loop) for s in spots]
+    return notes[0] if notes and all(notes) else ""
 
 
 def class_move_spot(m, book, recent, now=0.0):

@@ -148,6 +148,8 @@ class Head:
     idle_minutes: float | None
     follows: bool = False
     map_id: int | None = None
+    # Why its class step may not walk to its quest's ground, "" when it may.
+    ground: str = ""
 
 
 def enabled(environ=None) -> bool:
@@ -212,6 +214,7 @@ def _head_refusal(head: Head) -> str:
             "owes no class quest step that is read",
         ),
         (head.follows, "follows its leader and cannot walk alone"),
+        (bool(head.ground), "waits: %s" % head.ground),
         (
             (head.free_slots or 0) < FREE_SLOTS,
             "has %s free bag slots, %d are asked: it sells first" % (slots, FREE_SLOTS),

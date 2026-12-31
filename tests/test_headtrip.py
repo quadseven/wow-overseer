@@ -49,6 +49,7 @@ class Start(unittest.TestCase):
             ({"idle_minutes": 29.0}, "29 minutes ago"),
             ({"idle_minutes": None}, "not read"),
             ({"follows": True}, "follows its leader"),
+            ({"ground": "Zug keeps dying in The Barrens"}, "waits: Zug keeps dying"),
         ):
             with self.subTest(over):
                 self.assertIn(word, self.why(head(**over)))
@@ -108,6 +109,7 @@ class First(unittest.TestCase):
             head(need=ht.NONE),
             head(need=ht.UNREAD),
             head(follows=True),
+            head(ground="Zug keeps dying in The Barrens"),
         ):
             with self.subTest(h=h):
                 self.assertIsNone(self.due(h))
