@@ -4930,6 +4930,17 @@ def _idle_shut_for_pass(members, facts, leveling, raid_seats) -> dict:
     )
 
 
+def _deadly_homes_for_pass(members, facts, raid_seats) -> dict:
+    """Whose own inn's zone keeps killing it (deathloop.deadly_homes, #3844)."""
+    homes = {str(m.name): guildjobs._home_zone(m) for m in members or ()}
+    return deathloop.deadly_homes(
+        facts.get("death_rows"),
+        {str(m.name): int(getattr(m, "level", 0) or 0) for m in members or ()},
+        homes,
+        excluded=raid_seats,
+    )
+
+
 def _merged_death_avoided(facts) -> dict:
     """Union of loop-avoided zones and level-60 idle-shut zones for native avoidance."""
     merged: dict = {}
@@ -28673,6 +28684,7 @@ class Bridge(discord.Client):
             death_idle_shut=_idle_shut_for_pass(
                 members, facts, leveling_for_shut, raid_seats
             ),
+            death_deadly_homes=_deadly_homes_for_pass(members, facts, raid_seats),
         )
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152) and the native-avoidance contract
@@ -28757,6 +28769,7 @@ class Bridge(discord.Client):
         }
         if not known:
             return 0
+        self.__dict__.setdefault("_way_out_lost", set())
         seen, avoided = await asyncio.to_thread(_fetch_way_out)
         asks = {}
         for name, one in seen.items():
@@ -28766,10 +28779,13 @@ class Bridge(discord.Client):
             live = wayout.refreshed(member, one, alive=guildrun.alive_or_unread(one.row))
             asks[name] = (live, avoided.get(name, ()), one.deaths, leveling, cap)
         # Asked once without the rows, so a quiet minute costs one read.
-        asks = {
+        ready = {
             n: a for n, a in asks.items()
             if guildjobs.way_out(a[0], a[1], a[2], (), a[3], a[4]) is not None
         }
+        for name in sorted(set(asks) - set(ready)):
+            self._way_out_name_lost(name, asks[name], ())
+        asks = ready
         if not asks:
             return 0
         recent = await asyncio.to_thread(_fetch_way_out_recent, sorted(asks))
@@ -28782,10 +28798,23 @@ class Bridge(discord.Client):
             if step is not None:
                 started += self._start_guild_job_steps(
                     types.SimpleNamespace(steps=(step,)), time.monotonic(), cap, True)
+                self._way_out_lost.discard(name)
+            else:
+                self._way_out_name_lost(name, asks[name], recent)
         if started:
             log.info("way out: %d of %d member(s) that just died on shut ground "
-                     "hearth out", started, len(seen))
+                     "hearth or walk out", started, len(seen))
         return started
+
+    def _way_out_name_lost(self, name, ask, recent) -> None:
+        """Say once who has no way out left (guildjobs.no_way_out), and again only
+        after it was given a step in between."""
+        lost = self.__dict__.setdefault("_way_out_lost", set())
+        live, zones, deaths, leveling, _cap = ask
+        why = guildjobs.no_way_out(live, zones, deaths, recent, leveling)
+        if why and name not in lost:
+            lost.add(name)
+            log.warning("way out: %s", why)
 
     async def _way_out_loop(self) -> None:
         """The look between the guild job passes, once a minute (wayout.py)."""
@@ -29008,6 +29037,7 @@ class Bridge(discord.Client):
             risks=facts.get("death_risks"),
             avoided=facts.get("death_avoided"),
             idle_shut=facts.get("death_idle_shut"),
+            deadly_homes=facts.get("death_deadly_homes"),
             blackrock_idle=blackrock_idle,
             grouped=crater_grouped,
             in_run=crater_in_run,
@@ -45606,23 +45636,60 @@ async def _raid_ferry_go(owner, name, command, stone) -> str:
         _FAR_WALKS_STARTING.discard(name)
 
 
+_RAID_FERRY_ZONES_SQL = (
+    "SELECT s.zone_id, h.zoneId AS home_zone FROM overseer_snapshot s "
+    "JOIN character_homebind h ON h.guid = s.guid "
+    "WHERE s.name = %s AND s.updated_at > NOW() - INTERVAL 60 SECOND"
+)
+_RAID_FERRY_DEATHS_SQL = (
+    "SELECT zone, COUNT(*) AS n FROM overseer_death WHERE character_name = %s "
+    "AND grouped = 0 AND created_at > NOW() - INTERVAL 1 HOUR GROUP BY zone"
+)
+_RAID_FERRY_HEARTHS_SQL = (
+    "SELECT TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age, status "
+    "FROM overseer_command WHERE target_name = %s AND kind = 'hearth' "
+    "AND created_at > NOW() - INTERVAL 1 HOUR"
+)
+
+
+def _raid_ferry_dies_waiting(cur, name, home) -> bool:
+    """raidferry.dies_waiting off the member's live zone, its deaths and its
+    hearth rows of the last hour."""
+    cur.execute(_RAID_FERRY_ZONES_SQL, (name,))
+    zones = cur.fetchone()
+    if not zones or not home:
+        return False
+    cur.execute(_RAID_FERRY_DEATHS_SQL, (name,))
+    deaths = {int(r["zone"] or 0): int(r["n"] or 0) for r in cur.fetchall()}
+    cur.execute(_RAID_FERRY_HEARTHS_SQL, (name,))
+    hearths = [(int(r["age"] or 0), str(r["status"] or "")) for r in cur.fetchall()]
+    home_zone = guildlevel.home_zone_of(
+        home["home_map"], home["home_x"], home["home_y"], zones["home_zone"])
+    return raidferry.dies_waiting(zones["zone_id"], home_zone, deaths, hearths)
+
+
 def _raid_ferry_stone(name, row_id) -> None:
     """Send a member home by its own stone when its walk could not leave the
-    spot, so that the next ferry finds it on a road. A home off the two old
+    spot, so that the next ferry finds it on a road, or when it keeps dying where
+    it waits to be fetched (raidferry.dies_waiting). A home off the two old
     continents is no help and is left alone. Never fails the ferry."""
     try:
-        said = (_command_answer(row_id) or {}).get("result") or "{}"
-        if not raidferry.stranded(json.loads(said)):
+        said = json.loads((_command_answer(row_id) or {}).get("result") or "{}")
+        stuck = raidferry.stranded(said)
+        if not stuck and not raidferry.waits_alive(said.get("reason")):
             return
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(_HEARTH_ENDS_SQL, (name,))
             home = cur.fetchone()
+            if not stuck and not _raid_ferry_dies_waiting(cur, name, home):
+                return
         if not home or _raid_ferry_int(home["home_map"], -1) not in (
                 *raidferry.MEETING_MAPS, raidferry.DEST_MAP):
             return
         if _insert_hearth(name, raidferry.SOURCE):
-            log.info("raid ferry: %s cannot leave its spot on foot and uses its "
-                     "own hearthstone", name)
+            log.info("raid ferry: %s %s and uses its own hearthstone", name,
+                     "cannot leave its spot on foot" if stuck
+                     else "keeps dying where it waits to be fetched")
     except Exception:
         log.exception("raid ferry: the hearthstone of %s was not asked for", name)
 

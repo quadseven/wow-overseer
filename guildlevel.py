@@ -680,10 +680,40 @@ def flight_spawns(rows) -> tuple:
     return tuple(out)
 
 
+@dataclass(frozen=True)
+class CityInn:
+    """A capital's inn, as a hub is to _zone_inn: where its innkeeper stands."""
+
+    team: str
+    zone: str
+    zone_id: int
+    point: tuple
+    name: str = "the city"
+    friendly: bool = True
+
+    @property
+    def key(self) -> str:
+        return "city:%d" % self.zone_id
+
+
+# The inn of each capital, by its innkeeper's place in the world's spawns. No
+# levelling hub lies in a capital, and only a stone bound on ground that keeps
+# killing its owner is moved to one (inn_step, #3844).
+CITY_INNS = (
+    CityInn(levelroute.ALLIANCE, "Stormwind City", 1519, (0, -8868.0, 674.0)),
+    CityInn(levelroute.ALLIANCE, "Ironforge", 1537, (0, -4841.0, -857.0)),
+    CityInn(levelroute.ALLIANCE, "Darnassus", 1657, (1, 10128.0, 2225.0)),
+    CityInn(levelroute.HORDE, "Orgrimmar", 1637, (1, 1634.0, -4439.0)),
+    CityInn(levelroute.HORDE, "Thunder Bluff", 1638, (1, -1300.0, 38.0)),
+    CityInn(levelroute.HORDE, "Undercity", 1497, (0, 1635.0, 223.0)),
+)
+
+
 def hub_inns(rows) -> dict:
     """hub key -> HubMaster of the hub's innkeeper, off the world's innkeeper
     spawn rows (the same columns as hub_masters'): the nearest to its taxi
-    node within INN_YARDS whose faction does not attack the hub's side."""
+    node within INN_YARDS whose faction does not attack the hub's side. The
+    capitals' inns (CITY_INNS) are found the same way."""
     return _hub_spawns(rows, INN_YARDS)
 
 
@@ -708,7 +738,7 @@ def _hub_spawns(rows, reach) -> dict:
         except (KeyError, TypeError, ValueError):
             continue
     out = {}
-    for hub in levelroute.HUBS + levelroute.STARTING_LAND_HUBS:
+    for hub in levelroute.HUBS + levelroute.STARTING_LAND_HUBS + CITY_INNS:
         point = hub.point
         if point is None:
             continue
@@ -888,6 +918,20 @@ def fits(band, level, left=None) -> bool:
     return int(band[1]) >= int(level)
 
 
+# NO FAR WALK REACHES THESE HUBS (#3844). Both sides hold Booty Bay, so the module
+# refuses an Alliance member the way to its flight master there ("the way to the
+# spawn crosses the other side's ground") from anywhere on the map, and the
+# member lost its first ask on it. No level walk, way out or shelter names one; a
+# member that stands there still binds at its inn (_zone_inn).
+NO_WAY_HUBS = frozenset({"stranglethorn-a"})
+
+
+def walkable_hubs(team, map_id, zone_id) -> tuple:
+    """hubs_from without those no far walk reaches (NO_WAY_HUBS)."""
+    hubs = hubs_from(team, map_id, zone_id)
+    return tuple(h for h in hubs if h.key not in NO_WAY_HUBS)
+
+
 def hubs_from(team, map_id, zone_id) -> tuple:
     """The hubs a member of `team` standing at (map, zone) may be sent to:
     levelroute's, and its side's starting-land hub while it stands in the
@@ -975,7 +1019,7 @@ def shelter(
     ground = ground_of(team, map_id, zone_id)
     avoided = {int(z) for z in avoid or ()}
     found = []
-    for hub in hubs_from(team, map_id, zone_id):
+    for hub in walkable_hubs(team, map_id, zone_id):
         band = (bands or {}).get(hub.zone_id)
         master = (masters or {}).get(hub.key)
         if not hub.friendly or master is None or band is None:
@@ -1033,7 +1077,7 @@ def _fitting(
     fit_level = max(1, level - gearup.STALE_GEAR_GAP) if easier else level
     max_band = fit_level + council.NEAR_ENOUGH if easier else None
     fitting = []
-    for order, hub in enumerate(hubs_from(team, map_id, zone_id)):
+    for order, hub in enumerate(walkable_hubs(team, map_id, zone_id)):
         band = (bands or {}).get(hub.zone_id)
         master = (masters or {}).get(hub.key)
         left = None if opens is None else int(opens.get(hub.zone_id, 0))
@@ -1151,7 +1195,18 @@ def home_zone_of(home_map, home_x, home_y, home_zone) -> int | None:
 
 
 def bind_inn(
-    level, race, map_id, zone_id, x, y, home_map, home_zone, bands, inns, leaves=False
+    level,
+    race,
+    map_id,
+    zone_id,
+    x,
+    y,
+    home_map,
+    home_zone,
+    bands,
+    inns,
+    leaves=False,
+    cities=False,
 ):
     """(inn, hub) a member sets its hearth at, or (None, None).
 
@@ -1162,13 +1217,14 @@ def bind_inn(
 
     With `leaves` (the home is bound in a zone the member keeps dying in,
     #2152, #4719) the home need not be outgrown and the zone's band need not
-    fit: any friendly hub's inn is a better home than the one it has."""
+    fit: any friendly hub's inn is a better home than the one it has. With
+    `cities` too, the inn of its side's capital it stands in (#3844)."""
     team = side_of(race)
     if not _bind_due(
         team, level, race, map_id, zone_id, home_map, home_zone, bands, leaves
     ):
         return None, None
-    return _zone_inn(team, map_id, zone_id, x, y, inns)
+    return _zone_inn(team, map_id, zone_id, x, y, inns, cities=leaves and cities)
 
 
 def _bind_due(
@@ -1189,11 +1245,14 @@ def _bind_due(
     return fits(side_bands.get(int(zone_id)), level)
 
 
-def _zone_inn(team, map_id, zone_id, x, y, inns):
-    """(inn, hub) of the nearest inn of `team`'s friendly hubs in the zone, on
-    the member's map, or (None, None)."""
+def _zone_inn(team, map_id, zone_id, x, y, inns, cities=False):
+    """(inn, hub) of the nearest inn of `team`'s friendly hubs in the zone, and
+    with `cities` of its capitals, on the member's map, or (None, None)."""
     best = None
-    for hub in hubs_from(team, map_id, zone_id):
+    hubs = hubs_from(team, map_id, zone_id)
+    if cities:
+        hubs += tuple(c for c in CITY_INNS if c.team == team)
+    for hub in hubs:
         inn = (inns or {}).get(hub.key)
         if hub.zone_id != int(zone_id) or not hub.friendly or inn is None:
             continue
