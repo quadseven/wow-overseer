@@ -11062,13 +11062,32 @@ LOOP_HEARTH_WALK_RETRY_SECONDS = 30
 LOOP_HEARTH_WALK_HELD = "character is held by another verb"
 
 
-def is_loop_hearth_walk(step, row) -> bool:
-    """Whether row is the onward level walk in a death-loop hearth step."""
+# THE WORLDSERVER HOLDS A MEMBER LONG AFTER ITS DEATH (#3844), far past the retries
+# above: of all walks asked in the twelve minutes after a death most were refused for
+# it, and none later than this. The walk on is written seconds after the hearth, so it
+# meets that hold, and nobody asked again.
+HOLD_AFTER_DEATH_SECONDS = 960
+
+
+def hold_after_death_left(ago) -> float:
+    """Seconds until no hold of its last death, `ago` seconds back, is left."""
+    return 0.0 if ago is None else max(0.0, HOLD_AFTER_DEATH_SECONDS - float(ago))
+
+
+def is_onward_walk(step, row) -> bool:
+    """Whether row is the level walk on in a hearth step, a death loop's or the
+    way out's."""
     return (
         getattr(step, "action", "") == "hearth"
-        and LOOP_HEARTH_ERRAND in str(getattr(step, "said", ""))
         and str(getattr(row, "source", "")).startswith("guildjobs:level:")
         and str(getattr(row, "command", "")).startswith("walk-to-spawn ")
+    )
+
+
+def is_loop_hearth_walk(step, row) -> bool:
+    """Whether row is the onward level walk in a death-loop hearth step."""
+    return is_onward_walk(step, row) and LOOP_HEARTH_ERRAND in str(
+        getattr(step, "said", "")
     )
 
 
