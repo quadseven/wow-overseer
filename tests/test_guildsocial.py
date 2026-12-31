@@ -17,17 +17,20 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
+import familycarry
 import guildrun
 import guildsocial as gs
 import jev
+import seatlift
 from test_jev_items import FakeJev
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
 
-WARRIOR, PALADIN, ROGUE, PRIEST, MAGE, WARLOCK = 1, 2, 4, 5, 8, 9
+WARRIOR, PALADIN, ROGUE, PRIEST, SHAMAN, MAGE, WARLOCK = 1, 2, 4, 5, 7, 8, 9
 PROTECTION = "12301"
 HOLY = "14913"
+RESTORATION = "16188"
 HUMAN = 1
 WESTFALL, STORMWIND, DARKSHORE, DARNASSUS = 40, 1519, 148, 1657
 # By the Deadmines' door (entrances.json, map 36), in Westfall.
@@ -706,6 +709,69 @@ class ATankOrHealerTreeNeverFillsADamageSeat(unittest.TestCase):
             {"Auren", "Tanky", "Healy", "Zappy", "Locky"},
         )
         self.assertEqual(out.form.declined, (3,))
+
+    def test_a_restoration_shaman_is_not_seated_as_the_healer(self):
+        """Its yes was the road past the coordinator's own rule (#2422)."""
+        crowd = [m for m in five() if m.member.name != "Healy"] + [
+            mate("Bluk", 20, SHAMAN, talent_spells=RESTORATION)
+        ]
+        answers = [
+            yes(1, 7, "Tanky", "tank"),
+            yes(2, 7, "Bluk", "healer"),
+            yes(3, 7, "Zappy", "dps"),
+            yes(4, 7, "Locky", "dps"),
+        ]
+        out = plan(crowd, asks=[ask(7, "Auren")], answers=answers)
+        self.assertIsNone(out.form)
+
+    def test_another_healer_takes_the_seat_a_shaman_said_yes_to_first(self):
+        crowd = five() + [mate("Bluk", 20, SHAMAN, talent_spells=RESTORATION)]
+        answers = [yes(9, 7, "Bluk", "healer")] + [
+            yes(10 + a.id, 7, a.member, a.role) for a in five_yeses()
+        ]
+        out = plan(crowd, asks=[ask(7, "Auren")], answers=answers)
+        self.assertEqual(out.form.composition.healer.name, "Healy")
+
+    def test_a_restoration_shaman_neither_answers_nor_asks(self):
+        shaman = mate("Bluk", 20, SHAMAN, talent_spells=RESTORATION)
+        self.assertTrue(shaman.member.plays(guildrun.HEALER))
+        self.assertFalse(gs.can_take(shaman.member, gs.HEALER))
+        self.assertFalse(gs.seatable(shaman.member))
+        crowd = [m for m in five() if m.member.name != "Healy"] + [shaman]
+        out = plan(crowd, asks=[ask(7, "Auren")])
+        self.assertNotIn("Bluk", {r.member for r in out.replies})
+        out = plan([shaman], needs={"Bluk": [cape_need("Bluk")]})
+        self.assertEqual(out.posts, ())
+
+    def test_the_seat_lift_and_the_family_carry_seat_no_shaman_healer(self):
+        """The other two places that build a group of five."""
+        people = {m.member.name: m.member for m in five()}
+        shaman = mate("Bluk", 20, SHAMAN, talent_spells=RESTORATION).member
+        self.assertIsNone(seatlift._first([shaman], gs.HEALER, DEADMINES))
+        guest = mate("Guest", 20, ROGUE).member
+        rest = [people[n] for n in ("Tanky", "Zappy", "Locky")]
+        for healer, found in ((people["Healy"], True), (shaman, False)):
+            rosters = familycarry._rosters("Tanky", rest + [healer], guest)
+            self.assertEqual(any(True for _ in rosters), found, healer.name)
+
+    def test_no_other_file_builds_a_group_of_five(self):
+        """The rule on one road was no rule: a new place that builds a group goes
+        through guildrun.may_heal (or can_take) first and is then named here."""
+        builders = {
+            path.name
+            for path in HERE.glob("*.py")
+            if re.search(r"(?<!class )\bComposition\(", path.read_text("utf-8"))
+        }
+        self.assertEqual(
+            builders, {"familycarry.py", "guildrun.py", "guildsocial.py", "seatlift.py"}
+        )
+
+    def test_an_enhancement_shaman_still_answers_for_damage(self):
+        crowd = [m for m in five() if m.member.name != "Zappy"] + [
+            mate("Zapp", 20, SHAMAN)
+        ]
+        out = plan(crowd, asks=[ask(7, "Auren")])
+        self.assertIn("Zapp", {r.member for r in out.replies})
 
     def test_an_unshielded_tank_tree_does_not_ask(self):
         # It would sit in a damage seat as a second tank; it asks once it has
