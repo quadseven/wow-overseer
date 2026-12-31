@@ -33,6 +33,7 @@ ROSTER_LOGIN_NOTE = "ephemeral cast login"
 # The operator hold (operatorhold.py) that goes with it (`Builder.login_hold`).
 HOLD_TABLE = "overseer_operator_hold"
 HOLD_SOURCE = "ephemeral seed"
+FARM_HOLD_NOTE = "ephemeral farm order"
 _SAFE_STRING = re.compile(r"^[A-Za-z0-9 _.,:\-]*$")
 _STRING = re.compile(r"'(?:[^'\\]|'')*'")
 _BACKTICKED = re.compile(r"`([^`]*)`")
@@ -181,7 +182,11 @@ class Builder:
         operatorhold.DEFAULT_SCOPE: the queue, the council, the activity choice
         and the level route among others. Both arms get the row.
         """
-        row = {"family": name, "reason": ROSTER_LOGIN_NOTE, "source": HOLD_SOURCE}
+        return self.family_hold(name, ROSTER_LOGIN_NOTE)
+
+    def family_hold(self, family, reason):
+        """An operator hold with the default scope on one family, in both arms."""
+        row = {"family": family, "reason": reason, "source": HOLD_SOURCE}
         return self.insert(HOLD_TABLE, row, replace=True)
 
     def delete(self, table, where):
