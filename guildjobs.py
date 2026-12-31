@@ -10455,7 +10455,11 @@ def _hub_off(m, avoided, recent, world):
 
 def _level_walk_waits(m, recent) -> bool:
     """A level walk of `m` runs or cools. A hub that refused the way cost no
-    step (death_loop_resume), but holds the next ask WAY_OUT_GAP_MINUTES."""
+    step (death_loop_resume), and a walk refused because the member was busy or
+    the realm full (passing_train_row) judged neither the road nor the hub: both
+    hold the next ask WAY_OUT_GAP_MINUTES and no longer. The walk on after a
+    hearth is asked inside the worldserver's hold after a death, so it is refused
+    so nearly every time."""
     if any(
         r.name == m.name
         and r.action == guildlevel.ACTION
@@ -10463,7 +10467,7 @@ def _level_walk_waits(m, recent) -> bool:
         for r in recent or ()
     ):
         return True
-    rows = [r for r in recent or () if not _way_refused(r)]
+    rows = [r for r in recent or () if not _way_refused(r) and not passing_train_row(r)]
     return _cooling(m, guildlevel.ACTION, rows)
 
 

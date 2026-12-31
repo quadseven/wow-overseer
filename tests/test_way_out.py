@@ -73,6 +73,7 @@ def walk_row(key, age, reason, status="error"):
     )
 
 
+REALM_FULL = guildjobs.classquest.REALM_FULL_REASON
 OTHER_SIDE = "the way to the spawn crosses the other side's ground"
 
 
@@ -98,6 +99,18 @@ class TheWalkAlone(unittest.TestCase):
 
     def test_a_walk_that_started_is_not_doubled(self):
         self.assertIsNone(ask(at_its_inn(), recent=(walk_row(1, 12, "", "verifying"),)))
+
+    def test_a_walk_refused_to_a_busy_member_is_asked_again_after_ten_minutes(self):
+        # The worldserver holds a member still for minutes after a spirit healer,
+        # and the walk on comes seconds after the hearth, inside that hold.
+        for words in ("character is held by another verb", REALM_FULL):
+            held = (hearth_row(10, "applied", ""), walk_row(1, 10, words))
+            self.assertEqual(guildlevel.ACTION, ask(at_its_inn(), recent=held).action)
+            self.assertIsNone(ask(at_its_inn(), recent=(walk_row(1, 9, words),)))
+
+    def test_a_walk_that_killed_it_still_rests(self):
+        died = (walk_row(1, 12, "died on the way to the spawn"),)
+        self.assertIsNone(ask(at_its_inn(), recent=died))
 
     def test_a_spent_stone_bound_elsewhere_gets_no_walk(self):
         spent = (hearth_row(20, "applied", ""),)
