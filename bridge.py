@@ -29617,7 +29617,9 @@ class Bridge(discord.Client):
             return {}
         seats = [m for m in members if m.role == guildjobs.RAIDER]
         members = [m for m in wanted if m.name in chosen]
-        # Every raid seat is read, also one on another job: it may get a bag.
+        # `members` are the seats free for a bag errand of their own (`plan`).
+        # Every raid seat is read beside them, also one on another job: it may
+        # get a bag, for `handovers` is asked with all of `seats`.
         names = list(chosen) + [m.name for m in seats if m.name not in chosen]
         containers = bag_upgrade.members_from_rows(
             await asyncio.to_thread(_fetch_bag_state, names), names)
