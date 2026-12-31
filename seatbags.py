@@ -156,6 +156,24 @@ def carried_of(row) -> guildjobs.Carried:
     )
 
 
+# The free places a raid seat's sale trip aims for (#3731): a dungeon fills
+# itemplan_vendor.RELEASE_TARGET_FREE, and the seat was full again after one.
+SEAT_TARGET_FREE = 24
+
+
+def sale_pressure(names, free_slots) -> dict:
+    """name -> places its held sales still free (itemplan_vendor.pressure_for):
+    up to SEAT_TARGET_FREE for a raid seat."""
+    seats = _all_seat_names()
+    others = [n for n in names if n not in seats]
+    return {
+        **itemplan_vendor.pressure_for(others, free_slots, None),
+        **itemplan_vendor.pressure_for(
+            [n for n in names if n in seats], free_slots, None, SEAT_TARGET_FREE
+        ),
+    }
+
+
 def plan_for(
     names,
     family,
@@ -208,7 +226,7 @@ def plan_for(
         pairs,
         keep_names=keep_names,
         held=[],
-        pressure=itemplan_vendor.pressure_for(names, free_slots, None),
+        pressure=sale_pressure(names, free_slots),
         only_kept=False,
     )
     sold: dict = {}
