@@ -11370,6 +11370,13 @@ def _train_hearth_reads(names: list) -> tuple:
     return binds, hearthed, ready
 
 
+# Leader -> when its errand was last kept for a sale (_sells_before_leaving).
+# One kept errand per visit. Not stored: a restart allows one sale more, which
+# costs nothing.
+_SOLD_BEFORE_LEAVING: dict = {}
+SOLD_BEFORE_LEAVING_SECONDS = 600.0
+
+
 def _movement_reads(names: list) -> dict:
     """Hearthstone points, standing aims, combat state and whose stone is still cooling. Reads only."""
     out = {
@@ -38643,11 +38650,52 @@ class Bridge(discord.Client):
         await self._movement_record(key, judgment)
         if leader_only and judgment.carried_out != jev_movement.HEARTH_LEADER:
             return
+        if (judgment.carried_out == jev_movement.DROP_ERRAND
+                and await self._sells_before_leaving(key, facts, names, now)):
+            return
         if judgment.carried_out:
             await self._carry_out_movement(key, facts, judgment,
                                            self._travel_slot_of(key))
             self._movement_seen[key]["acted"] = now
             jev_movement.note_cast(stands, facts, judgment, now)
+
+    async def _sells_before_leaving(self, key: str, facts, names: list,
+                                    now: float) -> bool:
+        """Whether the vendor errand is kept this once, its sale pass run now.
+
+        THE SALE PASS COMES ROUND EVERY FEW MINUTES (#4485). A leader that had
+        just reached the counter was told to drop the errand for deaths some
+        minutes old, and was led off seconds before that pass, so nothing was
+        sold and the bags withheld every dungeon. The pass runs here instead,
+        and the next ask (jev_movement.ASK_SECONDS) may drop the errand. Not in
+        a fight and not for the dead; a raid order never reaches this.
+        """
+        leader = facts.where.leader
+        lead = facts.where.lead_body
+        if (facts.claimant != "economy" or facts.errand != "vendor"
+                or lead is None or lead.dead or lead.in_combat
+                or now - _SOLD_BEFORE_LEAVING.get(leader, -1e9)
+                < SOLD_BEFORE_LEAVING_SECONDS):
+            return False
+        try:
+            free = await asyncio.to_thread(_fetch_free_slots, [leader])
+            if not _at_floor([leader], free):
+                return False
+            town = await asyncio.to_thread(_fetch_town, leader)
+            if not await asyncio.to_thread(_leader_at_sell_counter, leader, town):
+                return False
+            _SOLD_BEFORE_LEAVING[leader] = now
+            log.info("movement: %s stands at a vendor with full bags; the sale "
+                     "pass runs now and the errand stands until the next ask",
+                     leader)
+            await self._vendor_once(
+                None if key == self._activity_own_key
+                else townslot.Cohort(key, leader, tuple(names)))
+        except Exception:
+            log.exception("movement: the sale before %s leaves the vendor "
+                          "failed; the errand is dropped", leader)
+            return False
+        return True
 
     async def _movement_facts(self, key: str, names: list, leader: str):
         """jev_movement.Facts for one family, or None without a picture."""
