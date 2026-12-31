@@ -239,6 +239,61 @@ class NextClipsPagingAndIdentity(unittest.TestCase):
         self.assertFalse(out["hasMoreAfter"])
         self.assertEqual(out["keys"], ["99", "10", "20", "15", "5"])
 
+    def test_load_more_in_flight_does_not_draw_over_another_page_after_leaving(self):
+        # A Load more click starts a fetch; while it is in flight the reader
+        # leaves for another page entirely. The answering page must not be
+        # drawn over the page the reader moved to.
+        cursor1 = "cursor_page_2"
+        c1 = clip(10, subject="Shelf clip one.")
+        c2 = clip(40, subject="Page two clip.")
+        p1 = envelope(page_data([c1], page={"next_cursor": cursor1}))
+        p2 = envelope(page_data([c2], page={"next_cursor": None}))
+        clips_hash = "#/next/clips"
+        dom_setup = (
+            "globalThis.document = { addEventListener() {}, querySelector() { return null; } };\n"
+            "globalThis.location = { hash: %s };\n" % json.dumps(clips_hash)
+        )
+        script = (
+            "const p1 = %s; const p2 = %s;\n"
+            "const NOW = %s; const AT = %s;\n"
+            "const rd = (payload) => ({ data: payload, at: AT, error: null, failures: 0, loading: false, saved: false });\n"
+            "const reads = { %s: rd(p1) };\n"
+            "const ctx = { params: {}, query: {}, hash: %s, now: NOW, get(p) { return reads[p]; } };\n"
+            "function makeBtn(cursor) { return { _c: cursor, disabled: false, textContent: 'Load more', _click: null,\n"
+            "  getAttribute(k) { return k === 'data-cursor' ? this._c : null; },\n"
+            "  addEventListener(ev, fn) { if (ev === 'click') this._click = fn; } }; }\n"
+            "const main = { _btn: null, _children: null,\n"
+            "  querySelector(sel) { return sel === '#nc-more' ? this._btn : null; },\n"
+            "  querySelectorAll() { return []; },\n"
+            "  replaceChildren(node) { this._children = node; } };\n"
+            "globalThis.DOMParser = class { parseFromString(s) { return { body: { firstElementChild: { _markup: s } } }; } };\n"
+            "const markup = String(M.default.render(ctx));\n"
+            'const cursor = markup.match(/data-cursor="([^"]+)"/)[1];\n'
+            "main._btn = makeBtn(cursor);\n"
+            "M.default.after(main, ctx);\n"
+            "const fetched = []; let resolveFetch;\n"
+            "globalThis.fetch = (url) => { fetched.push(url); return new Promise((res) => { resolveFetch = res; }); };\n"
+            "const h1 = main._btn._click();\n"
+            "globalThis.location.hash = '#/now';\n"
+            "main._children = { _markup: 'NOW PAGE' };\n"
+            "main._btn = null;\n"
+            "resolveFetch({ ok: true, status: 200, async json() { return p2; } });\n"
+            "await h1;\n"
+            "console.log(JSON.stringify({ fetched, children: main._children ? main._children._markup : null }));"
+            % (
+                json.dumps(p1),
+                json.dumps(p2),
+                json.dumps(NOW_MS),
+                json.dumps(AT_SEC * 1000),
+                json.dumps("/api/v3/clips?limit=30"),
+                json.dumps(clips_hash),
+            )
+        )
+        out = node_module("views/nextclips.js", script, setup=dom_setup)
+        self.assertEqual(out["fetched"], [f"/api/v3/clips?limit=30&cursor={cursor1}"])
+        # The page the reader left for keeps the screen.
+        self.assertEqual(out["children"], "NOW PAGE")
+
 
 @needs_node
 class NextClipsStatesAndSafety(unittest.TestCase):

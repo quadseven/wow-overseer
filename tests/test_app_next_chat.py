@@ -273,15 +273,18 @@ class NextChatPagingAndIdentity(unittest.TestCase):
                 [g2], channel="guild", guild="Alphaguild", page={"next_cursor": None}
             )
         )
-        dom_setup = "globalThis.document = { addEventListener() {}, querySelector() { return null; } };\n"
+        dom_setup = (
+            "globalThis.document = { addEventListener() {}, querySelector() { return null; } };\n"
+            "globalThis.location = { hash: '#/next/chat?channel=guild&guild=alphaguild' };\n"
+        )
         script = (
             "const gp1 = %s; const pp1 = %s; const gp2 = %s;\n"
             "const NOW = %s; const AT = %s;\n"
             "const rd = (payload) => ({ data: payload, at: AT, error: null, failures: 0, loading: false, saved: false });\n"
             "const readsG = { %s: rd(gp1) };\n"
             "const readsP = { %s: rd(pp1) };\n"
-            "const ctxG = { params: {}, query: { channel: 'guild', guild: 'alphaguild' }, now: NOW, get(p) { return readsG[p]; } };\n"
-            "const ctxP = { params: {}, query: { channel: 'party' }, now: NOW, get(p) { return readsP[p]; } };\n"
+            "const ctxG = { params: {}, query: { channel: 'guild', guild: 'alphaguild' }, hash: '#/next/chat?channel=guild&guild=alphaguild', now: NOW, get(p) { return readsG[p]; } };\n"
+            "const ctxP = { params: {}, query: { channel: 'party' }, hash: '#/next/chat?channel=party', now: NOW, get(p) { return readsP[p]; } };\n"
             "function makeBtn(cursor) { return { _c: cursor, disabled: false, textContent: 'Load more', _click: null,\n"
             "  getAttribute(k) { return k === 'data-cursor' ? this._c : null; },\n"
             "  addEventListener(ev, fn) { if (ev === 'click') this._click = fn; } }; }\n"
@@ -296,6 +299,7 @@ class NextChatPagingAndIdentity(unittest.TestCase):
             "const fetched = []; let resolveFetch;\n"
             "globalThis.fetch = (url) => { fetched.push(url); return new Promise((res) => { resolveFetch = res; }); };\n"
             "const h1 = main._btn._click();\n"
+            "globalThis.location.hash = '#/next/chat?channel=party';\n"
             "const pMarkup = String(M.default.render(ctxP));\n"
             'const cursorP = (pMarkup.match(/data-cursor="([^"]+)"/) || [])[1] || \'\';\n'
             "main._btn = makeBtn(cursorP);\n"
@@ -324,6 +328,72 @@ class NextChatPagingAndIdentity(unittest.TestCase):
         self.assertIsNone(out["clobbered"])
         self.assertFalse(out["finalHasGuildPage2"])
         self.assertTrue(out["finalHasParty"])
+
+    def test_load_more_in_flight_does_not_draw_over_another_page_after_leaving(self):
+        # A Load more click starts a fetch; while it is in flight the reader
+        # leaves for another page entirely. The answering page must not be
+        # drawn over the page the reader moved to.
+        cursor_g = "guild_page_2"
+        g1 = line(10, channel="guild", text="Guild line one.")
+        g2 = line(40, channel="guild", text="Guild page two line.")
+        gp1 = envelope(
+            page_data(
+                [g1],
+                channel="guild",
+                guild="Alphaguild",
+                page={"next_cursor": cursor_g},
+            )
+        )
+        gp2 = envelope(
+            page_data(
+                [g2], channel="guild", guild="Alphaguild", page={"next_cursor": None}
+            )
+        )
+        chat_hash = "#/next/chat?channel=guild&guild=alphaguild"
+        dom_setup = (
+            "globalThis.document = { addEventListener() {}, querySelector() { return null; } };\n"
+            "globalThis.location = { hash: %s };\n" % json.dumps(chat_hash)
+        )
+        script = (
+            "const gp1 = %s; const gp2 = %s;\n"
+            "const NOW = %s; const AT = %s;\n"
+            "const rd = (payload) => ({ data: payload, at: AT, error: null, failures: 0, loading: false, saved: false });\n"
+            "const reads = { %s: rd(gp1) };\n"
+            "const ctx = { params: {}, query: { channel: 'guild', guild: 'alphaguild' }, hash: %s, now: NOW, get(p) { return reads[p]; } };\n"
+            "function makeBtn(cursor) { return { _c: cursor, disabled: false, textContent: 'Load more', _click: null,\n"
+            "  getAttribute(k) { return k === 'data-cursor' ? this._c : null; },\n"
+            "  addEventListener(ev, fn) { if (ev === 'click') this._click = fn; } }; }\n"
+            "const main = { _btn: null, _children: null,\n"
+            "  querySelector(sel) { return sel === '#nch-more' ? this._btn : null; },\n"
+            "  replaceChildren(node) { this._children = node; } };\n"
+            "globalThis.DOMParser = class { parseFromString(s) { return { body: { firstElementChild: { _markup: s } } }; } };\n"
+            "const markup = String(M.default.render(ctx));\n"
+            'const cursor = markup.match(/data-cursor="([^"]+)"/)[1];\n'
+            "main._btn = makeBtn(cursor);\n"
+            "M.default.after(main, ctx);\n"
+            "const fetched = []; let resolveFetch;\n"
+            "globalThis.fetch = (url) => { fetched.push(url); return new Promise((res) => { resolveFetch = res; }); };\n"
+            "const h1 = main._btn._click();\n"
+            "globalThis.location.hash = '#/now';\n"
+            "main._children = { _markup: 'NOW PAGE' };\n"
+            "main._btn = null;\n"
+            "resolveFetch({ ok: true, status: 200, async json() { return gp2; } });\n"
+            "await h1;\n"
+            "console.log(JSON.stringify({ fetched, children: main._children ? main._children._markup : null }));"
+            % (
+                json.dumps(gp1),
+                json.dumps(gp2),
+                json.dumps(NOW_MS),
+                json.dumps(AT_SEC * 1000),
+                json.dumps(GUILD_PATH),
+                json.dumps(chat_hash),
+            )
+        )
+        out = node_module("views/nextchat.js", script, setup=dom_setup, realm=REALM)
+        self.assertEqual(out["fetched"], [f"{GUILD_PATH}&cursor={cursor_g}"])
+        # The page the reader left for keeps the screen; the old chat page is
+        # not drawn over it.
+        self.assertEqual(out["children"], "NOW PAGE")
 
 
 @needs_node

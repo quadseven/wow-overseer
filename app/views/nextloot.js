@@ -324,6 +324,9 @@ export default {
       btn.textContent = "Loading...";
       try {
         await loadNextPage(cursor, fetch);
+        // The reader may have left for another page while this page was in
+        // flight; the new page owns the screen now, so this one is not drawn.
+        if (location.hash !== ctx.hash) return;
         const nextTree = new DOMParser().parseFromString(String(this.render(ctx)), "text/html").body.firstElementChild;
         if (nextTree) main.replaceChildren(nextTree);
         this.after(main, ctx);

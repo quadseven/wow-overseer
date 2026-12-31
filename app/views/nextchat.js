@@ -311,8 +311,9 @@ export default {
       try {
         const res = await loadNextPage(base, cursor, fetch);
         // A null result means the scope changed while the page was in flight;
-        // the new channel owns the page now, so this old page is not drawn.
-        if (!res) return;
+        // a changed hash means the reader left for another page. Either way
+        // the new page owns the screen now, so this old page is not drawn.
+        if (!res || location.hash !== ctx.hash) return;
         const nextTree = new DOMParser().parseFromString(String(this.render(ctx)), "text/html").body.firstElementChild;
         if (nextTree) main.replaceChildren(nextTree);
         this.after(main, ctx);
