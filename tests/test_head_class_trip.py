@@ -192,7 +192,7 @@ class Trips(unittest.TestCase):
             with self.assertLogs(bridge.log, "INFO") as said:
                 run([head(quests_done=frozenset({1718, 1719}))])
             self.assertEqual(len(out.stones), 1)
-            self.assertEqual(only(out)["ended"], NOW)
+            self.assertEqual((only(out)["ended"], only(out)["gained"]), (NOW, [1719]))
             self.assertIn("handed in: 1719", "\n".join(said.output))
 
     def test_a_kept_trip_that_cannot_be_written_sends_no_stone(self):

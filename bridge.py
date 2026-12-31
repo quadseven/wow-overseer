@@ -56383,6 +56383,8 @@ def _move_head_trip(trip, now, where, member, *, need, **facts) -> None:
         at, now, need=need, minutes=headtrip.work_minutes(), **facts)
     if after == trip:
         return
+    if after.ended:
+        after = headtrip.closed(after, member.quests_done)
     # Kept before the order, so a failed write sends no second stone a pass.
     _keep_head_trip(after)
     for line in lines:
@@ -56392,7 +56394,7 @@ def _move_head_trip(trip, now, where, member, *, need, **facts) -> None:
     if stone:
         _insert_hearth(trip.name, headtrip.KIND)
     if after.ended:
-        log.info("%s", headtrip.end_line(after, member.quests_done))
+        log.info("%s", headtrip.end_line(after))
 
 
 def _family_on_quest(trip, read) -> bool:

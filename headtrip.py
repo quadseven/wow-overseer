@@ -26,7 +26,8 @@ walks and a crossing included, and the family's queue waits for it.
   bound   work_minutes() from the head's landing, WALL_MINUTES from the start: a slow
           ship ends no trip a step before its hand-in, and a road that fails cannot
           eat the family's day. HOME_MINUTES of the wall are kept for the way home.
-          One trip that landed a head in KEPT_SECONDS, TRIPS_PER_DAY starts a day.
+          One trip that handed a quest in for a head in KEPT_SECONDS, TRIPS_PER_DAY
+          starts a day.
   before  a head that is due goes before the planner's next dungeon: the queue starts
           none, and no town errand begins when the errand alone would keep it. One
           clock for both, a memo row of KIND_HELD a family: past RESERVE_MINUTES from
@@ -94,7 +95,8 @@ class Trip:
     """One trip. Times are wall seconds, 0.0 for what has not happened: `landed` the
     head's first pass with a step on the ground it stands on, `back` the turn for
     home, `stone` the last hearthstone order. `home` is the map it started from,
-    `away` the members last seen on another one."""
+    `away` the members last seen on another one, `gained` the class quests an ended
+    trip handed in."""
 
     name: str
     family: str
@@ -107,6 +109,7 @@ class Trip:
     back: float = 0.0
     stone: float = 0.0
     away: frozenset = frozenset()
+    gained: frozenset = frozenset()
 
     @property
     def subject(self) -> str:
@@ -131,6 +134,7 @@ class Trip:
             "back": self.back,
             "stone": self.stone,
             "away": sorted(self.away),
+            "gained": sorted(self.gained),
         }
 
 
@@ -184,6 +188,7 @@ def from_memos(memos) -> list:
                 float(value.get("back") or 0.0),
                 float(value.get("stone") or 0.0),
                 frozenset(str(n) for n in value.get("away") or ()),
+                frozenset(int(q) for q in value.get("gained") or ()),
             )
         )
     return out
@@ -231,7 +236,7 @@ def _count_refusal(head: Head, trips, now: float) -> str:
     if under_way is not None:
         return "%s of its family is on a trip" % under_way.name
     own = [t for t in trips or () if t.name == head.name]
-    if any(t.landed and now - t.began < KEPT_SECONDS for t in own):
+    if any(t.gained and now - t.began < KEPT_SECONDS for t in own):
         return "made its trip, which is read before the next"
     made = sum(1 for t in own if now - t.began < DAY_SECONDS)
     if made >= TRIPS_PER_DAY:
@@ -411,16 +416,20 @@ def back_line(trip: Trip) -> str:
     return "head class trip: %s turns for home, %s" % (trip.name, trip.why)
 
 
-def end_line(trip: Trip, done_now) -> str:
-    """What came of the trip: the class quests rewarded since its start."""
-    new = sorted(frozenset(done_now or ()) - trip.done)
+def closed(trip: Trip, done_now) -> Trip:
+    """An ended `trip` with the class quests rewarded since its start."""
+    return replace(trip, gained=frozenset(done_now or ()) - trip.done)
+
+
+def end_line(trip: Trip) -> str:
+    """What came of the trip."""
     return (
         "head class trip: %s ends after %d minutes, %s; handed in: %s; not back: %s"
         % (
             trip.name,
             int((trip.ended - trip.began) // 60),
             trip.why,
-            ", ".join(map(str, new)) or "none",
+            ", ".join(map(str, sorted(trip.gained))) or "none",
             ", ".join(sorted(trip.away)) or "none",
         )
     )
