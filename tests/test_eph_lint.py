@@ -144,6 +144,24 @@ class RosterActTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0].rule, "schema")
 
+    def test_an_act_may_not_name_a_family_the_cast_does_not_use(self):
+        # The judge finds members by the selector the cast used, so a cast of
+        # single names has nobody under `family:grug`.
+        d = doc()
+        d["cast"][0]["who"] = "Grug"
+        for who in ("family:grug", "guild:Bonkers:officer"):
+            for step in (
+                {"roster": {"who": who, "job": "quest"}},
+                {"command": {"who": who, "kind": "hearth", "text": "hearth"}},
+            ):
+                d["act"] = [{"at": "0s", **step}]
+                [kind] = step
+                paths = [f.path for f in errors(d)]
+                self.assertIn(f"decree.act[0].{kind}.who", paths, who)
+        d["cast"][0]["who"] = "family:grug"
+        d["act"] = [{"at": "0s", "roster": {"who": "family:grug", "job": "quest"}}]
+        self.assertEqual(errors(d), [])
+
     def test_roster_who_accepts_a_cast_family_head(self):
         d = doc()
         d["cast"][0]["who"] = "family:grug"
