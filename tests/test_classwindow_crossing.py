@@ -206,7 +206,8 @@ class TheTripAcross(CrossingTest):
         m, book = self.seat()
         step, _doing, _note = guildjobs.class_step(m, book, [], CAP)
         bridge._CLASS_OPEN[m.name] = bridge._ClassOpen(m.class_window, "Boss", m, True)
-        bridge._note_class_trip(step, 100.0)
+        with mock.patch.object(bridge.time, "monotonic", return_value=100.0):
+            bridge._note_class_trip(step)
         trip = bridge._CLASS_TRIPS[m.name]
         self.assertEqual(trip.until, 100.0 + 80 * MINUTE)
 

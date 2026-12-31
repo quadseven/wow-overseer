@@ -206,7 +206,8 @@ class TheTrip(GladeTest):
         step, _note = self.step()
         m = seat()
         bridge._CLASS_OPEN[m.name] = bridge._ClassOpen(m.class_window, "Boss", m, True)
-        bridge._note_class_trip(step, 100.0)
+        with mock.patch.object(bridge.time, "monotonic", return_value=100.0):
+            bridge._note_class_trip(step)
         return bridge._CLASS_TRIPS[m.name]
 
     def test_the_planner_waits_until_it_is_home(self):
