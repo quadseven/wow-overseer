@@ -23,6 +23,7 @@ from urllib.parse import quote
 from . import anchors as anchors_mod
 from . import (
     batchstore,
+    candidate,
     confmerge,
     controlauto,
     dbschema,
@@ -343,6 +344,17 @@ def default_image_env(cfg, kube):
     return image_env
 
 
+def default_image_labels(cfg, kube):
+    """image_labels(ref): the labels of an image, or a RegistryError."""
+
+    def image_labels(ref):
+        host = imagecommit.parse_ref(ref)[0]
+        secret = kube.get("secrets", BRIDGE_PULL_NAME, missing_ok=True)
+        return imagecommit.image_labels(ref, imagecommit.credentials(secret, host))
+
+    return image_labels
+
+
 def default_resolves(cfg, kube):
     """resolves(ref): True when the registry still serves the image by its digest."""
 
@@ -604,7 +616,7 @@ def default_template_image(cfg, kube):
 
 def submit(
     cfg, kube, gh, decree_path, args=None, clock=time.time, out=print, image_env=None,
-    template_image=None, resolves=None,
+    template_image=None, resolves=None, image_labels=None,
 ):  # fmt: skip
     """Create the suspended Jobs. Returns the submission record (also saved)."""
     args = dict(args or {})
@@ -614,10 +626,13 @@ def submit(
     raw, decree, anchors_text = _load_decree(decree_path, args)
     sha = hashlib.sha256(raw).hexdigest()
     world = decree["world"]
-    if world["image"] != "follow-dev":
+    wanted = candidate.named(world)
+    if world["image"] != "follow-dev" and wanted is None:
         raise SubmitError(
-            "only image: follow-dev can be submitted yet (PR images are not built)"
+            "only image: follow-dev or a candidate can be submitted (PR images are not built)"
         )
+    if wanted and args.get("treatment_pin"):
+        raise SubmitError("a candidate says its own commits; drop --treatment-pin")
     bridge_on = world["bridge"] == "on"
     decree_id = decree["id"]
     if not _LABEL.match(decree_id):
@@ -628,10 +643,24 @@ def submit(
     if klass not in classes:
         raise SubmitError(f"the template has no numbers for class {klass}")
     live_images, pins, base_files = read_live(cfg, kube)
+    build = None
+    if wanted:
+        try:
+            live_images, pins, build = candidate.resolve(
+                wanted, live_images, image_labels or default_image_labels(cfg, kube)
+            )
+        except candidate.CandidateError as exc:
+            raise SubmitError(str(exc)) from exc
     live_bridge = read_bridge_image(cfg, kube) if bridge_on else None
     files, deltas, required = _config_for(
         world, base_files, bridge_on, named_cast(decree)
     )
+    if build:
+        deltas.insert(
+            0,
+            f"{candidate.HEADLINE}: the treatment arm plays server build {build}, which "
+            "the realm did not run at submission; its settings are the realm's of that time",
+        )
     arms = ["control", "treatment"] if arm_arg == "both" else [arm_arg]
     entry = {}
     no_control = False
@@ -724,7 +753,7 @@ def submit(
         "template_image": template_ref,
         "fix": decree["fix"], "runs_wanted": {a: decree["runs"][a] for a in arms},
         "presence": presence, "fidelity_deltas": deltas, "runs": runs,
-        "no_control": no_control,
+        "no_control": no_control, "candidate": build,
     }  # fmt: skip
     if args.get("dry_run"):
         out(

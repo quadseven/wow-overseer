@@ -120,8 +120,8 @@ def _verified(fetch, url, headers, digest):
         raise RegistryError("registry content is not JSON") from exc
 
 
-def image_env(ref, creds, fetch=None):
-    """The image config's Env as a dict. `creds` is (user, password) or None (anonymous)."""
+def _image_config(ref, creds, fetch=None):
+    """The image's own config. `creds` is (user, password) or None (anonymous)."""
     fetch = fetch or urlfetch
     host, path, digest = parse_ref(ref)
     q = urllib.parse.urlencode(
@@ -160,11 +160,22 @@ def image_env(ref, creds, fetch=None):
     if not _DIGEST.match(str(cfg_digest)):
         raise RegistryError("manifest config digest is malformed")
     cfg = _verified(fetch, f"{base}/blobs/{cfg_digest}", headers, cfg_digest)
+    return cfg.get("config") or {}
+
+
+def image_env(ref, creds, fetch=None):
+    """The image config's Env as a dict."""
     env = {}
-    for item in (cfg.get("config") or {}).get("Env") or []:
+    for item in _image_config(ref, creds, fetch).get("Env") or []:
         k, _, v = str(item).partition("=")
         env[k] = v
     return env
+
+
+def image_labels(ref, creds, fetch=None):
+    """The image config's labels as a dict of strings."""
+    labels = _image_config(ref, creds, fetch).get("Labels") or {}
+    return {str(k): str(v) for k, v in labels.items()}
 
 
 _NEWEST = re.compile(

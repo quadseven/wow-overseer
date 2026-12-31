@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from . import anchors as anchors_mod
 from .acts import QUEST_AIM, RAID_ORDER, TRAVEL_GUARD
-from . import dbschema, gamedata
+from . import candidate, dbschema, gamedata
 from .miniyaml import YamlError, loads
 
 TOP_KEYS = {
@@ -338,7 +338,7 @@ def _header_needs(lint, doc):
 
 
 def _image_ok(img):
-    if img == "follow-dev":
+    if img == "follow-dev" or candidate.well_formed(img):
         return True
     return (
         isinstance(img, dict)
@@ -363,7 +363,8 @@ def _header_world(lint, doc):
         _image_ok(world.get("image")),
         "decree.world.image",
         "schema",
-        "must be follow-dev or {pr: <repo>#<n>}",
+        "must be follow-dev, {pr: <repo>#<n>} or {candidate: {worldserver: "
+        "sha256:<64 hex>, dbimport: sha256:<64 hex>}}",
     )
     lint.ensure(
         world.get("bridge") in ("on", "off"),

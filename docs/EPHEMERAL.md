@@ -326,7 +326,7 @@ SQL are checked against a snapshot of the game databases
     # Legacy format: proves: <issue number> and box: "<checkbox text or stable prefix>"
     fix: {repo: owner/name, commit: <sha or TODO>}
     needs: {repo: owner/name, commit: <full sha>, why: "<one line>"}   # optional, see the no-control rule
-    world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}
+    world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}   # image: see "A candidate build"
     runs: {control: 3, treatment: 3}
     duration: 20m
     cast:      # characters in the template, by name, family:<name> or guild:<Guild>:<role>
@@ -700,7 +700,7 @@ digest-pinned tools image. A missing or malformed file is an error.
 running image digests and override files, merges the decree's config onto them
 (every changed key becomes a fidelity delta), and creates one SUSPENDED Job per
 run plus a ConfigMap of that run's inputs, owned by the Job. It starts nothing.
-It refuses: a decree that does not lint, an image other than `follow-dev`, a
+It refuses: a decree that does not lint, an image other than `follow-dev` or a candidate, a
 bridge-on decree whose template has no bridge sidecar, a control arm without
 a control worldserver image (with `bridge: on`, also without `--control-bridge`), and a fix that is wrongly present or absent in an arm's image
 (checked by asking GitHub whether the fix commit is an ancestor of the commit
@@ -958,6 +958,28 @@ An entry whose commit field is missing or not a full sha is unchecked: it is nei
 Submit errors when no entry both lacks the fix and passes those checks. For a
 module fix with the bridge enabled, submit checks the selected entry's bridge
 separately and errors if that digest is missing or no longer resolves.
+
+#### A candidate build
+
+`follow-dev` plays the server image the realm runs at that minute, so a new build could
+be tried only after its roll. A decree can name one that the realm does not run yet:
+
+    world:
+      class: lean
+      image: {candidate: {worldserver: "sha256:<64 hex>", dbimport: "sha256:<64 hex>"}}
+
+- Only the two digests are named. The registry path is the realm's own.
+- The commits are read from labels the build writes into each image, and so is the build's
+  number. An image without them, or two images of two builds, is refused
+  ([candidate](../ephemeral/candidate.py)). `--treatment-pin` is refused beside it.
+- The treatment arm plays the candidate, its database image brings the copy up to date.
+  The control arm is chosen as ever. The settings are the realm's of today: a setting that
+  comes with the roll belongs into `world.config`.
+- The result says "CANDIDATE, NOT THE REALM'S" in its first line. Whatever the outcome,
+  no box is ticked, no label changes and no issue closes: a build that was not live is no
+  proof about the realm.
+- Once the realm runs that build, submit refuses the candidate. Set `image: follow-dev`
+  again; the changed text is a new trial and proves in the usual way.
 
 The no-control rule (#3596). When every history entry with a readable commit
 holds the fix, the fix predates the whole history and no control can ever be

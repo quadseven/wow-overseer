@@ -4,13 +4,19 @@ import base64
 import hashlib
 import json
 import unittest
+from unittest import mock
 
 from ephemeral import imagecommit
 
 COMMIT = "a" * 40
 PATH = "quadseven/wow-overseer"
 CONFIG = json.dumps(
-    {"config": {"Env": ["PATH=/bin", f"OVERSEER_COMMIT={COMMIT}"]}}
+    {
+        "config": {
+            "Env": ["PATH=/bin", f"OVERSEER_COMMIT={COMMIT}"],
+            "Labels": {"overseer.build": "0" * 16},
+        }
+    }
 ).encode()
 CONFIG_DIGEST = "sha256:" + hashlib.sha256(CONFIG).hexdigest()
 MANIFEST = json.dumps({"config": {"digest": CONFIG_DIGEST}}).encode()
@@ -56,6 +62,15 @@ class ImageEnvTest(unittest.TestCase):
         reg = Registry(MANIFEST_DIGEST, MANIFEST)
         env = imagecommit.image_env(self.ref(), CREDS, reg)
         self.assertEqual(env["OVERSEER_COMMIT"], COMMIT)
+
+    def test_reads_the_labels_and_none_is_an_empty_answer(self):
+        ref = f"ghcr.io/{PATH}@{MANIFEST_DIGEST}"
+        reg = Registry(MANIFEST_DIGEST, MANIFEST)
+        self.assertEqual(
+            imagecommit.image_labels(ref, None, reg), {"overseer.build": "0" * 16}
+        )
+        with mock.patch.object(imagecommit, "_image_config", return_value={}):
+            self.assertEqual(imagecommit.image_labels(ref, None, reg), {})
 
     def test_picks_the_amd64_entry_of_an_index(self):
         reg = Registry(INDEX_DIGEST, INDEX)

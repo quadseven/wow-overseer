@@ -358,6 +358,10 @@ class Collector:
             self._ledger(repo, n, "unclear", evidence, "")
             return f"{repo}#{n}: {outcome}, nothing posted"
         url = self._comment_once(repo, n, body, rec)
+        if rec.get("candidate"):
+            # Not the realm's build: the evidence stands, no box, label or state moves.
+            self._ledger(repo, n, "unclear", f"candidate, {evidence}", url)
+            return f"{repo}#{n}: candidate {outcome}, evidence posted, left open"
         if outcome in ("pass-uncontrolled", "underpowered"):
             self._ledger(repo, n, "unclear", f"{outcome}: " + d["statistics"], url)
             return f"{repo}#{n}: {outcome}, evidence posted, left open"
