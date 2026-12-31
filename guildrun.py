@@ -903,7 +903,7 @@ def bag_room_holds(
 # the next run until it has sold once since its last run, for at most
 # SALE_HOLD_SECONDS after that run ended. The bound is the run's own end, so it
 # needs no clock, outlives a restart, and starts again only with a new run.
-SELLS_FIRST = "sells once after its last run"
+SELLS_FIRST = "sells before its next run"
 SALE_HOLD_SECONDS = 45 * 60
 
 
@@ -969,6 +969,18 @@ def attune_holds(
         if now - start < wait:
             held.add(name)
     return frozenset(held), clock
+
+
+# A FULL SEAT SELLS BEFORE IT GOES IN (#3731). The hold above ends 45 minutes
+# after the last run, sold or not, and never touches a seat that has been out
+# for longer. So seats with no free slot and a dozen stacks to sell went in
+# again, and what they won there had no place. A raid seat the guild jobs pass
+# names as due (guildjobs.sale_due) is held on a clock of its own, kept as the
+# attunement's is (attune_holds): at most SELL_HOLD_SECONDS, and again no sooner
+# than SELL_HOLD_EVERY_SECONDS after that hold began, so a seat that reaches no
+# vendor still gets its runs. A seat no longer due loses its clock.
+SELL_HOLD_SECONDS = 90 * 60
+SELL_HOLD_EVERY_SECONDS = 3 * 3600
 
 
 # A MEMBER THAT STANDS STILL SITS OUT THE ASKS (#4431). The guild jobs pass gives
@@ -1043,8 +1055,21 @@ def _unpack_class_clock(prev):
     return float(prev), None
 
 
-def _runnable_tanks_by_guild(rows, already_held) -> dict:
-    """guild -> set of runnable tank names before the class-quest hold."""
+def _seats_tank(member: Member) -> bool:
+    return member.plays(TANK) and tank_ready(member)
+
+
+def _seats_healer(member: Member) -> bool:
+    return (
+        member.plays(HEALER)
+        and covered(member)
+        and member.class_id not in NO_HEALER_CLASSES
+    )
+
+
+def _runnable_by_guild(rows, already_held, seats) -> dict:
+    """guild -> names of its members free to run now whom `seats` takes, those
+    of `already_held` left out."""
     held = set(already_held or ())
     by_guild: dict = {}
     for row in rows or ():
@@ -1058,9 +1083,24 @@ def _runnable_tanks_by_guild(rows, already_held) -> dict:
             and member.map_id in OPEN_WORLD_MAPS
         ):
             continue
-        if member.plays(TANK) and tank_ready(member):
+        if seats(member):
             by_guild.setdefault(member.guild, set()).add(member.name)
     return by_guild
+
+
+def one_of_each_goes(held, rows, taken=(), room=None) -> frozenset:
+    """`held` less the one tank and the one healer a guild cannot do without.
+
+    A guild whose every free tank, or every free healer, is held to sell forms
+    no group at all. The one of them with the most free slots (`room`, name ->
+    slots) goes in as it is. `taken` are the members no run could have anyway."""
+    held = set(held or ())
+    room = room or {}
+    for seats in (_seats_tank, _seats_healer):
+        for free in _runnable_by_guild(rows, taken, seats).values():
+            if free and free <= held:
+                held.discard(min(free, key=lambda n: (-int(room.get(n) or 0), n)))
+    return frozenset(held)
 
 
 def class_quest_holds(
@@ -1100,7 +1140,7 @@ def class_quest_holds(
         clock[name] = (start, mark)
         if now - start < wait:
             held.add(name)
-    for tanks in _runnable_tanks_by_guild(rows, already_held).values():
+    for tanks in _runnable_by_guild(rows, already_held, _seats_tank).values():
         if len(tanks - held) < tank_floor:
             yielded = tanks & held
             held -= yielded
