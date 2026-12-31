@@ -150,10 +150,10 @@ class TheNextRunWaitsForTheSale(unittest.TestCase):
 
     def test_a_full_seat_long_out_of_its_last_run_is_not_seated(self):
         self.assertIsNone(pass_with({"Zappy"}, ()).form)
-        self.assertIsNone(pass_with({"Zappy"}, (), held_for=89).form)
+        self.assertIsNone(pass_with({"Zappy"}, (), held_for=44).form)
 
     def test_once_its_time_is_over_it_is_seated(self):
-        self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=91).form)
+        self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=46).form)
         self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=179).form)
 
     def test_three_hours_after_its_hold_began_it_is_held_again(self):
