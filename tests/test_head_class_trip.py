@@ -11,6 +11,7 @@ import classquest
 import familyclass
 import guildjobs
 import headtrip
+import mcorder
 import operatorhold
 from test_classquest import who
 from test_guildsocial_bridge import bridge
@@ -42,6 +43,9 @@ def realm(
     seated=(),
     clocks=None,
     orders=(),
+    raid=None,
+    parked=(),
+    judged=True,
 ):
     """The bridge with its reads replaced; yields what it wrote: the memo rows, the
     job orders and the hearthstone orders."""
@@ -54,7 +58,7 @@ def realm(
         headtrip.LAST_RUN_SQL: [{"leader_name": "Zug", "idle": 60}],
         bridge._RAID_AT_WORK_SQL: [{"name": n} for n in seated],
     }
-    queue = [{"family": "Zug", "source": source}]
+    queue = [{"id": 7, "family": "Zug", "source": source, **(raid or {})}]
     conn = mock.MagicMock()
     cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
     cur.fetchall.side_effect = lambda: answers.get(cur.execute.call_args.args[0], queue)
@@ -75,6 +79,8 @@ def realm(
         mock.patch.object(bridge, "_HEAD_TRIP_DUE", {}),
         mock.patch.object(bridge, "_HEAD_TRIP_HELD", None),
         mock.patch.object(bridge, "_SAID", {}),
+        mock.patch.object(bridge, "_MC_PARKED", dict.fromkeys(parked, "Zug")),
+        mock.patch.object(bridge, "_MC_HOLD_READ", [judged]),
         mock.patch.object(bridge, "_connect", return_value=conn),
         mock.patch.object(bridge, "_fetch_queue_roster", return_value=roster),
         mock.patch.object(bridge, "_memo_read", lambda kind, **_k: dict(kept[kind])),
@@ -237,6 +243,53 @@ class Trips(unittest.TestCase):
 HOLD = headtrip.HOLD_SOURCE
 HELD = [("Zug", "farm", HOLD)]
 FREED = [("Zug", "quest", headtrip.KIND)]
+
+
+class ARaidOrderGoesFirst(unittest.TestCase):
+    """The queue pass leaves a family on a trip out, so its own raid never gathers."""
+
+    MC = {"keyword": "moltencore", "status": "queued"}
+    OURS = {**MC, "source": mcorder.SOURCE}
+
+    def test_an_ordered_raid_starts_no_trip_whoever_ordered_it(self):
+        for raid in (
+            {**self.MC, "source": "overseer:planner"},
+            {"keyword": "ubrs", "status": "queued", "source": "overseer:spire"},
+            self.OURS,
+        ):
+            with self.subTest(raid), realm(raid=raid) as out:
+                self.assertEqual(run([head()]), {"Zug": False})
+                self.assertEqual(out.rows, {})
+
+    def test_a_dungeon_and_the_raid_of_another_family_hold_nothing(self):
+        for raid in (
+            {"keyword": "scholomance", "status": "queued"},
+            {**self.MC, "family": "Grug"},
+        ):
+            with self.subTest(raid), realm(raid=raid):
+                self.assertEqual(run([head()]), {"Zug": True})
+
+    def test_a_raid_that_cannot_enter_yet_lets_the_head_go(self):
+        for over in ({"parked": (7,)}, {"judged": False}):
+            with self.subTest(over), realm(raid=self.OURS, **over):
+                self.assertEqual(run([head()]), {"Zug": True})
+
+    def test_a_head_across_the_sea_is_called_back_by_its_stone(self):
+        kept = row(40, landed=NOW - 600, away=frozenset({"Zug"}))
+        raid = {**self.MC, "source": "overseer:planner"}
+        with realm(kept, need=headtrip.STEP, raid=raid) as out:
+            self.assertEqual(run([head(map_id=1)]), {"Zug": False})
+            self.assertEqual(
+                only(out)["why"], "a raid musters, is inside or is ordered"
+            )
+            self.assertEqual(out.stones, [("Zug", headtrip.KIND)])
+
+    def test_our_own_waiting_raid_is_not_judged_on_a_trip_and_calls_nobody(self):
+        with realm(row(40), raid=self.OURS):
+            self.assertEqual(run([head()]), {"Zug": True})
+        with realm(row(40), raid={**self.OURS, "status": "active"}) as out:
+            self.assertEqual(run([head()]), {"Zug": False})
+            self.assertTrue(only(out)["ended"])
 
 
 class TheHeadIsNotWalkedAway(unittest.TestCase):
