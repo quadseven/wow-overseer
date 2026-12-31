@@ -617,7 +617,11 @@ class Dispatcher:
         self._free_mem = self._publish_free_memory()
         jobs = sorted(
             self.kube.list("jobs", selector=batchstore.JOB_LABEL_ARM),
-            key=lambda j: (j["metadata"]["creationTimestamp"], j["metadata"]["name"]),
+            key=lambda j: (
+                batchstore.JOB_LABEL_FIRST not in (j["metadata"].get("labels") or {}),
+                j["metadata"]["creationTimestamp"],
+                j["metadata"]["name"],
+            ),
         )
         verdicts = self._verdicts()
         self._synthesize(jobs, verdicts)
