@@ -138,7 +138,24 @@ class MoltenCoreTimelineDecree(unittest.TestCase):
                     "at": {"captured": "moltencore-raid-landing"},
                 },
             )
-        self.assertEqual(self.doc["world"]["config"], {})
+
+    def test_the_group_outlives_the_login(self):
+        # Nobody has a master here, and a bot leaves such a group at its login unless this is on.
+        self.assertEqual(self.doc["world"]["config"], {"Playerbots.KeepAltsInGroup": 1})
+
+    def test_the_seats_carry_the_duty_of_the_raid_plan(self):
+        duties = [seat["duty"] for seat in self.arrange["raid_seats"]["seats"]]
+        self.assertEqual(
+            {duty: duties.count(duty) for duty in set(duties)},
+            {
+                "main tank": 1,
+                "off tank": 7,
+                "healer": 11,
+                "melee": 9,
+                "ranged": 3,
+                "caster": 9,
+            },
+        )
 
     def test_timeline_fixture_requires_real_entry_and_preserves_boss_proof(self):
         observations = {o["name"]: o for o in self.doc["observe"]}
@@ -178,7 +195,6 @@ class MoltenCoreTimelineDecree(unittest.TestCase):
         )
         for observation in self.doc["observe"]:
             self.assertNotIn("'Grug'", observation.get("sql", ""))
-        self.assertEqual(self.doc["world"]["config"], {})
 
     def test_the_result_keeps_who_died_first(self):
         deaths = next(

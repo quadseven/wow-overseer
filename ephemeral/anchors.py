@@ -15,9 +15,19 @@ from .miniyaml import loads
 DEFAULT_PATH = (
     pathlib.Path(__file__).resolve().parent.parent / "data" / "decrees" / "anchors.yaml"
 )
+FILE_NAME = DEFAULT_PATH.name
 _KEY = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _NUM = (int, float)
 _PROVENANCE = ("source", "ref", "observed")
+
+
+def path_for(decree_path):
+    """The anchors.yaml a decree is read with: the one beside it, else this tree's.
+
+    A runner sends the default branch's file along with the decree, so that a
+    world whose image is older still knows an anchor added since."""
+    beside = pathlib.Path(decree_path).with_name(FILE_NAME)
+    return beside if beside.is_file() else DEFAULT_PATH
 
 
 class Anchors:

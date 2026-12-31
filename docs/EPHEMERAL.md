@@ -406,6 +406,10 @@ the default branch) with `--control auto`, one batch each. Each is tried as a dr
 run first; a decree whose dry run or submit fails is skipped with the reason
 printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
 slot. With `--dry-run` it only checks them and creates nothing.
+The default branch's `anchors.yaml` is read with them and travels into each run
+beside the decree, so an image older than an anchor still knows it. When a decree
+was skipped because it does not lint, or because it or `anchors.yaml` does not
+parse, the command ends with exit code 1 after the others were sent.
 `eph report` accepts a single issue proof in the configured decree repository,
 using either the proof list or the legacy issue number and box. It posts the
 named decree's batch result, including each run's UTC
@@ -966,6 +970,10 @@ still refuses roster writes.
 
 Use a list under `arrange.group.members` to group distinct cast entries with
 different starting positions or homebinds. A single selector continues to work.
+A group of more than five is written as a raid group, and so is a smaller one with
+a member who stands on a raid map: the core lets only a raid group into a raid.
+What counts is where the decree places the living member or the ghost: a group whose
+member lies dead inside a raid with the ghost outside stays a party.
 
 ## Rehearsal world: a raid night (#2574)
 

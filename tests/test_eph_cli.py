@@ -124,6 +124,28 @@ class CliTest(unittest.TestCase):
         self.assertEqual(seen["opts"]["control_history"], "h.json")
         self.assertEqual((bad, both, neither), (2, 2, 2))
 
+    def test_a_due_run_ends_as_failed_on_a_file_that_is_broken(self):
+        from unittest import mock
+
+        lint = "decree does not lint: error: decree.cast[0].set.at: [anchor] unknown"
+        broken = "decree or anchors unreadable: line 1: not a mapping"
+        for reason, expected in (
+            (lint, 1),
+            (broken, 1),
+            ("no control image set resolves", 0),
+        ):
+            result = ([("r", 2, "b")], [("r", 1, "a", reason)])
+            with (
+                self.subTest(reason=reason),
+                mock.patch("ephemeral.__main__._runner", lambda a: (None, None, None)),
+                mock.patch("ephemeral.due.submit_due", mock.Mock(return_value=result)),
+            ):
+                code, out = self.run_cli(
+                    "submit", "--due", "1", "--control-history", "h.json"
+                )
+                self.assertEqual(code, expected)
+                self.assertIn("1 of 1 due decrees processed", out)
+
     def test_withdraw_writes_one_request_and_a_repeat_says_so(self):
         import tempfile
         from unittest import mock

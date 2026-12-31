@@ -61,7 +61,7 @@ def run(decree_path, env, dry_run=False, anchors_path=None, connect=None, out=pr
     try:
         decree = loads(pathlib.Path(decree_path).read_text(encoding="utf-8"))
         anchors_doc = loads(
-            pathlib.Path(anchors_path or anchors_mod.DEFAULT_PATH).read_text(
+            pathlib.Path(anchors_path or anchors_mod.path_for(decree_path)).read_text(
                 encoding="utf-8"
             )
         )

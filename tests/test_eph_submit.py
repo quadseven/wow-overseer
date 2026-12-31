@@ -729,6 +729,22 @@ class SubmitTest(Base):
         owner = cms[0]["metadata"]["ownerReferences"][0]
         self.assertIn(owner["uid"], [j["metadata"]["uid"] for j in jobs])
         self.assertEqual(cms[0]["data"]["decree.yaml"], GUZZLER)
+        for cm in cms:
+            self.assertEqual(
+                cm["data"]["anchors.yaml"],
+                (ROOT / "data" / "decrees" / "anchors.yaml").read_text(
+                    encoding="utf-8"
+                ),
+            )
+
+    def test_an_anchors_file_that_does_not_parse_is_refused_as_unreadable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "guzzler.yaml"
+            path.write_text(GUZZLER, encoding="utf-8")
+            path.with_name("anchors.yaml").write_text("anchors: [", encoding="utf-8")
+            with self.assertRaises(submit.SubmitError) as caught:
+                submit._load_decree(path, {})
+        self.assertTrue(str(caught.exception).startswith(submit.UNREADABLE_REFUSAL))
 
     def test_arms_use_their_own_images_and_the_node_claim(self):
         rec = self.submit(**CONTROL)
