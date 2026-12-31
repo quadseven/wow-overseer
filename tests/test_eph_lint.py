@@ -887,6 +887,57 @@ class FreeSlotsLintTest(unittest.TestCase):
                 self.assertEqual(len(found), 1)
 
 
+class OffRosterTest(unittest.TestCase):
+    """`off_roster: true` on a cast entry: a quester as the live realm has it."""
+
+    def decree(self, who="Kellan", value=True, act=None):
+        d = doc()
+        d["cast"].append({"who": who, "off_roster": value, "set": {"alive": True}})
+        d["observe"].append(
+            {"name": "on", "role": "precondition", "when": "start", "online": "cast"}
+        )
+        d["act"] += act or []
+        return d
+
+    def paths(self, d):
+        return [f.path for f in errors(d)]
+
+    def test_a_named_character_may_stand_off_the_roster(self):
+        self.assertEqual(self.paths(self.decree()), [])
+
+    def test_it_is_true_or_absent(self):
+        for value in (False, "yes", 1):
+            with self.subTest(value=value):
+                self.assertIn(
+                    "decree.cast[1].off_roster", self.paths(self.decree(value=value))
+                )
+
+    def test_a_family_or_guild_cannot(self):
+        self.assertIn(
+            "decree.cast[1].off_roster", self.paths(self.decree(who="family:zug"))
+        )
+
+    def test_it_needs_the_cast_online_at_the_start(self):
+        d = self.decree()
+        d["observe"].pop()
+        self.assertIn("decree.cast[1].off_roster", self.paths(d))
+
+    def test_no_act_that_needs_a_roster_row_may_name_it(self):
+        for act in (
+            {"at": "0s", "quest_aim": {"who": "Kellan", "quest": 5}},
+            {"at": "0s", "roster": {"who": "Kellan", "job": "quest"}},
+            {"at": "0s", "roster": {"who": "cast[1]", "job": "quest"}},
+            {"at": "0s", "travel_guard": {"who": "Kellan", "enabled": True}},
+            {"at": "0s", "command": {"who": "Kellan", "kind": "job", "text": "quest"}},
+        ):
+            with self.subTest(act=act):
+                self.assertIn("decree.act[1]", self.paths(self.decree(act=[act])))
+
+    def test_the_same_acts_may_name_a_roster_member(self):
+        d = self.decree(act=[{"at": "1m", "roster": {"who": "Grug", "job": "quest"}}])
+        self.assertEqual(self.paths(d), [])
+
+
 class CliTest(unittest.TestCase):
     def test_exit_codes(self):
         from ephemeral.__main__ import main

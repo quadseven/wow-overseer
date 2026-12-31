@@ -3,12 +3,14 @@
 # Baubbletump (3133), some 50 yards from the giver, sells it for 800 copper (wow-overseer issue 2002).
 # Fix: the questers buy a held quest's item from a vendor. The control arm is the bridge from before it.
 # Mirra starts at the quest's level beside Viktori Prism'Antras, who gives and ends the quest, with the
-# quest in its log and as its aim, with bag room, and with a purse of which the tube is under a tenth.
+# quest in its log, with bag room, and with a purse of which the tube is under a tenth.
 # Checks: the quester's own buy row for the tube (source guildjobs:quester:Mirra) is the reason the arms
 # differ, and the ledger's completed row is the ticket's box.
 # Scope: the walk to the shop, the buy and the hand-in, not the take (seeded) nor the way to Duskwood.
 # Run again after #4975: before it the seed's cast login was a family to the campaign queue, which could take
 # the quest aim and the job, so an earlier verdict of this decree does not judge the fix.
+# Mirra stands off the roster, as every live quester does: the module refuses a roster member's vendor
+# walk, which failed both arms before. So the decree gives no order either: the questers' pass drives it.
 decree: v1
 id: look-to-the-stars-quest-174-buys-its-tube
 proves:
@@ -19,13 +21,9 @@ runs: {control: 3, treatment: 3}
 duration: 1h
 cast:
   - who: Mirra
+    off_roster: true
     set: {alive: true, level: 25, money: 20000, quests: {174: incomplete}, at: {creature: "Viktori Prism'Antras"}, free_backpack_slots: 6}
     ceiling: "level 25 to 25, quest 174 status, position at the quest giver, 20000 copper, and 6 free backpack slots; no items or gear"
-act:
-  - at: 0s
-    quest_aim: {who: Mirra, quest: 174}
-  - at: 0s
-    roster: {who: Mirra, job: "quest"}
 observe:
   - name: cast-is-online
     role: precondition
@@ -58,14 +56,21 @@ observe:
       SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
       WHERE quest = 174 AND guid = @Mirra AND state = 'completed'
     expect: {scalar: "= 0"}
-  - name: quest-job-reaches-the-character
+  - name: the-questers-pass-moved-the-character
     role: precondition
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_command
-      WHERE target_name = 'Mirra' AND source = 'eph-judge' AND kind = 'job'
-        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+      WHERE target_name = 'Mirra' AND source LIKE 'guildjobs:quester%' AND created_at >= @t0
     expect: {scalar: ">= 1"}
+  # No time bound: a walk refused before the login row was gone holds the next ask for an hour.
+  - name: no-order-was-refused-for-the-login-row
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Mirra' AND detail LIKE '%character is on the roster%'
+    expect: {scalar: "= 0"}
   - name: the-quester-bought-the-tube
     role: check
     when: end
