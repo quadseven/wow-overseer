@@ -477,6 +477,20 @@ class RaidRecordTest(Base):
         self.assertEqual([{"abc123-t1": "{}"}], self.sent())
         self.assertTrue([x for x in self.logs if "eph-raid-abc123-c1 is too" in x])
 
+    def test_a_map_that_fills_up_is_said_before_it_is_full(self):
+        held = {"old-t%d" % n: "x" * 3000 for n in range(270)}
+        self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]["data"] = held
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertEqual([{"abc123-t1": "{}"}], self.sent())
+        (said,) = [x for x in self.logs if "of its room" in x]
+        self.assertIn("eph-raids holds 270 raids", said)
+
+    def test_a_map_with_room_says_nothing(self):
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertFalse([x for x in self.logs if "of its room" in x])
+
     def test_without_the_map_it_says_so_and_goes_on(self):
         self.raid("abc123-t1")
         del self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]

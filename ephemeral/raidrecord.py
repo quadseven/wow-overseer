@@ -60,6 +60,8 @@ ALL = "eph-raids"
 # One map holds 1 MiB. Forty members and ten bosses are about 4 KB, so a record
 # past this is broken, and must not use up the room of the raids after it.
 MAX_BYTES = 12 * 1024
+# The cluster refuses a map past this, and the runner may take no record out.
+MAP_BYTES = 1024 * 1024
 # A wipe is the last deaths before it: a gap this long parts two fights.
 FIGHT_GAP = datetime.timedelta(seconds=60)
 MAX_ROWS = 1000
