@@ -96,13 +96,15 @@ def new_column_slot(
     releasable=None,
     long_leases=None,
     firm_leases=None,
+    book=None,
 ):
     """One in-memory column ledger, for one family's cohort.
 
     The bridge keeps one per roster family, created on first use. A
     restart forgets every holder in it, exactly as townslot documents:
     the column itself survives in the world and is adopted as an
-    orphan on the longer lease.
+    orphan on the longer lease. What `book` keeps comes back
+    (townslot.Book).
     """
     return townslot.Slot(
         lease=lease,
@@ -110,6 +112,7 @@ def new_column_slot(
         releasable=releasable,
         long_leases=long_leases,
         firm_leases=firm_leases,
+        book=book,
     )
 
 
@@ -512,7 +515,8 @@ class Claims:
 
     Column slots live per cohort key in memory; member holds live in
     one MemberClaims store. Nothing here touches the world or a
-    database, so a restart forgets holds exactly as before.
+    database, so a restart forgets holds exactly as before. `pauses`
+    and `waits` are the bridge's stored dicts for townslot.Book.
     """
 
     def __init__(
@@ -522,7 +526,10 @@ class Claims:
         releasable=None,
         long_leases=None,
         firm_leases=None,
+        pauses=None,
+        waits=None,
     ) -> None:
+        self._pauses, self._waits = pauses, waits
         self.kwargs = dict(
             lease=lease,
             orphan_lease=orphan_lease,
@@ -545,8 +552,14 @@ class Claims:
         """The column ledger for one family's cohort key."""
         key = self._slot_key(cohort)
         if key not in self._slots:
-            self._slots[key] = new_column_slot(**(self.kwargs | options))
+            book = townslot.Book(key, self._pauses, self._waits)
+            self._slots[key] = new_column_slot(**(self.kwargs | options), book=book)
         return self._slots[key]
+
+    def recall(self) -> None:
+        """Every ledger takes back what its book holds, once at start."""
+        for slot in self._slots.values():
+            slot.recall()
 
     def get_slot(self, cohort=None):
         """Return the existing column ledger for `cohort`, or None without creating."""

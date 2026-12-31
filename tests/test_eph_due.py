@@ -332,6 +332,21 @@ class SubmitDueTest(unittest.TestCase):
         )
         self.assertNotIn(("alpha", False), self.calls)
 
+    def test_each_decree_is_tried_with_the_default_branchs_anchors(self):
+        seen = []
+
+        def fn(path, opts):
+            beside = pathlib.Path(path).with_name("anchors.yaml")
+            seen.append(beside.read_text(encoding="utf-8") if beside.exists() else None)
+
+        self.run_due(1, fn)
+        self.assertEqual(seen, [None, None])
+        self.assertIn("using this tree's", self.out[0])
+        seen.clear()
+        self.gh.decrees["anchors"] = "anchors: {}\n"
+        self.run_due(1, fn)
+        self.assertEqual(seen, ["anchors: {}\n", "anchors: {}\n"])
+
     def test_failed_submit_is_skipped_too(self):
         done, skipped = self.run_due(1, self.fake_submit(fail_real={"alpha"}))
         self.assertEqual([d[2] for d in done], ["beta"])

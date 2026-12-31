@@ -35,10 +35,10 @@ When the fork's Molten Core strategy keeps casters off a reflecting target
 itself.
 
 diff --git a/src/Ai/Raid/MC/MCHelpers.h b/src/Ai/Raid/MC/MCHelpers.h
-index 0c90fcd..1bc12c3 100644
+index 9eceebbb..8f86eccc 100644
 --- a/src/Ai/Raid/MC/MCHelpers.h
 +++ b/src/Ai/Raid/MC/MCHelpers.h
-@@ -16,6 +16,8 @@ enum MoltenCoreNPCs
+@@ -24,6 +24,8 @@ enum MoltenCoreNPCs
  
      // Majordomo Executus
      NPC_MAJORDOMO_EXECUTUS = 12018,
@@ -47,10 +47,10 @@ index 0c90fcd..1bc12c3 100644
  
      // Core Hound (trash)
      NPC_CORE_HOUND = 11671,
-@@ -29,6 +31,10 @@ enum MoltenCoreSpells
-     // Golemagg
-     SPELL_GOLEMAGGS_TRUST = 20553,
-     SPELL_MAGMA_SPLASH = 13880,
+@@ -43,6 +45,10 @@ enum MoltenCoreSpells
+ 
+     // Warrior talent: Charge and Intercept in combat and in any stance
+     SPELL_WARBRINGER = 57499,
 +
 +    // Majordomo Executus: every 30s he casts this on himself and the adds
 +    // around him
@@ -59,7 +59,7 @@ index 0c90fcd..1bc12c3 100644
  
  constexpr uint32 MAGMA_SPLASH_BACK_OFF_STACKS = 20;
 diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
-index 2584b9f..cbde15a 100644
+index 6608c1c1..7d178125 100644
 --- a/src/Ai/Raid/MC/MCStrategy.cpp
 +++ b/src/Ai/Raid/MC/MCStrategy.cpp
 @@ -10,6 +10,9 @@
@@ -72,7 +72,7 @@ index 2584b9f..cbde15a 100644
  using namespace MoltenCoreHelpers;
  
  void RaidMcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
-@@ -116,6 +119,12 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
+@@ -139,6 +142,12 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
      // through their own target selection.
      AiObjectContext* context = botAI->GetAiObjectContext();
      bool const golemaggAlive = AI_VALUE2(Unit*, "find target", "golemagg the incinerator") != nullptr;
@@ -85,7 +85,7 @@ index 2584b9f..cbde15a 100644
      for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
      {
          Unit* unit = botAI->GetUnit(guid);
-@@ -124,5 +133,31 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
+@@ -147,5 +156,31 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
  
          if ((golemaggAlive && unit->GetEntry() == NPC_CORE_RAGER) || unit->GetEntry() == NPC_MAJORDOMO_EXECUTUS)
              exclusions.insert(guid);

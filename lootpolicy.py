@@ -135,6 +135,13 @@ CLASSIC_ESSENCE_ENTRIES = frozenset(
         12808,  # Essence of Undeath
     }
 )
+# Raid combat mana runes (own cooldown, not junk; #3731).
+DEMONIC_RUNE = 12662  # soulbound
+DARK_RUNE = 20520  # tradable
+MANA_RUNES = frozenset({DEMONIC_RUNE, DARK_RUNE})
+# Classes with no mana bar (Warrior, Rogue, Death Knight): can never use a
+# bound Demonic Rune.
+ZERO_MANA_CLASSES = frozenset({1, 4, 6})
 _GEM_CLASS = 3
 _TRADE_CLASS = 7
 _ROGUE_CLASS = 4
@@ -318,6 +325,8 @@ def decide(
     full_banks_gear=None,
     guild_reserve_surplus=None,
     seat_lockbox_sell=None,
+    mana_rune_sell=None,
+    seat_card_sell=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -439,10 +448,16 @@ def decide(
         if fallback is not None:
             return fallback
     slice_d = _slice_d_vendor_exit(
-        row, quality, guild_reserve_surplus, seat_lockbox_sell
+        row, quality, guild_reserve_surplus, seat_lockbox_sell, mana_rune_sell
     )
     if slice_d is not None:
         return slice_d
+    if (
+        seat_card_sell is not None
+        and _seat_card_safe(row, quality)
+        and bool(seat_card_sell(row))
+    ):
+        return Verdict(VENDOR, "a Darkmoon card the guild has to spare (#3731)")
     if _int(row.get("item_class")) in _GUILD_USED_CLASSES:
         return _shelve(row, "the guild's trades use it", usable=True)
     return _shelve(row, "no guild member can use it", False, auction_value, enchanters)
@@ -471,7 +486,23 @@ def _guild_reserve_surplus_safe(row: dict, quality: int) -> bool:
         entry not in _FIRE_GEAR_ENTRIES
         and entry not in FIRE_PLAN_ENTRIES
         and entry not in _RAID_SUPPLY_ENTRIES
+        and entry not in MANA_RUNES
     )
+
+
+def _mana_rune_sell_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is a mana rune eligible for a vendor exit (#3731):
+    bound Demonic Rune on a zero-mana class (Warrior/Rogue/DK), or tradable
+    Dark Rune when the judge confirms under-floor with no room anywhere."""
+    if not _slice_d_common_guards(row, quality):
+        return False
+    entry = _int(row.get("entry") or row.get("item_entry")) or 0
+    if entry not in MANA_RUNES:
+        return False
+    if entry == DEMONIC_RUNE:
+        holder_class = _int(row.get("holder_class"))
+        return holder_class in ZERO_MANA_CLASSES
+    return not is_bound(row)
 
 
 def _seat_lockbox_safe(row: dict, quality: int) -> bool:
@@ -487,10 +518,26 @@ def _seat_lockbox_safe(row: dict, quality: int) -> bool:
     return holder_class is not None and holder_class != _ROGUE_CLASS
 
 
+def _seat_card_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is an unbound, priced Darkmoon card (#3731). Whether the
+    guild can spare it is the caller's judge to say."""
+    return (
+        quality <= RARE
+        and not is_bound(row)
+        and (_int(row.get("sell_price")) or 0) > 0
+        and _int(row.get("start_quest")) == 0
+        and bag_pressure.darkmoon_card(str(row.get("name") or "")) is not None
+    )
+
+
 def _slice_d_vendor_exit(
-    row: dict, quality: int, guild_reserve_surplus, seat_lockbox_sell
+    row: dict,
+    quality: int,
+    guild_reserve_surplus,
+    seat_lockbox_sell,
+    mana_rune_sell=None,
 ) -> Verdict | None:
-    """Gem/essence guild-reserve exit or non-rogue raid-seat lockbox exit (#3731)."""
+    """Gem/essence guild-reserve, non-rogue lockbox, or mana-rune vendor exit (#3731)."""
     if (
         guild_reserve_surplus is not None
         and _guild_reserve_surplus_safe(row, quality)
@@ -503,6 +550,12 @@ def _slice_d_vendor_exit(
         and bool(seat_lockbox_sell(row))
     ):
         return Verdict(VENDOR, "non-rogue raid seat lockbox under bag floor (#3731)")
+    if (
+        mana_rune_sell is not None
+        and _mana_rune_sell_safe(row, quality)
+        and bool(mana_rune_sell(row))
+    ):
+        return Verdict(VENDOR, "mana rune under bag floor with no use or room (#3731)")
     return None
 
 

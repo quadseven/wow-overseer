@@ -22,6 +22,16 @@ GUZZLER = loads(
         encoding="utf-8"
     )
 )
+SHIPPED_GUZZLER = copy.deepcopy(GUZZLER)
+# The judge still takes a run-bound read of log_encounter as credit, for maps on
+# which the core fills it. The tests of that rule keep the form the trial had.
+for _o in GUZZLER["observe"]:
+    if _o["name"] == "encounter-credited":
+        del _o["encounter"]
+        _o["sql"] = (
+            "SELECT COUNT(*) FROM log_encounter WHERE map = 230 AND time >= @t0\n"
+        )
+        _o["expect"] = {"scalar": ">= 1"}
 FOLLOWER_GUARD = loads(
     (ROOT / "data" / "decrees" / "guard-follower-homebound-elsewhere.yaml").read_text(
         encoding="utf-8"
@@ -1045,19 +1055,18 @@ class ScalarAndCreditTest(unittest.TestCase):
         self.assertEqual(named(r, "encounter-credited")["status"], "violated")
 
     def test_the_shipped_decree_credit_observation_meets_the_rule(self):
-        r = self.credit_run(
-            next(
-                o["sql"]
-                for o in GUZZLER["observe"]
-                if o["name"] == "encounter-credited"
-            ),
-            next(
-                o["expect"]
-                for o in GUZZLER["observe"]
-                if o["name"] == "encounter-credited"
-            ),
-        )
-        self.assertEqual(r["verdict"], "PASS", r["reasons"])
+        for end, verdict in ((255, "PASS"), (0, "INVALID")):
+            with self.subTest(end=end):
+                clock = Clock()
+                world = FakeWorld(clock)
+                world.answer(
+                    "SELECT completedEncounters FROM instance WHERE id = 7 AND map = 230",
+                    lambda now, end=end: [(end if now >= 10 else 0,)],
+                )
+                world.answers += guzzler_world(clock).answers
+                r = run(SHIPPED_GUZZLER, world, clock)
+                self.assertEqual(r["verdict"], verdict, r["reasons"])
+                self.assertFalse(any("log_encounter" in q for _, q in world.selects))
 
     def test_the_credit_must_come_from_the_core_log_not_a_run_flag(self):
         d = copy.deepcopy(GUZZLER)
@@ -1879,6 +1888,41 @@ class WriteRetryTest(unittest.TestCase):
         full = json.loads(out[-1])
         self.assertIn(full["verdict"], ("PASS", "FAIL", "INVALID"))
         self.assertEqual(full["run_id"], "run-9")
+
+
+class AnchorsBesideTheDecreeTest(unittest.TestCase):
+    def test_the_judge_knows_an_anchor_that_came_with_the_decree(self):
+        shipped = ROOT / "data" / "decrees"
+        old = "captured: brm-meeting-stone"
+        text = (shipped / "raid-order-seats-arrive-at-door.yaml").read_text("utf-8")
+        self.assertIn(old, text)
+        anchors = (shipped / "anchors.yaml").read_text("utf-8")
+        wrote = []
+
+        class Store:
+            def write(self, cm):
+                wrote.append(json.loads(cm["data"]["result.json"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "decree.yaml"
+            path.write_text(text.replace(old, "captured: new-stone"), "utf-8")
+            for beside in (
+                anchors,
+                anchors.replace("brm-meeting-stone:", "new-stone:"),
+            ):
+                path.with_name("anchors.yaml").write_text(beside, "utf-8")
+                judge.run(
+                    str(path),
+                    RunEntryTest.ENV,
+                    connect=lambda **kw: ScriptedConn(),
+                    store=Store(),
+                    log_path=str(pathlib.Path(tmp) / "world.log"),
+                    out=lambda line: None,
+                    clock=Clock(),
+                )
+        unknown, known = (" ".join(r["reasons"]) for r in wrote)
+        self.assertIn("'new-stone' is not in anchors.yaml", unknown)
+        self.assertNotIn("new-stone", known)
 
 
 class InClusterTest(unittest.TestCase):

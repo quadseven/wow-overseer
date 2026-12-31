@@ -26,7 +26,7 @@ or in the generic dispel value, or removal of this encounter from the realm.
 
 APPLIES TO
 
-mod-playerbots at 40884e9c135c1daf27ffd894a6047502a5701130 (AC_MODULE_SHA in
+mod-playerbots at 013ecfd1f5d8003ca7105667fe9eae65096cc9f8 (AC_MODULE_SHA in
 UPSTREAM-PINS.env), src/Ai/Base/Value/PartyMemberToDispel.cpp,
 PartyMemberToDispel::Calculate. The hunk needs the Gehennas patch (0054)
 before it: its context lines are 0054's output, and the tests in

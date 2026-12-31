@@ -29,7 +29,7 @@ SHAs reflect the read-only upstream audit on 2026-12-13.
 | Repo | Branch | Vendored pin / fork base SHA | Audited HEAD SHA (2026-12-13) | Delta | Purpose and dev-realm status |
 |---|---|---|---|---|---|
 | `mod-playerbots/azerothcore-wotlk` | `Playerbot` | `47960183bb03b83e8943eb2f0f39c16df9710c9d` | `03fe795879c9b076116d7fcbc19499dfc871a48c` | +1,278 unread | Core fork with playerbots hooks (game server, boss scripts, auction house, mail, trainers). On dev realm: yes. |
-| `quadseven/mod-playerbots` | `master` (pin on `rebase-2026-10-19`, merge-base `7bae1b5c`) | `40884e9c135c1daf27ffd894a6047502a5701130` | `07214b147af1e39f5001b478104df200d34b0212` | +9 unread | Fork of playerbots AI engine (strategy engine, ten classes, raid and dungeon strategies, RPG, gathering, travel, quests, loot, trading, guild tasks). On dev realm: yes; instance strategies apply on map entry. |
+| `quadseven/mod-playerbots` | `master` (pin on `rebase-2026-10-19`, merge-base `7bae1b5c`) | `013ecfd1f5d8003ca7105667fe9eae65096cc9f8` | `07214b147af1e39f5001b478104df200d34b0212` | +9 unread | Fork of playerbots AI engine (strategy engine, ten classes, raid and dungeon strategies, RPG, gathering, travel, quests, loot, trading, guild tasks). On dev realm: yes; instance strategies apply on map entry. |
 | `mod-playerbots/mod-playerbots` | `master` (fork upstream) | `07214b147af1e39f5001b478104df200d34b0212` (fork HEAD; merge-base `7bae1b5c`) | `b7425db68d1704f5630de7ade62395b6551fd643` | +179 ahead of fork HEAD (+107 ahead of `40884e9c`) | Upstream playerbots repository (21 raid folders including AQ40 and ZG, 21 dungeon folders, updated config keys). Tracked read-only; not built directly. |
 | `quadseven/mod-dungeon-clear` | `quadseven/prod` (default; stale `master` at `2c60c335a02890d770f5cb4bb95d9b74e766cb3e` is 171 behind) | `b9bdae002a2bb2fbfc464075819c85a2a793e426` | `6ef804b3b8b731711f79e9f73b35074950562517` | +189 unread | Fork of dungeon-clear module: tank bot leads a party through a dungeon (navmesh routing, trash pulls, scripted events, looting, resting, resurrection). On dev realm: yes. |
 | `jrad7/mod-dungeon-clear` | `master` (fork upstream) | `6ef804b3b8b731711f79e9f73b35074950562517` (fork HEAD) | `92b250f98829f3334f29fe9f68fef7e21f7d141e` | +47 ahead of fork HEAD | Upstream dungeon-clear repository. Tracked read-only; not built directly. |
@@ -104,9 +104,10 @@ readers know what was inspected directly versus inferred only from commit logs:
 ## What the playerbots module ships
 
 The pinned fork (`quadseven/mod-playerbots` at
-`40884e9c135c1daf27ffd894a6047502a5701130`) is what the realm builds today.
+`013ecfd1f5d8003ca7105667fe9eae65096cc9f8`) is what the realm builds. It is
+`40884e9c` and four commits of `rebase-2026-10-19`: the Garr and Ragnaros rules.
 Fork `master` (`07214b147af1e39f5001b478104df200d34b0212`) carries 9 Molten
-Core commits ahead of the pin, and upstream `mod-playerbots/mod-playerbots`
+Core commits ahead of `40884e9c`, and upstream `mod-playerbots/mod-playerbots`
 (`b7425db68d1704f5630de7ade62395b6551fd643`) is 179 commits ahead of fork HEAD
 (+107 ahead of `40884e9c`).
 

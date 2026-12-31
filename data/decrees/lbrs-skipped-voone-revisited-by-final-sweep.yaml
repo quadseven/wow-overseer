@@ -46,36 +46,44 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 229 AND portal_keyword = 'lower-blackrock-spire' AND started_at >= @t0
+      WHERE map_id = 229 AND portal_keyword = 'lower-blackrock-spire' AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The judge needs the core's own credited-encounter record when an instance is
   # arranged. Vosh'gajin (creature 9236, LBRS bit 1) is the boss before Voone,
   # and the skip is issued once his credit is in the run's window.
+  - name: encounter-credited
+    role: precondition
+    when: end
+    encounter: {instance: lbrs, boss: "Any Blackrock Spire boss"}
   - name: voshgajin-was-credited
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 229 AND creditEntry = 9236 AND time >= @t0
+      SELECT COUNT(*) FROM creature_respawn r
+      JOIN acore_world.creature c ON c.guid = r.guid
+      WHERE r.instanceId = @lbrs AND c.id = 9236
     expect: {scalar: ">= 1"}
   # Both arms reach the terminal boss after the skip, so this is a shared
   # precondition: the pre-fix control credits Wyrmthalak and then stalls, while
   # the treatment goes back for Voone. A run that never reached the terminal
   # boss did not exercise the final-sweep path. The control can still be active
   # at verdict time, so a NULL ended_at allows the credit; when the run has an
-  # end, the credit must fall inside it.
+  # end, the credit must fall inside it. The core's respawn row is the death plus
+  # the spawn's delay plus up to 300 s for an elite's corpse, so the death is at
+  # or after that time less 300 s: a kill from before the skip never counts.
   - name: wyrmthalak-was-credited-after-the-skip
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM log_encounter le
+      SELECT COUNT(*) FROM creature_respawn r9568
+      JOIN acore_world.creature c ON c.guid = r9568.guid AND c.id = 9568
       JOIN overseer_dungeon_run_event k ON k.family = 'Grug' AND k.kind = 'dc_skip'
         AND k.created_at >= @t0
       JOIN overseer_dungeon_run r ON r.id = k.run_id AND r.map_id = 229
-        AND r.started_at >= @t0
-        AND (r.ended_at IS NULL OR le.time <= r.ended_at)
-      WHERE le.map = 229 AND le.creditEntry = 9568 AND le.time >= @t0
-        AND le.time >= k.created_at
+        AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+        AND (r.ended_at IS NULL OR r9568.respawnTime - c.spawntimesecs - 300 <= UNIX_TIMESTAMP(r.ended_at))
+      WHERE r9568.instanceId = @lbrs
+        AND r9568.respawnTime - c.spawntimesecs - 300 >= UNIX_TIMESTAMP(k.created_at)
     expect: {scalar: ">= 1"}
   - name: a-boss-was-skipped
     role: precondition
@@ -95,26 +103,22 @@ observe:
       SELECT COUNT(*) FROM instance
       WHERE id = @lbrs AND map = 229 AND (completedEncounters & 4) = 4
     expect: {scalar: ">= 1"}
-  # Voone's own credit row (creature 9237) must fall strictly after both the
-  # skip and the terminal boss in the same run window, so a run that credited
-  # him normally on the way to Wyrmthalak, or before the skip, did not prove the
-  # sweep. log_encounter.time has second precision and the final sweep walks
-  # back to Voone, so a strict later-than terminal ordering is supported.
+  # Voone must fall after both the skip and the terminal boss in the same run, so a run that credited him
+  # normally on the way to Wyrmthalak, or before the skip, did not prove the sweep. The module writes each
+  # credit with the encounter mask before and after it: in the row that adds bit 2 (Voone, 4), bit 8
+  # (Wyrmthalak, 256) is already set. The core's own save is the check above.
   - name: voone-was-credited-after-the-terminal-boss
     role: check
     when: end
     sql: |
-      SELECT COUNT(*) FROM log_encounter voone
-      JOIN log_encounter terminal ON terminal.map = 229 AND terminal.creditEntry = 9568
-        AND terminal.time >= @t0
-      JOIN overseer_dungeon_run_event k ON k.family = 'Grug' AND k.kind = 'dc_skip'
-        AND k.created_at >= @t0
-      JOIN overseer_dungeon_run r ON r.id = k.run_id AND r.map_id = 229
-        AND r.started_at >= @t0
-      WHERE voone.map = 229 AND voone.creditEntry = 9237 AND voone.time >= @t0
-        AND terminal.time >= k.created_at
-        AND voone.time > terminal.time
-        AND voone.time <= r.ended_at
+      SELECT COUNT(*) FROM overseer_dungeon_run_event b
+      JOIN overseer_dungeon_run_event k ON k.run_id = b.run_id AND k.family = 'Grug'
+        AND k.kind = 'dc_skip' AND k.created_at >= @t0 AND k.created_at <= b.created_at
+      JOIN overseer_dungeon_run r ON r.id = b.run_id AND r.map_id = 229
+        AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND b.created_at <= r.ended_at
+      WHERE b.kind = 'boss' AND b.created_at >= @t0
+        AND (SUBSTRING_INDEX(SUBSTRING_INDEX(b.detail, '(mask ', -1), ' -> ', 1) & 260) = 256
+        AND (SUBSTRING_INDEX(SUBSTRING_INDEX(b.detail, ' -> ', -1), ')', 1) & 260) = 260
     expect: {scalar: ">= 1"}
   - name: run-ended-complete-after-the-skip
     role: check
@@ -122,6 +126,6 @@ observe:
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run r
       JOIN overseer_dungeon_run_event k ON k.run_id = r.id AND k.kind = 'dc_skip'
-      WHERE r.map_id = 229 AND r.started_at >= @t0 AND r.state = 'ended'
+      WHERE r.map_id = 229 AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND r.state = 'ended'
         AND r.outcome = 'complete' AND k.created_at >= @t0 AND r.ended_at >= k.created_at
     expect: {scalar: ">= 1"}

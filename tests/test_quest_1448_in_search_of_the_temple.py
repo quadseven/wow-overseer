@@ -17,9 +17,12 @@ trigger, and hands the quest in once the module has credited it.
 """
 
 import math
+import pathlib
 import sqlite3
 import unittest
 
+from ephemeral import lint
+from ephemeral.miniyaml import loads
 from test_questers import ended, giver, started
 from test_questers_eligibility import HUMAN, row
 
@@ -27,6 +30,13 @@ import classquest
 import questers
 
 QUEST = 1448
+DECREE = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "data"
+    / "decrees"
+    / "in-search-of-the-temple-quest-1448-walks-to-its-trigger.yaml"
+)
+BOX = "Live: A quester can finish this quest, or the ticket says why no one can"
 STORMWIND = 1519
 BROHANN = (35221, 5384, -8464.0, 516.193)
 JADE = (134243, 1063, -10444.9, -3826.08)
@@ -253,6 +263,39 @@ class InSearchOfTheTemple(unittest.TestCase):
             sorted(s.guid for s in spots),
             [901 + n for n in range(questers.TRIGGER_SPOTS_KEPT)],
         )
+
+
+class TheProvingWorld(unittest.TestCase):
+    """The decree's start is one from which the planner writes the row it counts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = DECREE.read_text(encoding="utf-8")
+        cls.doc = loads(cls.text)
+        cls.seed = cls.doc["cast"][0]["set"]
+        cls.sql = {o["name"]: o.get("sql", "") for o in cls.doc["observe"]}
+
+    def test_it_lints_and_names_the_box(self):
+        self.assertEqual(lint.lint_text(self.text), [])
+        self.assertEqual(
+            self.doc["proves"],
+            [{"repo": "quadseven/wow-overseer", "issue": 4388, "criterion": BOX}],
+        )
+
+    def test_from_that_start_the_aim_walks_to_the_spawn_it_counts(self):
+        self.assertEqual(self.seed["at"], {"creature": "Brohann Caskbelly"})
+        self.assertEqual(self.seed["quests"], {str(QUEST): "incomplete"})
+        self.assertIn(
+            {"at": "0s", "quest_aim": {"who": "Kellan", "quest": QUEST}},
+            self.doc["act"],
+        )
+        cat, m = world(), quester(questers.STATUS_INCOMPLETE)
+        move = questers.plan(cat, m, questers.Clock(), 0.0, aim=QUEST).move
+        walk = questers.step_for(m, move, 300, cat.quest(QUEST)).walk
+        sql = self.sql["the-quester-walked-to-the-trigger"]
+        self.assertTrue(walk.command.startswith("walk-to-spawn creature:%d " % JADE[0]))
+        self.assertIn("LIKE 'walk-to-spawn creature:%d %%'" % JADE[0], sql)
+        self.assertIn("source = '%s'" % walk.source.replace(m.name, "Kellan"), sql)
 
 
 if __name__ == "__main__":

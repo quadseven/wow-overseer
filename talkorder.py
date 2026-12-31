@@ -13,7 +13,7 @@ Every refusal carries a plain-language reason and writes nothing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
@@ -29,6 +29,11 @@ MAX_EXTRA_MEMBERS = 5
 DEFAULT_FIVE_MAN_SEATS = 5
 TABLE = "overseer_ordered_run"
 
+# The answer's words for an order whose record could not be written.
+UNRECORDED = (
+    "This run is not recorded: its record could not be written, so its progress "
+    "and its end will not be shown."
+)
 STATES = ("accepted", "grouping", "traveling", "inside", "finished", "failed")
 
 CREATE_SQL = (
@@ -185,6 +190,9 @@ class TalkOrder:
     extra_members: tuple[str, ...]
     text: str
     source: str = campaignqueue.TALK_SOURCE
+    # The database's error number when the record could not be written; the
+    # adapter adds it, and the answer to the order then says so (#4623).
+    unrecorded: list = field(default_factory=list, compare=False, repr=False)
 
 
 def seat_cap(keyword: str) -> int:

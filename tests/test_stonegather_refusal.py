@@ -235,17 +235,19 @@ class StoneWalkRetryableRefusal(unittest.TestCase):
                 for name, (t0, w) in walks.items()
             }
             decision = stonegather.pair(seats, STONE, aged, waited=now)
-            self.assertEqual(len(decision.walkers), 1)
-            who = decision.walkers[0]
+            # One is missing; after a refusal SPARE_WALKERS more are asked with it.
+            spare = stonegather.SPARE_WALKERS if walks else 0
+            self.assertEqual(len(decision.walkers), 1 + spare)
             # Seat00 lands from its flight path at t=140s; every other seat stays refused.
-            if who == "Seat00" and now >= 140.0:
+            if "Seat00" in decision.walkers and now >= 140.0:
                 started_at = now
-                picked_seat = who
+                picked_seat = "Seat00"
                 break
-            walks[who] = (
-                now,
-                stonegather.Walk(0.0, open=False, retryable_refusal=True),
-            )
+            for who in decision.walkers:
+                walks[who] = (
+                    now,
+                    stonegather.Walk(0.0, open=False, retryable_refusal=True),
+                )
         self.assertEqual(picked_seat, "Seat00")
         # Asked at t=0 (refused), rests 120s, re-picked at t=140s (2m20s) instead of 1800s!
         self.assertEqual(started_at, 140.0)

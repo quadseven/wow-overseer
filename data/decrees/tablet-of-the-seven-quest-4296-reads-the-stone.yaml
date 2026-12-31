@@ -1,0 +1,89 @@
+# Quest 4296 "Tablet of the Seven" in Burning Steppes (QuestLevel 50, MinLevel 50) asks for one Tablet
+# Transcript (item 11470). No creature or chest holds it: the Tablet of the Seven stone (gameobject 169294)
+# hands it over when it is used (wow-overseer issue 4539). A quester that took the quest stood still for
+# two hours and it was filed broken.
+# Fix: wow-overseer PR 4565 names the stone as the item's source. The control arm is a bridge from before it.
+# Mortane, whose ledger row filed it broken, starts at the quest's level beside Maxwort Uberglint, who
+# gives and ends the quest some 460 yards from the stone, with the quest as its aim and with bag room.
+# Checks: the quester's own `use-gameobject 169294` row is the reason the arms differ, and the ledger's
+# completed row is the ticket's box.
+# Scope: the walk to the stone, its use and the hand-in, not the take, which is seeded.
+decree: v1
+id: tablet-of-the-seven-quest-4296-reads-the-stone
+proves:
+  - {repo: quadseven/wow-overseer, issue: 4539, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "7b43af941190a5f6bd7aaf0669083263bc31c211"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: Mortane
+    set: {alive: true, level: 50, quests: {4296: incomplete}, at: {creature: "Maxwort Uberglint"}, free_backpack_slots: 6}
+    ceiling: "level 50 to 50, quest 4296 status, position at the quest giver, and 6 free backpack slots; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Mortane, quest: 4296}
+  - at: 0s
+    roster: {who: Mortane, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-4296-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Mortane AND quest = 4296 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: the-quest-log-has-a-slot-for-4296
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Mortane AND status IN (1, 3, 5)
+    expect: {scalar: "<= 25"}
+  - name: quest-4296-was-never-rewarded
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Mortane AND quest = 4296
+    expect: {scalar: "= 0"}
+  - name: no-transcript-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM item_instance WHERE owner_guid = @Mortane AND itemEntry = 11470
+    expect: {scalar: "= 0"}
+  - name: no-completed-ledger-row-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 4296 AND guid = @Mortane AND state = 'completed'
+    expect: {scalar: "= 0"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Mortane' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-quester-used-the-stone
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Mortane' AND kind = 'quest' AND command = 'use-gameobject 169294'
+        AND source = 'guildjobs:quester:Mortane' AND status IN ('applied', 'delivered') AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-4296-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 4296 AND guid = @Mortane AND state = 'completed'
+    expect: {scalar: ">= 1"}

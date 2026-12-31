@@ -30,6 +30,9 @@ ROSTER_TABLE = "overseer_roster"
 ROSTER_LOGIN_COLUMNS = ("name", "enabled", "family", "lead", "job", "note")
 ROSTER_LOGIN_JOB = "rest"  # the neutral job the forge resets every roster row to
 ROSTER_LOGIN_NOTE = "ephemeral cast login"
+# The operator hold (operatorhold.py) that goes with it (`Builder.login_hold`).
+HOLD_TABLE = "overseer_operator_hold"
+HOLD_SOURCE = "ephemeral seed"
 _SAFE_STRING = re.compile(r"^[A-Za-z0-9 _.,:\-]*$")
 _STRING = re.compile(r"'(?:[^'\\]|'')*'")
 _BACKTICKED = re.compile(r"`([^`]*)`")
@@ -149,8 +152,9 @@ class Builder:
 
         The module logs in only enabled roster rows that `Overseer.HeadlessRoster`
         names (submit adds the name there). The family is the character's own
-        name, so no family party, campaign or `family:` selector takes it in, and
-        the job is the neutral `rest` until a decree act sets one.
+        name, so no family party or `family:` selector takes it in, and the job
+        is the neutral `rest` until a decree act sets one. The bridge still reads
+        the row as a family, so `login_hold` goes with it.
         """
         cols = self.schema.columns(ROSTER_TABLE, WRITE_DB)
         if cols is None:
@@ -166,6 +170,19 @@ class Builder:
         vals = ", ".join(quote(v) for v in row.values())
         sql = f"INSERT INTO `{WRITE_DB}`.`{ROSTER_TABLE}` ({names}) VALUES ({vals})"  # noqa: S608 - names are schema-checked, values go through quote(), and _finish re-verifies
         return self._finish("insert", ROSTER_TABLE, sql)
+
+    def login_hold(self, name):
+        """The hold that keeps the family passes off a `roster_login` character.
+
+        The campaign queue read such a row as a family of one: it planned a
+        dungeon, cleared the quest aim and wrote the job over the decree's
+        `quest`, so no quest decree could pass (#2002). Live, a quester or a raid
+        seat has no roster row and none of that reaches it. The empty scope is
+        operatorhold.DEFAULT_SCOPE: the queue, the council, the activity choice
+        and the level route among others. Both arms get the row.
+        """
+        row = {"family": name, "reason": ROSTER_LOGIN_NOTE, "source": HOLD_SOURCE}
+        return self.insert(HOLD_TABLE, row, replace=True)
 
     def delete(self, table, where):
         sql = f"DELETE FROM `{WRITE_DB}`.`{table}`{self._where(table, where)}"  # noqa: S608 - names are schema-checked, values go through quote(), and _finish re-verifies

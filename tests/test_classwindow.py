@@ -279,6 +279,12 @@ class TheBridgeReadsTheWindows(BridgeTest):
         raid = {"keyword": "ubrs", "source": "overseer:spire"}
         self.assertEqual(self.windows(pending=[raid], run_age=90), {})
 
+    def test_a_family_whose_head_is_on_its_trip_has_none(self):
+        with mock.patch.object(bridge, "_on_head_trip", lambda names: "Boss" in names):
+            self.assertEqual(self.windows(run_age=90), {})
+        with mock.patch.object(bridge, "_on_head_trip", lambda names: False):
+            self.assertEqual(self.windows(run_age=90), {"Boss": RUN_WINDOW})
+
     def test_a_class_walk_of_the_family_closes_the_half_hour(self):
         self.assertEqual(self.windows(recent=[recent_walk(200)], run_age=90), {})
         other = [recent_walk(200, name="Stranger")]

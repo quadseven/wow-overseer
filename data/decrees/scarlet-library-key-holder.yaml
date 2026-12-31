@@ -37,10 +37,7 @@ observe:
   - name: encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 189 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: sm, boss: "Any Scarlet Monastery boss"}
   - name: library-run-opened
     role: precondition
     when: end

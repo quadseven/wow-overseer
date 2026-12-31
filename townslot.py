@@ -1688,6 +1688,83 @@ def _weapon_training_releasable(base_releasable):
     return can_release
 
 
+# How long a stored pause is of use: its longest window and the span after it
+# in which a repeat still grows (`Slot._give_up`).
+PAUSE_KEEP_SECONDS = 2 * SPENT_CEILING_SECONDS
+# A stored wait is written again this often while its pass keeps asking, and
+# ends when the pass has not asked for the second of these.
+WAIT_RENEW_SECONDS = 1800.0
+WAIT_KEEP_SECONDS = 2 * 3600.0
+
+
+def pause_memo(pause, offset: float) -> list:
+    """A pause as the memo store keeps it, `offset` being wall minus monotonic
+    time."""
+    at, strikes = pause
+    return [at + offset, strikes]
+
+
+def pause_from_memo(value, offset: float) -> tuple:
+    at, strikes = value
+    return float(at) - offset, int(strikes)
+
+
+def pause_began(pause) -> float:
+    return pause[0]
+
+
+def wait_memo(since: float, offset: float) -> float:
+    return since + offset
+
+
+def wait_from_memo(value, offset: float) -> float:
+    return float(value) - offset
+
+
+class Book:
+    """The parts of one family's ledger that a restart must not start over.
+
+    A pause after a give-up lasts up to SPENT_CEILING_SECONDS and a low rung
+    moves up after LOW_RUNG_PROMOTE_SECONDS. A ledger that starts empty with
+    every deploy forgets both before they are over.
+
+    `pauses` and `waits` are dicts shared by all families, their subjects led
+    by the family's `key`; the bridge gives stored ones. Without them the book
+    keeps nothing.
+    """
+
+    def __init__(self, key: str = "", pauses=None, waits=None) -> None:
+        self.key, self._pauses, self._waits = key, pauses, waits
+
+    def _mine(self, shared) -> dict:
+        lead = self.key + "|"
+        return {
+            subject[len(lead) :]: value
+            for subject, value in (shared or {}).items()
+            if subject.startswith(lead)
+        }
+
+    def pauses(self) -> dict:
+        """{(claimant, aim): (when given up, strikes)}."""
+        return {tuple(s.split("|", 1)): v for s, v in self._mine(self._pauses).items()}
+
+    def waits(self) -> dict:
+        """{claimant: waiting since}."""
+        return self._mine(self._waits)
+
+    def keep_pause(self, claimant: str, aim: str, at: float, strikes: int) -> None:
+        if self._pauses is not None:
+            self._pauses[f"{self.key}|{claimant}|{aim}"] = (at, strikes)
+
+    def keep_wait(self, claimant: str, since: float) -> None:
+        if self._waits is not None and claimant in LOW_RUNG_CLAIMANTS:
+            self._waits[f"{self.key}|{claimant}"] = since
+
+    def end_wait(self, claimant: str) -> None:
+        if self._waits is not None:
+            self._waits.pop(f"{self.key}|{claimant}", None)
+
+
 class Slot:
     """The ledger: who holds the traveller, who is waiting, who was served.
 
@@ -1707,6 +1784,7 @@ class Slot:
         releasable=None,
         long_leases=None,
         firm_leases=None,
+        book: Book | None = None,
     ) -> None:
         self.lease = float(lease)
         self.orphan_lease = float(orphan_lease)
@@ -1759,6 +1837,9 @@ class Slot:
         # {(character, aim): when taken} for short town stops, which nobody
         # preempts or hands back for TOWN_STOP_SECONDS (see STOP_CLAIMANTS).
         self._stops: dict = {}
+        # Where the give-ups and the low rungs' waits outlive this process.
+        self._book = book or Book()
+        self.recall()
         # {claimant: when} for the last stop made while a campaign owned the
         # traveller, so a campaign gives each claimant one stop per window.
         self._campaign_stops: dict = {}
@@ -2103,26 +2184,71 @@ class Slot:
         strikes = max(1, self._strikes.get((claimant, aim), 1))
         return min(SPENT_SECONDS * 2 ** (strikes - 1), SPENT_CEILING_SECONDS)
 
-    def _give_up(self, claimant: str, aim: str, now: float) -> None:
-        """Write the give-up ledger, growing the refusal on a repeat."""
+    def _give_up(self, claimant: str, aim: str, now: float, began: bool = True) -> None:
+        """Write the give-up ledger, growing the refusal on a repeat.
+
+        A walk that never `began` says nothing about its aim: it is refused
+        for SPENT_SECONDS and grows nothing.
+        """
         key = (claimant, aim)
         at = self._spent.get(key)
         window = self.spent_window(claimant, aim)
         if at is None or now - at >= window + SPENT_CEILING_SECONDS:
             self._strikes[key] = 1
-        elif now - at >= window:
+        elif now - at >= window and began:
             # Capped: the window is at its ceiling long before this.
             self._strikes[key] = min(self._strikes.get(key, 1) + 1, 16)
-        self._spent[key] = now
+        self._pause(key, now, began)
 
-    def gave_up(self, decision: Decision, released: bool, now: float) -> None:
-        """Record that a SLOT_GIVE_UP was acted on (#227)."""
-        self._progress.pop((decision.claimant, decision.aim), None)
+    def _pause(self, key: tuple, now: float, began: bool) -> None:
+        """Refuse `key` from now: for its whole window, or for SPENT_SECONDS
+        when the walk never began."""
+        at = now if began else now - (self.spent_window(*key) - SPENT_SECONDS)
+        self._spent[key] = at
+        self._book.keep_pause(*key, at, self._strikes.get(key, 1))
+
+    def recall(self) -> None:
+        """Take back what the book holds and this process has not seen.
+
+        A recalled wait is not a fresh one: it queues again when its pass asks.
+        """
+        for key, (at, strikes) in self._book.pauses().items():
+            if key not in self._spent:
+                self._spent[key], self._strikes[key] = at, strikes
+        for claimant, since in self._book.waits().items():
+            if claimant not in self._wants:
+                self._wants[claimant] = Want(claimant, since, since)
+
+    def _drop_want(self, claimant: str) -> None:
+        self._wants.pop(claimant, None)
+        self._book.end_wait(claimant)
+
+    def gave_up(
+        self, decision: Decision, released: bool, now: float, *, began: bool = True
+    ) -> None:
+        """Record that a SLOT_GIVE_UP was acted on (#227).
+
+        `_measure` wrote the give-up as one of a walk that began, which it
+        cannot know. The strike is taken back here when it did not.
+        """
+        key = (decision.claimant, decision.aim)
+        if not began and key in self._spent:
+            self._strikes[key] = max(1, self._strikes.get(key, 1) - 1)
+            self._pause(key, now, began)
+        self._progress.pop(key, None)
         if released and self.holder is not None and self.holder.aim == decision.aim:
             self.holder = None
             self._served[decision.claimant] = now
 
-    def abandon(self, claimant: str, aim: str, released: bool, now: float) -> None:
+    def abandon(
+        self,
+        claimant: str,
+        aim: str,
+        released: bool,
+        now: float,
+        *,
+        began: bool = True,
+    ) -> None:
         """Record a walk given up by a choice rather than by a stall.
 
         jev_movement's `drop_errand`: the same ledger a stall give-up writes,
@@ -2130,13 +2256,20 @@ class Slot:
         it does after `_measure`, and a pass re-asserting on its own cycle
         cannot put the walk straight back.
         """
-        self._give_up(claimant, aim, now)
+        self._give_up(claimant, aim, now, began)
         self._progress.pop((claimant, aim), None)
         if released and self.holder is not None and self.holder.aim == aim:
             self.holder = None
             self._served[claimant] = now
 
-    def let_go(self, holder: Holder | None, released: bool, now: float) -> None:
+    def let_go(
+        self,
+        holder: Holder | None,
+        released: bool,
+        now: float,
+        *,
+        began: bool = True,
+    ) -> None:
         """Record an aim handed back because its lease ran out.
 
         THE WRITER OF AN AIM THAT OUTLIVED ITS LEASE DOES NOT WRITE IT AGAIN
@@ -2154,7 +2287,7 @@ class Slot:
         # young was not one that outlived anything.
         if now - holder.since < self.lease:
             return
-        self._give_up(holder.claimant, holder.aim, now)
+        self._give_up(holder.claimant, holder.aim, now, began)
         self._progress.pop((holder.claimant, holder.aim), None)
 
     def urgency_suppressed_until(self, claimant: str) -> float:
@@ -2679,7 +2812,7 @@ class Slot:
             return
         if decision.verdict == SLOT_CLEAR:
             self.holder = None
-            self._wants.pop(decision.claimant, None)
+            self._drop_want(decision.claimant)
             self._served[decision.claimant] = now
             return
         name = decision.claimant
@@ -2701,7 +2834,7 @@ class Slot:
         self.holder = Holder(
             claimant=name, character=decision.character, aim=decision.aim, since=since
         )
-        self._wants.pop(name, None)
+        self._drop_want(name)
         self._served[name] = now
 
     def adopt(self, *, claimant: str, character: str, aim: str, now: float) -> None:
@@ -2748,7 +2881,7 @@ class Slot:
         pass that KNOWS is allowed to say so: the flight pass does, when bag
         pressure makes its discovery walk wait (`bag_market.discovery_waits`).
         """
-        self._wants.pop(claimant, None)
+        self._drop_want(claimant)
 
     def _note_wait(self, claimant: str, now: float) -> None:
         if not claimant:
@@ -2758,6 +2891,7 @@ class Slot:
         self._wants[claimant] = Want(
             claimant=claimant, waiting_since=waiting_since, last_asked=now
         )
+        self._book.keep_wait(claimant, waiting_since)
 
 
 def report(decision: Decision) -> str:

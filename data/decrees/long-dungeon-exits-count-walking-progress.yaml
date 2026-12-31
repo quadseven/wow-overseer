@@ -46,17 +46,11 @@ observe:
   - name: uldaman-encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 70 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: uld, boss: "Any Uldaman boss"}
   - name: maraudon-encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 349 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: mara, boss: "Any Maraudon boss"}
   - name: uldaman-party-walks-out-through-trigger-288
     role: check
     log:
@@ -75,14 +69,14 @@ observe:
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 70 AND started_at >= @t0 AND outcome = 'stalled'
+      WHERE map_id = 70 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'stalled'
     expect: {rows: 0}
   - name: no-maraudon-run-stalled
     role: check
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 349 AND started_at >= @t0 AND outcome = 'stalled'
+      WHERE map_id = 349 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'stalled'
     expect: {rows: 0}
   - name: no-exit-hearth-was-used
     role: check

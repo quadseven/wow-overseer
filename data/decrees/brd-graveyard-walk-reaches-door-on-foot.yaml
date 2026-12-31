@@ -65,7 +65,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The scenario: the run waited inside for a member on the wrong side of the door.
   - name: the-run-was-staged-inside

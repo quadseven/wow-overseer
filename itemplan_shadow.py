@@ -203,6 +203,9 @@ class Extras:
     guild_entry_totals: Mapping[tuple, int] | None = None
     # True when planning raid seats (`seatbags.plan_for`).
     seat_mode: bool = False
+    # True while the running module takes `allow:starter` on a destroy row, so a
+    # raid seat may let its grey quest starters go (seatbags.plan_for, #3731).
+    destroy_starter: bool = False
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -349,6 +352,7 @@ def build_stacks(
                 spell_id=_int(t.get("spell_id"), 0),
                 start_quest=t.get("start_quest"),
                 lock_id=t.get("lock_id"),
+                spell_category=t.get("spell_category"),
                 quest_needed=(bool(row["quest_item"]) if "quest_item" in row else None),
             )
         )
