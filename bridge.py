@@ -29872,8 +29872,15 @@ class Bridge(discord.Client):
         # Every raid seat is read beside them, also one on another job: it may
         # get a bag, for `handovers` is asked with all of `seats`.
         names = list(chosen) + [m.name for m in seats if m.name not in chosen]
+        rows = await asyncio.to_thread(_fetch_bag_state, names)
+        try:
+            backpack_used = await asyncio.to_thread(_fetch_backpack_used, names)
+        except (OSError, pymysql.err.MySQLError) as exc:
+            log.warning("guild bags: the backpack read failed (%s); every "
+                        "backpack counts as full this pass", exc)
+            backpack_used = None
         containers = bag_upgrade.members_from_rows(
-            await asyncio.to_thread(_fetch_bag_state, names), names)
+            rows, names, backpack_used=backpack_used)
         vendors = {}
         for member in members:
             vendors[member.name] = bag_pressure.bag_vendors_from_rows(
@@ -29887,7 +29894,7 @@ class Bridge(discord.Client):
             posts = guildbags.handovers(
                 seats, containers, in_post, busy, recent, cap)
         # A seat's own bag step comes before the bags it hands on.
-        steps = {**posts, **steps}
+        steps = {**posts, **steps, **guildbags.wears(seats, containers, busy, recent)}
         # Why a seat without any bag still gets none is said uncapped (#3731).
         bagless = tuple(
             m.name + end for m in members if guildbags.without_a_bag(m)
@@ -57691,8 +57698,8 @@ def _fetch_backpack_used(names: list) -> dict:
 
 # Every container the family owns and where it sits. `used` is how many items
 # are inside it, for the worn bags. ITEM_CLASS_CONTAINER is 1; quivers and
-# ammo pouches are a different class and would not take ordinary loot, so
-# they are not bags for this purpose. The bank ranges come back too and are
+# ammo pouches are class 11 and would not take ordinary loot, so they are not
+# bags for this purpose, but a worn one fills a bag position (#3731). The bank ranges come back too and are
 # set aside in bag_upgrade.members_from_rows, where the rule can be tested.
 _BAG_STATE_SQL = (
     "SELECT c.name AS holder, ii.guid AS guid, it.name AS name, "
@@ -57701,6 +57708,7 @@ _BAG_STATE_SQL = (
     # The entry the equip verb names and the subclass that says whether the
     # bag is a general one (bag_upgrade.self_equips, #88).
     "       ii.itemEntry AS entry, it.subclass AS subclass, "
+    "       it.class AS item_class, "
     "       ii.flags AS instance_flags, it.bonding AS bonding "
     "FROM character_inventory ci "
     "JOIN characters c                  ON c.guid = ci.guid "
@@ -57708,7 +57716,7 @@ _BAG_STATE_SQL = (
     "JOIN acore_world.item_template it  ON it.entry = ii.itemEntry "
     "LEFT JOIN (SELECT bag, COUNT(*) AS n FROM character_inventory "
     "           WHERE bag <> 0 GROUP BY bag) fill ON fill.bag = ii.guid "
-    "WHERE c.name IN (%s) AND it.class = 1 AND it.ContainerSlots > 0"
+    "WHERE c.name IN (%s) AND it.class IN (1, 11) AND it.ContainerSlots > 0"
 )
 
 

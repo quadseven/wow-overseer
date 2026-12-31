@@ -179,6 +179,7 @@ class TheBridgeAsksIt(unittest.IsolatedAsyncioTestCase):
 
         with (
             mock.patch.object(bridge, "_fetch_bag_state", return_value=rows),
+            mock.patch.object(bridge, "_fetch_backpack_used", return_value={}),
             mock.patch.object(bridge, "_fetch_bag_vendors", return_value=[]),
             mock.patch.object(
                 bridge, "_fetch_bags_in_post", return_value=in_post
