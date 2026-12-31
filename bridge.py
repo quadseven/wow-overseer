@@ -5402,6 +5402,10 @@ TRIP_CLOCK_MEMO_SECONDS = 6 * 3600
 # borrower past ERRAND_LEAD_HOURS must stay skipped, so its memo is kept for a
 # week like the owed clock's; borrow_clock drops it once no errand is left.
 LEAD_CLOCK_MEMO_SECONDS = 7 * 24 * 3600
+# How long a planner's hold for an attunement or Hydraxian walk is kept without
+# being renewed: longer than its limit (attunestep.HOLD_LIMIT_SECONDS) and the
+# hour between two renewals, so a spent hold stays spent over a restart.
+PLANNER_HOLD_MEMO_SECONDS = 6 * 3600
 # A material request's route is kept as long as its event is read (#476), so a
 # deploy does not route a request it already acted on a second time. Its memo
 # ages by the event's clock (craft_rhythm.route_clock), and a refreshed
@@ -14132,8 +14136,18 @@ class Bridge(discord.Client):
         # The attunement step (attunestep.py): the line last said per family,
         # and when the current stretch of holding its planner began.
         self._attune_said: dict = {}
-        self._attune_since: dict = {}
-        self._hydraxian_since: dict = {}
+        # Kept in the memo store: with a deploy an hour, a clock in memory never
+        # came to the two hours that give the planner back, and the family got
+        # no dungeon for as long as its walk kept failing.
+        self._attune_since: dict = _ClockMemo(
+            "attune_walk", "planner hold for the walk to Lothos",
+            tradechoice.borrow_clock_memo, tradechoice.borrow_clock_from_memo,
+            lambda started: min(started.values()), PLANNER_HOLD_MEMO_SECONDS,
+            renew_seconds=BAG_WAIT_RENEW_SECONDS)
+        self._hydraxian_since: dict = _ClockMemo(
+            "hydraxian_walk", "planner hold for the Hydraxian walk",
+            _bag_wait_memo, _bag_wait_from_memo, _bag_wait_clock,
+            PLANNER_HOLD_MEMO_SECONDS, renew_seconds=BAG_WAIT_RENEW_SECONDS)
         self._hydraxian_spent: set = set()
         self._activity_own_key = None
         # THE MOVEMENT PICTURE (situation.py): each roster member's recent
@@ -14294,7 +14308,7 @@ class Bridge(discord.Client):
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
                      "_attune_hold_since", "_class_roads", "_class_hold_since", "_leader_stands",
-                     "_still_hold_since"):
+                     "_still_hold_since", "_attune_since", "_hydraxian_since"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
@@ -36574,7 +36588,9 @@ class Bridge(discord.Client):
         if not step.hold_planner:
             self._hydraxian_clear_hold(key)
             return step
-        since = self._hydraxian_since.setdefault(key, time.monotonic())
+        # Assigned on every pass, which renews the stored clock (_ClockMemo).
+        since = self._hydraxian_since.get(key, time.monotonic())
+        self._hydraxian_since[key] = since
         if time.monotonic() - since <= hydraxian.HOLD_LIMIT_SECONDS:
             return step
         if key not in self._hydraxian_spent:
@@ -37000,7 +37016,11 @@ class Bridge(discord.Client):
             self._attune_since.pop(key, None)
             return False
         now = time.monotonic()
-        since = self._attune_since.setdefault(key, {}).setdefault(step.verdict, now)
+        # Assigned whole on every pass, which stores a new clock and renews an
+        # old one (_ClockMemo).
+        started = {step.verdict: now, **self._attune_since.get(key, {})}
+        self._attune_since[key] = started
+        since = started[step.verdict]
         if now - since <= attunestep.HOLD_LIMIT_SECONDS:
             return False
         said = "spent: %s" % step.line
