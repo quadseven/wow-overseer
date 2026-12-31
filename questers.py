@@ -49,7 +49,8 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      the escort's giver follows the quester there and the arrival completes
      it, inside the quest's timer (`_escort`, FOLLOW_ESCORTS_SQL, #3955); a
      scripted-event verdict the ledger holds for such a quest is lifted
-     (`lifted_scripted_events`);
+     (`lifted_scripted_events`); a take-time scripted-event skip is left
+     alone and written as no new broken hold (`left_alone_holds`, #4625);
   3. take a quest in reach while the log has a free slot (questlog.LOG_SLOTS),
      the nearest quest giver first; a no-objectives verdict the ledger holds
      for a quest whose rows now name a creature, item, or object is lifted
@@ -707,6 +708,18 @@ def lifted_scripted_events(cat: Catalogue, name, reasons) -> frozenset:
         and int(q) in cat.facts
         and not cat.facts[int(q)].scripted_event
         and questledger.classify_reason(reason) == questledger.BrokenKind.SCRIPTED_EVENT
+    )
+
+
+def left_alone_holds(broken) -> frozenset:
+    """The quest ids in a plan's broken entries that are a take-time skip for
+    a scripted event the quester leaves alone, never a held quest: the bridge
+    records no durable broken hold for them (#4625). A failed or two-hour
+    stalled copy (`held=True`) and every other verdict are not included."""
+    return frozenset(
+        b.quest
+        for b in (broken or ())
+        if not b.held and str(b.reason) == SCRIPTED_EVENT
     )
 
 
