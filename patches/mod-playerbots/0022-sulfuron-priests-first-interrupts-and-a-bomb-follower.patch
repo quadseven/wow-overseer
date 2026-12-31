@@ -39,19 +39,19 @@ When the fork's Molten Core strategy orders the Sulfuron priests, assigns the
 Dark Mending interrupts and sends a healer after the bomb carrier itself.
 
 diff --git a/src/Ai/Raid/MC/MCActionContext.h b/src/Ai/Raid/MC/MCActionContext.h
-index bf301825..3968260f 100644
+index e1b5b988..90cc8fbf 100644
 --- a/src/Ai/Raid/MC/MCActionContext.h
 +++ b/src/Ai/Raid/MC/MCActionContext.h
-@@ -23,6 +23,7 @@ public:
-         creators["mc garr fire resistance"] = &RaidMcActionContext::garr_fire_resistance;
+@@ -24,6 +24,7 @@ public:
+         creators["mc garr assist tank attack firesworn"] = &RaidMcActionContext::garr_assist_tank_attack_firesworn;
          creators["mc baron geddon fire resistance"] = &RaidMcActionContext::baron_geddon_fire_resistance;
          creators["mc move from group"] = &RaidMcActionContext::check_should_move_from_group;
 +        creators["mc follow living bomb"] = &RaidMcActionContext::follow_living_bomb;
          creators["mc move from baron geddon"] = &RaidMcActionContext::move_from_baron_geddon;
          creators["mc shazzrah move away"] = &RaidMcActionContext::shazzrah_move_away;
          creators["mc sulfuron harbinger fire resistance"] = &RaidMcActionContext::sulfuron_harbinger_fire_resistance;
-@@ -45,6 +46,7 @@ private:
-     static Action* garr_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceAction(botAI, "garr"); }
+@@ -53,6 +54,7 @@ private:
+     static Action* garr_assist_tank_attack_firesworn(PlayerbotAI* botAI) { return new McGarrAssistTankAction(botAI); }
      static Action* baron_geddon_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceAction(botAI, "baron geddon"); }
      static Action* check_should_move_from_group(PlayerbotAI* botAI) { return new McMoveFromGroupAction(botAI); }
 +    static Action* follow_living_bomb(PlayerbotAI* botAI) { return new McFollowLivingBombAction(botAI); }
@@ -59,10 +59,10 @@ index bf301825..3968260f 100644
      static Action* shazzrah_move_away(PlayerbotAI* botAI) { return new McShazzrahMoveAwayAction(botAI); }
      static Action* sulfuron_harbinger_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceAction(botAI, "sulfuron harbinger"); }
 diff --git a/src/Ai/Raid/MC/MCActions.cpp b/src/Ai/Raid/MC/MCActions.cpp
-index 3707c59f..052daf3a 100644
+index 855746eb..ac07954e 100644
 --- a/src/Ai/Raid/MC/MCActions.cpp
 +++ b/src/Ai/Raid/MC/MCActions.cpp
-@@ -31,6 +31,16 @@ bool McMoveFromGroupAction::Execute(Event /*event*/)
+@@ -48,6 +48,16 @@ bool McMoveFromGroupAction::Execute(Event /*event*/)
      return MoveFromGroup(LIVING_BOMB_DISTANCE);
  }
  
@@ -80,10 +80,10 @@ index 3707c59f..052daf3a 100644
  {
      if (Unit* boss = AI_VALUE2(Unit*, "find target", "baron geddon"))
 diff --git a/src/Ai/Raid/MC/MCActions.h b/src/Ai/Raid/MC/MCActions.h
-index d4156a79..8134dd1c 100644
+index 088f7f47..605aec06 100644
 --- a/src/Ai/Raid/MC/MCActions.h
 +++ b/src/Ai/Raid/MC/MCActions.h
-@@ -20,6 +20,14 @@ public:
+@@ -25,6 +25,14 @@ public:
      bool Execute(Event event) override;
  };
  
@@ -99,12 +99,12 @@ index d4156a79..8134dd1c 100644
  {
  public:
 diff --git a/src/Ai/Raid/MC/MCHelpers.h b/src/Ai/Raid/MC/MCHelpers.h
-index 2b9a1aa5..e55e264f 100644
+index 111cce37..6099ac02 100644
 --- a/src/Ai/Raid/MC/MCHelpers.h
 +++ b/src/Ai/Raid/MC/MCHelpers.h
-@@ -7,10 +7,18 @@
- #ifndef PLAYERBOTS_MCHELPERS_H
- #define PLAYERBOTS_MCHELPERS_H
+@@ -10,6 +10,10 @@
+ class Creature;
+ class Player;
  
 +#include "Group.h"
 +#include "Player.h"
@@ -112,8 +112,11 @@ index 2b9a1aa5..e55e264f 100644
 +
  namespace MoltenCoreHelpers
  {
- enum MoltenCoreNPCs
- {
+ Creature* FindGarrForAssistTank(Player* bot);
+@@ -19,6 +23,10 @@ enum MoltenCoreNPCs
+     // Garr
+     NPC_FIRESWORN = 12099,
+ 
 +    // Sulfuron Harbinger and the four priests that stand with him
 +    NPC_SULFURON_HARBINGER = 12098,
 +    NPC_FLAMEWAKER_PRIEST = 11662,
@@ -121,7 +124,7 @@ index 2b9a1aa5..e55e264f 100644
      // Golemagg
      NPC_CORE_RAGER = 11672,
  
-@@ -44,6 +52,82 @@ constexpr float MAGMA_SPLASH_BACK_OFF_DISTANCE = 12.0f;
+@@ -58,6 +66,82 @@ constexpr float MAGMA_SPLASH_BACK_OFF_DISTANCE = 12.0f;
  
  // Shazzrah's Arcane Explosion radius
  constexpr float ARCANE_EXPLOSION_DISTANCE = 26.0f;
@@ -205,10 +208,10 @@ index 2b9a1aa5..e55e264f 100644
  
  #endif
 diff --git a/src/Ai/Raid/MC/MCMultipliers.cpp b/src/Ai/Raid/MC/MCMultipliers.cpp
-index 99cda3cd..9126983f 100644
+index 996b6dae..59aa2086 100644
 --- a/src/Ai/Raid/MC/MCMultipliers.cpp
 +++ b/src/Ai/Raid/MC/MCMultipliers.cpp
-@@ -56,6 +56,7 @@ static bool IsAllowedGeddonMovementAction(Action* action)
+@@ -59,6 +59,7 @@ static bool IsAllowedGeddonMovementAction(Action* action)
  {
      if (dynamic_cast<MovementAction*>(action) &&
                  !dynamic_cast<McMoveFromGroupAction*>(action) &&
@@ -216,7 +219,7 @@ index 99cda3cd..9126983f 100644
                  !dynamic_cast<McMoveFromBaronGeddonAction*>(action))
          return false;
  
-@@ -86,6 +87,37 @@ float BaronGeddonAbilityMultiplier::GetValue(Action* action)
+@@ -89,6 +90,37 @@ float BaronGeddonAbilityMultiplier::GetValue(Action* action)
      return 1.0f;
  }
  
@@ -255,10 +258,10 @@ index 99cda3cd..9126983f 100644
  {
      if (Group* group = bot->GetGroup())
 diff --git a/src/Ai/Raid/MC/MCMultipliers.h b/src/Ai/Raid/MC/MCMultipliers.h
-index 7dee7681..a72942ed 100644
+index 8c808918..3f3bdabc 100644
 --- a/src/Ai/Raid/MC/MCMultipliers.h
 +++ b/src/Ai/Raid/MC/MCMultipliers.h
-@@ -23,6 +23,13 @@ public:
+@@ -27,6 +27,13 @@ public:
      float GetValue(Action* action) override;
  };
  
@@ -273,10 +276,10 @@ index 7dee7681..a72942ed 100644
  {
  public:
 diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
-index 91e699ab..b79ec73f 100644
+index 9380b4c5..2dd80686 100644
 --- a/src/Ai/Raid/MC/MCStrategy.cpp
 +++ b/src/Ai/Raid/MC/MCStrategy.cpp
-@@ -60,6 +60,11 @@ void RaidMcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+@@ -63,6 +63,11 @@ void RaidMcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
          new TriggerNode("mc sulfuron harbinger fire resistance",
                          { NextAction("mc sulfuron harbinger fire resistance", ACTION_RAID) }));
  
@@ -288,15 +291,15 @@ index 91e699ab..b79ec73f 100644
      // Golemagg the Incinerator
      triggers.push_back(
          new TriggerNode("mc golemagg fire resistance",
-@@ -106,6 +111,7 @@ void RaidMcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
-     multipliers.push_back(new GarrDisableDpsAoeMultiplier(botAI));
+@@ -128,6 +133,7 @@ void RaidMcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
      multipliers.push_back(new BaronGeddonAbilityMultiplier(botAI));
      multipliers.push_back(new GolemaggMultiplier(botAI));
+     multipliers.push_back(new RagnarosKnockbackMultiplier(botAI));
 +    multipliers.push_back(new SulfuronInterruptMultiplier(botAI));
  }
  
  void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type)
-@@ -227,6 +233,35 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
+@@ -277,6 +283,35 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
          }
      }
  
@@ -333,19 +336,19 @@ index 91e699ab..b79ec73f 100644
      {
          // Casters that held in the last three seconds, counted across the
 diff --git a/src/Ai/Raid/MC/MCTriggerContext.h b/src/Ai/Raid/MC/MCTriggerContext.h
-index 6c67a46c..bb683bf0 100644
+index ff2ae406..8c3b0029 100644
 --- a/src/Ai/Raid/MC/MCTriggerContext.h
 +++ b/src/Ai/Raid/MC/MCTriggerContext.h
-@@ -22,6 +22,7 @@ public:
-         creators["mc garr fire resistance"] = &RaidMcTriggerContext::garr_fire_resistance;
+@@ -23,6 +23,7 @@ public:
+         creators["mc garr is assist tank"] = &RaidMcTriggerContext::garr_is_assist_tank;
          creators["mc baron geddon fire resistance"] = &RaidMcTriggerContext::baron_geddon_fire_resistance;
          creators["mc living bomb debuff"] = &RaidMcTriggerContext::living_bomb_debuff;
 +        creators["mc living bomb follower"] = &RaidMcTriggerContext::living_bomb_follower;
          creators["mc baron geddon inferno"] = &RaidMcTriggerContext::baron_geddon_inferno;
          creators["mc shazzrah ranged"] = &RaidMcTriggerContext::shazzrah_ranged;
          creators["mc sulfuron harbinger fire resistance"] = &RaidMcTriggerContext::sulfuron_harbinger_fire_resistance;
-@@ -44,6 +45,7 @@ private:
-     static Trigger* garr_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceTrigger(botAI, "garr"); }
+@@ -52,6 +53,7 @@ private:
+     static Trigger* garr_is_assist_tank(PlayerbotAI* botAI) { return new McGarrAssistTankTrigger(botAI); }
      static Trigger* baron_geddon_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceTrigger(botAI, "baron geddon"); }
      static Trigger* living_bomb_debuff(PlayerbotAI* botAI) { return new McLivingBombDebuffTrigger(botAI); }
 +    static Trigger* living_bomb_follower(PlayerbotAI* botAI) { return new McLivingBombFollowerTrigger(botAI); }
@@ -353,10 +356,10 @@ index 6c67a46c..bb683bf0 100644
      static Trigger* shazzrah_ranged(PlayerbotAI* botAI) { return new McShazzrahRangedTrigger(botAI); }
      static Trigger* sulfuron_harbinger_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceTrigger(botAI, "sulfuron harbinger"); }
 diff --git a/src/Ai/Raid/MC/MCTriggers.cpp b/src/Ai/Raid/MC/MCTriggers.cpp
-index be448802..5cfdc612 100644
+index a919366a..7a74acff 100644
 --- a/src/Ai/Raid/MC/MCTriggers.cpp
 +++ b/src/Ai/Raid/MC/MCTriggers.cpp
-@@ -17,6 +17,12 @@ bool McLivingBombDebuffTrigger::IsActive()
+@@ -29,6 +29,12 @@ bool McLivingBombDebuffTrigger::IsActive()
      return bot->HasAura(SPELL_LIVING_BOMB);
  }
  
@@ -370,10 +373,10 @@ index be448802..5cfdc612 100644
  {
      if (Unit* boss = AI_VALUE2(Unit*, "find target", "baron geddon"))
 diff --git a/src/Ai/Raid/MC/MCTriggers.h b/src/Ai/Raid/MC/MCTriggers.h
-index c66e000d..2044c542 100644
+index 2d745bc2..72d4d043 100644
 --- a/src/Ai/Raid/MC/MCTriggers.h
 +++ b/src/Ai/Raid/MC/MCTriggers.h
-@@ -18,6 +18,14 @@ public:
+@@ -20,6 +20,14 @@ public:
      bool IsActive() override;
  };
  
