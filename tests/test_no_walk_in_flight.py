@@ -311,9 +311,11 @@ class TheWaitForTheLanding(unittest.TestCase):
         for, not asked into every thirty seconds."""
         for step, waits, sleeps in (
             (replace(walk_step(), lands_first=True), 3, 0),
+            (replace(walk_step(), action="quester-sell"), 2, 0),
+            (replace(walk_step(), action="sell"), 2, 0),
             (walk_step(), 0, 2),
         ):
-            with self.subTest(lands_first=step.lands_first):
+            with self.subTest(action=step.action, lands_first=step.lands_first):
                 b = runner()
                 b._retry_held = mock.AsyncMock(return_value=False)
                 b._wait_landing = mock.AsyncMock(return_value=True)

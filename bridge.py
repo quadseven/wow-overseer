@@ -5081,6 +5081,8 @@ LANDING_WAIT_SECONDS = 20 * 60
 # yards a second, just above the fastest mount (14).
 LANDED_SPEED = 15.0
 LANDED_READINGS = 2
+# The sales whose walk, refused in the air, waits for the landing.
+_SALES_THAT_LAND = guildjobs.SALE_FALLBACK_ACTIONS | {questers.SELL_ACTION}
 
 
 async def _read_flying(members) -> list:
@@ -30291,9 +30293,11 @@ class Bridge(discord.Client):
 
     async def _wait_out_flight(self, step, row_id: int, ask: int, until: float) -> bool:
         """Wait before a walk refused in the air is asked again; False when it is
-        not. A step that lands first waits for its landing once more, by `until`:
-        a stop between two flights reads as one. Any other waits a fixed time."""
-        if step.lands_first:
+        not. A sale waits for the landing, by `until`: a long flight outlasted its
+        tries and the bags stayed full. So does a step that lands first, once
+        more: a stop between two flights reads as a landing. Any other waits a
+        fixed time."""
+        if step.lands_first or step.action in _SALES_THAT_LAND:
             log.info("guild jobs: %s is in the air again (walk row %d); waiting for "
                      "its landing (%d/%d)", step.holder, row_id, ask, IN_FLIGHT_REASKS)
             return await self._wait_landing(step.holder, until)
@@ -30306,8 +30310,9 @@ class Bridge(discord.Client):
     async def _wait_landing(self, name: str, until: float | None = None) -> bool:
         """Wait until `name` is off its flight path (LANDED_READINGS); False
         when it still flies after LANDING_WAIT_SECONDS (or at `until`, on the
-        monotonic clock) or its position is no longer read. A failed read ends the wait: the realm refuses a walk in
-        flight, and the step asks again (IN_FLIGHT_REASKS)."""
+        monotonic clock) or its position is no longer read. A failed read ends
+        the wait: the realm refuses a walk in flight, and the step asks again
+        (IN_FLIGHT_REASKS)."""
         deadline = time.monotonic() + LANDING_WAIT_SECONDS if until is None else until
         try:
             before = await asyncio.to_thread(_fetch_spots, [name])
