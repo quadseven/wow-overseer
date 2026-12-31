@@ -15,12 +15,13 @@
 # cast member is taken out of `family:grug`, so Og has its own cast entry, its own seat entry and its own
 # roster step. The copy is only a lock on Og (`lock: true`): nobody fights in it, so the judge asks for
 # that lock and not for a credited boss. The quorum is lowered to four seats with no tank or healer floor so the four eligible
-# seats can pass the door in both images (the image without the quorum ignores the keys); the repair floor
+# seats can pass the door; the repair floor
 # is zero so no repair walk holds the order.
 #
-# Why the control fails: the control image reads no saves, so it writes neither row, at the ENTER change
-# or ever. The treatment writes both, naming Og. A run that never reaches ENTER is INVALID by the end
-# precondition, never a pass.
+# Why there is no control (`needs`): an image without the fix is older than mod-overseer #1545, and before
+# that a raid formed only when a game client was attached to its leader. No client runs here, so such an
+# image never comes to the door. The treatment writes both rows, naming Og. A run that never reaches ENTER
+# is INVALID by the end precondition, never a pass.
 #
 # The criterion is the issue's live box as written. Its first branch ("an ENTER or refusal row names the
 # mis-saved seats") is the one this decree arranges; the second (every seat counted) needs no mis-saved
@@ -34,6 +35,7 @@ id: raid-door-names-a-seat-saved-to-another-copy
 proves:
   - {repo: quadseven/mod-overseer, issue: 1458, criterion: "Live: an ENTER or refusal row names the mis-saved seats, or the raid enters with all seats counted."}
 fix: {repo: quadseven/mod-overseer, commit: "979846f5aa1269b4ff3d1ed5ca129d1fec66e95e"}
+needs: {repo: quadseven/mod-overseer, commit: "bcf003fe765247750174477df05ce36a5c293211", why: "before it a raid forms only when a game client is attached to its leader, and no client runs here"}
 world:
   class: lean
   image: follow-dev

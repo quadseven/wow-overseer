@@ -14399,6 +14399,7 @@ class Bridge(discord.Client):
         await asyncio.to_thread(_restore_bag_holds)
         await asyncio.to_thread(_restore_floor_whys)
         await asyncio.to_thread(_restore_vendor_counts)
+        await asyncio.to_thread(_TOWN_ERRAND_RELEASED.restore)
         # The stall and borrow clocks a deploy must not restart (#817).
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
@@ -27571,8 +27572,10 @@ class Bridge(discord.Client):
             time.monotonic()) if struck else frozenset()
         for gone in set(struck) - set(died):
             struck.pop(gone, None)
+        seats = raidteams.seat_names() & online
+        needed = await asyncio.to_thread(_post_needed, letters, seats, free_slots)
         plan, notes = guildpost.visits(letters, online, busy, free_slots, roster,
-                                       sitting, held, died)
+                                       sitting, held, died, seats, needed)
         log.info("%s %d letter(s) with items or gold wait for %d guild member(s) of %s's "
                  "guild; %d walk(s) this pass", guildpost.LOG_PREFIX, len(letters),
                  len({x.receiver for x in letters}), names[0] if names else "?",
@@ -32052,7 +32055,8 @@ class Bridge(discord.Client):
             townerrand.in_range(hub, positions.get(n), townerrand.GATHER_YARDS)
             for n in attending)
         step_done = False
-        aim_lost = False
+        aim_lost = walk_over = False
+        written_at = now
         if not in_run and state.phase == townerrand.STEPS:
             step_done = await self._town_errand_step(
                 state, names, leader, positions, cohort, now)
@@ -32084,7 +32088,13 @@ class Bridge(discord.Client):
                         and townerrand.walk_ended(
                             standing, _hub_aim(hub), *intent,
                             aimed_for=now - state.go_aimed_at)):
-                    await asyncio.to_thread(clear, leader, standing)
+                    walk_over = bool(
+                        await asyncio.to_thread(clear, leader, standing))
+                    if walk_over:
+                        # THE MODULE HAS TO SEE IT GONE (#4106): written back in
+                        # the same instant, the aim is one it has put down.
+                        await asyncio.sleep(townerrand.HANDBACK_GAP_SECONDS)
+                        written_at = now + townerrand.HANDBACK_GAP_SECONDS
                     aim_lost = not await asyncio.to_thread(column, leader)
                 else:
                     aim_lost = not standing
@@ -32094,7 +32104,7 @@ class Bridge(discord.Client):
             else:
                 aimed = await self._town_errand_aim(leader, _hub_aim(hub), cohort)
             if aimed:
-                state = townerrand.aimed(state, now, again=aim_lost)
+                state = townerrand.aimed(state, written_at, again=aim_lost)
         # Looked up: the adapter tests stub the family.
         portal = getattr(self, "_town_errand_portal", None)
         spot = {}
@@ -32119,7 +32129,7 @@ class Bridge(discord.Client):
             stalled=_queue_stall_floor(names),
             hub_yards=townerrand.yards_to(hub, positions.get(leader)),
             home_yards=townerrand.yards_to(state.home, positions.get(leader)),
-            aim_lost=aim_lost)
+            aim_lost=aim_lost, walk_over=walk_over)
         # Not over an errand that ended in this very pass.
         if spot and new.active:
             new, line = townerrand.cross(state, now, spot)
@@ -32132,8 +32142,9 @@ class Bridge(discord.Client):
         if failed:
             memory = globals().get("_TOWN_ERRAND_RELEASED")
             if memory is not None:
-                memory[key] = townerrand.remember_released(
-                    memory.get(key), failed, now)
+                subject = townerrand.released_key(names)
+                memory[subject] = townerrand.remember_released(
+                    memory.get(subject), failed, now)
         if line and failed:
             # A WALK THAT NEVER LANDED SAYS WHAT HELD THE LEADER (#4106), and
             # the next errand waits for the queued run (run_wait_until).
@@ -32529,7 +32540,7 @@ class Bridge(discord.Client):
         # never at an aim whose walk was just released unlanded (#2065).
         # Looked up: the adapter tests load this method in isolation.
         released = globals().get("_TOWN_ERRAND_RELEASED", {}).get(
-            tuple(sorted(names)), [])
+            townerrand.released_key(names), [])
         stops_of = globals().get("_fetch_errand_vendor_stops")
         # A BIND HUB THE HEAD'S STONE REACHES IS NOT A LONG WALK (#2329): the
         # family casts there together, so the aim stays on the hub.
@@ -42072,6 +42083,29 @@ _BANKED_SCORED_GEAR_SQL = _SCORED_GEAR_SQL.replace(
 )
 
 
+# The same facts of pieces that lie in a letter, by item guid (#3731).
+_MAILED_SCORED_GEAR_SQL = (
+    _SCORED_GEAR_SQL[:_SCORED_GEAR_SQL.index(" FROM character_inventory ci ")].replace(
+        "IF(ci.bag = 0 AND ci.slot < 19, ci.slot, NULL)", "NULL", 1)
+    + " FROM mail_items mi "
+    "JOIN characters c ON c.guid = mi.receiver "
+    "JOIN item_instance ii ON ii.guid = mi.item_guid "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE mi.item_guid IN (%s) "
+    + _SCORED_GEAR_SQL[_SCORED_GEAR_SQL.index("AND it.class IN (2, 4)"):]
+)
+
+
+def _fetch_mailed_gear(guids) -> list:
+    """Scored item facts of the gear among these mailed items."""
+    if not guids:
+        return []
+    sql = _MAILED_SCORED_GEAR_SQL % ",".join(["%s"] * len(guids))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, list(guids))
+        return [dict(row) for row in cur.fetchall()]
+
+
 def _fetch_scored_gear(names: list, *, banked: bool = False) -> list:
     """Scored item facts: worn/carried by default, or banked when requested.
 
@@ -48999,7 +49033,8 @@ def _fetch_crafter_letters(receivers: list, senders: list) -> list:
 _GUILD_POST_SQL = (
     "SELECT r.name AS receiver, (presence.name IS NOT NULL) AS online, m.id AS mail_id, "
     "mi.item_guid AS item_guid, it.name AS name, "
-    "(m.deliver_time <= UNIX_TIMESTAMP()) AS delivered, m.cod AS cod, 0 AS money "
+    "(m.deliver_time <= UNIX_TIMESTAMP()) AS delivered, m.cod AS cod, 0 AS money, "
+    "(CAST(m.expire_time AS SIGNED) - UNIX_TIMESTAMP()) AS seconds_left "
     "FROM mail m "
     "JOIN mail_items mi ON mi.mail_id = m.id "
     "JOIN characters r ON r.guid = m.receiver "
@@ -49013,7 +49048,8 @@ _GUILD_POST_SQL = (
     # and dues refunds, taken out with `take-money` (guildpost.letter_from_row).
     "UNION ALL SELECT r.name AS receiver, (presence.name IS NOT NULL) AS online, m.id AS mail_id, "
     "0 AS item_guid, NULL AS name, "
-    "(m.deliver_time <= UNIX_TIMESTAMP()) AS delivered, m.cod AS cod, m.money AS money "
+    "(m.deliver_time <= UNIX_TIMESTAMP()) AS delivered, m.cod AS cod, m.money AS money, "
+    "(CAST(m.expire_time AS SIGNED) - UNIX_TIMESTAMP()) AS seconds_left "
     "FROM mail m "
     "JOIN characters r ON r.guid = m.receiver "
     + v2_presence.snapshot_join("r", "presence")
@@ -49041,6 +49077,52 @@ def _fetch_guild_post(names: list) -> list:
                 return []
             raise
         return [dict(row) for row in cur.fetchall()]
+
+
+def _post_needed(letters, seats, free_slots) -> frozenset:
+    """The item guids in `letters` a raid seat short of places waits for (#3731):
+    a piece the equip pass would put on (`_scored_equips`: our judge's pick out
+    of all it wears, carries and has in the post, so of two copies one, that the
+    bot's own judge agrees to); a thing a quest in its log names, raid supplies
+    and fire gear, and a bag. No letter says so itself.
+
+    Only the letters of seats that would leave some are read. When the read
+    fails nothing is needed: the parcels wait in the box for the next pass."""
+    tight = {name for name in seats
+             if 0 < int(free_slots.get(name, -1))
+             < guildpost.SEAT_KEEPS_FREE + guildpost.TAKES_PER_VISIT}
+    owner = {x.item_guid: x.receiver for x in letters
+             if x.item_guid and x.ready and x.receiver in tight}
+    if not owner:
+        return frozenset()
+    kit = {s.entry for s in raidsupply.SUPPLIES} | set(raidsupply.FIRE_GEAR_BY_ENTRY)
+    try:
+        needed = {
+            int(r["item_guid"]) for r in _fetch_epic_facts(sorted(owner))
+            if int(r.get("quest_needed") or 0) or int(r["entry"]) in kit
+            or (int(r["item_class"]), int(r["subclass"])) == (1, 0)
+        }
+        mailed: dict = {}
+        for r in _fetch_mailed_gear(sorted(set(owner) - needed)):
+            mailed.setdefault(owner[int(r["item_guid"])], []).append(r)
+        wearers = _sale_wearers(sorted(mailed)) if mailed else {}
+        own = _fetch_scored_gear(sorted(wearers))
+        book = _jev_item_book() if wearers else None
+        for name, wearer in wearers.items():
+            worn, carried = [], list(mailed[name])
+            for r in own:
+                if r.get("holder") == name:
+                    (carried if r.get("equipment_slot") is None else worn).append(r)
+            picks = {int(e.guid) for e in equipscore.choose(wearer, worn, carried, book)}
+            needed |= {
+                int(r["item_guid"]) for r in mailed[name]
+                if int(r["item_guid"]) in picks
+                and equipscore.drive_verdict(r, wearer, worn, book)[0]
+                == equipscore.DRIVE_WEAR}
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("%s cannot read what the raid seats wait for", guildpost.LOG_PREFIX)
+        return frozenset()
+    return frozenset(needed)
 
 
 def _sitting_out_to_walk(names: list) -> frozenset:
@@ -58955,9 +59037,13 @@ def _fetch_capital_hub(leader: str, team: str, standing) -> dict:
     return hub
 
 
-# Aims a family's errand was released for not landing: family key -> [(hub,
-# monotonic time)], kept townerrand.AIM_MEMORY_SECONDS (#2065).
-_TOWN_ERRAND_RELEASED: dict = {}
+# Aims a family's errand was released for not landing: townerrand.released_key
+# -> [(hub, monotonic time)], kept townerrand.AIM_MEMORY_SECONDS (#2065), over a
+# restart too: a deploy an hour cut the four hours to one (#4106).
+_TOWN_ERRAND_RELEASED: dict = _ClockMemo(
+    "errand_released", "unlanded town errand", townerrand.released_memo,
+    townerrand.released_from_memo, townerrand.released_clock,
+    townerrand.AIM_MEMORY_SECONDS)
 # The nearest vendors on the map where the head stands, for a bag-room errand
 # whose capital is a journey away. Faction is judged by townerrand.vendor_stops.
 _ERRAND_VENDORS_SQL = (

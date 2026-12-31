@@ -14,7 +14,7 @@ from . import dbschema, gamedata
 from .miniyaml import YamlError, loads
 
 TOP_KEYS = {
-    "decree", "id", "family", "proves", "box", "fix", "world", "runs", "duration",
+    "decree", "id", "family", "proves", "box", "fix", "needs", "world", "runs", "duration",
     "cast", "arrange", "act", "observe",
 }  # fmt: skip
 REQUIRED_TOP = (
@@ -204,6 +204,7 @@ def _header(lint, doc):
     _header_id(lint, doc)
     _header_proves(lint, doc)
     _header_fix(lint, doc)
+    _header_needs(lint, doc)
     _header_world(lint, doc)
     _header_runs(lint, doc)
     secs = duration_seconds(doc.get("duration"))
@@ -300,6 +301,39 @@ def _header_fix(lint, doc):
         fix.get("commit"),
         lambda v: isinstance(v, str) and bool(_SHA.match(v)),
         "a hex commit sha",
+    )
+
+
+def _header_needs(lint, doc):
+    """`needs` names a commit newer than the fix without which no image plays the scene."""
+    if "needs" not in doc:
+        return
+    needs, path = doc["needs"], "decree.needs"
+    keys = ("repo", "commit", "why")
+    if not lint.keys(path, needs, keys, keys):
+        return
+    fix = doc.get("fix") if isinstance(doc.get("fix"), dict) else {}
+    lint.ensure(
+        needs["repo"] == fix.get("repo"),
+        f"{path}.repo",
+        "schema",
+        "must be the fix's own repo: only there can one commit be older than the other",
+    )
+    commit, fixed = needs["commit"], fix.get("commit")
+    full = isinstance(commit, str) and bool(re.fullmatch(r"[0-9a-f]{40}", commit))
+    lint.ensure(full, f"{path}.commit", "schema", "must be a full 40-hex commit sha")
+    lint.ensure(
+        not (full and isinstance(fixed, str) and fixed and commit.startswith(fixed)),
+        f"{path}.commit",
+        "schema",
+        "is the fix itself; a scene that needs only the fix has a control",
+    )
+    why = needs["why"]
+    lint.ensure(
+        isinstance(why, str) and bool(why.strip()) and "\n" not in why.strip(),
+        f"{path}.why",
+        "schema",
+        "must say in one line what an older image cannot do",
     )
 
 
