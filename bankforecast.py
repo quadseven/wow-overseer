@@ -201,6 +201,7 @@ class Item:
     required_level: int = 0
     fire_res: int = 0
     inventory_type: int = 0
+    required_spell: int = 0
 
 
 @dataclass(frozen=True)
@@ -699,13 +700,55 @@ def _judge_ladder(item: Item, held: int, need: Need) -> tuple:
     )
 
 
+# Skill points a recipe may lie above the guild's best crafter of its trade and
+# still wait in the vault.
+RECIPE_REACH = 100
+
+
+def _recipe_points_away(item: Item, members) -> int:
+    """How far a priced recipe lies past RECIPE_REACH, in points; 0 when it waits.
+
+    The best crafter counts whether or not it knows the recipe: a guild that
+    already works at that rank can bring a second crafter there.
+    """
+    best = max((m.skill(item.required_skill) for m in members), default=0)
+    short = item.required_rank - best
+    return short if short > RECIPE_REACH and item.sell_price > 0 else 0
+
+
+def _give_recipe(stacks, item: Item, members, carried: dict) -> dict:
+    """guid -> (taker, why): one copy to the family's best who learns it now.
+
+    Only the family's own bags are read by the pass that uses a recipe. One
+    that needs a specialization is left alone, for nobody's is read here.
+    """
+    able = [
+        m
+        for m in members
+        if m.family
+        and m.skill(item.required_skill) >= item.required_rank
+        and not m.knows(item.spell_id)
+        and not _int((carried.get(m.name) or {}).get(item.entry))
+    ]
+    if not stacks or not able or item.required_spell > 0:
+        return {}
+    best = min(able, key=lambda m: (-m.skill(item.required_skill), m.name))
+    return {
+        stacks[0].guid: (
+            best.name,
+            "%s can learn it now, at %d of %d"
+            % (best.name, best.skill(item.required_skill), item.required_rank),
+        )
+    }
+
+
 def _judge_recipe(item: Item, held: int, members) -> tuple:
     """(kind, target, why) for a profession recipe.
 
     Protected recipes (rare/epic, reputation-bound, quest-bound) and recipes
     somebody can learn right now keep every copy. Otherwise one copy stays
-    while any unlearned guild member holds the trade at any skill, and none
-    when nobody does.
+    while any unlearned guild member holds the trade and the recipe lies within
+    RECIPE_REACH of the guild's best crafter, and none when that is not so.
     """
     protected = _recipe_protected(item)
     if protected:
@@ -717,6 +760,14 @@ def _judge_recipe(item: Item, held: int, members) -> tuple:
             NOW,
             held,
             "%d member(s) can learn it now: %s" % (len(now), named),
+        )
+    away = _recipe_points_away(item, members)
+    if later and away:
+        return (
+            SURPLUS,
+            0,
+            "it needs %d, %d points above the guild's best crafter"
+            % (item.required_rank, away),
         )
     if later:
         named = ", ".join(later[:4]) + (" and more" if len(later) > 4 else "")
@@ -1232,6 +1283,8 @@ def _plan_gives(keep_stacks, item, kind, members, need, carried, given, raid_sea
         return _give_lockboxes(keep_stacks, item, members)
     if _is_class_book(item):
         return _give_class_books(keep_stacks, item, members, raid_seats)
+    if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
+        return _give_recipe(keep_stacks, item, members, carried)
     if need is not None:
         return _give(keep_stacks, need, carried, item, given)
     return {}
@@ -1596,7 +1649,7 @@ _TEMPLATE_COLUMNS = (
     "it.startquest AS start_quest, it.bonding AS bonding, "
     "it.lockid AS lock_id, it.AllowableClass AS allowable_class, "
     "it.RequiredLevel AS required_level, it.fire_res AS fire_res, "
-    "it.InventoryType AS inventory_type"
+    "it.InventoryType AS inventory_type, it.RequiredSpell AS required_spell"
 )
 
 # S608: every piece of these strings is a module constant or a run of `%s`
@@ -1717,6 +1770,7 @@ def item_from_row(row) -> Item:
         required_level=_int(row.get("required_level")),
         fire_res=_int(row.get("fire_res")),
         inventory_type=_int(row.get("inventory_type")),
+        required_spell=_int(row.get("required_spell")),
     )
 
 

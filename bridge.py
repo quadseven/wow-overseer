@@ -24097,14 +24097,25 @@ class Bridge(discord.Client):
                         for row in materials_over if row["item_guid"] in over]
         # WHAT A MEMBER TOOK OUT OF THE VAULT FOR THE HOUSE (bankforecast) is
         # surplus whatever the keep cap says: it left the vault to be listed.
+        # A recipe among them is only that: a crafter it is handed to, or the
+        # vault again, would have it back where it was taken from.
         counted = {row["item_guid"] for row in surplus_rows}
-        surplus_rows += [row for row in await asyncio.to_thread(
-            _fetch_withdrawn_for_sale, names) if row["item_guid"] not in counted]
+        withdrawn = await asyncio.to_thread(_fetch_withdrawn_for_sale, names)
+        surplus_rows += [row for row in withdrawn
+                         if row["item_guid"] not in counted]
+        for_sale = frozenset(int(row["item_guid"]) for row in withdrawn)
+        rows = [row for row in rows if int(row["item_guid"]) not in for_sale]
+        over_target = {
+            **{int(row["entry"]): "it was taken out of the guild bank to be sold"
+               for row in withdrawn},
+            **forecast.over_target,
+        }
         stacks = clearance.stacks_from_rows(rows + surplus_rows)
         # THE DESIGNATED CRAFTERS PLACE EVERY RECIPE FIRST (#248), and the
         # family recipe hand-off leaves what they route to `_route_clearance`.
         crafting = await asyncio.to_thread(_crafter_plan, names)
-        self._crafter_routed[tuple(sorted(names))] = frozenset(crafting.routed)
+        self._crafter_routed[tuple(sorted(names))] = (
+            frozenset(crafting.routed) | for_sale)
         self._say_crafter_plan(names, crafting)
         if not stacks:
             return ()
@@ -24137,7 +24148,7 @@ class Bridge(discord.Client):
         routes = clearance.plan(stacks, people, kept=kept, market=market,
                                 auction_open=auction_open, picks=crafting.picks,
                                 vault=vault, vault_room=vault_room,
-                                over_target=forecast.over_target,
+                                over_target=over_target,
                                 fair=forecast.fair, short=forecast.short)
         log.info("clearance: %d gem, recipe and surplus material stack(s) - %s",
                  len(routes),

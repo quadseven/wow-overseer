@@ -7,13 +7,18 @@ Rank 0 (the guild master, Grug) may withdraw without limit; ranks 1 to 4 have
 mod-overseer's `bank withdraw-item` nothing could leave a guild bank tab.
 """
 
+import asyncio
 import pathlib
 import re
+import types
 import unittest
 
 import bag_pressure
 import bankforecast as bf
+import clearance
+import crafters
 import guildbank
+from test_family_economy_parity import FAKE_ASYNCIO, _load, _Log
 
 LINEN = 2589
 FIRST_AID = 129
@@ -244,6 +249,60 @@ class TheBridgeTakesAndThenLists(unittest.TestCase):
     def test_clearance_lists_what_was_withdrawn(self):
         body = self.block("    async def _clearance_plan(")
         self.assertIn("_fetch_withdrawn_for_sale", body)
+
+    def clearance_plan(self, holder):
+        """Run the real pass over one recipe `holder` took out to be sold."""
+        row = dict(
+            holder=holder,
+            item_guid=7,
+            entry=8401,
+            name="Pattern: Tough Scorpid Leggings",
+            item_class=9,
+            count=1,
+            quality=2,
+            sell_price=1375,
+            required_skill=165,
+            required_rank=245,
+        )
+        pick = crafters.Pick(
+            crafters.Recipe(holder, 7, 8401, "Pattern", 165, 245),
+            "Bork",
+            crafters.MASTER,
+        )
+        names = ["Bork", "Grug"]
+        reads = {
+            "_fetch_clearance_items": [row],
+            "_fetch_clearance_materials": [],
+            "_bank_forecast": bf.Forecast(),
+            "_fetch_banked_materials": [],
+            "_fetch_withdrawn_for_sale": [dict(row, material_surplus=True)],
+            "_crafter_plan": types.SimpleNamespace(picks={7: pick}, routed={7: "Bork"}),
+            "_fetch_recipe_skills": {},
+            "_fetch_guild_roster": [],
+            "_clearance_people": [],
+            "_clearance_kept": frozenset(),
+            "_fetch_guild_bank_setup": {},
+        }
+        space = {k: lambda *a, _v=v: _v for k, v in reads.items()}
+        space.update(
+            asyncio=FAKE_ASYNCIO,
+            log=_Log(),
+            clearance=clearance,
+            materials=types.SimpleNamespace(REAGENTS=()),
+            bank=types.SimpleNamespace(guild_room=lambda _s: (frozenset(names), 5)),
+        )
+        plan = _load(["_clearance_plan"], space)["_clearance_plan"]
+        me = types.SimpleNamespace(
+            _crafter_routed={}, _say_crafter_plan=lambda *a: None
+        )
+        return me, asyncio.run(plan(me, names, "Grug"))
+
+    def test_a_recipe_taken_out_to_be_sold_is_sold_and_handed_to_nobody(self):
+        for holder in ("Grug", "Bork"):
+            me, routes = self.clearance_plan(holder)
+            self.assertEqual([clearance.VENDOR], [r.route for r in routes])
+            # The family recipe hand-off leaves these guids alone.
+            self.assertIn(7, me._crafter_routed[("Bork", "Grug")])
 
     def test_the_keeper_rule_never_banks_it_again(self):
         self.assertIn("_withdrawn_for_sale_routes(", self.block("def _plan_bank("))

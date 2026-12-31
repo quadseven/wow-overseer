@@ -1,7 +1,8 @@
 """Tests for guild bank surplus uncommon recipe clearance (wow-overseer#2261).
 
 Each test pins one of the five bounds:
-  1. One copy stays for any unlearned guild trade holder at any skill.
+  1. One copy stays for any unlearned guild trade holder while the recipe is
+     within RECIPE_REACH of the guild's best crafter (#3731).
   2. Never a raidsupply.DROP_RECIPES recipe, Quality >= 3, or quest/reputation bound.
   3. A recipe somebody can learn NOW is never sold, not even a second copy.
   4. Copies in a guildmate's bags count as outside only if same guild and unreserved.
@@ -69,13 +70,13 @@ def _master(name: str = "Zug", free_slots: int = 12) -> tuple:
 
 
 class Bound1OneCopyForAnyUnlearnedTradeHolder(unittest.TestCase):
-    def test_one_copy_stays_at_any_skill_even_low_level_and_duplicates_withdraw(self):
-        # Bound (1): three members hold Tailoring at skill 1 (including a level 5
-        # whose skill_ceiling is 75 < 120). Exactly one copy stays, two are
+    def test_one_copy_stays_within_reach_even_low_level_and_duplicates_withdraw(self):
+        # Bound (1): three members hold Tailoring, the best 100 points short
+        # (including a level 5 whose skill_ceiling is 75 < 120). Exactly one copy stays, two are
         # surplus VENDOR, and plan_surplus_withdrawals takes only those two.
         members = (
             bf.Member("Lowbie", 5, {TAILORING: 1}),
-            bf.Member("Alt1", 60, {TAILORING: 1}),
+            bf.Member("Alt1", 60, {TAILORING: 20}),
             bf.Member("Alt2", 60, {TAILORING: 1}),
         )
         stacks = (
@@ -91,6 +92,13 @@ class Bound1OneCopyForAnyUnlearnedTradeHolder(unittest.TestCase):
         self.assertEqual(2, line.count(bf.VENDOR))
         taken = bf.plan_surplus_withdrawals(forecast, _master(free_slots=12))
         self.assertEqual([102, 103], sorted(w.stack.guid for w in taken))
+
+    def test_no_copy_stays_past_the_reach_of_the_best(self):
+        members = (bf.Member("Alt1", 60, {TAILORING: 19}),)
+        stacks = (bf.Stack(101, 4347, 1, 0),)
+        forecast = bf.plan(stacks, {4347: WOOLEN_SHOULDERS}, members, {})
+        taken = bf.plan_surplus_withdrawals(forecast, _master(free_slots=12))
+        self.assertEqual([101], [w.stack.guid for w in taken])
 
     def test_all_trade_holders_already_know_it_is_surplus_and_withdrawn(self):
         # Bound (1): every guild member with Tailoring already knows spell 3849.
