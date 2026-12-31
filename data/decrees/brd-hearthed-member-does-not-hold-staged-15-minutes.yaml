@@ -126,13 +126,16 @@ observe:
       SELECT target_name, status, LEFT(result, 90), created_at FROM overseer_command
       WHERE kind = 'hearth' AND source = 'eph-judge' AND created_at >= @t0 AND target_name IN ('Og', 'Bork')
     expect: {rows: ">= 1"}
-  - name: og-and-bork-ended-off-the-instance
+  # A hold closed with both of them outside. Where they stand at the end says nothing: once the hold is closed,
+  # the dungeon finder puts the family back on the dungeon's map.
+  - name: a-hold-closed-with-og-and-bork-outside
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM characters
-      WHERE guid IN (@cast) AND name IN ('Og', 'Bork') AND map <> 230
-    expect: {scalar: "= 2"}
+      SELECT COUNT(*) FROM overseer_dungeon_run
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'split_failed'
+        AND ended_reason LIKE '%Og (%' AND ended_reason LIKE '%Bork (%' AND ended_reason NOT LIKE '%in another copy of the dungeon%'
+    expect: {scalar: ">= 1"}
   # The fix: the hold closes at the five minute living-member patience, not the fifteen minute backstop.
   - name: the-hold-closed-naming-og-short-of-15-minutes
     role: check
@@ -141,7 +144,10 @@ observe:
       SELECT COUNT(*) FROM overseer_dungeon_run
       WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'split_failed'
         AND ended_reason LIKE '%Og (%' AND ended_reason NOT LIKE '%for 15 minutes%'
+        AND ended_reason NOT LIKE '%in another copy of the dungeon%'
     expect: {scalar: ">= 1"}
+  # The finder can put the family into two copies of the dungeon, and that split is held for 15 minutes too. Nobody
+  # is hearthed out then, so it is another fault than this one and is not counted here.
   - name: no-15-minute-hold
     role: check
     when: end
@@ -149,4 +155,5 @@ observe:
       SELECT id FROM overseer_dungeon_run
       WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
         AND ended_reason LIKE '%nobody else got in for 15 minutes%'
+        AND ended_reason NOT LIKE '%in another copy of the dungeon%'
     expect: {rows: 0}
