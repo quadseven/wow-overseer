@@ -227,10 +227,18 @@ class FormsPostWhereTheHandlersRead(unittest.TestCase):
         # /api/spectate is the Guilds tab's Watch button, which posts a run id.
         cutter = {r for r in routes if r.startswith("/api/clips/")}
         # /api/streamclient is the client host's watchdog report (infra#10400).
+        # /api/restart-notice is the roll automation's machine entry (#2366),
+        # called before a planned restart, never by an operator form.
         self.assertEqual(
             used,
             routes
-            - {"/api/frame", "/api/watch", "/api/spectate", "/api/streamclient"}
+            - {
+                "/api/frame",
+                "/api/watch",
+                "/api/spectate",
+                "/api/streamclient",
+                "/api/restart-notice",
+            }
             - cutter,
         )
         self.assertIn("/api/frame", self.html)

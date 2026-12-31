@@ -350,6 +350,12 @@ class Route(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The worked example is a fixed window (14:20-14:35Z); freeze the route's
+        # clock to NOW (13:00Z, before it) so the entry judges the same window
+        # whenever the suite runs, not only while that window is still future.
+        clock = mock.patch.object(map_server.time, "time", lambda: NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def post(self, body=None, ctype="application/json", fail=False):
         if fail:
