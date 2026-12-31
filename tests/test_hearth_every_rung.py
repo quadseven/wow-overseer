@@ -212,7 +212,17 @@ class EveryRungOfThePlan(unittest.TestCase):
             if isinstance(n, ast.Call)
             and [getattr(a, "value", None) for a in n.args[:2]] == ["hearth", "use"]
         }
-        self.assertEqual(builders, {"stone_step"})
+        # _stone_home ends a trip across the sea: the row is used on the other
+        # continent, never at the bind (test_classwindow_crossing, _glade).
+        self.assertEqual(builders, {"stone_step", "_stone_home"})
+        askers = {
+            f.name
+            for f in tree.body
+            if isinstance(f, ast.FunctionDef)
+            for n in ast.walk(f)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_stone_home"
+        }
+        self.assertEqual(askers, {"_way_back", "_family_cross_step"})
 
 
 class EachRungsFallback(unittest.TestCase):

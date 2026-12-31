@@ -246,10 +246,14 @@ class BridgeTest(unittest.TestCase):
 
 
 class TheBridgeReadsTheWindows(BridgeTest):
-    def windows(self, jobs=None, pending=(), recent=(), **rows):
+    def windows(self, jobs=None, pending=(), recent=(), called=(), **rows):
         self.database(**rows)
-        rows = [dict(r, family="Boss", status="queued") for r in pending]
-        with mock.patch.object(bridge, "_fetch_queue_rows", return_value=rows):
+        rows = [dict({"status": "queued"}, **r, family="Boss") for r in pending]
+        seats = mock.Mock(side_effect=lambda: frozenset(called))
+        with (
+            mock.patch.object(bridge, "_fetch_queue_rows", return_value=rows),
+            mock.patch.object(bridge, "_fetch_called_raid_seats", seats),
+        ):
             return bridge._class_windows(
                 {"Boss": {"Boss", "Dwarf"}},
                 {"Boss": jobs or {"Boss": "quest", "Dwarf": "town run"}},
@@ -304,6 +308,19 @@ class TheBridgeReadsTheWindows(BridgeTest):
     def test_a_waiting_raid_order_closes_it(self):
         raid = {"keyword": "ubrs", "source": "overseer:spire"}
         self.assertEqual(self.windows(pending=[raid], run_age=90), {})
+
+    def test_a_raid_that_only_gathers_closes_it(self):
+        """From the order's first minute, for its own family and for a family of
+        which another one's raid has called a seat."""
+        raid = {"keyword": "moltencore", "source": "overseer:x", "status": "active"}
+        self.assertEqual(self.windows(pending=[raid], run_age=90), {})
+        for called, windows in (
+            ({"Dwarf"}, {}),
+            ({"Boss"}, {}),
+            ({"Stranger"}, {"Boss": RUN_WINDOW}),
+        ):
+            with self.subTest(called=called):
+                self.assertEqual(self.windows(called=called, run_age=90), windows)
 
     def test_a_class_walk_of_the_family_closes_the_half_hour(self):
         self.assertEqual(self.windows(recent=[recent_walk(200)], run_age=90), {})
@@ -362,6 +379,20 @@ class TheBridgeReadsTheWindows(BridgeTest):
             [(i.name, i.class_window) for i in idle],
             [("Dwarf", None), ("Boss", RUN_WINDOW)],
         )
+
+    def reaches(self, leave, failed):
+        near = member(name="Dwarf", free_slots=8, follows=True, **FAR)
+        with (
+            mock.patch.object(bridge, "_crossing_leave_supported", return_value=leave),
+            mock.patch.object(bridge, "_casts_failed", return_value=failed) as casts,
+        ):
+            (dwarf,), _holds = self.state(near)
+        return dwarf.crossing_leave, dwarf.cast_failed, casts.call_count
+
+    def test_the_leave_and_a_failed_cast_reach_the_member(self):
+        self.assertEqual(self.reaches(True, {"Dwarf"}), (True, True, 1))
+        self.assertEqual(self.reaches(True, set()), (True, False, 1))
+        self.assertEqual(self.reaches(False, {"Dwarf"}), (False, False, 0))
 
     def test_a_follower_with_room_is_planned_although_the_errand_stands(self):
         idle, holds = self.state(member(free_slots=8, follows=True, **FAR))

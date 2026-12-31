@@ -128,6 +128,7 @@ import classask
 import classic
 import classhunt
 import classquest
+import classwindow
 import familyclass
 import council
 import craft
@@ -892,6 +893,10 @@ class Member:
     individual_class_walk: bool = False
     # The family's open class window (classwindow.Window, #4431), or None.
     class_window: object = None
+    # The running module takes a leave on a crossing row (classwindow, #4431).
+    crossing_leave: bool = False
+    # Its newest cast or hearth ended with the character where it was (#4431).
+    cast_failed: bool = False
     # A family head on its class quest trip (headtrip.py): it makes the class step
     # of any raid seat, not only the one between two runs.
     class_trip: bool = False
@@ -8617,17 +8622,23 @@ def _plan_family_class_member(
         log_riding_hold(m, family_riding_hold(m, recent))
         mount()
         return
-    gap_hold = "" if m.class_trip else familyclass.holds(m, step.move, recent)
+    # A crossing was judged whole when it was planned (_family_cross_step), and a head
+    # on its own trip is held by neither the gap nor the ground (headtrip.py).
+    crosses = step.move.kind == classquest.CROSS
+    gap_hold = (
+        "" if crosses or m.class_trip else familyclass.holds(m, step.move, recent)
+    )
     log_riding_hold(m, ("class_step_first", "gap_hold")[bool(gap_hold)])
     if gap_hold:
         class_holds[m.name] = _class_hold_reason(m.name, gap_hold)
         _release_slots(m.name, far, None)
         mount()
         return
+    ground = replace(step.move, spot=step.spot) if crosses else step.move
     unsafe = (
         ""
         if m.class_trip
-        else familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+        else familyclass.danger_hold(m, ground, (danger or {}).get(m.name))
     )
     if boats.slots.rations(step):
         why = _queue_class_boat(m, step, recent, boats, busy, unsafe)
@@ -13776,6 +13787,244 @@ def _cross_step(m, move, recent, book=None, cap=0.0):
 # that landed for a class quest in one day, eight crossed to the same map twice or
 # more. So the crossing for a finished quest carries the walk to its ender and the
 # hand-in, and the bridge writes them when it lands (bridge._class_cross_row).
+def leave_cast(command) -> bool:
+    """Whether a row is a druid's own teleport with a leave (#4431)."""
+    head = "%d leave:" % classquest.MOONGLADE_SPELL
+    return str(command or "").startswith(head)
+
+
+def _follow_up_take(m, quest, spot, book) -> tuple:
+    """The take of the quest that `quest` opens, from the same creature that has
+    just taken it in: () when there is none. It asks for no walk."""
+    for q in book.quests.values():
+        if (
+            q.prev == quest.id
+            and q.klass == quest.klass
+            and not q.provided
+            and any(int(s.guid) == int(spot.guid) for s in q.starters)
+        ):
+            return (
+                guildcorps.Row(
+                    "quest",
+                    "take quest:%d" % q.id,
+                    "",
+                    source_for(classquest.ACTION, m.name),
+                ),
+            )
+    return ()
+
+
+def _glade_errand(m, move, recent, book, cap):
+    """(rows, the spots they stand at, why it is held): what a druid that has
+    teleported to Moonglade does there for its class quest."""
+    quest = book.quest(move.quest)
+    kind, spawns, use = classquest.next_work(quest, m)
+    spots = spawns if use is not None else classquest.own_side(m, spawns)
+    spot = next((s for s in spots if classquest.in_moonglade(s.map_id, s.x, s.y)), None)
+    spoken = use is not None and use.verb == classquest.TALK
+    if spot is None or not (spoken or kind in (classquest.TAKE, classquest.TURN_IN)):
+        return (), (), familyclass.NOT_A_GAP_STEP
+    here = replace(
+        m,
+        map_id=classquest.MOONGLADE_MAP,
+        x=classquest.MOONGLADE_X,
+        y=classquest.MOONGLADE_Y,
+    )
+    there = replace(move, kind=kind, spot=spot, use=use, to_map=-1)
+    if m.quest_withdrawals.get(quest.id):
+        return (), (), "%s has the quest's items in its bank" % m.name
+    if m.free_slots is None or int(m.free_slots) < class_room_needed(m, there, book):
+        return (), (), "%s has no bag room for it" % m.name
+    if deadly_way_note(here, there, recent):
+        return (), (), "%s has died on that way" % m.name
+    if spoken:
+        rows = _use_rows(here, there, cap)
+    else:
+        rows = _quest_rows(here, there, _class_spot(there), cap)
+        if kind == classquest.TAKE:
+            rows += _rows_after_take(here, there, book, cap, recent)
+    stops = [spot]
+    if kind == classquest.TAKE and len(rows) > 2:
+        stops += [s for u in quest.uses for s in u.spots[:1]]
+    ender = next(iter(classquest.own_side(m, quest.enders)), None)
+    if ender is not None and rows[-1].command == "turnin quest:%d" % quest.id:
+        stops.append(ender)
+        rows += _follow_up_take(m, quest, ender, book)
+    return rows, tuple(stops), ""
+
+
+def _stone_home(m, recent):
+    """The hearth row that ends a trip to the other continent, or None when the
+    stone is not ready or not bound on the land the member leaves. It is used over
+    there, so stone_step's rule for a member at its bind has no say in it."""
+    if m.home_map is None or int(m.home_map) != int(m.map_id):
+        return None
+    if _cooling(m, "hearth", recent):
+        return None
+    return guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
+
+
+def _way_back(m, last, recent):
+    """(seconds, the hearth row or None): how a druid comes home from Moonglade.
+    By its own stone when that is ready and bound on its leader's land; else the
+    module fetches it by boat when its leave ends."""
+    stone = _stone_home(m, recent)
+    if stone is not None:
+        return 0.0, stone
+    side = guildlevel.side_of(getattr(m, "race", None))
+    shores = weaponskill.LANDINGS.get((side, classquest.MOONGLADE_MAP), ())
+    pier = min(
+        (math.hypot(last.x - x, last.y - y) for _node, x, y in shores),
+        default=float("inf"),
+    )
+    return classwindow.by_boat_seconds(pier), None
+
+
+def _family_glade_step(m, move, recent, book, cap):
+    """(step or None, why it is held): a family druid's own teleport to Moonglade
+    with a leave, its class quest there, and the way home (#4431)."""
+    if not (m.alive and m.online and m.follows and m.individual_class_walk):
+        return None, "%s is no follower that may leave its family now" % m.name
+    if m.cast_failed:
+        return None, "%s's last cast did not start; no teleport is asked" % m.name
+    if _cooling(m, classquest.MOONGLADE_ACTION, recent):
+        return None, "%s waits to cast Teleport: Moonglade" % m.name
+    rows, stops, held = _glade_errand(m, move, recent, book, cap)
+    if held:
+        return None, held
+    yards, x, y = 0.0, classquest.MOONGLADE_X, classquest.MOONGLADE_Y
+    for stop in stops:
+        yards += math.hypot(stop.x - x, stop.y - y)
+        x, y = stop.x, stop.y
+    errand = classwindow.errand_seconds(yards)
+    back, stone = _way_back(m, stops[-1], recent)
+    long = classwindow.teleport_refusal(errand, back, m.class_window)
+    if long:
+        return None, "%s's %s" % (m.name, long)
+    minutes = classwindow.errand_leave_minutes(errand)
+    cast = replace(
+        _moonglade_cast_row(m),
+        command="%d leave:%d" % (classquest.MOONGLADE_SPELL, minutes),
+    )
+    way = "comes home by its stone" if stone else "is fetched by boat, its stone is not"
+    said = "%s teleports to Moonglade for %s and %s%s" % (
+        m.name,
+        move.why,
+        way,
+        "" if stone else " ready",
+    )
+    return (
+        guildcorps.Step(
+            m.name,
+            classquest.ACTION,
+            int(move.quest),
+            said,
+            rows=(cast, *rows, *((stone,) if stone else ())),
+            goal="Moonglade",
+            spot=stops[0],
+            move=move,
+        ),
+        "",
+    )
+
+
+def _to_moonglade(m, move, book) -> bool:
+    """Whether a family druid's crossing is for a spot in Moonglade that its own
+    teleport reaches."""
+    if int(move.to_map) != classquest.MOONGLADE_MAP:
+        return False
+    if classquest.MOONGLADE_SPELL not in (m.known or ()):
+        return False
+    spawns = classquest.next_work(book.quest(move.quest), m)[1]
+    return any(classquest.in_moonglade(s.map_id, s.x, s.y) for s in spawns)
+
+
+def _family_away_step(m, move, recent, book, cap):
+    """(step or None, why it is held) of a family follower whose class quest goes
+    on across the sea: by its own teleport, else by boat."""
+    if _to_moonglade(m, move, book):
+        return _family_glade_step(m, move, recent, book, cap)
+    return _family_cross_step(m, move, recent, book, cap)
+
+
+def _family_cross_step(m, move, recent, book, cap):
+    """(step or None, why it is held): a family follower's hand-in across the
+    sea (#4431): the crossing with a leave, the walk to the ender, the hand-in
+    and the hearthstone home. Every row after the crossing is written ashore."""
+    quest = book.quest(move.quest)
+    kind, spawns, use = classquest.next_work(quest, m)
+    if kind != classquest.TURN_IN or use is not None:
+        return None, familyclass.NOT_A_GAP_STEP
+    if not (m.alive and m.online and m.follows and m.individual_class_walk):
+        return None, "%s is no follower that may leave its family now" % m.name
+    spot = next(
+        (
+            s
+            for s in classquest.own_side(m, spawns)
+            if int(s.map_id) == int(move.to_map)
+        ),
+        None,
+    )
+    if spot is None:
+        return None, familyclass.CROSSING_HOLD % m.name
+    shores = weaponskill.LANDINGS.get(
+        (guildlevel.side_of(getattr(m, "race", None)), int(move.to_map)), ()
+    )
+    pier = _nearest_landing(m)
+    if not shores or pier is None or not pier_walk_fits(pier[3]):
+        return None, "%s stands too far from its boat" % m.name
+    # Which landing the boat takes is the module's choice: the far one counts.
+    ashore = max(math.hypot(spot.x - x, spot.y - y) for _node, x, y in shores)
+    long = classwindow.crossing_refusal(ashore, m.class_window)
+    if long:
+        return None, "%s's %s" % (m.name, long)
+    home = _stone_home(m, recent)
+    if home is None:
+        return None, "%s's hearthstone does not bring it home now" % m.name
+    if class_crossing_cooling(m.name, recent):
+        return None, "%s's last crossing is young" % m.name
+    rows = _landing_rows(m, move, book, recent, cap)
+    if len(rows) < 2:
+        return None, "%s cannot hand in at once when it lands" % m.name
+    cross = guildcorps.Row(
+        "job",
+        "%s leave:%d"
+        % (
+            classquest.cross_command(move.to_map),
+            classwindow.leave_minutes(m.class_window),
+        ),
+        "",
+        source_for(classquest.CROSS_ACTION, m.name),
+    )
+    said = "%s, hands it in and hearths home" % move.said
+    return (
+        guildcorps.Step(
+            m.name,
+            classquest.ACTION,
+            int(move.quest),
+            said,
+            rows=(cross, *rows, home),
+            goal=classquest.MAP_WORDS.get(int(move.to_map), ""),
+            spot=spot,
+            move=move,
+        ),
+        "",
+    )
+
+
+def family_ground_spot(m, book, recent, now=0.0):
+    """The spot whose ground a family member's class step is judged on: where the
+    walk goes, or the ender across the sea."""
+    if m.crossing_leave and m.class_window is not None:
+        move, _blocked = _class_move(
+            with_recent_takes(m, recent), book, recent, None, now
+        )
+        if move is not None and move.kind == classquest.CROSS:
+            step, _held = _family_away_step(m, move, recent, book, 0.0)
+            return step.spot if step is not None else None
+    return class_move_spot(m, book, recent, now)
+
+
 def _landing_rows(m, move, book, recent, cap) -> tuple:
     """Walk to the orb quest's starter, or to the use it is left at, or to a
     finished quest's ender. Walk alone if the bags cannot hold the quest items.
@@ -14167,8 +14416,9 @@ def _rows_after_talk(m, move, cap) -> tuple:
 def landing_step(step, rows):
     """The step of a member that came ashore, or took its quest: `rows` are what
     its crossing's or its take's step left, the walk first."""
-    if classquest.is_cross_row(rows[0].command):
-        # A second boat (_boat_rows) is a crossing row and no walk.
+    if classquest.is_cross_row(rows[0].command) or rows[0].kind != "job":
+        # A second boat (_boat_rows) is a crossing row and no walk, and a take or
+        # a hearth that follows a hand-in is none either (#4431).
         return replace(step, walk=None, rows=tuple(rows), goal="")
     return replace(step, walk=rows[0], rows=tuple(rows[1:]), goal="")
 
@@ -14788,7 +15038,11 @@ def class_step(
         return None, "", note
     if m.role == FAMILY and not m.class_trip:
         # A roster family member takes only a class step it can make in the gap
-        # between two runs (familyclass.py, #2336).
+        # between two runs (familyclass.py, #2336), or a hand-in across the sea
+        # in the wait after a missed quorum (_family_cross_step).
+        if move.kind == classquest.CROSS and m.crossing_leave:
+            step, held = _family_away_step(m, move, recent, book, cap)
+            return step, step.said if step else "", _join(note, held) if held else note
         held = familyclass.holds(m, move, recent)
         if not held and move.spot is not None:
             if across_the_water(m, _class_spot(move)):
@@ -17416,7 +17670,8 @@ def _cross_dest_of(command) -> int:
     """The map id of a `cross-to-map map:<id>` or `ride-to-stop map:<id> ...`
     command, else 0."""
     found = re.match(
-        r"(?:cross-to-map map:(\d+)\s*$|ride-to-stop map:(\d+) )", str(command or "")
+        r"(?:cross-to-map map:(\d+)(?: leave:\d+)?\s*$|ride-to-stop map:(\d+) )",
+        str(command or ""),
     )
     return int(found.group(1) or found.group(2)) if found else 0
 

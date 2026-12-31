@@ -28,9 +28,13 @@ runs, and anything a person ordered. Those have priority over a class quest.
 
 WHILE A TRIP IS UNDER WAY the campaign planner's next run waits for it (`Trip`),
 never longer than the trip's own time. A town errand goes on without the member,
-and no new one starts, because it would hearth the leader away. No sea is crossed
-here: the module brings a member back to its leader's land as soon as it is
-ashore.
+and no new one starts, because it would hearth the leader away.
+
+A SEA IS CROSSED for one thing only: a follower's finished quest whose ender
+stands on the other continent, after a missed quorum, with its own hearthstone
+ready and bound on its leader's land. The module brings a member back to its
+leader's land as soon as it is ashore, unless the crossing's row names a leave
+in minutes; so none is planned until the running module says it takes one.
 
 PURE: facts in, an answer out. The bridge reads the rows and keeps the trips.
 """
@@ -55,6 +59,21 @@ RUN_YARDS_PER_SECOND = 5.0
 DETOUR = 4.0 / 3.0
 # Setting off, the talk with the giver, and the bridge's own passes between them.
 TALK_SECONDS = 5 * 60
+
+# A crossing that lands is counted at its longest, half an hour. The way home is
+# the hearthstone.
+CROSSING_SECONDS = 30 * 60
+# The longest leave the module takes on a crossing row, and the build fact that
+# says it takes one (overseer_build `crossing_leave`).
+LEAVE_MAX_MINUTES = 90
+LEAVE_FACT, LEAVE_VALUE = "crossing_leave", "leave"
+# A druid's own teleport to Moonglade and back by hearthstone: the two casts and
+# the asks around them. Its leave has this much to spare over the errand.
+CASTS_SECONDS = 2 * 60
+LEAVE_SPARE_SECONDS = 5 * 60
+# A cast that did not start holds the next teleport this long, not for ever:
+# nothing else may make the member cast.
+FAILED_CAST_SECONDS = 2 * 60 * 60
 
 # A standing town errand lets a follower go when its bags have this much room:
 # the errand is there for bag room, and the member needs none.
@@ -83,6 +102,9 @@ class Trip:
     kind: str
     until: float
     began: float
+    # On leave on another land than its leader: only its way home ends the trip,
+    # not a giver's answer.
+    away: bool = False
 
 
 def _from_a_person(source) -> bool:
@@ -148,6 +170,78 @@ def refusal(yards: float, window: Window) -> str:
     )
 
 
+def crossing_seconds(yards_ashore: float) -> float:
+    """The longest a hand-in across the sea takes: the crossing, the way from
+    the landing, the talk, and home by hearthstone."""
+    way = float(yards_ashore) * DETOUR / RUN_YARDS_PER_SECOND
+    return CROSSING_SECONDS + way + TALK_SECONDS
+
+
+def crossing_refusal(yards_ashore: float, window) -> str:
+    """Why a hand-in across the sea is held, or "". Only the wait after a missed
+    quorum is long enough, and its end is known."""
+    if window is None or window.kind != NO_QUORUM:
+        return "giver is across the sea: only the wait after a missed quorum is long enough"
+    needs = crossing_seconds(yards_ashore)
+    if needs <= window.left:
+        return ""
+    return (
+        "giver is across the sea: %d minutes there and home, and the window has %d left"
+        % (
+            int(needs // 60),
+            int(window.left // 60),
+        )
+    )
+
+
+def errand_seconds(yards: float) -> float:
+    """The longest an errand on foot takes: the way, the talk and the casts."""
+    way = float(yards) * DETOUR / RUN_YARDS_PER_SECOND
+    return way + TALK_SECONDS + CASTS_SECONDS
+
+
+def by_boat_seconds(yards_to_pier: float) -> float:
+    """The longest the module takes to bring a member back by boat."""
+    return CROSSING_SECONDS + float(yards_to_pier) * DETOUR / RUN_YARDS_PER_SECOND
+
+
+def teleport_refusal(errand: float, back: float, window) -> str:
+    """Why a druid's teleport errand is held, or "": it is there and back again
+    inside the window, whichever way it comes home."""
+    if window is None:
+        return "teleport waits for a long gap between runs"
+    if errand + back <= window.left:
+        return ""
+    return "teleport errand takes %d minutes there and back, and the window has %d" % (
+        int((errand + back) // 60),
+        int(window.left // 60),
+    )
+
+
+def errand_leave_minutes(errand: float) -> int:
+    """The leave a teleport errand asks for: its time and some to spare."""
+    minutes = int((errand + LEAVE_SPARE_SECONDS + 59) // 60)
+    return max(1, min(LEAVE_MAX_MINUTES, minutes))
+
+
+def leave_minutes(window) -> int:
+    """The leave a crossing in this window asks for: never past its end."""
+    return max(1, min(LEAVE_MAX_MINUTES, int(window.left // 60)))
+
+
+def cast_failed(row) -> bool:
+    """Whether a member's newest finished cast (status and age in seconds) left
+    it standing, lately enough to hold its teleport."""
+    if not row or row.get("status") != "unchanged":
+        return False
+    return int(row.get("age") or 0) < FAILED_CAST_SECONDS
+
+
+def leave_supported(build_value) -> bool:
+    """Whether the running module takes a leave on a crossing row."""
+    return str(build_value or "").strip().lower() == LEAVE_VALUE
+
+
 def free_of_errand(member, leader: str) -> bool:
     """Whether a town errand lets this member go for its class quest: a follower
     with room in its bags and a window. The leader carries the errand."""
@@ -187,7 +281,7 @@ def hold_line(trips, move, now: float) -> str:
 # its trip, and so does the giver's answer when nobody has to come back.
 TRIP_ROW_SQL = (
     "SELECT source, status FROM overseer_command WHERE target_name = %s "
-    "AND source IN (%s, %s) AND created_at >= FROM_UNIXTIME(%s) "
+    "AND source IN (%s, %s, %s, %s, %s) AND created_at >= FROM_UNIXTIME(%s) "
     "ORDER BY id DESC LIMIT 1"
 )
 FAILED = frozenset({"error", "unchanged"})
@@ -197,7 +291,12 @@ def over(trip: Trip, row) -> bool:
     """Whether the newest row of a trip ends it before its time."""
     if not row:
         return False
-    if str(row.get("status") or "") in FAILED:
+    status, action = row.get("status"), str(row.get("source") or "").split(":")[1:2]
+    if action == ["hearth"]:
+        # It is home, or the module brings it home when its leave ends.
+        return status == "applied"
+    if str(status or "") in FAILED:
         return True
-    walked = str(row.get("source") or "").split(":")[1:2] == ["classquest-walk"]
-    return not walked and trip.kind == AFTER_RUN and row.get("status") == "delivered"
+    if trip.away or trip.kind != AFTER_RUN:
+        return False
+    return action == ["classquest"] and status == "delivered"
