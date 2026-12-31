@@ -26785,11 +26785,15 @@ class Bridge(discord.Client):
         hunts_left = max(0, QUESTER_HUNTS - min(int(hunts_open or 0), QUESTER_HUNTS))
         # A quester with full bags sells before its move (questers.sell_step,
         # #1813): its bags, worn gear and sale rows are read only for those.
-        full = [m.name for m in members if questers.needs_sale(m, tried)]
+        # A quester in a guild run is that run's until it ends (#2422): no walk
+        # and no hearth here, which once took a tank out of his group.
+        in_run = set(await asyncio.to_thread(_active_guild_run_names))
+        free = [m for m in members if m.name not in in_run]
+        full = [m.name for m in free if questers.needs_sale(m, tried)]
         carried, worn, sold = (await asyncio.to_thread(_fetch_quester_bags, full)
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
-        drinks = await _quester_drink_steps(members, self._job_steps, cap)
+        drinks = await _quester_drink_steps(free, self._job_steps, cap)
         # THE ITEM PLAN'S GIVE, DISENCHANT AND AUCTION STEPS (#3650): the
         # family economy pass carries those routes out for family members
         # only, and questers belong to no family, so their uncommon stacks
@@ -26804,7 +26808,7 @@ class Bridge(discord.Client):
         # The crossings the realm has room for, and the questers that ask for
         # one: given out together, in order, once every quester is planned.
         slots, boats = await _cross_slots_to_plan(), []
-        for m in members:
+        for m in free:
             if self._quester_death_loop_step(m, death_facts, cap, mono, slots):
                 continue
             held = self._quester_broken.setdefault(m.name, {})
