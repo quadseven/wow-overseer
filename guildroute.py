@@ -326,6 +326,26 @@ def retry_after_combat(answer, attempt) -> bool:
     )
 
 
+# A WALK OUT OF TIME ON THE RIGHT ROAD GOES ON (#3731). The realm gives a walk
+# its time by the straight line, and a winding road takes longer. Most walks that
+# ran out of time had come closer, and the bot then stood where it was until a
+# later pass planned the walk anew. One that came this share of its way closer is
+# written again from there, so many rows more at most.
+WALK_ONWARD_SHARE = 0.25
+WALK_ONWARD_ROWS = 4
+
+
+def _came_closer(body) -> bool:
+    """Whether a walk's result says that it ran out of time on its way."""
+    if body.get("outcome") != "timed_out":
+        return False
+    try:
+        start, now = float(body["start_yards"]), float(body["yards_now"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return start > 0 and now <= start * (1 - WALK_ONWARD_SHARE)
+
+
 @dataclass(frozen=True)
 class Walker:
     """What the pass knows about one holder it might walk to a mailbox.
@@ -644,6 +664,7 @@ class WalkAnswer:
     FAR_UNSUPPORTED: it knows the walk but not a far cap (#633). `combat` is
     True when a fight ended the walk. `yards` is how far the arrival's result
     put the bot from what it reached (`reached.yards`), None when it says not.
+    `closer` is True when it ran out of time on its way (WALK_ONWARD_SHARE).
     """
 
     state: str
@@ -652,6 +673,7 @@ class WalkAnswer:
     retryable: bool = False
     combat: bool = False
     yards: float | None = None
+    closer: bool = False
 
 
 def _result_of(result) -> dict:
@@ -779,7 +801,9 @@ def judge_walk(
         return _arrival(holder, body)
     if status == "unchanged":
         why = detail or str(body.get("reason") or "did not reach the mailbox")
-        return WalkAnswer(ENDED, "%s %s" % (holder, why), retryable=True)
+        return WalkAnswer(
+            ENDED, "%s %s" % (holder, why), retryable=True, closer=_came_closer(body)
+        )
     return _refusal(holder, status, detail, body, far, goal)
 
 
