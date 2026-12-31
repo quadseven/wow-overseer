@@ -7244,6 +7244,18 @@ def _seat_bag_due(m) -> bool:
     return 0 < free < SEAT_BAG_FLOOR and len(m.plan_sales or ()) >= SEAT_DUE_MIN_SALES
 
 
+def sale_due(members) -> frozenset:
+    """The raid seats under SEAT_BAG_FLOOR free slots whose plan sells at least
+    SEAT_DUE_MIN_SALES stacks: one visit to a vendor would give them room, so a
+    guild run waits for it (guildrun.unsold_since_run, #3731). A full seat with
+    less to sell is not named: no vendor could help it."""
+    return frozenset(
+        m.name
+        for m in members or ()
+        if _seat_bag_due(m) and len(m.plan_sales or ()) >= SEAT_DUE_MIN_SALES
+    )
+
+
 def _plan_members(inputs, state):
     """Plan members in the shared fair order, preserving each member's rungs."""
     all_members = _all_plan_members(inputs)

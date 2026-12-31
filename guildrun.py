@@ -892,6 +892,34 @@ def bag_room_holds(
     return frozenset(held), clock
 
 
+# ONE SALE AFTER EVERY RUN (#3731). A run fills the bags, and the next one took
+# the seat before it reached a vendor, though its plan named what to sell. A
+# raid seat the guild jobs pass names as due (guildjobs.sale_due) is held out of
+# the next run until it has sold once since its last run, for at most
+# SALE_HOLD_SECONDS after that run ended. The bound is the run's own end, so it
+# needs no clock, outlives a restart, and starts again only with a new run.
+SELLS_FIRST = "sells once after its last run"
+SALE_HOLD_SECONDS = 45 * 60
+
+
+def unsold_since_run(runs, sold: dict) -> frozenset:
+    """The members of `runs` (ended within SALE_HOLD_SECONDS) with no sale since
+    their last one ended.
+
+    `sold` is name -> when its latest sale was done, on the clock of
+    `ended_at`. A run that never went in, or was left at once (rests_members),
+    filled no bag and counts for nobody."""
+    ended: dict = {}
+    for row in runs or ():
+        at = row.get("ended_at")
+        if at is None or not rests_members(row):
+            continue
+        for member in _member_list(row["members"]):
+            name = member["name"]
+            ended[name] = max(at, ended.get(name, at))
+    return frozenset(n for n, at in ended.items() if n not in sold or sold[n] < at)
+
+
 # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152). The guild jobs pass walks a
 # level 60 raid seat without Attunement to the Core to Lothos Riftwaker
 # (guildjobs.attune_step, #4102), but a seat picked for a run is spoken for, so

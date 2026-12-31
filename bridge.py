@@ -13824,6 +13824,9 @@ class Bridge(discord.Client):
         # (guildjobs.attune_due), which the guild run passes hold (#4152).
         self._attune_due: frozenset = frozenset()
         self._attune_seen: frozenset = frozenset()
+        # cohort key -> the raid seats one sale would help (guildjobs.sale_due),
+        # which the guild run passes hold right after a run (#3731).
+        self._sale_due_by: dict = {}
         # Equip rows whose outcome has already been logged, by row id, so each
         # answer is said once (#146).
         self._equip_reported: set = set()
@@ -28511,6 +28514,8 @@ class Bridge(discord.Client):
         # Those seats are held out of the next guild run while they go (#4152).
         self._attune_due = guildjobs.attune_due(members)
         self._attune_seen = frozenset(m.name for m in members)
+        # The seats one sale would help, held out of a run right after one (#3731).
+        self._sale_due_by[_cohort_key(cohort)] = guildjobs.sale_due(members)
         # Level-60 solo jobless shut zones (#4341): computed before writing
         # death_avoid_zones so native idle movement and guildjobs see the same
         # shut set; raid seats of an order under way are left alone (Guard 4).
@@ -34529,6 +34534,9 @@ class Bridge(discord.Client):
             seated=frozenset(facts.get("seated", ())))
         # ROOM TO LOOT BEFORE THE DOOR (#1568).
         members = _skip_bag_room(members, skipped, _bag_room_short(self, facts))
+        # ONE SALE AFTER EVERY RUN (#3731).
+        members = _skip_bag_room(members, skipped, _sale_held(self, facts),
+                                 guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
         members = _skip_bag_room(members, skipped, _attune_held(self, facts),
                                  guildrun.GOES_TO_LOTHOS)
@@ -34658,6 +34666,10 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568): a member short of bag room is
         # held, within a bound, while the guild jobs pass sends it to sell.
         held, lent, needs = _hold_bag_room(held, lent, needs, _bag_room_short(self, facts))
+        # ONE SALE AFTER EVERY RUN (#3731): a seat that came out of a run with
+        # full bags sells before the next one, within a bound.
+        held, lent, needs = _hold_bag_room(held, lent, needs, _sale_held(self, facts),
+                                           guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152): a level 60 seat
         # without it is held, within a bound, while the guild jobs pass walks it
         # to Lothos Riftwaker. A run already queued or inside is not touched.
@@ -43125,6 +43137,29 @@ def _guild_runs_in_flight() -> int:
         return int((cur.fetchone() or {}).get("n") or 0)
 
 
+def _unsold_since_run(cur) -> frozenset:
+    """The members who came out of a guild run within guildrun.SALE_HOLD_SECONDS
+    and have sold nothing since (guildrun.unsold_since_run, #3731). A destroy is
+    a sell row too and is not a visit to a vendor."""
+    cur.execute(
+        "SELECT members, outcome, bosses_done, seconds_inside, deaths, ended_at "
+        "FROM overseer_guild_run WHERE state = 'ended' "
+        "AND ended_at > NOW() - INTERVAL %s SECOND",
+        (guildrun.SALE_HOLD_SECONDS,),
+    )
+    runs = list(cur.fetchall())
+    if not runs:
+        return frozenset()
+    cur.execute(
+        "SELECT target_name AS name, MAX(updated_at) AS sold FROM overseer_command "
+        "WHERE kind = 'sell' AND status = 'delivered' "
+        "AND updated_at > NOW() - INTERVAL %s SECOND "
+        "AND command NOT LIKE 'destroy%%' GROUP BY target_name",
+        (guildrun.SALE_HOLD_SECONDS,),
+    )
+    return guildrun.unsold_since_run(runs, {r["name"]: r["sold"] for r in cur.fetchall()})
+
+
 def _fetch_guild_run_facts(bounds) -> dict:
     """Everything one formation pass reads, in one connection."""
     guilds = list(bounds.guilds)
@@ -43208,6 +43243,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
         )
         recent_ended = list(cur.fetchall())
         family_benched = guildrun.family_seat_benched(recent_ended)
+        unsold = _unsold_since_run(cur)
         wipe_barred_doors = guildrun.wipe_step_down_doors(recent_ended)
         recipes = _guild_raid_recipes(cur, guilds)
         seat_rows = _raid_seated_names(cur)
@@ -43248,7 +43284,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
             "wipe_barred_doors": wipe_barred_doors,
             "in_flight_by_guild": by_guild, "active_runs": active_runs, "history": history,
             "finder_floors": floors, "boss_levels": boss_levels, "recipes": recipes,
-            "bag_room": bag_room}
+            "bag_room": bag_room, "unsold_since_run": unsold}
 
 
 # WHERE THE RAID RECIPES DROP (guildrun.RECIPE_DROPS_SQL, #893), read once per
@@ -44475,6 +44511,17 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
     for name, start in clock.items():
         book[name] = start
     return short
+
+
+def _sale_held(owner, facts: dict) -> frozenset:
+    """The raid seats held this pass for one sale after their last run: those
+    the guild jobs pass named due (guildjobs.sale_due) and that have not sold
+    since (guildrun.unsold_since_run, #3731). Only the approved seats of the two
+    raids: the guild's other members take their places meanwhile. A seat under
+    60 is never held."""
+    due = frozenset().union(*(getattr(owner, "_sale_due_by", None) or {}).values())
+    fresh = due & frozenset(facts.get("unsold_since_run") or ()) & raidteams.seat_names()
+    return fresh - guildrun.levelling_seats(facts.get("rows"))
 
 
 # The attunement hold's clock outlives a hold and the wait before the next one.
