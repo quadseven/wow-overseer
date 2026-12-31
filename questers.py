@@ -4420,9 +4420,10 @@ def policy_may_sell(stack) -> bool:
     return int(stack.quality) <= lootpolicy.COMMON
 
 
-def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
+def _sale_quest_entries(cat: Catalogue, member, tried, only=None) -> frozenset:
     """Every item entry a sale leaves in the bags for a quest: one a catalogue
-    quest in the quester's log names, or one it may still take.
+    quest in the quester's log names, or one it may still take (`only`: the
+    log's quests and those ids alone, for `plan_sell_step`).
 
     A QUEST'S NAME ON AN ITEM IS NOT A USE FOR IT (#1813). The sale used to keep
     every item any catalogue quest names. Read live on 2026-12-28: of 79 gray
@@ -4435,9 +4436,12 @@ def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
     for qid, q in cat.book.quests.items():
         if qid in seen.quests_done:
             continue
+        if only is not None and qid not in seen.quest_log and qid not in only:
+            continue
         facts = cat.facts.get(qid)
         if (
-            qid not in seen.quest_log
+            only is None
+            and qid not in seen.quest_log
             and facts is not None
             and under_worth(seen, facts)
             and not classquest.elite_only(q)
@@ -4487,11 +4491,7 @@ def sell_step(
     `guard(stack)`, the bridge's read of the same policy for a `sell` row, drops
     what it refuses before the MAX_SALES cut, a relief piece too. Unset, nothing
     more is dropped here; the row writer asks again."""
-    if not needs_sale(member, tried) or kept is None:
-        return None
-    if not member.online or not member.alive or not member.placed:
-        return None
-    if selling_lately(member.name, recent):
+    if not _may_sell_now(member, kept, recent, tried):
         return None
     seller = replace(
         _seller(member, carried, worn),
@@ -4506,6 +4506,65 @@ def sell_step(
             and (guard is None or guard(c))
         ),
     )
+    return _sale_walk(member, stacks, cap, tried)
+
+
+def plan_sell_step(
+    member,
+    planned,
+    carried,
+    kept,
+    cat: Catalogue,
+    recent,
+    cap,
+    tried=(),
+    guard=None,
+    soon=(),
+):
+    """The step that sells what the item plan sells for a quester whose own sale
+    (`sell_step`) found nothing, or None.
+
+    `sell_step` keeps an item for any quest the quester may still take and sells
+    nothing above common, so bags of such stacks alone stayed full for good
+    (#1813). `planned` is what the seat loop's plan sells over the whole bags
+    (seatbags.sale_plans). Kept here are what a quest in the log or one of
+    `soon` (the ids it goes for next) asks for, the trades' tools, the
+    reservations, and all that `guard`, the loot policy's read, refuses. The
+    plan may be some minutes old, so only what is still
+    carried counts."""
+    if not planned or not _may_sell_now(member, kept, recent, tried):
+        return None
+    held = guildjobs._protected_entries(None) | _sale_quest_entries(
+        cat, member, tried, only=frozenset(soon)
+    )
+    guids = {int(c.guid) for c in planned}
+    stacks = [
+        c
+        for c in carried or ()
+        if int(c.guid) in guids
+        and int(c.entry) not in held
+        and int(c.sell_price) > 0
+        and not guildjobs._kept(member.name, c, kept)
+        and (guard is None or guard(c))
+    ]
+    stacks.sort(key=lambda c: (-int(c.sell_price) * int(c.count), int(c.guid)))
+    return _sale_walk(member, stacks[: guildjobs.MAX_SALES], cap, tried)
+
+
+def _may_sell_now(member, kept, recent, tried) -> bool:
+    """Whether a quester short of room can be sent to sell now."""
+    return bool(
+        needs_sale(member, tried)
+        and kept is not None
+        and member.online
+        and member.alive
+        and member.placed
+        and not selling_lately(member.name, recent)
+    )
+
+
+def _sale_walk(member, stacks, cap, tried):
+    """The walk to any vendor that sells `stacks`, None for no stacks."""
     if not stacks:
         return None
     source = guildjobs.source_for(SELL_ACTION, member.name)

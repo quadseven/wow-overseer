@@ -26533,6 +26533,15 @@ class Bridge(discord.Client):
                 sale = await asyncio.to_thread(
                     questers.sell_step, m, carried.get(m.name, ()),
                     worn.get(m.name), kept, cat, sold, cap, tried, guard, relief)
+                if (sale is None and carried.get(m.name)
+                        and m.name not in self._job_steps
+                        and not questers.selling_lately(m.name, sold)):
+                    # Nothing by its own rules: what the item plan sells.
+                    planned = await asyncio.to_thread(_quester_plan_sales, m)
+                    sale = await asyncio.to_thread(
+                        questers.plan_sell_step, m, planned,
+                        carried.get(m.name, ()), kept, cat, sold, cap, tried, guard,
+                        (aims.get(m.name, 0), plan.move.quest if plan.move else 0))
                 if sale is None and guard.refused:
                     # Nothing the loot policy lets go: judged again after the
                     # sale's cooldown, not every pass (#1813).
@@ -46780,6 +46789,22 @@ def _muster_own_fire_banked(mustering: frozenset) -> set:
 # A quester's own plan memo (#3995): the seats' memo is the guild job pass's,
 # and a quester is planned by its own pass on its own clock.
 _QUESTER_BAG_MEMO = seatbags.Memo()
+
+
+def _quester_plan_sales(member) -> tuple:
+    """The stacks the item plan sells for one quester short of room, blocking
+    (#1813): the plan `_quester_bank_plan` reads, held in the same memo. A
+    failed read or plan is logged and sells nothing."""
+    try:
+        sales, lines = seatbags.sale_plans(
+            [member], _read_seat_bags, time.monotonic(), _QUESTER_BAG_MEMO)
+    except Exception:
+        log.exception("questers: the bag plan for %s failed; nothing is sold by "
+                      "it", member.name)
+        return ()
+    for line in lines:
+        log.info("questers: %s", line)
+    return tuple(sales.get(member.name, ()))
 
 
 def _quester_bank_plan(member, cap):
