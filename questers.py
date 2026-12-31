@@ -599,7 +599,11 @@ SHOP_SQL = (
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, c.money, "
-    "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
+    # The snapshot's map while it is fresh, as its position is: characters.map is
+    # saved late, so a quester back from a dungeon still read as inside it and was
+    # sent to a creature in there (#2002).
+    "COALESCE(s.map_id, c.map) AS map_id, "
+    "c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
     "s.zone_id, s.health, s.in_combat, "
     "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse "
