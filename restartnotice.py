@@ -103,6 +103,12 @@ def parse(body, now) -> tuple:
             None,
             "until must be an ISO 8601 time with a zone, e.g. 2026-12-31T14:35:00Z",
         )
+    # Judge the whole seconds that are stored, not the raw floats: a window sent
+    # with fractional seconds inside one second (14:20:00.4 -> .7) passes a raw
+    # end > start check but truncates to equal seconds, and the bridge would call
+    # that row malformed and mark it posted without a word. Truncating first
+    # refuses it at the door with a reason the caller can act on.
+    start, end = int(start), int(end)
     if end <= start:
         return None, "until must be after from"
     if end <= now:
@@ -113,7 +119,7 @@ def parse(body, now) -> tuple:
         return None, "from is more than %d hours ahead" % (MAX_AHEAD_SECONDS // 3600)
     if end - start > MAX_WINDOW_SECONDS:
         return None, "the window is longer than %d hours" % (MAX_WINDOW_SECONDS // 3600)
-    return {"reason": reason, "from": int(start), "until": int(end)}, ""
+    return {"reason": reason, "from": start, "until": end}, ""
 
 
 def subject(notice) -> str:

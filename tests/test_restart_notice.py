@@ -121,6 +121,33 @@ class Parse(unittest.TestCase):
                 self.assertIsNone(notice)
                 self.assertTrue(why)
 
+    def test_a_window_that_truncates_to_nothing_is_refused_at_the_door(self):
+        # Fractional seconds inside one whole second (14:20:00.4 -> .7) pass a
+        # raw end > start check, but the stored whole seconds would be equal,
+        # so the bridge would call the row malformed and mark it posted without
+        # a word — the announcement quietly never said. Judge the whole seconds
+        # that are stored and refuse it at the door with an actionable reason.
+        body = {
+            "reason": "bridge ship",
+            "from": "2026-12-31T14:20:00.4Z",
+            "until": "2026-12-31T14:20:00.7Z",
+        }
+        notice, why = restartnotice.parse(body, NOW)
+        self.assertIsNone(notice)
+        self.assertTrue(why)
+
+    def test_a_fractional_window_over_whole_seconds_is_taken_as_those_seconds(self):
+        # A valid window sent with fractional seconds keeps its whole seconds:
+        # 14:20:00.4 -> 14:35:00.7 stores the worked example's 14:20 -> 14:35.
+        body = {
+            "reason": "bridge ship",
+            "from": "2026-12-31T14:20:00.4Z",
+            "until": "2026-12-31T14:35:00.7Z",
+        }
+        notice, why = restartnotice.parse(body, NOW)
+        self.assertEqual(why, "")
+        self.assertEqual(notice, NOTICE)
+
     def test_a_window_already_over_is_refused(self):
         # Point 5: nothing is stored for a window in the past.
         notice, why = restartnotice.parse(BODY, UNTIL_TS)
