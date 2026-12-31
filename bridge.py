@@ -7158,6 +7158,22 @@ def _raid_stone_active_walks() -> dict:
 
 _RAID_MUSTER_WAIT: dict = {}
 _RAID_MUSTER_HELD: dict = {}
+# family -> (raidmuster.may_sell, the door, seconds since the muster began, the
+# last look), for the seats' sale trips (_raid_musters).
+_RAID_MUSTER_SALES: dict = {}
+
+
+def _raid_musters() -> tuple:
+    """guildjobs.Muster per waiting Molten Core muster looked at lately, without
+    the clickers at the stone. Blocking."""
+    now = time.monotonic()
+    clickers = frozenset().union(*_RAID_STONE_HELD.values())
+    return tuple(
+        guildjobs.Muster(
+            sellers - clickers, (int(door["map"]), door["x"], door["y"]),
+            (elapsed + now - at) / 60.0, _fetch_vendor_spots([door["map"]]))
+        for sellers, door, elapsed, at in list(_RAID_MUSTER_SALES.values())
+        if sellers - clickers and now - at <= raidmuster.STALE_SECONDS)
 
 
 def _mustering_raid_seats() -> frozenset:
@@ -7319,6 +7335,8 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         )
         return raidmuster.read_failure_why(keyword, elapsed)
     _RAID_MUSTER_HELD[family] = set(decision.held)
+    _RAID_MUSTER_SALES[family] = (
+        raidmuster.may_sell(decision, head, followers), door, elapsed, now)
     if decision.log_line:
         log.info("%s", decision.log_line)
     if decision.ready:
@@ -7506,6 +7524,7 @@ def _raid_picked() -> dict:
 def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
     """Release the muster hold and wall-clock memo after lineup persists."""
     _RAID_MUSTER_HELD.pop(family, None)
+    _RAID_MUSTER_SALES.pop(family, None)
     _RAID_MUSTER_WAIT.pop(family, None)
     if keyword in raidmuster.KEYWORDS:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
@@ -28699,6 +28718,10 @@ class Bridge(discord.Client):
         muster_steps = guildjobs.muster_fire_steps(
             members, facts["recent"], other_busy, cap
         )
+        # A seat that musters with full bags sells once (#4874); the errand that
+        # has it already goes first.
+        muster_steps += [s for s in plan.muster_sales if s.holder not in other_busy
+                         and s.holder not in {f.holder for f in muster_steps}]
         if muster_steps:
             plan = dataclasses.replace(
                 plan, steps=tuple(plan.steps) + tuple(muster_steps)
@@ -28935,6 +28958,7 @@ class Bridge(discord.Client):
         )
         blackrock_idle = guildjobs.blackrock_idle_minutes(
             self._blackrock_idle_since, blackrock_now)
+        musters = await asyncio.to_thread(_raid_musters)
         # Last before the plan: the reads above take minutes, a flight as long.
         members = await _read_flying(members)
         plan_started = time.perf_counter()
@@ -28985,7 +29009,7 @@ class Bridge(discord.Client):
             blackrock_idle=blackrock_idle,
             grouped=crater_grouped,
             in_run=crater_in_run,
-            raid_active_guilds=raid_active_guilds)
+            raid_active_guilds=raid_active_guilds, musters=musters)
         log.info("guild jobs: the plan took %.2f s on the event loop for %d "
                  "member(s)%s", time.perf_counter() - plan_started, len(members),
                  _family_label(cohort))
