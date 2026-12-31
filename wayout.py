@@ -32,8 +32,11 @@ FRESH_SECONDS = 3600
 # A snapshot older than this says nothing about where the member stands.
 SNAPSHOT_SECONDS = 120
 
+# Every join is on a guid. The name is still given the death table's collation, as
+# every statement over both groups of the overseer's tables names one
+# (tests/test_collation_split.py).
 SQL = (
-    "SELECT c.name, d.zone AS death_zone, COUNT(*) AS deaths, "
+    "SELECT c.name COLLATE utf8mb4_unicode_ci AS name, d.zone AS death_zone, COUNT(*) AS deaths, "
     "MIN(TIMESTAMPDIFF(SECOND, d.created_at, NOW())) AS newest, "
     "s.map_id, s.zone_id, s.pos_x, s.pos_y, s.pos_z, s.health, s.in_combat, "
     "s.group_leader, "
