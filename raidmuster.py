@@ -64,6 +64,8 @@ DK_START_MAP = 609
 # Drop the held set of a cancelled/gone order after 5 minutes (passes run every
 # minute).
 STALE_SECONDS = 5 * 60
+# Why a seat that no fresh row places is blocked (_classify_seat).
+UNSEEN = ("offline", "position unread")
 
 
 @dataclass(frozen=True)
@@ -139,9 +141,9 @@ def _classify_seat(s: Seat, door_map: int) -> tuple[str, str]:
     """Return (bucket, reason) for one seat: 'here', 'on_the_way',
     'waits_portal', 'in_a_run', or 'blocked'."""
     if not s.online:
-        return "blocked", "offline"
+        return "blocked", UNSEEN[0]
     if s.map_id is None:
-        return "blocked", "position unread"
+        return "blocked", UNSEEN[1]
     here_map = int(s.map_id)
     if here_map == DK_START_MAP:
         return "blocked", "death-knight start map"
@@ -316,15 +318,17 @@ def _pending_actions(
     return hearths, leave_runs
 
 
-def off_dungeon(jobs_now: dict, in_a_run, elapsed: float) -> tuple:
+def off_dungeon(jobs_now: dict, in_a_run, elapsed: float, blocked=()) -> tuple:
     """The family members whose dungeon job ends because the muster waits.
 
     A person's order cancels the family's dungeon row, but the job stayed on
     the roster, and the module opened the next run of it during the muster.
     Outside, the job ends at once. While one of the family is inside, the run
     has LEAVE_RUN_SECONDS to finish; after that the job ends too, and the
-    module walks the party out through the door."""
-    if set(jobs_now) & set(in_a_run or ()) and elapsed < LEAVE_RUN_SECONDS:
+    module walks the party out through the door. A member that is not seen
+    counts as inside: after a server restart it may be loading there."""
+    unseen = {name for name, why in blocked or () if why in UNSEEN}
+    if set(jobs_now) & (set(in_a_run or ()) | unseen) and elapsed < LEAVE_RUN_SECONDS:
         return ()
     return tuple(name for name, job in jobs_now.items() if jobs.is_dungeon_job(job))
 

@@ -210,6 +210,26 @@ class MusterEndsTheFamilysDungeonJob(unittest.TestCase):
                     want,
                 )
 
+    def test_a_member_not_seen_counts_as_inside(self):
+        # After a server restart a family still loading in its dungeon reads as
+        # offline, not as in a run, and keeps its 45 minutes.
+        gone = (("Tib", "offline"),)
+        for elapsed, want in ((0.0, ()), (45 * 60.0, ("Mog", "Tib"))):
+            with self.subTest(elapsed=elapsed):
+                self.assertEqual(
+                    raidmuster.off_dungeon(self.JOBS, (), elapsed, blocked=gone), want
+                )
+        dead = (("Tib", "dead"), ("Stranger", "offline"))
+        self.assertEqual(
+            raidmuster.off_dungeon(self.JOBS, (), 0.0, blocked=dead), ("Mog", "Tib")
+        )
+
+    def test_the_bridge_hands_over_who_is_not_seen(self):
+        decision = raidmuster.Decision(
+            ready=False, why="waits", blocked=(("Mog", "offline"),)
+        )
+        self.assertEqual(self._bridge_step(self.JOBS, decision, 0.0), [])
+
     def test_a_raid_job_and_a_town_job_stay(self):
         jobs_now = {"Mog": "raid:moltencore", "Tib": "town run", "Wek": ""}
         self.assertEqual(raidmuster.off_dungeon(jobs_now, (), 90 * 60.0), ())

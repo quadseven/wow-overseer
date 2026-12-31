@@ -7460,7 +7460,8 @@ def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float) -> 
     """Take the family off its dungeon job while its raid's muster waits
     (raidmuster.off_dungeon, #4874). What fails here holds no muster back."""
     try:
-        off = raidmuster.off_dungeon(_jobs_of(names), decision.in_a_run, elapsed)
+        off = raidmuster.off_dungeon(
+            _jobs_of(names), decision.in_a_run, elapsed, decision.blocked)
         for name in off:
             _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
     except Exception:
