@@ -29522,9 +29522,13 @@ class Bridge(discord.Client):
         tank_needed = pvpgear.tank_releases(
             facts["seekers"], facts.get("tank_asks") or {}, recent, facts["maps"], tank_names
         )
+        short = getattr(self, "_healers_short", None)
+        healer_needed = pvpgear.healer_releases(
+            facts["seekers"], short if isinstance(short, dict) else {}, recent,
+            facts["maps"])
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
-            owing, questing, tank_needed)
+            owing, questing, tank_needed, healer_needed)
         aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
@@ -35254,6 +35258,7 @@ class Bridge(discord.Client):
         if guildrun.settling(gate["uptime"]):
             log.info("guild social: the worldserver has been up %ds; nobody asks "
                      "before %ds", gate["uptime"], guildrun.SETTLE_SECONDS)
+            self._healers_short = {}
             return
         in_flight = await asyncio.to_thread(_guild_runs_in_flight)
         now = time.monotonic()
@@ -35340,6 +35345,8 @@ class Bridge(discord.Client):
             in_flight += lifted
         needs = await _member_loop_needs(mates, held, needs, doors)
         log.info("guild social: %s", guildsocial.census(mates, held))
+        log.info("guild social: healers: %s", guildsocial.healer_census(
+            mates, held, facts.get("queued_seats", ())) or "none")
         # PICK-UP GROUPS (guildpug, #591): a pug who said yes counts as free.
         pugs_on = guildpug.enabled()
         pug_all = []
@@ -35360,8 +35367,8 @@ class Bridge(discord.Client):
             n for n, mv in (getattr(self, "_pvp_pass", ({}, {}))[1]).items()
             if mv.kind in (pvpgear.QUEUE, pvpgear.WAITING)
         }
-        releasable_tanks = _releasable_bg_tanks(
-            mates, facts, held, non_pvp_mid_job, waiting_pvp
+        releasable_tanks = _releasable_from_bg(
+            mates, facts, held, non_pvp_mid_job, waiting_pvp, guildsocial.TANK
         )
         self._answerable_tank_names = frozenset(
             m.name for m in mates
@@ -35377,10 +35384,15 @@ class Bridge(discord.Client):
             campaigns=facts["campaigns"], records=records, cleared=cleared, lent=lent,
             recipes=facts.get("recipes"), door_runs=door_runs,
             releasable_tanks=releasable_tanks,
+            releasable_healers=_releasable_from_bg(
+                mates, facts, held, non_pvp_mid_job, waiting_pvp, guildsocial.HEALER),
             fire_asks_today=facts.get("fire_asks_today"),
             fire_askers_today=facts.get("fire_askers_today", frozenset()),
             wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()),
             class_quest_doors=class_quest_doors)
+        # A HEALER COMES OUT OF ITS QUEUE for an ask no free one answers: the
+        # next PvP pass reads this (pvpgear.healer_releases).
+        self._healers_short = social.healers_short
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -46237,10 +46249,12 @@ def _open_tank_asks_by_guild(cur) -> dict:
     return counts
 
 
-def _releasable_bg_tanks(
-    mates: list, facts: dict, held: dict, non_pvp_mid_job: set, waiting_pvp: set
+def _releasable_from_bg(
+    mates: list, facts: dict, held: dict, non_pvp_mid_job: set, waiting_pvp: set,
+    seat: str,
 ) -> frozenset:
-    """Tank names held only by a waiting BG queue (deadlock guard, #4863)."""
+    """The members who play `seat` (guildsocial.TANK or HEALER) and are held
+    only by a waiting BG queue (deadlock guard, #4863)."""
     queued = set(facts.get("queued_seats", ())) | set(waiting_pvp or ())
     if not queued:
         return frozenset()
@@ -46248,7 +46262,7 @@ def _releasable_bg_tanks(
     out = set()
     for m in mates:
         if (
-            guildsocial.role_of(m.member) != guildsocial.TANK
+            guildsocial.role_of(m.member) != seat
             or m.name not in queued
             or m.name in non_pvp_mid_job
             or m.member.map_id not in guildrun.OPEN_WORLD_MAPS

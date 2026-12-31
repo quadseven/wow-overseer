@@ -175,6 +175,37 @@ class ThePass(unittest.TestCase):
         self.assertEqual(list(planned), ["Corps"])
         self.assertEqual([n for n, h in loop._pvp_held.items() if h], ["Corps"])
 
+    def test_the_pass_takes_out_the_healer_an_ask_lacks(self):
+        """The need the guild social pass left on the bridge is read here, and
+        the leave is written for one healer of the two in the queue."""
+        recent = tuple(
+            answered(n, "bg-queue wsg", age, "queued")
+            for n, age in (("Early", 9), ("Late", 5))
+        )
+        seekers = [wanter("Early"), wanter("Late")]
+        facts = {
+            "seekers": seekers,
+            "minimums": {"wsg": 5}, "maps": {}, "carried": {}, "crossings": {},
+        }  # fmt: skip
+        loop = mock.Mock(
+            _pvp_held={},
+            _healers_short={seekers[0].guild: (1, frozenset({"Early", "Late"}))},
+        )
+        with (
+            mock.patch.object(pvpgear, "enabled", return_value=True),
+            mock.patch.object(bridge, "_fetch_pvp_facts", return_value=facts),
+            mock.patch.object(bridge, "_unattuned", return_value=frozenset()),
+            mock.patch.object(bridge, "_insert_corps_row", return_value=1) as insert,
+            mock.patch.object(bridge.seatbags, "is_seat", return_value=False),
+        ):
+            asyncio.run(
+                bridge.Bridge._job_pvp_moves(
+                    loop, [member("Early"), member("Late")], recent
+                )
+            )
+        ((name, leave),) = [c.args for c in insert.call_args_list]
+        self.assertEqual((name, leave.command), ("Early", "bg-leave wsg"))
+
 
 class TheRead(unittest.TestCase):
     def read(self, names, done=(), on=True):
