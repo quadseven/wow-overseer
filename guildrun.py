@@ -224,8 +224,9 @@ KIND_COMPOSITION = "guild_composition"
 DEFAULT_THRESHOLD = 0.6
 
 TANK, HEALER, DPS = raidroles.SEAT_TANK, raidroles.SEAT_HEALER, raidroles.SEAT_DAMAGE
-# The classes that take the healer seat only when no other healer can (#2422).
-LAST_HEALER_CLASSES = frozenset({7})  # shaman
+# The classes that take no healer seat of a five-man group for now (#2422). Take one
+# out again once its bot casts its heals in a live run.
+NO_HEALER_CLASSES = frozenset({7})  # shaman
 
 # Run states and outcomes, as overseer_guild_run holds them.
 QUEUED, INSIDE, ENDED = "queued", "inside", "ended"
@@ -1985,15 +1986,14 @@ def short_of_drink(member: Member) -> bool:
     return member.drinks is not None and int(member.drinks) < restsupply.STACK
 
 
-def _healers_first_choice(healers: list) -> list:
-    """The healers a group may take: a Restoration shaman only when nobody else
-    in the window can heal.
+def _healers_who_heal(healers: list) -> list:
+    """The healers a group may take: no Restoration shaman, not even as the last
+    healer in the window.
 
-    Its bot leaves nearly all its mana unspent while the tank dies, so the
-    groups it heals die several times as often as any other healer's (#2422).
-    Why the bot does not cast is a question for the bot, not for this seat."""
-    others = [m for m in healers if m.class_id not in LAST_HEALER_CLASSES]
-    return others or healers
+    Its bot leaves nearly all its mana unspent while the tank dies, so a group it
+    heals dies many times as often as any other healer's (#2422). A group without
+    another healer waits for one instead of going in to die."""
+    return [m for m in healers if m.class_id not in NO_HEALER_CLASSES]
 
 
 def _dps_rank(member: Member) -> int:
@@ -2008,8 +2008,8 @@ def compositions(window: list) -> list:
 
     The best tank by fit, the best healer by fit, and three damage dealers
     from the rest; then the same with the next tank, and with the next
-    healer, so each alternative changes one seat. A shaman heals only when
-    nobody else can (_healers_first_choice). Of two healers of one level, one
+    healer, so each alternative changes one seat. A shaman takes no healer
+    seat (_healers_who_heal). Of two healers of one level, one
     with drink goes first (short_of_drink); the level stays ahead of it, for
     the first group's levels choose the doors. A window that cannot seat a
     tank and a healer who fit at least by class gives nothing.
@@ -2022,7 +2022,7 @@ def compositions(window: list) -> list:
         (m for m in window if m.plays(HEALER) and covered(m)),
         key=lambda m: (_seat_rank(m, HEALER), -m.level, short_of_drink(m), m.name),
     )
-    healers = _healers_first_choice(healers)
+    healers = _healers_who_heal(healers)
     out = []
     seen = set()
 
