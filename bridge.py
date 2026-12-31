@@ -29839,7 +29839,7 @@ class Bridge(discord.Client):
             if (step.action == "sell" or vendor_walk) and not sale_walks:
                 continue
             self._job_steps[step.holder] = now
-            _note_class_trip(step, now)
+            _note_class_trip(step)
             _shadow_class_step(step)
             rides = _is_crossing(step)
             task = asyncio.create_task(
@@ -55260,9 +55260,10 @@ def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
     return out
 
 
-def _note_class_trip(step, now: float) -> None:
+def _note_class_trip(step) -> None:
     """A family member set off on a class quest walk inside its window. One that
-    cannot be noted is no trip: the step goes on and nothing waits for it."""
+    cannot be noted is no trip: the step goes on and nothing waits for it. Its end is
+    on the monotonic clock its readers ask, its start is an epoch second for its rows."""
     try:
         seen = _CLASS_OPEN.get(step.holder)
         spot = getattr(step.move, "spot", None)
@@ -55272,7 +55273,8 @@ def _note_class_trip(step, now: float) -> None:
         seconds = min(seen.window.left, classwindow.trip_seconds(
             familyclass._yards(seen.member, spot), seen.window))
         _CLASS_TRIPS[step.holder] = classwindow.Trip(
-            step.holder, seen.family, seen.window.kind, now + seconds, time.time())
+            step.holder, seen.family, seen.window.kind, time.monotonic() + seconds,
+            time.time())
     except Exception:
         log.exception("class window: %s's trip could not be noted; no run waits for it",
                       step.holder)
