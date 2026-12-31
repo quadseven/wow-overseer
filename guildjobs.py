@@ -1402,6 +1402,44 @@ def retry_targeted(source) -> frozenset:
 ISLE_CLICK = "%s %d" % (classquest.USE_OBJECT, classquest.ISLE_ORB_ENTRY)
 
 
+def _about_the_place(status, reason) -> bool:
+    """Whether a row was refused for the road from where the member stood
+    (#4314). The spawn walks' sentence is not one: there the target itself lies
+    behind the other side's ground, and from a new place such a walk is refused
+    again nearly every time."""
+    return status in retrygate.FAILED and reason == VENDOR_OTHER_SIDE_REFUSAL
+
+
+def names_a_place(rows) -> bool:
+    """Whether any command log row was refused for the place it was asked from,
+    so the retry gate needs to know where the member stands."""
+    return any(
+        _about_the_place(r.get("status"), retrygate.tried(r).reason) for r in rows or ()
+    )
+
+
+def still_there(rows, place) -> list:
+    """The command log rows without the refusals of a place the member, now at
+    `place` (map, x, y), has left. Asked by the bridge and by the plan before
+    `retry_hold`. A place not known, on either side, leaves the row in."""
+    return [
+        r
+        for r in rows or ()
+        if not (
+            _about_the_place(r.get("status"), retrygate.tried(r).reason)
+            and retrygate.left_place(r.get("result"), place)
+        )
+    ]
+
+
+def _place_of(member):
+    """(map, x, y) of a member, None when its position was not read."""
+    spot = tuple(getattr(member, part, None) for part in ("map_id", "x", "y"))
+    if None in spot:
+        return None
+    return int(spot[0]), float(spot[1]), float(spot[2])
+
+
 def retry_hold(source, command, rows):
     """The shared retry gate's hold on a step whose first row is `source` and
     `command`, or None. The one rule for the bridge, which asks it before it
@@ -5762,12 +5800,16 @@ def loot_room_short(member) -> bool:
     return int(free) * LOOT_ROOM_SHARE[1] <= int(slots) * LOOT_ROOM_SHARE[0]
 
 
-def _vendor_other_side_refused(name: str, action: str, recent) -> bool:
-    """Whether `name`'s newest sale walk for `action` was refused because the
+def _vendor_other_side_refused(
+    member: Member, action: str, recent, anywhere: bool = False
+) -> bool:
+    """Whether `member`'s newest sale walk for `action` was refused because the
     nearest vendor crossed the other side's ground, with no newer served sale
-    or walk since (#4314)."""
+    or walk since (#4314). A refusal of a place it has left does not count,
+    unless `anywhere`."""
     if action not in SALE_FALLBACK_ACTIONS:
         return False
+    name, place = member.name, None if anywhere else _place_of(member)
     rows = sorted(
         (
             r
@@ -5781,7 +5823,11 @@ def _vendor_other_side_refused(name: str, action: str, recent) -> bool:
     for r in rows:
         if r.status not in retrygate.FAILED:
             return False
-        if _is_walk_row(r) and (r.refusal or r.reason) == VENDOR_OTHER_SIDE_REFUSAL:
+        if (
+            _is_walk_row(r)
+            and _about_the_place(r.status, r.refusal or r.reason)
+            and not retrygate.left_place(r.result, place)
+        ):
             return True
     return False
 
@@ -5835,8 +5881,9 @@ def _sale_cooling(member: Member, action: str, recent) -> bool:
     walk row of `action` is the other-side refusal itself or a spawn refusal
     (so the fallback moves on to the next vendor or hearth), while any other
     failure (combat, realm full, held by another verb) keeps the ordinary
-    cooldown (#4314)."""
-    if _vendor_other_side_refused(member.name, action, recent):
+    cooldown (#4314). So does one refused at a place the member has left: it
+    is asked again from the new place at once."""
+    if _vendor_other_side_refused(member, action, recent, anywhere=True):
         newest = _newest_sale_walk_reason(member.name, action, recent)
         if newest in VENDOR_TARGET_REFUSALS:
             return False
@@ -5858,7 +5905,7 @@ def needs_vendor_fallback(member: Member, recent) -> bool:
     if not _sale_fallback_eligible(member) or member.map_id is None:
         return False
     return bool(_stalled_vendors(member.name, recent)) or any(
-        _vendor_other_side_refused(member.name, action, recent)
+        _vendor_other_side_refused(member, action, recent)
         for action in SALE_FALLBACK_ACTIONS
     )
 
@@ -5943,7 +5990,7 @@ def _sale_vendor_fallback(member: Member, action: str, step, recent, cap):
     """
     if step is None:
         return step
-    if not _vendor_other_side_refused(member.name, action, recent):
+    if not _vendor_other_side_refused(member, action, recent):
         return _past_the_stalled_vendor(member, action, step, recent, cap)
     if not _sale_fallback_eligible(member):
         return None
@@ -11888,7 +11935,7 @@ def _gate_line(m, step, recent) -> str:
     """The retry gate's line for the step's first source, whoever planned it
     (retry_held), "" when the gate lets it go."""
     source, command = retrygate.first_source(step), retrygate.first_command(step)
-    rows = _gate_rows(m.name, source, command, recent)
+    rows = still_there(_gate_rows(m.name, source, command, recent), _place_of(m))
     if not rows or (not retry_targeted(source) and rows[0]["command"] != command):
         return ""
     hold = retry_hold(source, command, rows)
@@ -11900,7 +11947,7 @@ def bridge_hold(m, step, recent):
     own rule (retry_hold) on the same rows, read from this pass's recent
     ones."""
     source, command = retrygate.first_source(step), retrygate.first_command(step)
-    rows = _gate_rows(m.name, source, command, recent)
+    rows = still_there(_gate_rows(m.name, source, command, recent), _place_of(m))
     return retry_hold(source, command, rows)
 
 
