@@ -258,7 +258,7 @@ def make_characters(db: sqlite3.Connection) -> None:
         CREATE TABLE acore_characters.guild (guildid INTEGER, leaderguid INTEGER);
         CREATE TABLE acore_characters.guild_member (guildid INTEGER, guid INTEGER);
         CREATE TABLE acore_characters.guild_rank (guildid INTEGER, rid INTEGER);
-        CREATE TABLE acore_characters.overseer_roster (name TEXT, family TEXT, job TEXT);
+        CREATE TABLE acore_characters.overseer_roster (name TEXT, family TEXT, job TEXT, travel_npc TEXT);
         CREATE TABLE acore_characters.overseer_raid_seat (family TEXT, name TEXT);
         CREATE TABLE acore_characters.overseer_goal (id INTEGER, character_name TEXT);
         CREATE TABLE acore_characters.groups (guid INTEGER);
@@ -299,7 +299,7 @@ def make_characters(db: sqlite3.Connection) -> None:
         "INSERT INTO acore_characters.guild_rank VALUES (?,?)", [(1, 0), (2, 0)]
     )
     db.execute(
-        "INSERT INTO acore_characters.overseer_roster VALUES ('Head', 'Grug', 'dungeon:x')"
+        "INSERT INTO acore_characters.overseer_roster VALUES ('Head', 'Grug', 'dungeon:x', 'repair')"
     )
     db.execute(
         "INSERT INTO acore_characters.overseer_raid_seat VALUES ('Grug', 'Seat')"
@@ -353,6 +353,14 @@ class StateScrub(unittest.TestCase):
             "SELECT job FROM acore_characters.overseer_roster"
         ).fetchall()
         self.assertEqual(jobs, [(scrub.NEUTRAL_JOB,)])
+
+    def test_an_open_town_errand_does_not_come_into_the_template(self) -> None:
+        """A world without the bridge never ends it, and it kept a raid's head
+        from the raid's door."""
+        errands = self.db.execute(
+            "SELECT travel_npc FROM acore_characters.overseer_roster"
+        ).fetchall()
+        self.assertEqual(errands, [("",)])
 
     def test_every_character_is_marked_offline(self) -> None:
         self.assertEqual(
