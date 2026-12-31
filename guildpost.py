@@ -21,9 +21,9 @@ hundred in one mailbox and keeps a letter whose item was taken out, so the
 visit also deletes the letters `mailrun.empty_deletes` names: delivered, no
 item, no gold, no cash on delivery.
 
-BOUNDED, like every guild pass: WALKS_PER_PASS receivers a pass, the ones with
-the most letters waiting first, TAKES_PER_VISIT takes each, never more than
-the free bag slots, for a raid seat only those above eight unless it waits for
+BOUNDED, like every guild pass: WALKS_PER_PASS receivers a pass, a raid seat
+that would put a letter's piece on first and then the ones with the most letters
+waiting, TAKES_PER_VISIT takes each, never more than the free bag slots, for a raid seat only those above eight unless it waits for
 the piece (SEAT_KEEPS_FREE), never a letter still inside its delivery delay or one
 carrying cash on delivery.
 
@@ -246,11 +246,14 @@ def _waiting_by_receiver(letters, roster) -> dict:
 
 def _seat_items(items, room, needed) -> list:
     """The parcels a raid seat takes with `room` free places, in order: what it
-    waits for and what runs out, then others while SEAT_KEEPS_FREE stay free."""
+    waits for, what runs out, then others while SEAT_KEEPS_FREE stay free (all
+    of them out of a full box)."""
+    waits = [x for x in items if x.item_guid in needed]
+    ends = [x for x in items if x.item_guid not in needed and x.runs_out]
+    others = [x for x in items if x.item_guid not in needed and not x.runs_out]
+    first = waits + ends
     if room < 0 or len(items) >= FULL_BOX:
-        return items
-    first = [x for x in items if x.item_guid in needed or x.runs_out]
-    others = [x for x in items if not (x.item_guid in needed or x.runs_out)]
+        return first + others
     return first + others[: max(0, room - SEAT_KEEPS_FREE - len(first))]
 
 
@@ -299,6 +302,7 @@ def visits(
     died=frozenset(),
     seats=frozenset(),
     needed=frozenset(),
+    flying=frozenset(),
 ):
     """(visits, notes): which guild members walk to take out their post.
 
@@ -322,6 +326,9 @@ def visits(
 
     `seats` holds the raid seats, which keep SEAT_KEEPS_FREE places free, and
     `needed` the item guids a seat waits for (bridge._post_needed).
+
+    `flying` holds the names on a flight path, whom the module refuses every
+    walk: they wait and take none of the pass's walks.
     """
     free_slots = free_slots or {}
     online, busy = set(online or ()), set(busy or ())
@@ -333,8 +340,25 @@ def visits(
     # cloth from the crew stood behind 23 guildmates (93 letters on wow-dev,
     # 2026-10-06) and his 20 Linen Cloth sat unclaimed for hours.
     crafters = set(sitting_out or ())
+    # THEN A SEAT THAT WOULD PUT A PIECE ON (#3731). A drop won with full bags
+    # comes by letter, and in the order above the upgrades of seats with a few
+    # letters lay behind the full boxes of others. Only a box near the game's
+    # limit goes before them: past a hundred letters nothing more arrives.
+    waits_for = {
+        n
+        for n in set(seats) & set(by_receiver)
+        if _int(free_slots.get(n), -1) > 0
+        and any(x.item_guid in needed for x in by_receiver[n])
+    }
     order = sorted(
-        by_receiver, key=lambda n: (n not in crafters, -len(by_receiver[n]), n)
+        by_receiver,
+        key=lambda n: (
+            n not in crafters,
+            len(by_receiver[n]) < FULL_BOX,
+            n not in waits_for,
+            -len(by_receiver[n]),
+            n,
+        ),
     )
     out, notes = [], []
     for receiver in order:
@@ -346,6 +370,9 @@ def visits(
             continue
         if receiver in held and receiver in online:
             notes.append("%s waits: held by another verb" % receiver)
+            continue
+        if receiver in flying and receiver in online:
+            notes.append("%s waits: on a flight path" % receiver)
             continue
         visit, note = _visit_for(
             receiver, by_receiver[receiver], online, busy, free_slots, seats, needed

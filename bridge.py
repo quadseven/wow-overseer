@@ -5081,15 +5081,19 @@ LANDING_WAIT_SECONDS = 20 * 60
 async def _read_flying(members) -> list:
     """The members with `flying` set for those on a flight path (#3731), from
     two readings. A failed read marks nobody: the module still refuses."""
-    names = [str(m.name) for m in members if m.online]
+    flying = await _names_flying([str(m.name) for m in members if m.online])
+    return [dataclasses.replace(m, flying=str(m.name) in flying) for m in members]
+
+
+async def _names_flying(names) -> set:
+    """Those of `names` on a flight path, from two readings; none when a read
+    fails."""
     try:
         before = await asyncio.to_thread(_fetch_spots, names)
-        after = await _next_spots(names, before)
+        return standstill.flying(before, await _next_spots(names, before))
     except pymysql.err.MySQLError:
         log.exception("guild jobs: who is on a flight path could not be read")
-        return list(members)
-    flying = standstill.flying(before, after)
-    return [dataclasses.replace(m, flying=str(m.name) in flying) for m in members]
+        return set()
 
 
 def _flag_death_loop_holds(members, facts) -> None:
@@ -27731,7 +27735,8 @@ class Bridge(discord.Client):
         seats = raidteams.seat_names() & online
         needed = await asyncio.to_thread(_post_needed, letters, seats, free_slots)
         plan, notes = guildpost.visits(letters, online, busy, free_slots, roster,
-                                       sitting, held, died, seats, needed)
+                                       sitting, held, died, seats, needed,
+                                       await _names_flying(receivers))
         log.info("%s %d letter(s) with items or gold wait for %d guild member(s) of %s's "
                  "guild; %d walk(s) this pass", guildpost.LOG_PREFIX, len(letters),
                  len({x.receiver for x in letters}), names[0] if names else "?",
@@ -49325,19 +49330,18 @@ def _fetch_guild_post(names: list) -> list:
 
 
 def _post_needed(letters, seats, free_slots) -> frozenset:
-    """The item guids in `letters` a raid seat short of places waits for (#3731):
+    """The item guids in `letters` a raid seat waits for (#3731):
     a piece the equip pass would put on (`_scored_equips`: our judge's pick out
     of all it wears, carries and has in the post, so of two copies one, that the
     bot's own judge agrees to); a thing a quest in its log names, raid supplies
     and fire gear, and a bag. No letter says so itself.
 
-    Only the letters of seats that would leave some are read. When the read
-    fails nothing is needed: the parcels wait in the box for the next pass."""
-    tight = {name for name in seats
-             if 0 < int(free_slots.get(name, -1))
-             < guildpost.SEAT_KEEPS_FREE + guildpost.TAKES_PER_VISIT}
+    Only the letters of seats with a free place are read: such a piece is taken
+    out first, and its seat walks before the others (guildpost.visits). When the
+    read fails nothing is needed: the parcels wait in the box for the next pass."""
+    roomy = {name for name in seats if int(free_slots.get(name, -1)) > 0}
     owner = {x.item_guid: x.receiver for x in letters
-             if x.item_guid and x.ready and x.receiver in tight}
+             if x.item_guid and x.ready and x.receiver in roomy}
     if not owner:
         return frozenset()
     kit = {s.entry for s in raidsupply.SUPPLIES} | set(raidsupply.FIRE_GEAR_BY_ENTRY)
