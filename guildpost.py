@@ -88,6 +88,26 @@ def died_names(struck, levels, now) -> frozenset:
     return frozenset(out)
 
 
+def died_memo(entry, offset) -> list:
+    """A hold after a death as the memo store keeps it, its end as wall time.
+
+    `offset` is wall time minus monotonic time now: the hold is a day long and
+    the monotonic clock starts over with every bridge process."""
+    level, until = entry
+    return [level, float(until) + offset]
+
+
+def died_from_memo(value, offset) -> tuple:
+    """The hold `died_memo` stored, back in monotonic time."""
+    level, until = value
+    return (None if level is None else int(level), float(until) - offset)
+
+
+def died_since(entry) -> float:
+    """When the hold began."""
+    return float(entry[1]) - DIED_HOLD_SECONDS
+
+
 # A TAKE REFUSED FOR ROOM IS REMEMBERED TOO (#2971). A member whose bags are
 # full is refused "no room in the bags" by every take row; the pass broke out
 # of the visit and, with no backoff, walked the same member again next pass
