@@ -818,6 +818,10 @@ class Member:
     # Why its level step rides no boat this pass: its class quest has a move to
     # make (with_class_ashore, #4431). "" for a member free to cross.
     class_ashore: str = ""
+    # The zones no hearthstone of its may stay bound in, beside those its loops
+    # leave avoided: the zones shut to it, and its own inn's when that one keeps
+    # killing it (with_stone_shut, #3844).
+    stone_shut: frozenset = frozenset()
     # Somebody else leads the group it is in (the snapshot's group leader is
     # not its own guid): it stands where its leader stands, so its standing
     # still says nothing of it (stood_still_step).
@@ -2785,6 +2789,16 @@ def with_class_ashore(m, inputs):
     ):
         why = ""
     return replace(m, class_ashore=why) if why else m
+
+
+def with_stone_shut(m, idle_shut, deadly_homes):
+    """The member with the zones its hearthstone may not stay bound in
+    (stone_shut): the zones shut to it (deathloop.idle_shut_zones) and the zone
+    of its own inn when that keeps killing it (deathloop.deadly_homes)."""
+    zones = _avoid_ids(_member_value(idle_shut, m.name, ())) | _avoid_ids(
+        (_member_value(deadly_homes, m.name, 0),)
+    )
+    return replace(m, stone_shut=frozenset(zones)) if zones else m
 
 
 # A CLASS QUEST COMES BEFORE A BATTLEGROUND. A queue holds a seat for up to
@@ -6904,6 +6918,7 @@ def _plan(
     risks=None,
     avoided=None,
     idle_shut=None,
+    deadly_homes=None,
     bags=None,
     class_candidates=(),
     family_candidates=(),
@@ -7036,6 +7051,7 @@ def _plan(
         risks=risks,
         avoided=avoided,
         idle_shut=idle_shut,
+        deadly_homes=deadly_homes,
         bags=bags,
         campaign=campaign,
         blackrock_idle=blackrock_idle or {},
@@ -7108,6 +7124,7 @@ class _PlanInputs:
     idle_shut: Any
     bags: Any
     campaign: Any
+    deadly_homes: Any = None
     blackrock_idle: Any = None
     grouped: Any = frozenset()
     in_run: Any = frozenset()
@@ -7318,6 +7335,7 @@ def _plan_ordered_member(member, inputs, state):
         _plan_banker_member(member, inputs, state)
         return
     member = with_class_ashore(member, inputs)
+    member = with_stone_shut(member, inputs.idle_shut, inputs.deadly_homes)
     if member.role == UNASSIGNED and _plan_unassigned_escape(member, inputs, state):
         return
     if member.role == UNASSIGNED and _plan_roamer_out(member, inputs, state):
@@ -11163,9 +11181,15 @@ def inn_step(m, world, recent, cap, loop=None, avoided_zones=()):
     a member binds at the next friendly hub it stands in, and never on other
     ground it keeps dying on.
 
+    A ZONE SHUT TO IT COUNTS THE SAME, AND SO DOES ITS OWN INN'S (#3844,
+    with_stone_shut), and such a member binds in its side's capital too, where
+    no hub lies. A raid seat binds in no capital off its raid's continent, or
+    the rule below would move the stone back.
+
     SO IS A RAID SEAT'S, ONTO ITS RAID'S CONTINENT (hearth_leaves_raid)."""
     if world is None or not (m.online and m.alive and not m.in_combat):
         return None
+    avoided_zones = _avoid_ids(avoided_zones) | m.stone_shut
     if _on_death_ground(m, loop, avoided_zones):
         return None
     across = hearth_leaves_raid(m)
@@ -11208,6 +11232,7 @@ def inn_step(m, world, recent, cap, loop=None, avoided_zones=()):
         world.bands,
         getattr(world, "inns", {}),
         leaves=leaves,
+        cities=m.raid_map is None or _zone_number(m.map_id) == int(m.raid_map),
     )
     if inn is None:
         return None
