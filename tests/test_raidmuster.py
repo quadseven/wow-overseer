@@ -92,6 +92,8 @@ class Realm:
         self.rows = []
         self.lastrowid = 1
         self.runs = ""
+        self.family_runs = ""
+        self.phase = "FORM"
         self.memos = {}
         self.sent = []
 
@@ -138,6 +140,17 @@ class Realm:
     def _runs(self, _sql, _args):
         return [{"members": self.runs}]
 
+    def _family_runs(self, _sql, _args):
+        return [{"members": self.family_runs}]
+
+    def _phase(self, _sql, _args):
+        return [{"phase": self.phase}]
+
+    def _head_group(self, _sql, args):
+        leads = {n: at["group_leader"] for n, at in self.seats.items()}
+        mine = leads.get(args[0])
+        return [{"name": n} for n, lead in leads.items() if mine and lead == mine]
+
     def _hearth_ends(self, _sql, args):
         ends = {"pos_z": 1.0, "home_map": 0, "home_x": -7500.0}
         return [{**self.seats[args[0]], **ends, "home_y": -1000.0, "home_z": 1.0}]
@@ -180,6 +193,9 @@ class Realm:
         ("INSERT INTO overseer_command", _send),
         ("FROM overseer_bridge_memo WHERE kind", _read_memos),
         ("FROM overseer_guild_run", _runs),
+        ("FROM overseer_dungeon_run_event", _phase),
+        ("FROM overseer_dungeon_run ", _family_runs),
+        ("FROM overseer_snapshot h JOIN", _head_group),
         ("AS home_map", _hearth_ends),
         ("character_inventory", _carried),
         ("character_spell_cooldown", _cooling),
@@ -314,6 +330,62 @@ class MusterReadsItsSeats(unittest.TestCase):
         ):
             bridge._muster_elapsed("Mog", 7)
         self.assertEqual(realm.memos, kept)
+
+
+class FormWaitsForWhoIsLeftInside(unittest.TestCase):
+    """A guest of the head's old finder group stood in a dungeon. It was no seat
+    of the raid that was ordered, and that raid could not form for as long as it
+    stood there."""
+
+    def _go(self, lineup=("Mog", "Tib", "Seat"), family_runs="", phase="FORM", **seats):
+        everybody = {
+            "Mog": standing(group_leader=7),
+            "Tib": standing(group_leader=7),
+            "Guest": standing(229, group_leader=7),
+            "Seat": standing(),
+            **seats,
+        }
+        self.realm = Realm(everybody)
+        self.realm.phase = phase
+        self.realm.family_runs = family_runs
+        with mock.patch.object(bridge, "_connect", self.realm):
+            return bridge._left_inside_of_forming_raid("Mog", "ubrs", lineup)
+
+    def test_a_guest_of_the_heads_group_goes_seated_or_not(self):
+        self.assertEqual(self._go(), ("Guest",))
+
+    def test_a_lineup_seat_goes_out_of_another_dungeon_only(self):
+        out = standing()
+        self.assertEqual(self._go(Guest=out, Seat=standing(429)), ("Seat",))
+        self.assertEqual(self._go(Guest=out, Seat=standing(229)), ())
+
+    def test_a_stranger_and_the_family_stay(self):
+        inside = standing(429, group_leader=7)
+        stranger = standing(229, group_leader=9)
+        self.assertEqual(self._go(Tib=inside, Other=stranger), ("Guest",))
+
+    def test_who_an_open_run_holds_stays(self):
+        self.assertEqual(self._go(family_runs="Pim,Guest"), ())
+
+    def test_only_while_the_raid_forms(self):
+        for phase in ("ASSEMBLE", "CLEAR", "IDLE", ""):
+            self.assertEqual(self._go(phase=phase), (), phase)
+
+    def test_a_fight_and_death_wait(self):
+        for facts in ({"in_combat": 1}, {"health": 0}):
+            guest = standing(229, group_leader=7, **facts)
+            self.assertEqual(self._go(Guest=guest), ())
+
+    def test_what_cannot_be_read_sends_nobody(self):
+        realm = Realm({"Mog": standing(group_leader=7)})
+        realm.fails = ("overseer_snapshot h JOIN",)
+        with (
+            mock.patch.object(bridge, "_connect", realm),
+            self.assertLogs(bridge.log, "ERROR"),
+        ):
+            self.assertEqual(
+                bridge._left_inside_of_forming_raid("Mog", "ubrs", ["Mog"]), ()
+            )
 
 
 class MusterKeepsItsFamily(unittest.TestCase):

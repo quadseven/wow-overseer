@@ -200,6 +200,32 @@ def _should_hearth(
     return True
 
 
+def left_inside(seats, family, lineup, raid_map, backed_off=()) -> tuple:
+    """Who takes its own stone out of an instance so that a raid can form.
+
+    The module forms no raid while its head is in a dungeon finder group, and
+    that group lasts as long as a guest of it stays inside. `seats` are the
+    raid's lineup and the head's group. The family is the module's to walk out,
+    and a seat that an open run holds leaves with that run. A lineup seat inside
+    the raid's own instance stays: a raid writes no open run, and it may be
+    forming again around the people it already has there."""
+    return tuple(
+        s.name
+        for s in seats
+        if s.map_id is not None
+        and int(s.map_id) not in OPEN_MAPS
+        and s.name not in family
+        and not (s.name in lineup and int(s.map_id) == raid_map)
+        and not (s.in_run or s.in_family_run)
+        and s.online
+        and s.alive
+        and not s.in_combat
+        and s.has_stone
+        and s.hearth_ready
+        and s.name not in backed_off
+    )
+
+
 def _counts(here_seats) -> tuple[int, int, int]:
     """(total, tanks, healers) among seats standing on the door's continent."""
     tanks = sum(1 for s in here_seats if s.role == "tank")
