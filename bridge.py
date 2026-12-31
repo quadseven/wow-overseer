@@ -7345,38 +7345,64 @@ def _mustering_raid_seats() -> frozenset:
     return frozenset().union(*_RAID_MUSTER_HELD.values())
 
 
+def _open_family_run_names() -> set | None:
+    """Everybody in a family's dungeon run that is not over, guests included.
+    None when the runs could not be read: unknown is not "in no run"."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT members FROM overseer_dungeon_run WHERE state <> 'ended'"
+            )
+            rows = list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        log.warning("raid muster: the families' runs could not be read (%s); "
+                    "nobody inside is sent home", exc.args[:1])
+        return None
+    return {name.strip() for r in rows
+            for name in str(r["members"] or "").split(",") if name.strip()}
+
+
+# Its own statement: _FAMILY_POSITION_SQL has no health, combat or group, and a
+# seat read through it counts as dead.
+_MUSTER_SNAPSHOT_SQL = (
+    "SELECT name, map_id, pos_x, pos_y, health, in_combat, group_leader "
+    "FROM overseer_snapshot "
+    "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
+)
+
+
+def _fetch_muster_snapshots(names: list) -> dict:
+    """name -> its fresh snapshot row, for _raid_muster_seats. Blocking."""
+    if not names:
+        return {}
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_MUSTER_SNAPSHOT_SQL % ",".join(["%s"] * len(names)), names)
+        return {str(row["name"]): dict(row) for row in cur.fetchall()}
+
+
 def _raid_muster_seats(seats: list, names: list) -> list:
     """Build raidmuster.Seat rows for every planned seat from live reads."""
     seat_names = sorted({str(seat[2]) for seat in seats} | set(names))
     roles = {str(seat[2]): str(seat[4]) for seat in seats}
-    positions = _fetch_positions(seat_names)
+    positions = _fetch_muster_snapshots(seat_names)
     reads = _movement_reads(seat_names)
     binds = reads.get("binds") or {}
-    hearthed = reads.get("hearthed") or {}
-    stone_facts = hearthcast_data.read_from(_connect, seat_names, log)
+    stones = {m.name: m for m in hearthcast.members(
+        seat_names, positions, binds, reads.get("hearthed"),
+        hearthcast_data.read_from(_connect, seat_names, log))}
     in_runs = set(_active_guild_run_names())
+    in_family_runs = _open_family_run_names()
     out = []
     for name in seat_names:
         at = positions.get(name) or {}
         bind = binds.get(name)
-        facts = stone_facts.get(name) or {}
         online = bool(at)
-        alive = int(at.get("health") or 0) > 0 if online else False
-        in_combat = bool(at.get("in_combat")) if online else False
-        has_stone = bool(facts.get("has_stone", True))
-        hearth_ready = (
-            not hearthcast._cooldown_reason(
-                hearthcast.Member(
-                    name=name,
-                    at=at,
-                    bind=bind,
-                    hearthed=hearthed.get(name),
-                    has_stone=has_stone,
-                )
-            )
-            if online
-            else False
-        )
+        # The pulse knows a released ghost, whose health is 1.
+        alive = online and stones[name].alive is not False and int(at["health"] or 0) > 0
+        in_combat = online and bool(at["in_combat"])
+        # A stone or a cooldown that was not read is no stone to use.
+        has_stone = bool(stones[name].stone)
+        hearth_ready = online and not hearthcast._cooldown_reason(stones[name])
         out.append(
             raidmuster.Seat(
                 name=name,
@@ -7391,7 +7417,8 @@ def _raid_muster_seats(seats: list, names: list) -> list:
                 home_x=bind.x if bind is not None else None,
                 home_y=bind.y if bind is not None else None,
                 in_run=name in in_runs,
-                grouped=bool(at.get("group_leader")),
+                in_family_run=in_family_runs is None or name in in_family_runs,
+                grouped=online and bool(at["group_leader"]),
                 has_stone=has_stone,
                 hearth_ready=hearth_ready,
             )
@@ -7437,10 +7464,10 @@ def _muster_elapsed(family: str, queue_id: int) -> float:
     the 45m/90m clock (#4874)."""
     subject = raidmuster.memo_subject(family, queue_id)
     wall_now = time.time()
-    memos = _memo_read(raidmuster.MEMO_KIND) or {}
-    started_at, elapsed, should_write = raidmuster.elapsed_since(
-        memos.get(subject), wall_now
-    )
+    # Strict: a read that failed must not start the clock anew.
+    stored, _since = _memo_read(raidmuster.MEMO_KIND, strict=True).get(
+        subject, (None, 0.0))
+    started_at, elapsed, should_write = raidmuster.elapsed_since(stored, wall_now)
     if should_write:
         _memo_upsert(
             raidmuster.MEMO_KIND,
@@ -7454,6 +7481,23 @@ def _muster_elapsed(family: str, queue_id: int) -> float:
             started_at + raidmuster.MEMO_TTL_SECONDS,
         )
     return elapsed
+
+
+def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float) -> None:
+    """Take the family off its dungeon job while its raid's muster waits
+    (raidmuster.off_dungeon, #4874). What fails here holds no muster back."""
+    try:
+        off = raidmuster.off_dungeon(
+            _jobs_of(names), decision.in_a_run, elapsed, decision.blocked)
+        for name in off:
+            _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
+    except Exception:
+        log.exception("raid muster: %s: the dungeon job could not be ended; "
+                      "the next pass tries again", campaignqueue._family(family))
+        return
+    if off:
+        log.info("raid muster: %s: the run job of %s ends, the raid gathers",
+                 campaignqueue._family(family), ", ".join(off))
 
 
 def _raid_muster_wait(cur, keyword: str, family: str, names: list,
@@ -7503,6 +7547,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         log.info("%s", decision.log_line)
     if decision.ready:
         return ""
+    _muster_ends_dungeon(family, names, decision, elapsed)
     by_name = {s.name: s for s in muster_seats}
     for name in decision.hearths:
         _insert_hearth(name, raidmuster.SOURCE)
