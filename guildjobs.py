@@ -6385,6 +6385,9 @@ MUSTER_SALE_BACK_YARDS = 500.0
 # A family's stand-in guest makes the same trip (#2117), with the family's head
 # in the door's place and this many minutes between two trips.
 GUEST_SALE_EVERY = 60.0
+# A guest's walk that did not arrive says where the guest stood, and it moves on
+# with its family: that trip counts for this many minutes only.
+GUEST_SALE_RETRY = 15.0
 # A member who follows a group is let through by the world to any vendor that
 # buys, at this many free slots or fewer, and to no vendor by name
 # (mod-overseer#1395). So its trip takes that walk, with the world's own near
@@ -6402,6 +6405,7 @@ class Muster:
     minutes: float  # since the muster began
     vendors: tuple = ()  # Spot per vendor on the door's continent
     below: int = SEAT_BAG_FLOOR  # the trip is for fewer free slots than this
+    retry: float | None = None  # how long a walk that did not arrive counts
 
 
 def _muster_vendor(m, muster, recent):
@@ -6415,14 +6419,17 @@ def _muster_vendor(m, muster, recent):
     return _fallback_vendor_spot(replace(m, vendors=near), recent, MUSTER_SALE_YARDS)
 
 
-def _sold_in_muster(name, minutes, recent) -> bool:
+def _sold_in_muster(name, muster, recent) -> bool:
     """Whether the seat made its trip since the muster began. A walk refused at
-    once for a passing reason was no trip."""
+    once for a passing reason was no trip, and one that did not arrive counts
+    for `muster.retry` minutes where that is set."""
+    failed = muster.minutes if muster.retry is None else muster.retry
     return any(
         r.name == name
         and r.action in SALE_FALLBACK_ACTIONS
         and _is_walk_row(r)
-        and int(r.age_minutes) <= float(minutes)
+        and int(r.age_minutes)
+        <= float(failed if r.status in ("error", "unchanged") else muster.minutes)
         and not (
             r.status == "error" and (r.refusal or r.reason) in PASSING_SALE_REASONS
         )
@@ -6443,7 +6450,7 @@ def muster_sale_steps(members, musters, kept, recent, cap) -> tuple:
             continue
         if int(m.free_slots) >= muster.below or _walk_in_flight(m.name, recent):
             continue
-        if _sold_in_muster(m.name, muster.minutes, recent):
+        if _sold_in_muster(m.name, muster, recent):
             continue
         step = _seat_sell_step(m, kept, cap, ())
         if step is None or len(step.rows) < SEAT_DUE_MIN_SALES:

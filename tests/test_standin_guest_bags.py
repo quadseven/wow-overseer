@@ -78,6 +78,7 @@ class WhoIsAsked(unittest.TestCase):
         self.assertEqual({SEAT}, found.sellers)
         self.assertEqual((0, 10.0, 20.0), found.door)
         self.assertEqual(guildjobs.GUEST_SALE_EVERY, found.minutes)
+        self.assertEqual(guildjobs.GUEST_SALE_RETRY, found.retry)
         self.assertEqual(FLOOR + 1, found.below)
 
     def test_a_failed_read_asks_nobody_and_costs_no_pass(self):
@@ -105,6 +106,7 @@ class TheTrip(unittest.TestCase):
             guildjobs.GUEST_SALE_EVERY,
             (vendor(1, 300.0),),
             FLOOR + 1,
+            guildjobs.GUEST_SALE_RETRY,
         )
         return guildjobs.plan(
             [m], busy={SEAT}, recent=recent, musters=(beside,)
@@ -145,6 +147,24 @@ class TheTrip(unittest.TestCase):
         self.assertEqual((), self.trips(self.guest(), soon))
         self.assertEqual(1, len(self.trips(self.guest(), later)))
         self.assertEqual((), self.trips(self.guest(map_id=329)))
+
+    def test_a_trip_that_did_not_arrive_counts_for_a_shorter_spell(self):
+        """It says where the guest stood, and the guest moves with its family."""
+        retry = guildjobs.GUEST_SALE_RETRY
+        self.assertLess(retry, guildjobs.GUEST_SALE_EVERY)
+        for status in ("unchanged", "error"):
+            with self.subTest(status=status):
+                self.assertEqual(
+                    (), self.trips(self.guest(), walked(retry - 1, status))
+                )
+                self.assertEqual(
+                    1, len(self.trips(self.guest(), walked(retry + 1, status)))
+                )
+        arrived = walked(retry + 1, "applied")
+        self.assertEqual((), self.trips(self.guest(), arrived))
+        self.assertEqual(
+            (), self.trips(self.guest(), arrived, walked(retry + 1, "unchanged"))
+        )
 
 
 class TheTripStarts(unittest.TestCase):
