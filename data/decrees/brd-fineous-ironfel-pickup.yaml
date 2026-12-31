@@ -35,12 +35,18 @@ observe:
     sql: |
       SELECT COUNT(*) FROM item_instance WHERE owner_guid IN (@cast) AND itemEntry = 10999
     expect: {scalar: "= 0"}
-  - name: fineous-was-credited-in-this-run
+  - name: encounter-credited
+    role: precondition
+    when: end
+    encounter: {instance: brd, boss: "Any Blackrock Depths boss"}
+  # The core writes this row when Fineous (creature 9056) dies in the arranged instance, which starts with none.
+  - name: fineous-was-killed-in-this-run
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 230 AND creditEntry = 9056 AND time >= @t0
+      SELECT COUNT(*) FROM creature_respawn r
+      JOIN acore_world.creature c ON c.guid = r.guid
+      WHERE r.instanceId = @brd AND c.id = 9056
     expect: {scalar: ">= 1"}
   - name: an-active-quest-holder-holds-ironfel
     role: check
