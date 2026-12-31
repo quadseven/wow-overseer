@@ -459,7 +459,8 @@ def _cast(lint, doc):
         return whos
     for i, entry in enumerate(cast):
         path = f"decree.cast[{i}]"
-        if not lint.keys(path, entry, ("who", "set", "ceiling"), ("who", "set")):
+        keys = ("who", "set", "ceiling", "off_roster")
+        if not lint.keys(path, entry, keys, ("who", "set")):
             continue
         who = entry.get("who")
         if _who_ok(who):
@@ -475,7 +476,60 @@ def _cast(lint, doc):
         if lint.keys(f"{path}.set", s, SET_KEYS):
             _cast_set(lint, path, entry, s)
     _scattered_with(lint, cast)
+    _off_roster(lint, doc, cast)
     return whos
+
+
+def _dicts(items):
+    """The mappings of a list in a decree that may be malformed."""
+    return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+
+def _off_roster(lint, doc, cast):
+    """`off_roster: true`: the login row goes once the cast is online."""
+    names = set()
+    online = any("online" in o for o in _dicts(doc.get("observe")))
+    for i, entry in enumerate(cast):
+        if not isinstance(entry, dict) or "off_roster" not in entry:
+            continue
+        path = f"decree.cast[{i}].off_roster"
+        who = entry.get("who")
+        named = isinstance(who, str) and _NAME.fullmatch(who) is not None
+        lint.ensure(
+            entry["off_roster"] is True, path, "schema", "must be true or absent"
+        )
+        lint.ensure(named, path, "schema", "needs one named character")
+        lint.ensure(
+            online,
+            path,
+            "online",
+            "needs an `online: cast` start precondition: the login row goes when it holds",
+        )
+        if named:
+            names |= {who, f"cast[{i}]"}
+    if names:
+        _no_roster_act(lint, doc.get("act"), names)
+
+
+def _needs_roster_row(kind, order):
+    return kind in ("roster", TRAVEL_GUARD, RAID_ORDER, QUEST_AIM) or (
+        kind == "command" and order.get("kind") == "job"
+    )
+
+
+def _no_roster_act(lint, act, names):
+    """No act that works on a roster row may name one of `names`."""
+    for i, step in enumerate(act if isinstance(act, list) else ()):
+        for kind, order in step.items() if isinstance(step, dict) else ():
+            if not isinstance(order, dict) or not _needs_roster_row(kind, order):
+                continue
+            who = order.get("who", order.get("family"))
+            if isinstance(who, str) and who in names:
+                lint.err(
+                    f"decree.act[{i}]",
+                    "schema",
+                    f"{kind} works on a roster row, and {who} is off the roster",
+                )
 
 
 def _scattered_with(lint, cast):

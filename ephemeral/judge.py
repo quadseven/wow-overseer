@@ -11,7 +11,8 @@ Three verdicts, never two:
 The judge writes `overseer_command` rows for ordinary acts, named cast members'
 operator guards for `travel_guard`, at most one tagged Molten Core order in the
 world's campaign queue for `raid_order`, and one ConfigMap named
-`eph-result-<run-id>` in its own namespace. Database access goes through the
+`eph-result-<run-id>` in its own namespace. For a cast member with `off_roster`
+it deletes the login row and hold the seed wrote, and nothing else. Database access goes through the
 seed guard (loopback MySQL, ephemeral namespace, one marker row). The guard
 locks that row before reading the campaign queue and holds the lock through
 the write's commit or rollback. Every observation is re-checked as a single
@@ -67,6 +68,11 @@ WRITE_RETRY_SECONDS = 300
 WRITE_BACKOFF_START = 2
 WRITE_BACKOFF_CAP = 30
 HTTP_TIMEOUT_SECONDS = 15
+# The module reads its roster every 5 seconds and goes by its last read until then
+# (ROSTER_POLL_MS); a slow world overshoots, so the first act waits several passes.
+ROSTER_PASS_SECONDS = 30
+STAYED_ONLINE = "off-roster-cast-stayed-online"
+_CAST_ONLINE_SQL = "SELECT guid FROM characters WHERE guid IN (@cast) AND online = 1"
 SA_DIR = pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
 
@@ -124,6 +130,9 @@ class GuardedWorldDb:
 
     def write_quest_aim(self, target, quest):
         return self._g.write_quest_aim(target, quest)
+
+    def release_login(self, name):
+        return self._g.release_login(name)
 
 
 # -- expectations and rendering --------------------------------------------------
@@ -423,11 +432,41 @@ class Judge:
                     return [
                         f"precondition {name}: {self._phrase(rec)} reading starting instance state"
                     ]
+        off_roster = self._off_roster()
+        if off_roster:
+            for name in off_roster:
+                try:
+                    self.world.release_login(name)
+                except guard.GuardError as exc:
+                    raise JudgeError(f"taking {name} off the roster: {exc}") from exc
+            self.sleep(ROSTER_PASS_SECONDS)
+            started = self.clock()
         self._window(steps, duration, started)
         for name, o in self.observes.items():
             if o.get("when") == "end" or "log" in o:
                 self._observe(name, started)
+        if off_roster:
+            self._observe_stayed_online()
         return self._invalid_reasons()
+
+    def _off_roster(self):
+        """The cast members the decree wants off the roster, as a live quester is."""
+        off = {
+            i
+            for i, entry in enumerate(self.decree.get("cast") or [])
+            if entry.get("off_roster") is True
+        }
+        members = self.handoff.get("members") or []
+        return [m["name"] for m in members if m.get("cast_index") in off]
+
+    def _observe_stayed_online(self):
+        """Off the roster nothing logs a character in again, so a run in which one
+        left the world says nothing about the fix: INVALID, never a FAIL."""
+        self.rendered[STAYED_ONLINE] = render_sql(
+            _CAST_ONLINE_SQL, self.handoff["variables"]
+        )
+        rec = self._evaluate_cast_online(STAYED_ONLINE, {"role": "precondition"})
+        self.records[STAYED_ONLINE] = {**rec, "when": "end", "samples": 1}
 
     def _await_start(self, started):
         """Poll the `start` preconditions until they hold, for at most `start_wait`.
@@ -484,10 +523,7 @@ class Judge:
             if "sql" in o:
                 sql = render_sql(o["sql"], variables)
             elif o.get("online") == "cast":
-                sql = render_sql(
-                    "SELECT guid FROM characters WHERE guid IN (@cast) AND online = 1",
-                    variables,
-                )
+                sql = render_sql(_CAST_ONLINE_SQL, variables)
             elif "encounter" in o:
                 source = lint.encounter_instance(self.decree, o)
                 if source is None:

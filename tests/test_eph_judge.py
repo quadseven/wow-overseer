@@ -872,6 +872,96 @@ class CastOnlineWaitTest(unittest.TestCase):
         )
 
 
+class OffRosterTest(unittest.TestCase):
+    """Live, a quester stands on no roster (#2002). The login row that brings it
+    into the world is taken away once the cast is online, before the first act."""
+
+    def decree(self, off=("cast[1]",)):
+        d = copy.deepcopy(GUZZLER)
+        d["cast"] = [
+            {
+                "who": who,
+                "set": {},
+                **({"off_roster": True} if f"cast[{i}]" in off else {}),
+            }
+            for i, who in enumerate(("Grug", "Ugga"))
+        ]
+        for step in d["act"]:
+            for order in step.values():
+                if isinstance(order, dict) and "who" in order:
+                    order["who"] = "Grug"
+        d["observe"].append(
+            {
+                "name": "cast-online",
+                "role": "precondition",
+                "when": "start",
+                "online": "cast",
+            }
+        )
+        return d
+
+    def play(self, online, off=("cast[1]",), release=None):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer("FROM characters", online)
+        world.released = []
+
+        def take(name):
+            world.released.append((clock.now, name))
+            if release:
+                raise release
+
+        world.release_login = take
+        handoff = copy.deepcopy(HANDOFF)
+        handoff["members"] = [
+            {"guid": 1, "name": "Grug", "who": "Grug", "cast_index": 0},
+            {"guid": 2, "name": "Ugga", "who": "Ugga", "cast_index": 1},
+        ]
+        result = judge.Judge(
+            self.decree(off), world, handoff, log_text=lambda: "",
+            clock=clock.monotonic, sleep=clock.sleep, poll=10, run_id="run-1",
+            sha="a" * 64, arm="control", start_wait=120,
+        ).run()  # fmt: skip
+        return result, world
+
+    def test_the_login_goes_after_the_cast_is_online_and_a_roster_pass_before_the_acts(
+        self,
+    ):
+        both = [(1,), (2,)]
+        result, world = self.play(lambda now: [(1,)] if now < 60 else both)
+        self.assertEqual(result["verdict"], "PASS", result["reasons"])
+        [(when, name)] = world.released
+        self.assertEqual(name, "Ugga")
+        self.assertGreaterEqual(when, 60)
+        self.assertGreaterEqual(world.commands[0][0] - when, judge.ROSTER_PASS_SECONDS)
+        self.assertGreater(judge.ROSTER_PASS_SECONDS, 5)
+
+    def test_without_the_word_nobody_is_released(self):
+        result, world = self.play([(1,), (2,)], off=())
+        self.assertEqual(result["verdict"], "PASS", result["reasons"])
+        self.assertEqual(world.released, [])
+        self.assertNotIn("off-roster-cast-stayed-online", str(result))
+
+    def test_a_member_offline_at_the_end_makes_the_run_invalid(self):
+        result, world = self.play(lambda now: [(1,), (2,)] if now < 300 else [(1,)])
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertTrue(world.released)
+        rec = named(result, "off-roster-cast-stayed-online")
+        self.assertEqual(rec["missing_members"], ["Ugga"])
+        self.assertTrue(any("Ugga" in r for r in result["reasons"]))
+
+    def test_a_cast_that_never_came_online_is_not_released(self):
+        result, world = self.play([(1,)])
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(world.released, [])
+
+    def test_a_refused_release_is_invalid_and_gives_no_order(self):
+        result, world = self.play([(1,), (2,)], release=guard.GuardError("no such row"))
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(world.commands, [])
+        self.assertTrue(any("no such row" in r for r in result["reasons"]))
+
+
 class ScalarAndCreditTest(unittest.TestCase):
     def test_an_ambiguous_scalar_makes_the_run_invalid(self):
         clock = Clock()

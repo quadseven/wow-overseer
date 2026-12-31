@@ -332,11 +332,10 @@ class TheProvingWorld(unittest.TestCase):
             [{"repo": "quadseven/wow-overseer", "issue": 2002, "criterion": BOX}],
         )
 
-    def test_the_quest_is_the_aim_from_the_first_second(self):
+    def test_the_quester_stands_off_the_roster_and_gets_no_order(self):
         self.assertEqual(self.seed["quests"], {"174": "incomplete"})
-        self.assertIn(
-            {"at": "0s", "quest_aim": {"who": "Mirra", "quest": 174}}, self.doc["act"]
-        )
+        self.assertIs(self.doc["cast"][0]["off_roster"], True)
+        self.assertNotIn("act", self.doc)
 
     def test_from_that_start_the_planner_buys_the_tube(self):
         # The giver's spot, a creature row of acore_world.
@@ -347,7 +346,7 @@ class TheProvingWorld(unittest.TestCase):
             money=self.seed["money"],
             free_slots=self.seed["free_backpack_slots"],
         )
-        move = move_of(member, aim=174)
+        move = move_of(member)
         self.assertEqual((move.kind, move.quest), (questers.BUY, 174))
         row = questers.step_for(member, move, 300, None).rows[0]
         bought = self.doc["observe"][-2]

@@ -817,6 +817,36 @@ class GuardTest(unittest.TestCase):
         self.assertEqual([call[0] for call in calls.mock_calls], ["close", "commit"])
         self.assertFalse(conn.rolled_back)
 
+    def test_release_login_takes_only_the_rows_the_seed_wrote(self):
+        g, conn, cur = self.quest_aim_connection()
+        conn.commit = Mock(wraps=conn.commit)
+        g.release_login("Mirra")
+        roster, hold = (c.args for c in cur.execute.call_args_list)
+        self.assertRegex(
+            roster[0], r"^DELETE FROM `acore_characters`\.`overseer_roster` "
+        )
+        self.assertEqual(roster[1], ("Mirra", "ephemeral cast login"))
+        self.assertRegex(
+            hold[0], r"^DELETE FROM `acore_characters`\.`overseer_operator_hold` "
+        )
+        self.assertEqual(hold[1], ("Mirra", "ephemeral cast login", "ephemeral seed"))
+        conn.commit.assert_called_once()
+
+    def test_release_login_refuses_any_count_but_one_and_rolls_back(self):
+        for rowcount in (0, 2):
+            with self.subTest(rowcount=rowcount):
+                g, conn, _ = self.quest_aim_connection(rowcount)
+                with self.assertRaises(guard.GuardError):
+                    g.release_login("Mirra")
+                self.assertTrue(conn.rolled_back)
+
+    def test_release_login_refuses_a_bad_name_before_a_cursor(self):
+        g, conn, _ = self.quest_aim_connection()
+        for name in ("", "mirra", "Mirra' OR 1", None):
+            with self.subTest(name=name), self.assertRaises(guard.GuardError):
+                g.release_login(name)
+        conn.cursor.assert_not_called()
+
     def test_quest_aim_refuses_invalid_input_before_accessing_a_cursor(self):
         g, conn, _ = self.quest_aim_connection()
         for target, quest in (
@@ -1639,6 +1669,31 @@ class CompileTest(unittest.TestCase):
         ]
         with self.assertRaises(SeedError):
             compile_(d)
+
+    def test_off_roster_is_refused_for_a_real_roster_member(self):
+        d = doc()
+        d["cast"] = [{"who": "Zork", "off_roster": True, "set": {"alive": True}}]
+        d["act"] = []
+        d["observe"].append(
+            {"name": "on", "role": "precondition", "when": "start", "online": "cast"}
+        )
+        with self.assertRaisesRegex(SeedError, "Zork is on the roster"):
+            compile_(d)
+
+    def test_off_roster_still_logs_the_character_in_by_a_roster_row(self):
+        r = FakeResolver()
+        r.chars["Kellan"] = 9
+        d = doc()
+        d["cast"] = [{"who": "Kellan", "off_roster": True, "set": {"alive": True}}]
+        d["act"] = []
+        d["observe"].append(
+            {"name": "on", "role": "precondition", "when": "start", "online": "cast"}
+        )
+        plan = compile_(d, r)
+        self.assertTrue(
+            any("INSERT INTO" in s and "overseer_roster" in s for s in sql_of(plan))
+        )
+        self.assertTrue(any("taken off the roster" in n for n in plan.notes))
 
     def test_named_character_overrides_the_same_one_in_a_family(self):
         d = doc()

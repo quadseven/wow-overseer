@@ -26,7 +26,7 @@ import weakref
 from dataclasses import dataclass
 
 from . import gamedata
-from .sqlgen import SeedError, verify_statement
+from .sqlgen import HOLD_SOURCE, ROSTER_LOGIN_NOTE, SeedError, verify_statement
 
 LOOPBACK = "127.0.0.1"
 WORLD_PORT = (
@@ -105,6 +105,17 @@ _QUEST_AIM_UPDATE = (
     "AND NOT EXISTS ("
     "SELECT 1 FROM `acore_characters`.`character_queststatus_rewarded` AS qr "
     "WHERE qr.`guid` = c.`guid` AND qr.`quest` = q.`quest`))"
+)
+
+
+# Exactly the two rows the seed writes to log a cast member in
+# (`Builder.roster_login`, `Builder.login_hold`), known by their notes.
+_LOGIN_ROSTER_DELETE = (
+    "DELETE FROM `acore_characters`.`overseer_roster` WHERE `name` = %s AND `note` = %s"
+)
+_LOGIN_HOLD_DELETE = (
+    "DELETE FROM `acore_characters`.`overseer_operator_hold` "
+    "WHERE `family` = %s AND `reason` = %s AND `source` = %s"
 )
 
 
@@ -385,6 +396,27 @@ class GuardedConnection:
                     cur.close()
                 raise
             cur.close()
+            self._conn.commit()
+        except Exception:
+            self._rollback_quietly()
+            raise
+
+    def release_login(self, name: str) -> None:
+        """Take a cast member off the roster row, and the hold, the seed gave it."""
+        self._require_opened()
+        if not isinstance(name, str) or _CHARACTER_NAME.fullmatch(name) is None:
+            raise GuardError("release needs a character name")
+        try:
+            with contextlib.closing(self._conn.cursor()) as cur:
+                for sql, params in (
+                    (_LOGIN_ROSTER_DELETE, (name, ROSTER_LOGIN_NOTE)),
+                    (_LOGIN_HOLD_DELETE, (name, ROSTER_LOGIN_NOTE, HOLD_SOURCE)),
+                ):
+                    cur.execute(sql, params)
+                    if cur.rowcount != 1:
+                        raise GuardError(
+                            f"{name} has not exactly one login row and hold of the seed's"
+                        )
             self._conn.commit()
         except Exception:
             self._rollback_quietly()

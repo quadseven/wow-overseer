@@ -284,6 +284,27 @@ Lessons from the runs so far:
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
+- A quester stands on no roster in the live realm, and the module treats the two
+  differently: it refuses a roster member's vendor walk ("character is on the
+  roster; aim it through travel_npc"). `off_roster: true` on a named cast entry
+  gives the live state. The seed still logs the character in by its roster row;
+  once the start preconditions hold, the judge deletes that row and its hold,
+  in both arms, waits `ROSTER_PASS_SECONDS` for the module to read its roster
+  again, and only then starts the acts and the window. The module does not log
+  out a character that falls off the list, but nothing logs it in again either:
+  the judge looks once more at the end (`off-roster-cast-stayed-online`), and a
+  member who is gone makes the run INVALID. Lint asks for an `online: cast`
+  start precondition and refuses every act that needs a roster row for that
+  character (`roster`, `quest_aim`, `travel_guard`, `raid_order`, a `job`
+  command); the bridge's own passes drive it. Read its deeds from tables that
+  are written for every character, such as `overseer_command` or
+  `overseer_quest_ledger`: the module fills some tables for roster names only,
+  and there "nothing written" is not "nothing done". The bridge may ask for a
+  vendor walk before the row is gone; the module refuses it, and the refusal
+  holds the next ask for an hour. So such a decree also needs a precondition with
+  `when: end` and no time bound: no `overseer_command` row of that character
+  refused with "character is on the roster". Then that run is INVALID, not a
+  false FAIL.
 - A roster family brings its own campaign queue along from the template, and the
   queue moves it to its next dungeon within minutes. When a decree orders a whole
   family (`who: family:<name>`) to `farm` or `farm:<what>`, the seed gives the
@@ -335,7 +356,7 @@ SQL are checked against a snapshot of the game databases
     world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}   # image: see "A candidate build"
     runs: {control: 3, treatment: 3}
     duration: 20m
-    cast:      # characters in the template, by name, family:<name> or guild:<Guild>:<role>
+    cast:      # characters in the template, by name, family:<name> or guild:<Guild>:<role>; off_roster: true for a quester
     arrange:   # instances, groups, creatures, raid seats, before the world loads
     act:       # after load: roster, command, travel_guard, raid_order or quest_aim
     observe:   # preconditions and checks: SQL or a log pattern

@@ -227,6 +227,16 @@ class Compiler:
                 continue
             for m in members:
                 enabled = self.r.roster_enabled(m.name)
+                off_roster = entry.get("off_roster") is True
+                if off_roster and enabled is not None:
+                    raise SeedError(
+                        f"{m.name} is on the roster in the template, so off_roster cannot hold"
+                    )
+                if off_roster:
+                    self.plan.notes.append(
+                        f"{m.name} is taken off the roster again once the cast is online, "
+                        "before the first act: live it is on none"
+                    )
                 if enabled is None:
                     self.plan.statements.append(self.b.roster_login(m.name))
                     self.plan.notes.append(
