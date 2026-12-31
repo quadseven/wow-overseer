@@ -857,7 +857,7 @@ def _arrange_raid_seats(lint, path, v, whos):
 
 
 def _arrange_instance(lint, path, v, whos, aliases):
-    if not lint.keys(path, v, ("map", "as", "bind"), ("map", "as")):
+    if not lint.keys(path, v, ("map", "as", "bind", "lock"), ("map", "as")):
         return
     lint.ensure(
         _has(gamedata.INSTANCE_MAPS, v["map"]),
@@ -885,6 +885,12 @@ def _arrange_instance(lint, path, v, whos, aliases):
         f"{path}.bind",
         "schema",
         "must name a cast member",
+    )
+    lint.ensure(
+        "lock" not in v or v["lock"] is True,
+        f"{path}.lock",
+        "schema",
+        "must be true or absent",
     )
 
 
@@ -1195,11 +1201,23 @@ def _observe(lint, doc, whos, aliases):
         if lint.keys(
             path,
             o,
-            ("name", "role", "sql", "log", "expect", "when", "online", "encounter"),
+            (
+                "name",
+                "role",
+                "sql",
+                "log",
+                "expect",
+                "when",
+                "online",
+                "encounter",
+                "lock",
+            ),
             ("name", "role"),
         ):
             roles.append(o.get("role"))
             _observe_one(lint, path, o, seen, known_var, doc)
+    for problem in lock_problems(doc):
+        lint.err("decree.arrange", "lock", problem)
     lint.ensure(
         "precondition" in roles,
         "decree.observe",
@@ -1235,6 +1253,14 @@ def _observe_one(lint, path, o, seen, known_var, doc):
         return
     if "online" in o:
         _observe_online(lint, path, o)
+        return
+    if "lock" in o:
+        lint.ensure(
+            lock_instance(doc, o) is not None,
+            f"{path}.lock",
+            "lock",
+            "must be a start precondition that names an arranged `lock: true` instance bound to the cast",
+        )
         return
     lint.ensure(
         ("sql" in o) != ("log" in o), path, "schema", "needs exactly one of sql or log"
@@ -1272,10 +1298,9 @@ def encounter_instance(doc, observation):
     arrange, cast = doc.get("arrange"), doc.get("cast")
     if not isinstance(arrange, list) or not isinstance(cast, list):
         return None
-    instances = [
-        e["instance"] for e in arrange if isinstance(e, dict) and "instance" in e
-    ]
-    if len(instances) != 1 or not isinstance(instances[0], dict):
+    # Two instances are told apart by map; two of one map are not.
+    instances = [i for i in _instances(doc) if i.get("map") == map_name]
+    if len(instances) != 1:
         return None
     instance = instances[0]
     bound = instance.get("bind")
@@ -1287,6 +1312,84 @@ def encounter_instance(doc, observation):
     ):
         return alias, gamedata.INSTANCE_MAPS[map_name]
     return None
+
+
+# What a trial about a lock may not speak of in its conditions: `lock: true` takes
+# the boss credit away, so nothing in such a trial may claim a fight. A name this
+# list does not know is for the reader of the pull request.
+_FIGHT_WORD = re.compile(
+    r"(?<![a-z])(?:kill|slain|slay|defeat)|boss|clear|encounter|credit|"
+    + "|".join(re.escape(b.lower()) for b in gamedata.INSTANCE_ENCOUNTERS)
+)
+
+
+def _instances(doc):
+    arrange = doc.get("arrange")
+    return [
+        e["instance"]
+        for e in (arrange if isinstance(arrange, list) else [])
+        if isinstance(e, dict) and isinstance(e.get("instance"), dict)
+    ]
+
+
+def lock_instance(doc, observation):
+    """(alias, map ID, bound selector) of the lock a `lock` start precondition reads."""
+    if (
+        set(observation) != {"name", "role", "when", "lock"}
+        or observation["role"] != "precondition"
+        or observation["when"] != "start"
+    ):
+        return None
+    cast = doc.get("cast")
+    whos = [
+        e.get("who")
+        for e in (cast if isinstance(cast, list) else [])
+        if isinstance(e, dict)
+    ]
+    for i in _instances(doc):
+        if (
+            i.get("lock") is True
+            and isinstance(i.get("as"), str)
+            and i["as"] == observation["lock"]
+            and i.get("bind") in whos
+            and _has(gamedata.INSTANCE_MAPS, i.get("map"))
+        ):
+            return i["as"], gamedata.INSTANCE_MAPS[i["map"]], i["bind"]
+    return None
+
+
+def lock_problems(doc):
+    """Why a trial that calls an arranged instance a lock may not do so.
+
+    An empty list for a trial without the word. The judge asks this too, so a
+    decree that never met the linter opens nothing.
+    """
+    instances = _instances(doc)
+    if not any("lock" in i for i in instances):
+        return []
+    observe = doc.get("observe")
+    observes = [
+        o for o in (observe if isinstance(observe, list) else []) if isinstance(o, dict)
+    ]
+    problems = []
+    if not all(i.get("lock") is True for i in instances):
+        problems.append("a trial with a lock arranges no other kind of instance")
+    read = [found[0] for o in observes if (found := lock_instance(doc, o))]
+    for i in instances:
+        if i.get("as") not in read:
+            problems.append(f"no `lock` start precondition reads {i.get('as')!r}")
+    for o in observes:
+        said = _FIGHT_WORD.search(
+            " ".join(
+                str(o.get(k, "")) for k in ("name", "sql", "log", "encounter")
+            ).lower()
+        )
+        if "encounter" in o or said:
+            word = said.group(0) if said else "encounter"
+            problems.append(
+                f"observation {o.get('name')} speaks of a fight ({word!r}), and a trial with a lock has none"
+            )
+    return problems
 
 
 def _observe_online(lint, path, o):
@@ -1409,6 +1512,18 @@ def _expect_ok(ex):
     return False
 
 
+def _reads_empty_credit(sql, schema):
+    """True for a read of log_encounter that names no map outside the old world.
+
+    The core writes that table in Wrath raids only, so on every map a decree may
+    arrange it stays empty and the observation can never hold.
+    """
+    if ("acore_characters", "log_encounter") not in dbschema.tables_read(sql, schema):
+        return False
+    maps = {int(n) for n in re.findall(r"\bmap\s*=\s*(\d+)", sql, re.IGNORECASE)}
+    return not maps or bool(maps & set(gamedata.INSTANCE_MAPS.values()))
+
+
 def _observe_sql(lint, path, o, known_var):
     sql = o["sql"]
     if not isinstance(sql, str):
@@ -1428,6 +1543,12 @@ def _observe_sql(lint, path, o, known_var):
     )
     for problem in dbschema.check_select(sql, lint.schema, known_var):
         lint.err(f"{path}.sql", "sql", problem)
+    lint.ensure(
+        not _reads_empty_credit(sql, lint.schema),
+        f"{path}.sql",
+        "credit",
+        "reads log_encounter, which the core fills in Wrath raids only; use `encounter:`, or creature_respawn for one boss",
+    )
     lint.ensure(
         not _COORD_SQL.search(sql),
         f"{path}.sql",
