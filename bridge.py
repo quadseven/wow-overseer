@@ -7146,6 +7146,8 @@ def _raid_stone_walks(cur) -> dict:
             retryable_refusal=stonegather.walk_refused_retryable(
                 status, row.get("result")
             ),
+            nearer=stonegather.walk_nearer(status, row.get("result")),
+            ended=float(row.get("since") or 0),
         )
     return walks
 
