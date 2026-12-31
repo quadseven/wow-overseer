@@ -120,12 +120,16 @@ class RefusalStreaks:
 
     def refused(self, name, quest, reason, limit=STREAK_LIMIT) -> bool:
         """Record one refusal; True when the same reason has now stood
-        `limit` times running."""
+        `limit` times running. The quest is then given up and the run is over:
+        after the hold-off it needs `limit` refusals again."""
         key = (name, int(quest))
         last, count = self._by.get(key, ("", 0))
         count = count + 1 if last == reason else 1
+        if count >= limit:
+            self._by.pop(key, None)
+            return True
         self._by[key] = (reason, count)
-        return count >= limit
+        return False
 
     def done(self, name, quest) -> None:
         self._by.pop((name, int(quest)), None)

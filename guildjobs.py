@@ -13125,8 +13125,8 @@ def _no_party_yield(m, move, hunts, now) -> tuple:
 # party can help with does, until the member tries it alone again
 # (_alone_again_minutes). A party already up keeps its own clock
 # (classask._ended). The wait is read from the hunt's clock (classquest.Hunts,
-# which notes when a hunt last stalled or was given up); a restart forgets it,
-# and the member hunts alone first again.
+# which notes when a hunt last stalled or was given up, and which the bridge
+# keeps over a restart, classkept.py).
 def outlevel_waits(m, book, hunts, now) -> frozenset:
     """The quest ids this member outlevels (classquest.outlevels_for_solo) and
     has waited classquest.OVERLEVEL_HELP_WAIT_MINUTES for since its hunt of it

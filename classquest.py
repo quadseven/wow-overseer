@@ -3659,9 +3659,10 @@ class Hunt:
 
 
 class Hunts:
-    """What each member's hunt has done lately, kept in memory by the bridge.
+    """What each member's hunt has done lately. In memory here; the bridge's
+    subclass keeps it across a restart (classkept.py), because a hunt needs longer
+    to come to its end than the bridge often runs.
 
-    A restart forgets it, which only gives a stalled hunt a fresh 30 minutes.
     Times are seconds from one clock for the life of the object, any epoch
     (time.time() or time.monotonic(), which may start near 0): no time is a
     sentinel, an unset hold-off is None."""
