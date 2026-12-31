@@ -32598,7 +32598,7 @@ class Bridge(discord.Client):
         # `town run`: the module refuses the head's crossing under it.
         # Looked up: the adapter tests load this method in isolation.
         on_trip = globals().get("_on_head_trip")
-        if on_trip is not None and on_trip(names):
+        if on_trip is not None and await asyncio.to_thread(on_trip, names):
             return state
         facts = await asyncio.to_thread(_fetch_gearup_facts, names)
         mail_gear = await asyncio.to_thread(_mail_gear_holders, names)
@@ -35857,6 +35857,16 @@ class Bridge(discord.Client):
             if hold_read is not None:
                 await asyncio.to_thread(hold_read, fam["names"], self._claims)
             return
+        # A HEAD THAT OWES A CLASS QUEST TRIP GOES FIRST (headtrip.py, #4431).
+        # Looked up: the queue tests load this method in isolation.
+        trip_first = await asyncio.to_thread(
+            globals().get("_head_trip_first", lambda *a: ""), key, move)
+        if trip_first:
+            log.info("queue: %s holds %s until %s has made its class quest trip, "
+                     "%d minutes at most; the order stands",
+                     campaignqueue._family(key), move.keyword, trip_first,
+                     headtrip.RESERVE_MINUTES)
+            return
         try:
             said = await asyncio.to_thread(
                 _apply_queue_move, move, fam["names"], key, self._claims
@@ -36467,9 +36477,14 @@ class Bridge(discord.Client):
         """Say once per change why a held family gets no Upper Spire order: the
         hold removes it before the pass, so the pass could not say it itself."""
         holds = getattr(self, "_operator_holds", {}) or {}
+        trips = _trip_operator_holds(time.time())
         for key in sorted(stood, key=str):
-            hold = holds.get(campaignqueue._family(key).lower()) or holds.get("*")
-            _spire_say(key, spirerun.held_line(str(getattr(hold, "reason", "") or "")))
+            hold, by = operatorhold.held(holds, key), "the operator"
+            if hold is None:
+                hold = operatorhold.held(trips, key)
+                by = "a class quest trip" if hold else by
+            _spire_say(key, spirerun.held_line(
+                str(getattr(hold, "reason", "") or ""), by))
 
     async def _spire_pass(self, pending: dict, fams: dict) -> bool:
         """Each family's Upper Spire pass; True when any queue moved. A failed
@@ -55185,10 +55200,59 @@ def _trip_operator_holds(now: float) -> dict:
     }
 
 
+# family -> its headtrip.Due, replaced as a whole by each pass that judges it.
+_HEAD_TRIP_DUE: dict = {}
+# family -> the wall time of the first thing held for its due head, or None until the
+# memo rows were read: until then nothing is held.
+_HEAD_TRIP_HELD: dict | None = None
+
+
+def _read_head_trip_held() -> None:
+    """Read the clocks once a process, so a restart begins none anew."""
+    global _HEAD_TRIP_HELD
+    if _HEAD_TRIP_HELD is not None:
+        return
+    try:
+        _HEAD_TRIP_HELD = {
+            family: since for family, (_value, since)
+            in _memo_read(headtrip.KIND_HELD, strict=True).items()}
+    except (pymysql.err.MySQLError, ValueError, TypeError, KeyError):
+        log.exception("head class trip: the clocks could not be read; nothing is held")
+
+
+def _held_for_trip(family: str) -> str:
+    """The due head for which what would take the gap of `family` waits now, or "".
+    The first thing held begins the clock. Blocking."""
+    clocks, now, head = _HEAD_TRIP_HELD, time.time(), _HEAD_TRIP_DUE.get(family)
+    if clocks is None:
+        return ""
+    since = clocks.get(family)
+    if since is not None and now - since >= headtrip.DAY_SECONDS:
+        since = None
+    if not headtrip.holds_back(head, since, now):
+        return ""
+    if since is None:
+        clocks[family] = now
+        _memo_upsert(headtrip.KIND_HELD, family, {}, now, now + headtrip.DAY_SECONDS)
+    return head.name
+
+
 def _on_head_trip(names) -> bool:
-    """Whether one of `names` leads its family on a class quest trip now."""
-    return any(t.name in names
-               for t in headtrip.live(_HEAD_TRIPS or (), time.time()).values())
+    """Whether one of `names` leads its family on a class quest trip now, or would if
+    the family stays off a town errand. Blocking."""
+    if any(t.name in names
+           for t in headtrip.live(_HEAD_TRIPS or (), time.time()).values()):
+        return True
+    return any(d.ready and d.name in names and bool(_held_for_trip(family))
+               for family, d in list(_HEAD_TRIP_DUE.items()))
+
+
+def _head_trip_first(family, move) -> str:
+    """The head whose class quest trip goes before the dungeon `move` starts for
+    `family`, or "". Blocking."""
+    if not move.start or move.order_source not in headtrip.PLANNED:
+        return ""
+    return _held_for_trip(family)
 
 
 # The seats of a raid at work: its family is on the raid's job, so its seats are
@@ -55271,8 +55335,11 @@ def _head_class_trips(facts, idle_members, holds) -> list:
                         raid=trip.family in read.raids,
                         person=trip.family in read.persons,
                         need=need[trip.name], in_run=trip.family in running)
+    free = {m.name for m in idle_members} | {
+        n for n, why in holds.items() if why == familyclass.ON_ERRAND}
+    _judge_due_heads(every, read, need, now, free, on)
     if on:
-        _start_head_trips(idle_members, read, need, now)
+        _start_head_trips(idle_members, read, need, now, holds)
     ready = {t.name for t in headtrip.live(_HEAD_TRIPS, now).values()
              if not t.back and _family_on_quest(t, read)}
     return [dataclasses.replace(m, class_trip=True) if m.name in ready else m
@@ -55326,23 +55393,40 @@ def _class_move_need(m, book, recent) -> str:
         return headtrip.UNREAD
 
 
-def _start_head_trips(members, read, need, now) -> None:
-    """Start what headtrip.start allows among the idle family `members`."""
+def _trip_heads(members, read, need) -> list:
+    """The headtrip.Head of each of `members` that is judged for a trip."""
     seats = {s.name: s.seat for guild in raidteams.GROUPS
              for s in raidteams.seats(guild)}
-    heads = [
+    return [
         headtrip.Head(
             m.name, read.family_of[m.name], int(m.level), m.free_slots,
             m.name in seats, seats.get(m.name) == raidroles.SEAT_TANK, need[m.name],
             read.idle.get(read.family_of[m.name]), bool(m.follows), m.map_id)
         for m in members if m.name in need and read.family_of.get(m.name)
     ]
+
+
+def _judge_due_heads(every, read, need, now, free, on) -> None:
+    """Note which heads go before their family's next planned dungeon."""
+    global _HEAD_TRIP_DUE
+    _read_head_trip_held()
+    _HEAD_TRIP_DUE = headtrip.due(
+        _trip_heads(every.values(), read, need), _HEAD_TRIPS, now,
+        read.raids, read.persons, free) if on else {}
+
+
+def _start_head_trips(members, read, need, now, holds) -> None:
+    """Start what headtrip.start allows among the idle family `members`. `holds` says
+    why a head that is not among them is not idle."""
     begun, refused = headtrip.start(
-        heads, _HEAD_TRIPS, now, {m.name: m.quests_done for m in members},
-        read.raids, read.persons)
+        _trip_heads(members, read, need), _HEAD_TRIPS, now,
+        {m.name: m.quests_done for m in members}, read.raids, read.persons)
     for trip in begun:
         _keep_head_trip(trip)
         log.info("%s", headtrip.start_line(trip))
+    idle = {m.name for m in members}
+    refused.update({n: "waits: %s" % holds[n] for n in need
+                    if n in holds and n not in idle})
     said = ["%s %s" % (n, why) for n, why in sorted(refused.items()) if need.get(n)]
     _log_changed("head class trip", [
         "no trip: %s" % "; ".join(said)] if said else [])
