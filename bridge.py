@@ -43804,6 +43804,11 @@ def _hearth_stranded_guild_members() -> int:
     for name in due:
         if name in recent:
             continue
+        walk = _own_walk_open(name)
+        if walk:
+            _log_changed("guild runs", ["no hearth for %s while walk row %d has it (%s)" % (
+                name, walk["id"], walk["command"])], (name, walk["id"]))
+            continue
         if _insert_hearth(name, guildrun.SOURCE):
             sent.append(name)
     if sent:
