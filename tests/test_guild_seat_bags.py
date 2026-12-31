@@ -20,6 +20,7 @@ import guildcorps
 import guildjobs
 import itemplan
 import itemplan_shadow as shadow
+import itemplan_vendor
 import seatbags
 from test_guildjobs import member, only_step, plan
 
@@ -161,6 +162,35 @@ class TheStepASeatTakes(unittest.TestCase):
         self.assertEqual([r.command for r in step.rows], ["guid:1", "guid:2"])
         self.assertTrue(all(r.kind == "sell" for r in step.rows))
         self.assertTrue(step.walk.command.startswith("walk-to-vendor any"))
+
+    def test_one_trip_sells_up_to_the_seats_own_limit(self):
+        most = guildjobs.SEAT_TRIP_SALES
+        self.assertGreater(most, guildjobs.MAX_SALES)
+        for planned, sold in ((most - 1, most - 1), (most + 3, most)):
+            sales = tuple(carried(i, sell_price=40) for i in range(1, planned + 1))
+            m = seat(free_slots=0, plan_sales=sales, carried=sales)
+            step = guildjobs._seat_sell_step(m, None, 1500.0)
+            self.assertEqual(len(step.rows), sold)
+
+    def test_dearer_junk_takes_no_place_of_the_plan(self):
+        sales = tuple(carried(i, sell_price=40) for i in range(1, 6))
+        junk = tuple(carried(i, sell_price=90, quality=0) for i in range(50, 90))
+        m = seat(free_slots=0, plan_sales=sales, carried=junk + sales)
+        step = guildjobs._seat_sell_step(m, None, 1500.0)
+        self.assertEqual(
+            {r.command for r in step.rows}, {"guid:%d" % i for i in range(1, 6)}
+        )
+
+    def test_the_plan_makes_more_room_for_a_seat_than_for_others(self):
+        name = sorted(seatbags._all_seat_names())[0]
+        need = seatbags.sale_pressure([name, "Nobbin", "Wessa"], {name: 2, "Nobbin": 2})
+        self.assertEqual(
+            need,
+            {
+                name: seatbags.SEAT_TARGET_FREE - 2,
+                "Nobbin": itemplan_vendor.RELEASE_TARGET_FREE - 2,
+            },
+        )
 
     def test_the_ordinary_vendor_visit_sells_the_plan_too(self):
         m = seat(plan_sales=(carried(9, sell_price=40),))

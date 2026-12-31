@@ -463,6 +463,9 @@ POST_VALUE_MULT = 4
 SELL_MIN_STACKS = {MAINTENANCE: 4, SUMMONER: 6, RAIDER: 8}
 SELL_MIN_COPPER = 5000
 MAX_SALES = 12
+# What a raid seat's item plan sells on one trip (#3731). At MAX_SALES a full
+# seat left the vendor with 12 free places at best, and one dungeon filled them.
+SEAT_TRIP_SALES = 24
 # A quarter of the bag slots free or fewer: mod-playerbots stops looting what
 # does not stack past 80% full (loot_room_short).
 LOOT_ROOM_SHARE = (1, 4)
@@ -4189,9 +4192,12 @@ def policy_allows(member, stack) -> bool:
     return int(stack.guid) in allowed
 
 
-def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
+def vendor_stacks(
+    member, kept, protected=frozenset(), allow=None, most=MAX_SALES
+) -> list:
     """The stacks this member sells at the counter, priciest first, at most
-    MAX_SALES: every one vendorsale lets go that overseer_keep does not hold.
+    `most` (None: all): every one vendorsale lets go that overseer_keep does
+    not hold.
 
     `allow(stack)`, when given, is asked before the MAX_SALES cut: a stack it
     refuses is left out, so the cut keeps the stacks a sell row can be written
@@ -4232,7 +4238,7 @@ def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     return sorted(
         own,
         key=lambda c: (-int(c.sell_price) * int(c.count), int(c.guid)),
-    )[:MAX_SALES]
+    )[:most]
 
 
 def _junk(member, kept) -> list:
@@ -6166,7 +6172,8 @@ def _seat_sell_step(m, kept, cap, recent=()):
     a stack to sell (vendor_stacks also carries the ordinary junk, which the
     ordinary sale rungs ask on their own clock)."""
     planned = {int(c.guid) for c in m.plan_sales or ()}
-    stacks = [c for c in vendor_stacks(m, kept) if int(c.guid) in planned]
+    stacks = [c for c in vendor_stacks(m, kept, most=None) if int(c.guid) in planned]
+    stacks = stacks[:SEAT_TRIP_SALES]
     if not stacks:
         return None
     rows = tuple(
