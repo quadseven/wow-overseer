@@ -171,6 +171,13 @@ class Trips(unittest.TestCase):
             self.assertEqual(run([head()]), {"Zug": False})
             self.assertEqual(only(out)["why"], "the switch is off")
 
+    def test_the_switch_sends_a_head_abroad_home_on_the_next_pass(self):
+        out_there = row(30, landed=NOW - 60, away=frozenset({"Zug"}))
+        with realm(out_there, environ={headtrip.ENV_SWITCH: "off"}) as out:
+            self.assertEqual(run([head(map_id=1)]), {"Zug": False})
+            self.assertEqual(out.stones, [("Zug", headtrip.KIND)])
+            self.assertEqual(only(out)["why"], "the switch is off")
+
     def test_an_unread_store_starts_nothing(self):
         with realm() as out:
             broken = mock.Mock(side_effect=ValueError("no rows"))

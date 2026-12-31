@@ -7608,11 +7608,17 @@ def _plan_ordered_member(member, inputs, state):
             loop=_offer_for(inputs.loops, member.name),
             avoid_zones=_member_value(inputs.avoided, member.name, ()),
             boats=state.boats,
-            hunts=inputs.hunts if member.class_trip else None,
+            hunts=_trip_hunts(member, inputs),
         )
         return
     if member.role in (MAINTENANCE, SUMMONER, RAIDER):
         _plan_roster_member(member, inputs, state)
+
+
+def _trip_hunts(member, inputs):
+    """The hunts' clock for a head on its class quest trip (headtrip.py); between
+    two runs no family member hunts, so any other has none."""
+    return inputs.hunts if member.class_trip else None
 
 
 def _plan_unassigned_escape(member, inputs, state) -> bool:
