@@ -296,6 +296,12 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     )
 
 
+def gave_up(walk: Walk) -> bool:
+    """Whether a seat's last walk to the stone ended on the road, not in a
+    refusal before its first step, and the seat still rests from it."""
+    return not (walk.open or walk.no_try) and walk.age < WALK_REST_SECONDS
+
+
 def _refused_lately(seats, walks: dict) -> bool:
     """Whether one of `seats` was refused its walk within the refusal's rest."""
     asked = [walks[s.name] for s in seats if s.name in walks]

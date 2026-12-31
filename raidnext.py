@@ -6,7 +6,8 @@ old. So a raid order whose turn had come could wait an hour for its own healer
 to come back from a guild run that began after it.
 
 While a raid is next, no member of its family is lent and its seats are in no
-new guild run. A run under way ends as it is.
+new guild run: those its waiting order picked last, else those of the last raid
+of that name. A run under way ends as it is.
 
 THE HOLD HAS AN END. It stands for HOLD_SECONDS, then rests as long, and so on
 until the order starts: a raid that cannot start must not keep the guild out of
@@ -51,25 +52,36 @@ def holding(rows) -> dict:
     return out
 
 
-def seats(held: dict, seat_rows) -> frozenset:
-    """The seated names (guildrun.SEATED_SQL) of the raids that hold."""
-    return frozenset(
-        str(row["name"])
-        for row in seat_rows or ()
-        if row.get("name")
-        and held.get(str(row.get("family") or "")) == str(row.get("keyword") or "")
-        and row.get("keyword")
-    )
+def seats(held: dict, seat_rows, picked: dict | None = None) -> frozenset:
+    """Who the raids that hold keep. `picked` is family -> (keyword, names), the
+    seats a waiting order chose on its last pass: they stand for the old ones.
+    Without them it is the last raid of that name (guildrun.SEATED_SQL)."""
+    out = set()
+    for family, keyword in held.items():
+        chosen_for, names = (picked or {}).get(family, ("", ()))
+        out |= (
+            set(names)
+            if chosen_for == keyword and names
+            else {
+                str(row["name"])
+                for row in seat_rows or ()
+                if row.get("name")
+                and str(row.get("family") or "") == family
+                and str(row.get("keyword") or "") == keyword
+            }
+        )
+    return frozenset(out)
 
 
-def lines(held: dict, seat_rows) -> list:
+def lines(held: dict, seat_rows, picked: dict | None = None) -> list:
     """One line per holding raid, with who is kept."""
     return [
         "%s's %s is next: its family is lent to no guild run, and in no new one are %s"
         % (
             family,
             raidrun.PLACES.get(keyword, keyword),
-            ", ".join(sorted(seats({family: keyword}, seat_rows))) or "no seats yet",
+            ", ".join(sorted(seats({family: keyword}, seat_rows, picked)))
+            or "no seats yet",
         )
         for family, keyword in sorted(held.items())
     ]

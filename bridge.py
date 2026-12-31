@@ -7062,14 +7062,28 @@ def _with_raid_reach(cur, keyword: str, family: str, members: list) -> list:
         cur.execute(_RAID_STONE_SEATS_SQL.format(
             holes=", ".join(["%s"] * len(found))), found)
         places = [dict(row) for row in cur.fetchall()]
+        picked, gave_up = _raid_pick_kept(cur, keyword, family)
     except Exception:
         log.exception("raid: %s: where the guild stands could not be read; the "
                       "seats go by level", campaignqueue._family(family))
         return members
     return spirerun.with_reach(
-        members, places, stone, _RAID_STONE_HELD.get(family, ()),
+        members, places, stone, picked | set(_RAID_STONE_HELD.get(family, ())),
         _errand_names() | _RAID_STONE_BUSY.get("names", frozenset())
-        | _raid_flying(family, found))
+        | _raid_flying(family, found) | gave_up)
+
+
+def _raid_pick_kept(cur, keyword: str, family: str) -> tuple:
+    """(who keeps the seat of this order's last pass, who goes behind the free
+    ones), so the ten a waiting raid keeps does not wander (#2571). Only five of
+    an Upper Spire ten can walk to the stone, so a seat whose walk there failed
+    on the road makes room for another until it has rested."""
+    chosen_for, names = _raid_picked().get(family, ("", frozenset()))
+    gave_up = {
+        name for name, walk in _raid_stone_walks(cur).items()
+        if stonegather.gave_up(walk)
+    } - set(_RAID_STONE_HELD.get(family, ()))
+    return (names if chosen_for == keyword else frozenset()) - gave_up, gave_up
 
 
 def _raid_stone_seats(cur, roles: dict, names: list, head: str = "") -> tuple:
@@ -7307,10 +7321,12 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
 
 
 def _raid_stone_wait(cur, keyword: str, family: str, names: list,
-                     seats: list) -> str:
+                     seats: list, ahead: bool = False) -> str:
     """Why a raid order waits for two at the stone, "" when it may start.
 
-    It sends the walkers it names. A read that fails holds no raid back."""
+    It sends the walkers it names. A read that fails holds no raid back. With
+    `ahead` the order still waits for its bags (_raid_stone_ahead), so the
+    clock is kept when the pair stands there."""
     if not raidrun.is_raid(keyword) or not stonegather.enabled():
         return ""
     now = time.monotonic()
@@ -7335,9 +7351,10 @@ def _raid_stone_wait(cur, keyword: str, family: str, names: list,
                       "does not wait", campaignqueue._family(family))
         return ""
     if step.ready:
-        log.info("raid stone: %s: %s; the order starts",
-                 campaignqueue._family(family), step.why)
-        _RAID_STONE_WAIT.pop(family, None)
+        if not ahead:
+            log.info("raid stone: %s: %s; the order starts",
+                     campaignqueue._family(family), step.why)
+            _RAID_STONE_WAIT.pop(family, None)
         _RAID_STONE_HELD[family] = set(step.names)
         _RAID_STONE_GATHERING.add(family)
         return ""
@@ -7412,10 +7429,56 @@ def _raid_stone_orders() -> list:
 def _raid_gather_wait(cur, keyword: str, family: str, names: list,
                       seats: list, queue_id: int = 0) -> str:
     """Pre-start wait for a queued raid: muster first, then meeting stone."""
-    return (
+    why = (
         _raid_muster_wait(cur, keyword, family, names, seats, queue_id=queue_id)
         or _raid_stone_wait(cur, keyword, family, names, seats)
     )
+    if why:
+        _raid_keep_pick(keyword, family, seats)
+    else:
+        _RAID_PICKED.pop(family, None)
+    return why
+
+
+def _raid_stone_ahead(keyword: str, family: str, names: list,
+                      first_kill: bool = False) -> None:
+    """Ask two seats to the raid's stone while its family is still in town with
+    full bags (_raid_bag_wait), so the two waits do not stand in a row (#2571).
+    What fails here holds nothing back: the order waits for its bags."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            planned = _plan_raid_seats(cur, keyword, family, names, [], first_kill)
+            if planned is None:
+                return
+            _raid_keep_pick(keyword, family, planned[1])
+            _raid_stone_wait(cur, keyword, family, names, planned[1], ahead=True)
+    except Exception:
+        # The next pass picks again; until then no seat is held for an ask that
+        # was not made.
+        _RAID_PICKED.pop(family, None)
+        log.exception("raid stone: %s: nobody was asked to the stone while the "
+                      "family is in town, and its picked seats are free",
+                      campaignqueue._family(family))
+
+
+def _raid_keep_pick(keyword: str, family: str, seats: list) -> None:
+    """Remember the seats a waiting raid order picked on this pass."""
+    _RAID_PICKED[family] = (
+        keyword, frozenset(str(seat[2]) for seat in seats), time.monotonic())
+
+
+# family -> (keyword, names, when): the seats a waiting raid order picked on its
+# last pass, for raidnext.seats (#2571).
+_RAID_PICKED: dict = {}
+
+
+def _raid_picked() -> dict:
+    """family -> (keyword, names) of _RAID_PICKED, without orders no pass has
+    looked at lately."""
+    now = time.monotonic()
+    return {family: (keyword, names)
+            for family, (keyword, names, at) in list(_RAID_PICKED.items())
+            if now - at <= _RAID_STONE_STALE_SECONDS}
 
 
 def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
@@ -8940,6 +9003,9 @@ def _apply_queue_move(
         )
         if bag_why:
             written = _withheld(withheld, bag_why)[0]
+            ahead = globals().get("_raid_stone_ahead")
+            if ahead is not None:
+                ahead(move.keyword, family, names, move.first_kill)
         else:
             written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
                                   withheld=withheld, first_kill=move.first_kill,
@@ -43277,9 +43343,11 @@ def _fetch_guild_run_facts(bounds) -> dict:
         seat_rows = _raid_seated_names(cur)
         live_seated, released_orders = guildrun.live_raid_seats(seat_rows)
         next_raids = _next_raids(cur)
-        _log_changed("raid next", raidnext.lines(next_raids, seat_rows), capped=False)
+        picked = _raid_picked()
+        _log_changed("raid next", raidnext.lines(next_raids, seat_rows, picked),
+                     capped=False)
         seated = set(guildrun.raid_hold(
-            live_seated | raidnext.seats(next_raids, seat_rows), rows))
+            live_seated | raidnext.seats(next_raids, seat_rows, picked), rows))
         for order in released_orders:
             log.info("guild runs: released raid order %s/%s: %d seat(s); %s",
                      order["family"], order["keyword"], order["count"],
