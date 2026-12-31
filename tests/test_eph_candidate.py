@@ -6,7 +6,7 @@ from unittest import mock
 
 from ephemeral import candidate, imagecommit, submit
 
-from eph_fakes import DB, FIX, OLD, OLD_DB, OLD_WS, SHA, WS
+from eph_fakes import DB, FIX, OLD, OLD_BRIDGE, OLD_DB, OLD_WS, SHA, WS
 from test_eph_submit import CHECKED, CONTROL, Base
 
 NEW_WS, NEW_DB = "sha256:" + "7" * 64, "sha256:" + "8" * 64
@@ -76,6 +76,51 @@ class CandidateTest(Base):
         self.submit()
         labels = [j["metadata"]["labels"] for j in self.cluster.of("jobs")]
         self.assertEqual({got.get("eph/first") for got in labels}, {"1"})
+
+    def auto(self, text=TRIAL, gone=()):
+        """Submit with the control picked by the runner; the file knows only an old build."""
+        path = self.decree.parent / "history.json"
+        old = {"worldserver": OLD_WS, "dbimport": OLD_DB, "pin": OLD}
+        old |= {"dungeon_clear_commit": OLD, "bridge": OLD_BRIDGE}
+        path.write_text(json.dumps([old]))
+        self.resolves = lambda ref: ref not in gone
+        self.dist(SHA, "Overseer.RequireClient", "Overseer.Raid.RequireHeadClient")
+        none = dict.fromkeys(CONTROL)
+        rec = self.submit(text, **none, control="auto", control_history=str(path))
+        said = [d for d in rec["fidelity_deltas"] if "chosen by" in d]
+        got = {r["arm"]: r["images"] for r in rec["runs"]}["control"]
+        return (got["worldserver"], got["dbimport"]), said
+
+    def test_the_control_is_the_realms_own_build_when_that_lacks_the_fix(self):
+        self.compare(SHA, "behind")
+        got, said = self.auto()
+        self.assertEqual(got, (WS, DB))
+        self.assertEqual(len(said), 1)
+        self.assertIn("as the build the realm runs", said[0])
+
+    def test_the_control_comes_from_the_file_when_the_realm_has_the_fix(self):
+        self.compare(SHA, "ahead")
+        got, said = self.auto()
+        self.assertEqual(got, (OLD_WS, OLD_DB))
+        self.assertIn("from the history", said[0])
+
+    def test_the_control_comes_from_the_file_when_the_realms_image_is_gone(self):
+        self.compare(SHA, "behind")
+        got, said = self.auto(gone=(DB,))
+        self.assertEqual(got, (OLD_WS, OLD_DB))
+        self.assertIn("from the history", said[0])
+
+    def test_the_control_comes_from_the_file_when_the_world_has_a_bridge(self):
+        self.compare(SHA, "behind")
+        got, said = self.auto(TRIAL.replace("bridge: off", 'bridge: "on"'))
+        self.assertEqual(got, (OLD_WS, OLD_DB))
+        self.assertIn("from the history", said[0])
+
+    def test_an_ordinary_trial_never_plays_the_realms_build_on_both_sides(self):
+        self.compare(SHA, "ahead")
+        got, said = self.auto(CHECKED)
+        self.assertEqual(got, (OLD_WS, OLD_DB))
+        self.assertIn("from the history", said[0])
 
     def test_without_the_field_nothing_changes(self):
         self.compare(SHA, "ahead")

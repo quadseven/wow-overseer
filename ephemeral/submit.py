@@ -412,8 +412,21 @@ def _check_treatment_needs(gh, decree, presence):
         )
 
 
-def _control_auto(gh, decree, args, resolves, deltas):
-    """args with the control images filled from the history file (`--control auto`)."""
+def _live_entry(images, pins):
+    """The build the realm runs, as an entry of the control history."""
+    return {
+        **images,
+        "pin": pins.get("OVERSEER_PIN_OVERSEER", ""),
+        "dungeon_clear_commit": pins.get("OVERSEER_PIN_DUNGEON_CLEAR", ""),
+    }
+
+
+def _control_auto(gh, decree, args, resolves, deltas, live=None):
+    """args with the control images filled from the history file (`--control auto`).
+
+    live: the realm's own build, for a candidate's trial. The file is written by hand
+    after a roll, so the build that runs now may not be in it yet; it is the newest one,
+    and comes first where it can be judged by the fix's commit and has every image."""
     if args.get("control") != "auto":
         raise SubmitError("--control takes only auto")
     given = [f for f in _CONTROL_FLAGS if args.get(f)]
@@ -440,6 +453,8 @@ def _control_auto(gh, decree, args, resolves, deltas):
         raise SubmitError("control history must be a JSON list of image sets")
     bridge_fix = fix["repo"].endswith("/wow-overseer")
     key = controlauto.commit_key(fix["repo"])
+    if live and _SHA.match(live.get(key, "")) and decree["world"]["bridge"] != "on":
+        history = [live, *history]
     try:
         entry = controlauto.pick_control(
             history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix, key
@@ -471,8 +486,9 @@ def _control_auto(gh, decree, args, resolves, deltas):
             )
         filled["control_bridge"] = bridge
     where = f", fix commit {fix_pin}" if fix_pin != pin else ""
+    source = "as the build the realm runs" if entry is live else "from the history"
     deltas.append(
-        f"control arm: chosen by --control auto from the history: pin {pin}{where}, "
+        f"control arm: chosen by --control auto {source}: pin {pin}{where}, "
         f"worldserver {entry['worldserver']}"
     )
     return {**args, **filled}, entry
@@ -643,8 +659,9 @@ def submit(
     if klass not in classes:
         raise SubmitError(f"the template has no numbers for class {klass}")
     live_images, pins, base_files = read_live(cfg, kube)
-    build = None
+    build = realms = None
     if wanted:
+        realms = _live_entry(live_images, pins)
         try:
             live_images, pins, build = candidate.resolve(
                 wanted, live_images, image_labels or default_image_labels(cfg, kube)
@@ -669,7 +686,7 @@ def submit(
     if args.get("control") is not None and "control" in arms:
         resolves = resolves or default_resolves(cfg, kube)
         try:
-            args, entry = _control_auto(gh, decree, args, resolves, deltas)
+            args, entry = _control_auto(gh, decree, args, resolves, deltas, realms)
         except NoControlError as exc:
             # THE NO-CONTROL RULE. The fix predates every image set the history
             # holds, or every image that can play the scene (`needs`), so a control
