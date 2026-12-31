@@ -762,7 +762,7 @@ def _config_for(world, base_files, bridge_on=False, cast_names=()):
             "cast logged in by the headless roster: " + ", ".join(added)
             + " (the live realm keeps them online as guild random bots; a proving"
             " world has none, so the seed adds any of them that is off the roster"
-            " as a family of one with the job rest)"
+            " as a family of one with the job rest, held from the family passes)"
         )  # fmt: skip
     return files, deltas, set(changes)
 
