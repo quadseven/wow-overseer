@@ -597,6 +597,19 @@ reasons, the rendered SQL and observed values per assertion, sample rows and
 matched log lines (cut to fit 256 KB, never the verdict). Exit 0 means a verdict
 was written, whatever it was; exit 2 means the harness could not write one.
 
+A run that ends FAIL or INVALID also keeps its logs, because its pod is gone ten
+minutes later. The judge packs the end of the module log and, when there is one,
+of the bridge log into the ConfigMap `eph-result-<run-id>-log`, each up to 300 KB
+gzipped. A log that cannot be kept is said in the judge's output and never changes
+the verdict. Read one with:
+
+    kubectl -n <namespace> get configmap eph-result-<run-id>-log \
+      -o jsonpath='{.binaryData.server\.log\.gz}' | base64 -d | zcat
+
+(`bridge\.log\.gz` for the bridge.) `collect` deletes these logs after
+`log_keep_days` (5 by default), and the oldest first once all of them together
+pass `log_keep_mib` (16 by default).
+
 Two rules keep a PASS honest. A scalar expectation needs exactly one row and one
 column; any other shape is INVALID, so row order can never hide a failing value.
 An instance run also needs a held precondition backed by a core encounter record.

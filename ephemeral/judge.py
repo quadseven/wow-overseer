@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from typing import ClassVar
 
-from . import acts, batchstore, dbschema, gamedata, guard, lint
+from . import acts, batchstore, dbschema, gamedata, guard, lint, worldlog
 from . import anchors as anchors_mod
 from .miniyaml import YamlError, loads
 from .seedrun import LIVE_SCHEMA_SQL, inputs_from_env
@@ -1015,7 +1015,7 @@ def urllib_http(ca_path=None):
 
 
 class ConfigMapStore:
-    """Creates the result ConfigMap, and nothing else, in the world's own namespace."""
+    """Creates the run's result and log ConfigMaps, and nothing else, in the world's own namespace."""
 
     def __init__(
         self,
@@ -1203,12 +1203,21 @@ def run(
         f"{result['verdict']}: {result['decree'] or decree_path} "
         + "; ".join(result["reasons"])
     )
+    cm = result_configmap(result, ns)
     try:
-        store.write(result_configmap(result, ns))
+        store.write(cm)
     except JudgeError as exc:
         out(f"harness error: result not written: {exc}")
         out(encode_result(result))
         return 2
+    if result["verdict"] != PASS:
+        paths = {worldlog.SERVER: log_path, worldlog.BRIDGE: bridge_log_path}
+        logs = worldlog.configmap(cm, result["run_id"], paths, out)
+        try:
+            if logs:
+                store.write(logs)
+        except JudgeError as exc:
+            out(f"log not kept: {exc}")
     return 0
 
 
