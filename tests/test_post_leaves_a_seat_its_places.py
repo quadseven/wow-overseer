@@ -4,6 +4,7 @@ A raid seat sold its bags empty at a vendor and the next mail round filled them
 again: any one free place was enough to take a parcel out. Names are invented.
 """
 
+import asyncio
 import unittest
 from unittest import mock
 
@@ -73,10 +74,67 @@ class TheRound(unittest.TestCase):
     def test_a_box_near_the_games_limit_is_emptied_as_before(self):
         rows = parcels("Ana", guildpost.FULL_BOX)
         self.assertEqual(taken(rows, {"Ana": 2})[0], {"Ana": [1, 2]})
+        plan, _ = taken(rows, {"Ana": 2}, needed={150})
+        self.assertEqual(plan, {"Ana": [50, 1]})
+
+    def test_what_it_waits_for_comes_before_what_runs_out(self):
+        rows = parcels("Ana", 1, seconds_left=DAY) + parcels("Ana", 1, first=2)
+        plan, _ = taken(rows, {"Ana": 1}, needed={102})
+        self.assertEqual(plan, {"Ana": [2]})
         self.assertEqual(taken(rows[1:], {"Ana": 2})[0], {})
 
     def test_the_seat_sells_up_to_more_places_than_the_post_leaves(self):
         self.assertLess(guildpost.SEAT_KEEPS_FREE, guildjobs.SEAT_LOOP_FREE)
+
+
+class WhoWalksFirst(unittest.TestCase):
+    """One walk a pass here, so the plan names who goes first."""
+
+    def first(self, rows, free, **over):
+        with mock.patch.object(guildpost, "WALKS_PER_PASS", 1):
+            plan, self.notes = taken(rows, free, **over)
+        return list(plan)
+
+    def test_a_seat_with_a_piece_to_put_on_goes_before_more_letters(self):
+        rows = parcels("Ana", 1) + parcels("Bo", 20, first=50)
+        free = {"Ana": 1, "Bo": 9}
+        self.assertEqual(self.first(rows, free), ["Bo"])
+        self.assertEqual(self.first(rows, free, needed={101}), ["Ana"])
+
+    def test_without_a_free_place_it_keeps_its_turn_in_the_line(self):
+        rows = parcels("Ana", 1) + parcels("Bo", 20, first=50)
+        self.assertEqual(self.first(rows, {"Ana": 0, "Bo": 9}, needed={101}), ["Bo"])
+
+    def test_a_box_near_the_games_limit_goes_before_it(self):
+        rows = parcels("Ana", 1) + parcels("Bo", guildpost.FULL_BOX, first=50)
+        self.assertEqual(self.first(rows, {"Ana": 1, "Bo": 9}, needed={101}), ["Bo"])
+
+    def test_one_who_flies_takes_no_walk(self):
+        rows = parcels("Ana", 1) + parcels("Bo", 20, first=50)
+        free = {"Ana": 9, "Bo": 9}
+        self.assertEqual(self.first(rows, free, flying={"Bo"}), ["Ana"])
+        self.assertIn("Bo waits: on a flight path", self.notes)
+
+    def test_the_pass_asks_who_flies(self):
+        """The plan is handed the receivers read in the air."""
+        this = mock.Mock(_post_held_until={}, _post_died={})
+        this._claims.guild_busy.return_value = set()
+        this._start_post_walks = mock.AsyncMock(return_value=[])
+        rows = [dict(r, online=1) for r in parcels("Bo", 1)]
+        fly = mock.AsyncMock(return_value={"Bo"})
+        with (
+            mock.patch.multiple(
+                bridge,
+                _fetch_guild_post=lambda names: rows,
+                _fetch_free_slots=lambda names: {"Bo": 9},
+                _sitting_out_to_walk=lambda names: set(),
+                _names_flying=fly,
+            ),
+            self.assertLogs(bridge.log, "INFO"),
+        ):
+            asyncio.run(bridge.Bridge._guild_post_for(this, ["Zed"], {"Zed"}, 0.0))
+        fly.assert_awaited_once_with(["Bo"])
+        self.assertEqual(this._start_post_walks.await_args.args[0], [])
 
 
 class WhatASeatWaitsFor(unittest.TestCase):
@@ -166,10 +224,12 @@ class WhatASeatWaitsFor(unittest.TestCase):
                 self.assertEqual(self.needed([self.fact(103, **more)]), {103})
         self.assertEqual(self.needed([self.fact(103)]), frozenset())
 
-    def test_only_the_letters_of_a_seat_short_of_places_are_read(self):
+    def test_only_the_letters_of_a_seat_with_a_free_place_are_read(self):
         self.needed([])
         self.assertEqual(self.read.call_args.args[0], [101, 102, 103])
         self.needed([], free={"Ana": 40})
+        self.assertEqual(self.read.call_args.args[0], [101, 102, 103])
+        self.needed([], free={"Ana": 0})
         self.read.assert_not_called()
         self.needed([], seats=())
         self.read.assert_not_called()
