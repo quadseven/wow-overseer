@@ -10,10 +10,12 @@ member who is not standing at the mailbox.
 
 import ast
 import asyncio
+import copy
 import dataclasses
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 import bag_pressure
 import claims
@@ -35,6 +37,13 @@ import towntrip
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
 )
+# Parse the bridge once; _functions selects from this cached tree instead of
+# re-parsing the full source for every test that extracts a function.
+_BRIDGE_FUNCTIONS = [
+    node
+    for node in ast.walk(ast.parse(BRIDGE))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+]
 HUB = {"map_id": 0, "x": 100.0, "y": 100.0, "z": 10.0, "auctioneer": "Auctioneer"}
 HOME = {"map_id": 1, "x": -1035.1, "y": -3676.0, "z": 23.1, "bind": True}
 FACTS = {
@@ -472,12 +481,11 @@ class TheRoomTheCampaignWaitsFor(unittest.TestCase):
 
 def _functions(*names):
     out = []
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in names
-        ):
-            out.append(node)
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name in names:
+            # A fresh copy per caller, as a per-call parse gave, so no test
+            # shares a mutable node with another.
+            out.append(copy.deepcopy(node))
     assert len(out) == len(names), [n.name for n in out]
     return out
 
@@ -2859,3 +2867,16 @@ class TheRunWait(unittest.TestCase):
             seconds, rejected = self.reloaded(raw)
             self.assertEqual(1800.0, seconds, raw)
             self.assertEqual([("TOWN_ERRAND_RUN_WAIT_SECONDS", raw)], rejected)
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each extracting test."""
+
+    def test_functions_select_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            (first,) = _functions("_movement_facts")
+            (second,) = _functions("_movement_facts")
+        self.assertEqual("_movement_facts", first.name)
+        self.assertIsNot(first, second)
