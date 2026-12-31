@@ -6937,8 +6937,8 @@ def plan(members, *, sale_ok=None, musters=(), **kwargs):
         trips = muster_sale_steps(
             members,
             musters,
-            kwargs.get("kept"),
-            kwargs.get("recent"),
+            kwargs.get("kept", None),
+            kwargs.get("recent", ()),
             kwargs.get("cap", guildroute.MAIL_RUN_YARDS),
         )
         return replace(result, muster_sales=trips)

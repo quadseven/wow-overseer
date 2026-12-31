@@ -121,6 +121,10 @@ class TheWholePass(unittest.TestCase):
         self.assertEqual([s.action for s in result.muster_sales], [SELL])
         self.assertEqual(result.steps, ())
 
+    def test_a_pass_that_names_no_rows_and_no_cap_still_plans_the_trip(self):
+        (step,) = guildjobs.plan([full()], musters=(muster(),)).muster_sales
+        self.assertEqual((step.holder, len(step.rows)), (SEAT, 3))
+
     def test_without_a_muster_nothing_changes(self):
         self.assertEqual(guildjobs.plan([full()], busy={SEAT}).muster_sales, ())
 

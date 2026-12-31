@@ -7167,7 +7167,7 @@ def _raid_musters() -> tuple:
     """guildjobs.Muster per waiting Molten Core muster looked at lately, without
     the clickers at the stone. Blocking."""
     now = time.monotonic()
-    clickers = frozenset().union(*_RAID_STONE_HELD.values())
+    clickers = frozenset().union(*list(_RAID_STONE_HELD.values()))
     return tuple(
         guildjobs.Muster(
             sellers - clickers, (int(door["map"]), door["x"], door["y"]),
