@@ -5081,6 +5081,8 @@ LANDING_WAIT_SECONDS = 20 * 60
 # yards a second, just above the fastest mount (14).
 LANDED_SPEED = 15.0
 LANDED_READINGS = 2
+# The sales whose walk, refused in the air, waits for the landing.
+_SALES_THAT_LAND = guildjobs.SALE_FALLBACK_ACTIONS | {questers.SELL_ACTION}
 
 
 async def _read_flying(members) -> list:
@@ -29799,8 +29801,10 @@ class Bridge(discord.Client):
         assigned = {step.holder for step in plan.steps}
         for member in members:
             if member.online and member.alive and member.name not in assigned:
-                log.info("guild jobs: %s held: %s", member.name,
-                         guildjobs.held_reason(plan, member.name))
+                reason = guildjobs.held_reason(plan, member.name)
+                if reason.endswith(guildjobs.ON_ANOTHER_WALK):
+                    reason += _walk_holders(self, member.name)
+                log.info("guild jobs: %s held: %s", member.name, reason)
         # One line per member that did not walk for gear this pass: never silent.
         for line in plan.gear_holds:
             log.info("guild gear: %s", line)
@@ -30287,12 +30291,29 @@ class Bridge(discord.Client):
                 rest, (float(member.x), float(member.y)), member.level, band),
         )
 
-    async def _wait_landing(self, name: str) -> bool:
+    async def _wait_out_flight(self, step, row_id: int, ask: int, until: float) -> bool:
+        """Wait before a walk refused in the air is asked again; False when it is
+        not. A sale waits for the landing, by `until`: a long flight outlasted its
+        tries and the bags stayed full. So does a step that lands first, once
+        more: a stop between two flights reads as a landing. Any other waits a
+        fixed time."""
+        if step.lands_first or step.action in _SALES_THAT_LAND:
+            log.info("guild jobs: %s is in the air again (walk row %d); waiting for "
+                     "its landing (%d/%d)", step.holder, row_id, ask, IN_FLIGHT_REASKS)
+            return await self._wait_landing(step.holder, until)
+        log.info("guild jobs: %s is in flight (walk row %d); waiting %.0fs "
+                 "for landing before re-asking (%d/%d)",
+                 step.holder, row_id, IN_FLIGHT_WAIT_SECONDS, ask, IN_FLIGHT_REASKS)
+        await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+        return True
+
+    async def _wait_landing(self, name: str, until: float | None = None) -> bool:
         """Wait until `name` is off its flight path (LANDED_READINGS); False
-        when it still flies after LANDING_WAIT_SECONDS or its position is no
-        longer read. A failed read ends the wait: the realm refuses a walk in
-        flight, and the step asks again (IN_FLIGHT_REASKS)."""
-        deadline = time.monotonic() + LANDING_WAIT_SECONDS
+        when it still flies after LANDING_WAIT_SECONDS (or at `until`, on the
+        monotonic clock) or its position is no longer read. A failed read ends
+        the wait: the realm refuses a walk in flight, and the step asks again
+        (IN_FLIGHT_REASKS)."""
+        deadline = time.monotonic() + LANDING_WAIT_SECONDS if until is None else until
         try:
             before = await asyncio.to_thread(_fetch_spots, [name])
             slow = 0
@@ -30355,6 +30376,7 @@ class Bridge(discord.Client):
                     log.info("guild jobs: %s waits on its profession errand: %s",
                              step.holder, refusal)
                     return
+            land_by = time.monotonic() + LANDING_WAIT_SECONDS
             if step.lands_first and not walk_id and (
                 not await self._wait_landing(step.holder)
             ):
@@ -30388,13 +30410,9 @@ class Bridge(discord.Client):
                         flight_reasks < IN_FLIGHT_REASKS
                     ):
                         flight_reasks += 1
-                        log.info(
-                            "guild jobs: %s is in flight (walk row %d); waiting %.0fs "
-                            "for landing before re-asking (%d/%d)",
-                            step.holder, walk_id, IN_FLIGHT_WAIT_SECONDS,
-                            flight_reasks, IN_FLIGHT_REASKS,
-                        )
-                        await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+                        if not await self._wait_out_flight(
+                                step, walk_id, flight_reasks, land_by):
+                            return
                         if getattr(self, "_job_steps", None) is not None:
                             self._job_steps[step.holder] = time.monotonic()
                         walk_id = 0
@@ -47874,6 +47892,15 @@ def _fetch_vendor_spots(map_ids) -> tuple:
             x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""),
             near=int(guildjobs.BANKER_NEAR), enemy_group=r["enemy_group"])
         for r in rows or ())
+
+
+def _walk_holders(owner, name: str) -> str:
+    """" (raid order)": which passes hold `name` on a walk, "" when none is
+    known. The refusal itself says only that there is one (#3731)."""
+    store = getattr(owner, "_claims", None)
+    held = store.guild_held(owner) if store is not None else {}
+    labels = sorted(label for label, names in held.items() if name in names)
+    return " (%s)" % ", ".join(labels) if labels else ""
 
 
 def _with_fallback_vendors(members, recent) -> list:
