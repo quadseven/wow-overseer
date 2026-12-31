@@ -52,6 +52,10 @@ class TheRefusedPieceTakesNoPlace(BridgeCase):
         self.unpriced = set()
         self.rows = []
         self.addCleanup(self.bridge._FLOOR_WAIT_SINCE.clear)
+        # Kept over a restart by test_floor_wait_memo; no row is written here.
+        store = mock.patch.object(self.bridge, "_store_floor_waits")
+        store.start()
+        self.addCleanup(store.stop)
         self.addCleanup(self.bridge._drop_floor_relief, ["Grug"])
         # The hand-off earlier in this pass has already read the reservations.
         previous = (
