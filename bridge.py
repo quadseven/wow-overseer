@@ -47016,7 +47016,7 @@ def _fetch_vendor_spots(map_ids) -> tuple:
 
 def _with_fallback_vendors(members, recent) -> list:
     """Attach continent vendor spots only to members with a recent other-side
-    vendor walk refusal (#4314); zero DB reads when none need it."""
+    vendor walk refusal (#4314) or a walk that stopped short (#3731); zero DB reads when none need it."""
     needing = [m for m in members if guildjobs.needs_vendor_fallback(m, recent)]
     if not needing:
         return list(members)
@@ -53466,7 +53466,11 @@ _JOB_RECENT_SQL = (
     "LEFT(result, 400) AS result, "
     "CASE WHEN command LIKE 'walk-to-spawn %%' AND status IN ('error', 'unchanged') "
     "AND JSON_VALID(result) THEN JSON_EXTRACT(result, '$.map', '$.from', '$.spawn', '$.far') "
-    "END AS walk_route, TIMESTAMPDIFF(MINUTE, updated_at, NOW()) AS end_age, "
+    "END AS walk_route, "
+    # The vendor a failed walk had chosen lies past the head read above.
+    "CASE WHEN command LIKE 'walk-to-vendor any%%' AND status IN ('error', 'unchanged') "
+    "AND JSON_VALID(result) THEN JSON_EXTRACT(result, '$.vendor.spawn') "
+    "END AS vendor_spawn, TIMESTAMPDIFF(MINUTE, updated_at, NOW()) AS end_age, "
     "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age FROM overseer_command "
     "WHERE source LIKE %s AND created_at > NOW() - INTERVAL 1 DAY"
 )

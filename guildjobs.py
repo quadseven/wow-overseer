@@ -963,7 +963,8 @@ class Recent:
     retryable: bool = False
     # The module's reason for ANY ending ("stopped getting nearer the spawn",
     # "died on the way to the spawn"), "" when the row gave none, and the spawn
-    # id a `walk-to-spawn creature:` row named (0 for any other row).
+    # id a `walk-to-spawn creature:` row named or a failed `walk-to-vendor any`
+    # chose (0 for any other row).
     reason: str = ""
     spawn: int = 0
     # The overseer_command id (0 when not read), and for a `hunt-spawn` row the
@@ -1330,6 +1331,10 @@ def retry_passing(source) -> frozenset:
 VENDOR_OTHER_SIDE_REFUSAL = (
     "the way to the nearest vendor crosses the other side's ground"
 )
+# A `walk-to-vendor any` that ended short of the vendor it chose: a cliff or a
+# floor between them. The next one from there chose the same vendor and got to
+# it 9 times in 96, so the next walk names another (#3731).
+VENDOR_STALL_REASON = "stopped getting nearer the vendor"
 VENDOR_SPAWN_REFUSALS = classquest.SPAWN_REFUSALS | frozenset(
     {"died on the way to the vendor"}
 )
@@ -1363,12 +1368,13 @@ def retry_targeted(source) -> frozenset:
     hunt is asked at once. A raid seat's walk to a banker: the same words, so
     another banker is asked at once. A level walk's too: the way out of a death
     loop then goes to another hub (death_loop_onward). Sale walks include the
-    other-side vendor refusal (#4314), so a fallback walk to a named own-side
-    vendor spawn is asked at once. Empty for every other source, which the gate
+    other-side vendor refusal (#4314) and the walk that stopped short of its
+    vendor (#3731), so a fallback walk to a named own-side vendor spawn is
+    asked at once. Empty for every other source, which the gate
     keys on the source alone."""
     action = action_of(source)
     if action in SALE_WALK_ACTIONS:
-        return VENDOR_TARGET_REFUSALS
+        return VENDOR_TARGET_REFUSALS | {VENDOR_STALL_REASON}
     if action in TARGETED_ACTIONS:
         return classquest.SPAWN_REFUSALS
     return frozenset()
@@ -5737,6 +5743,26 @@ def _vendor_other_side_refused(name: str, action: str, recent) -> bool:
     return False
 
 
+def _stalled_vendors(name: str, recent) -> frozenset:
+    """The vendor spawns `name`'s `walk-to-vendor any` stopped short of within
+    the retrygate permanent window, on any sale action, with no sale or walk
+    served since (#3731)."""
+    out = set()
+    rows = (
+        r
+        for r in recent or ()
+        if r.name == name
+        and r.action in SALE_FALLBACK_ACTIONS
+        and int(r.age_minutes) < retrygate.PERMANENT_MINUTES
+    )
+    for r in sorted(rows, key=lambda r: (int(r.age_minutes), -int(r.row_id))):
+        if r.status not in retrygate.FAILED:
+            break
+        if _is_walk_row(r) and r.reason == VENDOR_STALL_REASON and r.spawn:
+            out.add(int(r.spawn))
+    return frozenset(out)
+
+
 def _newest_sale_walk_reason(name: str, action: str, recent) -> str | None:
     """Refusal/reason of `name`'s newest failed walk row for `action` within
     the retrygate permanent window, or None if no failed walk row is newest
@@ -5784,10 +5810,11 @@ def _sale_fallback_eligible(member: Member) -> bool:
 
 def needs_vendor_fallback(member: Member, recent) -> bool:
     """Whether `member` needs continent vendor spots loaded for a recent
-    other-side vendor walk refusal on any sale action (#4314)."""
+    other-side vendor walk refusal on any sale action (#4314), or for a vendor
+    its walk stopped short of (#3731)."""
     if not _sale_fallback_eligible(member) or member.map_id is None:
         return False
-    return any(
+    return bool(_stalled_vendors(member.name, recent)) or any(
         _vendor_other_side_refused(member.name, action, recent)
         for action in SALE_FALLBACK_ACTIONS
     )
@@ -5823,7 +5850,9 @@ def _fallback_vendor_spot(member: Member, recent, cap) -> Spot | None:
     its current continent within `cap` yards, or None (#4314)."""
     if member.map_id is None or member.x is None or member.y is None:
         return None
-    refused = _refused_vendor_spawns(member.name, recent)
+    refused = _refused_vendor_spawns(member.name, recent) | _stalled_vendors(
+        member.name, recent
+    )
     best, best_yards = None, None
     for spot in getattr(member, "vendors", ()) or ():
         if int(spot.map_id) != int(member.map_id):
@@ -5838,6 +5867,26 @@ def _fallback_vendor_spot(member: Member, recent, cap) -> Spot | None:
     return best
 
 
+def _to_vendor_spot(member: Member, action: str, step, spot: Spot, cap):
+    """The sale step with its walk aimed at one named vendor spawn."""
+    walk = guildcorps.Row(
+        "job",
+        spot.command + _cap_word(cap),
+        "",
+        source_for(action + "-walk", member.name),
+    )
+    return replace(step, walk=walk, goal=spot.name or "a vendor")
+
+
+def _past_the_stalled_vendor(member: Member, action: str, step, recent, cap):
+    """The step, aimed at the nearest other vendor when the last walks stopped
+    short of the nearest one (#3731)."""
+    if not _stalled_vendors(member.name, recent):
+        return step
+    spot = _fallback_vendor_spot(member, recent, cap)
+    return step if spot is None else _to_vendor_spot(member, action, step, spot, cap)
+
+
 def _sale_vendor_fallback(member: Member, action: str, step, recent, cap):
     """One fallback rule for all three sale steps (_sell_step, _seat_sell_step,
     _room_vendor_step) when `walk-to-vendor any` was refused for crossing the
@@ -5846,20 +5895,18 @@ def _sale_vendor_fallback(member: Member, action: str, step, recent, cap):
       (b) else hearth home when ready and hearth_leaves_raid lets it;
       (c) for a raid seat bound off-continent, return None (logged once by
           vendor_fallback_hold_note).
+    After a walk that stopped short of its vendor it is (a) alone, and without
+    another vendor the step as it was (#3731).
     """
-    if step is None or not _vendor_other_side_refused(member.name, action, recent):
+    if step is None:
         return step
+    if not _vendor_other_side_refused(member.name, action, recent):
+        return _past_the_stalled_vendor(member, action, step, recent, cap)
     if not _sale_fallback_eligible(member):
         return None
     spot = _fallback_vendor_spot(member, recent, cap)
     if spot is not None:
-        walk = guildcorps.Row(
-            "job",
-            spot.command + _cap_word(cap),
-            "",
-            source_for(action + "-walk", member.name),
-        )
-        return replace(step, walk=walk, goal=spot.name or "a vendor")
+        return _to_vendor_spot(member, action, step, spot, cap)
     if not _cooling(member, "hearth", recent):
         hearth = stone_step(
             member,
@@ -16338,7 +16385,7 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
                 skill_id=(_trainer_skill_id(command) if trainer_walk else None),
                 walk=action.endswith("-walk"),
                 reason=_reason_of(row),
-                spawn=_spawn_of(command),
+                spawn=_spawn_of(command) or _int(row.get("vendor_spawn")),
                 abandoned=_abandoned_of(command),
                 taken=_taken_of(command, row.get("status")),
                 live_quest_status=_live_quest_status_of(
