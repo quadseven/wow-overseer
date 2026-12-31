@@ -366,6 +366,8 @@ FOCUS_ITEMS = {
 # recovered from a lake container and used at the shrine beside its ender.
 # The item's spell completes the quest objective; unlike spell-focus items,
 # its target is positional and is not named by a world database condition.
+# Its quest fails half an hour after the take, so the fetch, the use and the
+# hand-in are one step.
 ENDPOINT_USE_ITEMS = {15877}
 
 # GROUND A SCRIPT WATCHES. Two class quest objectives appear only
@@ -1076,7 +1078,8 @@ class Use:
     # module carries the order (Book.without_eye).
     quest: int = 0
     carried: bool = True
-    # TALK: the spawn that takes the quest once it is heard.
+    # TALK: the spawn that takes the quest once it is heard. An item used where
+    # the quest ends (ENDPOINT_USE_ITEMS), and its fetch: that place.
     ender: Spawn | None = None
 
 
@@ -1560,6 +1563,14 @@ def _sources(r) -> tuple:
     return tuple(seen)
 
 
+def _endpoint_use(use, enders):
+    """A use made where the quest ends, and the fetch before it: both know that
+    place, so one visit goes on from the chest to the hand-in (#4431)."""
+    ender = next(iter(enders), None)
+    fetch = None if use.fetch is None else replace(use.fetch, ender=ender)
+    return replace(use, spots=enders, ender=ender, fetch=fetch)
+
+
 def _chest_fetch(item, aims):
     """The USE_OBJECT that gets `item` from the chests that hold it, None when
     no chest does."""
@@ -1731,7 +1742,7 @@ def _quest(
     inside = tuple(i for p in provided for i in (held or {}).get(p, ()))
     enders = tuple(ends.get(qid, ()))
     uses = tuple(
-        replace(use, spots=enders)
+        _endpoint_use(use, enders)
         if use.verb == USE_HERE and use.item in ENDPOINT_USE_ITEMS
         else replace(use, ender=next(iter(enders), None))
         if use.verb == TALK

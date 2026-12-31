@@ -13821,7 +13821,8 @@ def _glade_errand(m, move, recent, book, cap):
     kind, spawns, use = classquest.next_work(quest, m)
     spots = spawns if use is not None else classquest.own_side(m, spawns)
     spot = next((s for s in spots if classquest.in_moonglade(s.map_id, s.x, s.y)), None)
-    spoken = use is not None and use.verb == classquest.TALK
+    # A creature heard out, or an item used where the quest ends.
+    spoken = use is not None and use.ender is not None
     if spot is None or not (spoken or kind in (classquest.TAKE, classquest.TURN_IN)):
         return (), (), familyclass.NOT_A_GAP_STEP
     here = replace(
@@ -13845,7 +13846,13 @@ def _glade_errand(m, move, recent, book, cap):
             rows += _rows_after_take(here, there, book, cap, recent)
     stops = [spot]
     if kind == classquest.TAKE and len(rows) > 2:
-        stops += [s for u in quest.uses for s in u.spots[:1]]
+        stops += [
+            s
+            for u in quest.uses
+            for v in (u.fetch, u)
+            if v is not None
+            for s in v.spots[:1]
+        ]
     ender = next(iter(classquest.own_side(m, quest.enders)), None)
     if ender is not None and rows[-1].command == "turnin quest:%d" % quest.id:
         stops.append(ender)
@@ -14406,14 +14413,20 @@ def _use_rows(m, move, cap) -> tuple:
 def _rows_after_talk(m, move, cap) -> tuple:
     """The walk to the quest's ender and the hand-in there, in the same visit as
     the talk that completes it (#4431), or the talk with the spirit a use brings.
+    An item that is used where the quest ends goes there from its chest first.
     () for every other use."""
     if move.use.verb == classquest.USE_HERE and move.use.quest:
         source = source_for(classquest.ACTION, m.name)
         spoken = classquest.talk_command(move.use.quest)
         return (guildcorps.Row("quest", spoken, "", source),)
-    ender = move.use.ender if move.use.verb == classquest.TALK else None
+    ender = move.use.ender
     if ender is None or int(ender.map_id) != int(move.spot.map_id):
         return ()
+    if move.use.verb == classquest.USE_OBJECT:
+        there = classquest.Use(
+            classquest.USE_HERE, move.use.item, spots=(ender,), ender=ender
+        )
+        return _use_rows(m, replace(move, use=there, spot=ender), cap)
     back = replace(move, kind=classquest.TURN_IN, spot=ender, use=None)
     return _quest_rows(m, back, _class_spot(back), cap)
 
