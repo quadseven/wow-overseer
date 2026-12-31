@@ -332,6 +332,32 @@ class ProvenTest(Base):
         self.assertEqual(len(self.fg.comments[f"repos/{REPO}/issues/12/comments"]), 1)
 
 
+class CandidateTest(Base):
+    """A build the realm did not run gives evidence and moves nothing."""
+
+    def test_no_outcome_of_a_candidate_ticks_labels_or_closes(self):
+        fails, passes = ["FAIL"] * 3, ["PASS"] * 3
+        for outcome, control, treatment in (
+            ("proven", fails, passes),
+            ("disproven", fails, ["PASS", "FAIL", "PASS"]),
+            ("pass-uncontrolled", ["INVALID"] * 3, passes),
+        ):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                self.rec["candidate"] = "ab" * 8
+                self.save(self.rec)
+                self.results(control, treatment)
+                self.collect()
+                path = f"repos/{REPO}/issues/12"
+                self.assertEqual(self.writes(), [("POST", f"{path}/comments")])
+                self.assertEqual(self.closes(), [])
+                body = next(c[1] for c in self.fg.calls if "-X" in c[0])
+                first = json.loads(body)["body"].splitlines()[1]
+                self.assertTrue(first.startswith("**CANDIDATE, NOT THE REALM'S.**"))
+                self.assertIn(outcome, json.loads(body)["body"])
+                self.assertEqual([x["verdict"] for x in self.ledger()], ["unclear"])
+
+
 class NotProvenTest(Base):
     def test_disproven_posts_unlabels_and_leaves_open(self):
         self.results(["FAIL"] * 3, ["PASS", "FAIL", "PASS"])
