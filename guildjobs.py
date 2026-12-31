@@ -3237,7 +3237,9 @@ def _may_take_potion_leave(m, classes, recent, cap, now) -> bool:
 
 def _on_potion_leave(m, leaves) -> bool:
     """Whether the seat's leave still runs: young, and over there or about to
-    be. One that is back on its raid's continent has ended it."""
+    be. One that is back on its raid's continent has ended it, except in the
+    first five minutes: until the hearth is cast and the snapshot shows it, the
+    seat still reads as standing there, and no boat brings one back so soon."""
     age = leaves.get(m.name)
     if m.raid_map is None or age is None or int(age) >= POTION_LEAVE_MINUTES:
         return False
