@@ -4,9 +4,11 @@ A run fills the bags an earlier sale emptied, and the next run took the seat
 before it reached a vendor, though its plan already named what to sell. A due
 seat (guildjobs.sale_due) fresh out of a run (guildrun.unsold_since_run) is held
 out of the next one until it has sold, for a bounded time after the run's end.
+A due seat that has been out for longer is held on a clock of its own.
 """
 
 import asyncio
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -108,9 +110,12 @@ class TheBridgeRead(unittest.TestCase):
         self.assertEqual(cur.execute.call_count, 1)
 
 
-def pass_with(due, fresh, rows=None):
-    this = _Self()
+def pass_with(due, fresh, rows=None, held_for=None, this=None):
+    """One social pass; `held_for` is how many minutes ago Zappy's hold began."""
+    this = this or _Self()
     this._sale_due_by = {("one",): frozenset(), ("two",): frozenset(due)}
+    if held_for is not None:
+        this._sale_hold_since = {"Zappy": time.monotonic() - held_for * 60}
     given = facts()
     given["unsold_since_run"] = frozenset(fresh)
     if rows is not None:
@@ -142,8 +147,27 @@ class TheNextRunWaitsForTheSale(unittest.TestCase):
         self.assertIsNone(social.form)
         self.assertEqual(social.withdraw, (3,))
 
-    def test_once_it_sold_or_its_time_is_over_it_is_seated(self):
-        self.assertIsNotNone(pass_with({"Zappy"}, ()).form)
+    def test_a_full_seat_long_out_of_its_last_run_is_not_seated(self):
+        self.assertIsNone(pass_with({"Zappy"}, ()).form)
+        self.assertIsNone(pass_with({"Zappy"}, (), held_for=89).form)
+
+    def test_once_its_time_is_over_it_is_seated(self):
+        self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=91).form)
+        self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=179).form)
+
+    def test_three_hours_after_its_hold_began_it_is_held_again(self):
+        self.assertIsNone(pass_with({"Zappy"}, (), held_for=181).form)
+
+    def test_out_of_a_run_unsold_it_is_held_though_its_clock_is_spent(self):
+        self.assertIsNone(pass_with({"Zappy"}, {"Zappy"}, held_for=100).form)
+
+    def test_a_seat_read_as_no_longer_due_loses_its_clock_and_only_then(self):
+        this = _Self()
+        pass_with((), (), held_for=30, this=this)
+        self.assertIn("Zappy", this._sale_hold_since)
+        this._sale_seen_by = {("two",): frozenset({"Zappy"})}
+        pass_with((), (), this=this)
+        self.assertEqual({}, this._sale_hold_since)
 
     def test_a_seat_with_nothing_to_sell_is_seated(self):
         self.assertIsNotNone(pass_with((), {"Zappy"}).form)
@@ -195,6 +219,64 @@ class TheNextRunWaitsForTheSale(unittest.TestCase):
         ):
             asyncio.run(bridge.Bridge._guild_run_once(this))
         self.assertEqual(seen, ["Other"])
+
+
+def fighter(name, class_id, talents, **kw):
+    return row(name, 60, class_id, talent_spells=talents, has_shield=1, **kw)
+
+
+def tank(name, **kw):
+    return fighter(name, 1, "12301", **kw)
+
+
+def priest(name, **kw):
+    return fighter(name, 5, "14913", **kw)
+
+
+class TheLastTankAndHealerAreLetGo(unittest.TestCase):
+    """A guild whose every free healer sells first would form no group."""
+
+    def test_the_one_with_the_most_room_goes_and_the_others_sell(self):
+        rows = [priest("Fullone"), priest("Roomier"), row("Fighty", 60, 4)]
+        held = guildrun.one_of_each_goes(
+            {"Fullone", "Roomier", "Fighty"}, rows, room={"Fullone": 0, "Roomier": 5}
+        )
+        self.assertEqual({"Fullone", "Fighty"}, held)
+
+    def test_while_another_is_free_all_of_them_sell(self):
+        rows = [tank("Shieldy"), tank("Freely"), priest("Healy"), priest("Spare")]
+        held = {"Shieldy", "Healy"}
+        self.assertEqual(held, guildrun.one_of_each_goes(held, rows))
+
+    def test_one_who_could_not_go_anyway_is_no_other(self):
+        rows = [tank("Shieldy"), tank("Busy"), tank("Inside", map_id=429)]
+        self.assertEqual(
+            frozenset(), guildrun.one_of_each_goes({"Shieldy"}, rows, taken={"Busy"})
+        )
+
+    def test_a_shaman_heals_no_group_and_counts_for_none(self):
+        rows = [priest("Healy"), fighter("Totemy", 7, "16182")]
+        self.assertEqual(
+            {"Totemy"}, guildrun.one_of_each_goes({"Healy", "Totemy"}, rows)
+        )
+
+    def test_each_guild_keeps_its_own(self):
+        rows = [priest("Healy"), priest("Farly", guild_name="Bonkers")]
+        self.assertEqual(frozenset(), guildrun.one_of_each_goes({"Healy"}, rows))
+
+    def test_the_bridge_holds_no_guild_s_only_tank(self):
+        with mock.patch.object(
+            bridge.raidteams, "seat_names", lambda guild="": {"Tanky"}
+        ):
+            held = bridge._sale_held(
+                mock.Mock(
+                    _sale_hold_since={},
+                    _sale_due_by={(): frozenset({"Tanky"})},
+                    _sale_seen_by={},
+                ),
+                {"rows": [tank("Tanky"), priest("Healy")], "bag_room": {"Tanky": 0}},
+            )
+        self.assertEqual(frozenset(), held)
 
 
 class TheJobsPassNamesTheDueSeats(unittest.TestCase):

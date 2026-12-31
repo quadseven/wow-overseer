@@ -14134,6 +14134,11 @@ class Bridge(discord.Client):
         self._attune_hold_since: dict = _ClockMemo(
             "attune_hold", "attunement hold", _bag_wait_memo, _bag_wait_from_memo,
             _bag_wait_clock, ATTUNE_HOLD_MEMO_SECONDS)
+        # When each full raid seat's hold for its sale began (guildrun.
+        # SELL_HOLD_SECONDS, #3731), kept over a restart the same way.
+        self._sale_hold_since: dict = _ClockMemo(
+            "sale_hold", "sale hold", _bag_wait_memo, _bag_wait_from_memo,
+            _bag_wait_clock, SALE_HOLD_MEMO_SECONDS)
         # When each still member's hold out of the group asks began
         # (guildrun.still_holds, #4431), kept over a restart the same way.
         self._still_hold_since: dict = _ClockMemo(
@@ -14157,6 +14162,8 @@ class Bridge(discord.Client):
         # cohort key -> the raid seats one sale would help (guildjobs.sale_due),
         # which the guild run passes hold right after a run (#3731).
         self._sale_due_by: dict = {}
+        # cohort key -> every member that pass read.
+        self._sale_seen_by: dict = {}
         # Equip rows whose outcome has already been logged, by row id, so each
         # answer is said once (#146).
         self._equip_reported: set = set()
@@ -14490,6 +14497,7 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
+                     "_sale_hold_since",
                      "_attune_hold_since", "_class_roads", "_class_hold_since", "_leader_stands",
                      "_still_hold_since", "_attune_since", "_hydraxian_since",
                      "_post_died", "_slot_pauses", "_slot_waits", "_level_skip"):
@@ -28954,6 +28962,7 @@ class Bridge(discord.Client):
         self._attune_seen = frozenset(m.name for m in members)
         # The seats one sale would help, held out of a run right after one (#3731).
         self._sale_due_by[_cohort_key(cohort)] = guildjobs.sale_due(members)
+        self._sale_seen_by[_cohort_key(cohort)] = frozenset(m.name for m in members)
         # Level-60 solo jobless shut zones (#4341): computed before writing
         # death_avoid_zones so native idle movement and guildjobs see the same
         # shut set; raid seats of an order under way are left alone (Guard 4).
@@ -35112,7 +35121,8 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568).
         members = _skip_bag_room(members, skipped, _bag_room_short(self, facts))
         # ONE SALE AFTER EVERY RUN (#3731).
-        members = _skip_bag_room(members, skipped, _sale_held(self, facts),
+        taken = {r["name"] for r in facts["rows"]} - {m.name for m in members}
+        members = _skip_bag_room(members, skipped, _sale_held(self, facts, taken),
                                  guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
         members = _skip_bag_room(members, skipped, _attune_held(self, facts),
@@ -35243,9 +35253,8 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568): a member short of bag room is
         # held, within a bound, while the guild jobs pass sends it to sell.
         held, lent, needs = _hold_bag_room(held, lent, needs, _bag_room_short(self, facts))
-        # ONE SALE AFTER EVERY RUN (#3731): a seat that came out of a run with
-        # full bags sells before the next one, within a bound.
-        held, lent, needs = _hold_bag_room(held, lent, needs, _sale_held(self, facts),
+        # A FULL SEAT SELLS BEFORE ITS NEXT RUN (#3731), within a bound.
+        held, lent, needs = _hold_bag_room(held, lent, needs, _sale_held(self, facts, held),
                                            guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152): a level 60 seat
         # without it is held, within a bound, while the guild jobs pass walks it
@@ -45134,15 +45143,34 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
     return short
 
 
-def _sale_held(owner, facts: dict) -> frozenset:
-    """The raid seats held this pass for one sale after their last run: those
-    the guild jobs pass named due (guildjobs.sale_due) and that have not sold
-    since (guildrun.unsold_since_run, #3731). Only the approved seats of the two
-    raids: the guild's other members take their places meanwhile. A seat under
-    60 is never held."""
-    due = frozenset().union(*(getattr(owner, "_sale_due_by", None) or {}).values())
-    fresh = due & frozenset(facts.get("unsold_since_run") or ()) & raidteams.seat_names()
-    return fresh - guildrun.levelling_seats(facts.get("rows"))
+# The sale hold's clock outlives a hold and the wait before the next one.
+SALE_HOLD_MEMO_SECONDS = guildrun.SELL_HOLD_EVERY_SECONDS + 3600
+
+
+def _sale_held(owner, facts: dict, taken=()) -> frozenset:
+    """The raid seats held this pass to sell before their next run (#3731):
+    those the guild jobs pass named due (guildjobs.sale_due), while their clock
+    allows it (guildrun.SELL_HOLD_SECONDS) or while they are fresh out of a run
+    and have not sold since (guildrun.unsold_since_run). Only the approved seats
+    of the two raids: the guild's other members take their places meanwhile. A
+    seat under 60 is never held, nor the last tank or healer a guild has free
+    (guildrun.one_of_each_goes; `taken` are those no run could have anyway)."""
+    book = getattr(owner, "_sale_hold_since", None)
+    if book is None:
+        book = owner._sale_hold_since = {}
+    approved = raidteams.seat_names()
+    due = approved & frozenset().union(
+        *(getattr(owner, "_sale_due_by", None) or {}).values())
+    levelling = guildrun.levelling_seats(facts.get("rows"))
+    held, clock = guildrun.attune_holds(
+        due, dict(book), time.monotonic(), wait=guildrun.SELL_HOLD_SECONDS,
+        every=guildrun.SELL_HOLD_EVERY_SECONDS, exempt=levelling)
+    seen = frozenset().union(
+        *(getattr(owner, "_sale_seen_by", None) or {}).values())
+    _sync_hold_clock(book, clock, seen - due)
+    fresh = due & frozenset(facts.get("unsold_since_run") or ())
+    return guildrun.one_of_each_goes(
+        held | (fresh - levelling), facts.get("rows"), taken, facts.get("bag_room"))
 
 
 # The attunement hold's clock outlives a hold and the wait before the next one.
