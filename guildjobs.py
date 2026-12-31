@@ -5372,6 +5372,20 @@ def _lead_reagent_buy(rows, buys):
     )
 
 
+def reagent_vendor_yards(member) -> float:
+    """How far `member` looks for a vendor of its class reagents.
+
+    Most are sold in the capitals and a few towns, so an approved raid seat at
+    level 60 looks as far as a family's mage walks for its runes: it is seldom
+    nearer, and the raid needs what it buys there. Anybody else looks as far as
+    for gear."""
+    if member.name in restsupply.RAID_SEATS and (
+        int(member.level or 0) >= restsupply.RAID_LEVEL
+    ):
+        return classreagents.OWN_WALK_YARDS
+    return GUILD_GEAR_VENDOR_YARDS
+
+
 def class_reagents_step(member, offer, cap, kept=None, spell_reagents=None):
     """(step or None, note): a member short of class reagents for known
     spells walks to a friendly vendor in reach, sells its junk there and buys
