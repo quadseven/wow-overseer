@@ -27,8 +27,14 @@ KALIMDOR = 1
 # creatures 5900 that gives 1526 and 5907 that ends 1527.
 BRAZIER = (12353, 61934, KALIMDOR, -244.0, -4022.0, 187.0)
 KRANAL = {
-    "guid": 7, "entry": 5907, "map_id": KALIMDOR, "x": 270.0, "y": -3000.0,
-    "name": "Kranal Fiss", "quest": FIRE_NEXT, "role": "end",
+    "guid": 7,
+    "entry": 5907,
+    "map_id": KALIMDOR,
+    "x": 270.0,
+    "y": -3000.0,
+    "name": "Kranal Fiss",
+    "quest": FIRE_NEXT,
+    "role": "end",
 }
 GIVER = dict(KRANAL, guid=8, entry=5900, name="Telf Joolam", quest=FIRE, role="start")
 
@@ -39,22 +45,30 @@ def object_rows(quests):
 
     def job_read(_cur, what, sql, _params=()):
         sent[what] = sql
-        return [qrow(q, "Call of Fire") for q in quests] if what == "class quests" else []
+        return (
+            [qrow(q, "Call of Fire") for q in quests] if what == "class quests" else []
+        )
 
-    with (mock.patch.object(bridge, "_job_read", job_read),
-          mock.patch.object(bridge, "_class_rows", lambda *_a, **_k: [])):
+    with (
+        mock.patch.object(bridge, "_job_read", job_read),
+        mock.patch.object(bridge, "_class_rows", lambda *_a, **_k: []),
+    ):
         bridge._class_book_reads(None)
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.execute("ATTACH ':memory:' AS acore_world")
-    db.execute("CREATE TABLE acore_world.gameobject "
-               "(guid, id, map, position_x, position_y, position_z)")
+    db.execute(
+        "CREATE TABLE acore_world.gameobject "
+        "(guid, id, map, position_x, position_y, position_z)"
+    )
     db.execute("CREATE TABLE acore_world.gameobject_template (entry, name)")
     db.execute("CREATE TABLE acore_world.gameobject_queststarter (id, quest)")
     db.execute("CREATE TABLE acore_world.gameobject_questender (id, quest)")
     db.execute("INSERT INTO acore_world.gameobject VALUES (?,?,?,?,?,?)", BRAZIER)
-    db.execute("INSERT INTO acore_world.gameobject_template VALUES "
-               "(61934, 'Brazier of the Dormant Flame')")
+    db.execute(
+        "INSERT INTO acore_world.gameobject_template VALUES "
+        "(61934, 'Brazier of the Dormant Flame')"
+    )
     db.execute("INSERT INTO acore_world.gameobject_queststarter VALUES (61934, 1527)")
     db.execute("INSERT INTO acore_world.gameobject_questender VALUES (61934, 1526)")
     return [dict(r) for r in db.execute(sent["class quest gameobject givers"])]
@@ -68,16 +82,26 @@ def book():
             qrow(FIRE_NEXT, "Call of Fire", prev=FIRE, display=SEARING_TOTEM, **shaman),
         ],
         giver_rows=[KRANAL, GIVER, *object_rows((FIRE, FIRE_NEXT))],
-        spawn_rows=[], loot_rows=[],
+        spawn_rows=[],
+        loot_rows=[],
         start_rows=[{"quest": FIRE_NEXT, "kind": "gameobject", "entry": 61934}],
-        condition_rows=[], isle_orb_rows=[],
+        condition_rows=[],
+        isle_orb_rows=[],
     )
 
 
 def shaman(**over):
-    member = dict(class_id=SHAMAN, race=ORC, level=60, map_id=KALIMDOR,
-                  x=-200.0, y=-4000.0, quest_log={FIRE: 1},
-                  quests_done=frozenset(), known=frozenset())
+    member = dict(
+        class_id=SHAMAN,
+        race=ORC,
+        level=60,
+        map_id=KALIMDOR,
+        x=-200.0,
+        y=-4000.0,
+        quest_log={FIRE: 1},
+        quests_done=frozenset(),
+        known=frozenset(),
+    )
     member.update(over)
     return who("Test Shaman", **member)
 
@@ -85,8 +109,10 @@ def shaman(**over):
 class ObjectEnder(unittest.TestCase):
     def test_the_read_returns_both_ends_of_the_brazier(self):
         self.assertEqual(
-            {(r["quest"], r["role"], r["guid"], r["creature"])
-             for r in object_rows((FIRE, FIRE_NEXT))},
+            {
+                (r["quest"], r["role"], r["guid"], r["creature"])
+                for r in object_rows((FIRE, FIRE_NEXT))
+            },
             {(FIRE, "end", 12353, 0), (FIRE_NEXT, "start", 12353, 0)},
         )
 
