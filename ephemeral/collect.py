@@ -20,7 +20,7 @@ import json
 import pathlib
 import time
 
-from . import batchstore, decide, worldlog
+from . import batchstore, decide, raidrecord, worldlog
 from .ghx import GhError, require_identity
 from .kube import KubeError
 
@@ -130,6 +130,53 @@ class Collector:
             got[rid] = result
         return got
 
+    def keep_raids(self):
+        """Add each new raid record to the one map the site reads (#5041).
+
+        The cluster lets the runner only ADD a key there: a patch that names a
+        key the map holds is refused whole, so a held one is skipped and each
+        new one goes alone. A failure is said and tried again next pass: a
+        page's record never holds up a verdict.
+        """
+        try:
+            raids = self.kube.list("configmaps", selector=raidrecord.LABEL)
+            if not raids:
+                return
+            held = self.kube.get("configmaps", raidrecord.ALL).get("data") or {}
+        except KubeError as exc:
+            self.out(f"raid records not read: {exc}")
+            return
+        self._say_room(held)
+        for cm in raids:
+            name = cm["metadata"]["name"]
+            run = name[len(raidrecord.NAME) :]
+            text = (cm.get("data") or {}).get(raidrecord.KEY)
+            if name.startswith(raidrecord.NAME) and text and run not in held:
+                self._keep_raid(name, run, text)
+
+    def _say_room(self, held):
+        """Say that the map fills up while there is still room for raids.
+
+        The runner may add a record and never take one out, so the oldest leave
+        by a change to the map in git, and that needs a word ahead.
+        """
+        used = sum(len(k.encode()) + len(v.encode()) for k, v in held.items())
+        if used * 4 >= raidrecord.MAP_BYTES * 3:
+            share = used * 100 // raidrecord.MAP_BYTES
+            self.out(
+                f"{raidrecord.ALL} holds {len(held)} raids, {share}% of its room: "
+                "take the oldest out before it is full"
+            )
+
+    def _keep_raid(self, name, run, text):
+        if len(text.encode()) > raidrecord.MAX_BYTES:
+            self.out(f"{name} is too large for a raid record: not copied")
+            return
+        try:
+            self.kube.patch_merge("configmaps", raidrecord.ALL, {"data": {run: text}})
+        except KubeError as exc:
+            self.out(f"{name} not copied: {exc}")
+
     def prune(self):
         """Delete copied posted results, or aged results from decided batches or orphans."""
         known_runs = set()
@@ -175,6 +222,7 @@ class Collector:
             raise CollectError(f"cannot read results: {exc}") from exc
         if post:
             require_identity(self.env)
+            self.keep_raids()
         outcomes = {}
         job_cache = {}
         for did, batch, rec in batchstore.iter_batches(self.cfg.results_dir):

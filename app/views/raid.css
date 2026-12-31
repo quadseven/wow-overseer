@@ -199,3 +199,4 @@ a.seat:hover .seat-name { text-decoration: underline; text-underline-offset: 3px
   .road-row .gate-bar { grid-column: 1 / -1; }
   .road-total { grid-template-columns: 1fr; }
 }
+.raid-rehearsals { display: inline-flex; align-items: center; min-height: 44px; }

@@ -181,7 +181,8 @@ class _FakeCursor:
         if self.fail_on and self.fail_on in sql:
             raise PYMYSQL.err.MySQLError(1146, "table unreadable")
         if "overseer_command" in sql:
-            self._last = list(self.crossings)
+            prefix = str(params[0]).rstrip("%")
+            self._last = [r for r in self.crossings if r["source"].startswith(prefix)]
         elif "character_queststatus_rewarded" in sql:
             self._last = list(self.rewarded)
         elif "character_queststatus" in sql:

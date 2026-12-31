@@ -1,0 +1,33 @@
+/* Test raids, in the approved redesign: framed panels and mono figures. Repo
+   tokens only, phone first, 44px targets. The badge is on every card. */
+.testraids { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 77.5rem; width: 100%; }
+.testraids h2, .testraids h3, .testraids p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.tr-badge { display: inline-flex; align-items: center; width: fit-content; padding: 2px var(--space-2); border: 1px solid var(--color-accent-deep); border-radius: var(--radius-full); background: var(--color-surface-low); color: var(--color-accent-300); font-size: var(--fs-1); line-height: 1.6; font-weight: 700; letter-spacing: .06em; }
+.tr-cards { display: grid; gap: 12px; align-items: start; }
+.tr-card { display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--color-line); border-top: 3px solid var(--color-accent-deep); border-radius: var(--radius-lg); background: var(--color-surface); }
+.tr-card header { display: grid; gap: 4px; }
+.tr-card h2 { font-size: 20px; line-height: 28px; font-weight: 600; }
+.tr-card h3 { font-size: var(--fs-2); line-height: 1.45; font-weight: 600; }
+.tr-num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--color-accent-300); }
+.tr-meta { color: var(--color-muted); font-size: 13px; line-height: 18px; }
+.tr-figs { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tr-fig { display: grid; align-content: start; min-width: 0; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface-low); }
+.tr-fig .tr-num { font-size: 20px; overflow-wrap: anywhere; }
+.tr-bosses, .tr-people { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.tr-bosses { display: grid; gap: 6px; }
+.tr-boss { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 8px; align-items: center; padding: 8px 12px; border: 1px solid var(--color-line); border-left: 3px solid var(--ok); border-radius: var(--radius-md); background: var(--color-surface-low); }
+.tr-boss i, .tr-word { color: var(--ok); }
+.tr-boss[data-end="stood"] { border-left-color: var(--bad); }
+.tr-boss[data-end="stood"] i, .tr-boss[data-end="stood"] .tr-word { color: var(--bad); }
+.tr-word { font-size: 13px; }
+.tr-name { font-weight: 600; }
+.tr-boss .tr-meta { grid-column: 2 / -1; }
+.tr-end { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--color-line); border-left: 3px solid var(--color-muted); border-radius: var(--radius-md); background: var(--color-surface-low); }
+.tr-end[data-end="wiped"] { border-left-color: var(--bad); }
+.tr-end[data-end="wiped"] h3 { color: var(--bad); }
+.tr-roster > summary { font-weight: 600; }
+.tr-roster h3 { margin: 8px 0 4px; }
+.tr-people { display: grid; gap: 4px 12px; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.tr-people li { min-width: 0; overflow-wrap: anywhere; }
+.tr-notice { padding: 10px 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--warn-line); }
+@media (min-width: 900px) { .tr-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

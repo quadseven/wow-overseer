@@ -98,6 +98,36 @@ class InFlightMatcherAndRetryGate(unittest.TestCase):
         ]
         self.assertIsNone(guildjobs.retry_hold(source, WALK, rows))
 
+    def held_after(self, reason, ages):
+        source = guildjobs.source_for(classquest.CROSS_ACTION, NAME)
+        rows = [
+            {
+                "command": CROSS,
+                "status": "error",
+                "age": age,
+                "result": result(reason),
+            }
+            for age in ages
+        ]
+        return guildjobs.retry_hold(source, CROSS, rows)
+
+    def test_the_busy_refusals_of_one_step_count_as_one(self):
+        # Ten asks some 35 seconds apart, as the SQL gives them in whole minutes.
+        step = [35 * n // 60 for n in range(10)]
+        for reason in bridge.guildroute.CROSS_BUSY_REASONS:
+            hold = self.held_after(reason, step)
+            self.assertEqual(hold, self.held_after(reason, [0]))
+            self.assertEqual(hold.kind, retrygate.BACKOFF)
+            self.assertIsNone(
+                self.held_after(reason, [retrygate.BASE_MINUTES + n for n in step])
+            )
+            self.assertEqual(
+                self.held_after(reason, [10 * n for n in range(5)]).kind,
+                retrygate.GAVE_UP,
+            )
+        dead = self.held_after("the character is dead", step)
+        self.assertEqual(dead.kind, retrygate.GAVE_UP)
+
     def test_retry_hold_leaves_out_crossing_in_flight_refusals(self):
         source = guildjobs.source_for(classquest.CROSS_ACTION, NAME)
         rows = [
@@ -244,6 +274,34 @@ class CrossingWaitsForLanding(unittest.TestCase):
         self.assertEqual(claims, [NAME])
         self.assertEqual(written, [NAME, NAME])
         self.assertIn(NAME, b._boats_used())
+
+    def rows_asked(self, detail, on_trip):
+        b, step = runner(), cross_step()
+        answers = [
+            {"status": "error", "detail": detail},
+            {"status": "applied", "detail": "arrived"},
+        ]
+        b._claim_boat = mock.AsyncMock(return_value=True)
+        b._boat_row_written = mock.AsyncMock()
+        b._await_corps_answer = mock.AsyncMock(side_effect=answers)
+        insert = mock.Mock(side_effect=[1, 2])
+        with (
+            mock.patch.object(bridge, "_insert_job_walk", insert),
+            mock.patch.object(bridge.asyncio, "sleep", mock.AsyncMock()),
+            mock.patch.object(bridge, "_trip_travellers", lambda: on_trip),
+        ):
+            asyncio.run(b._class_cross_row(step, step.rows[0], CAP))
+        return insert.call_count
+
+    def test_a_busy_head_on_its_trip_asks_again_and_no_other_member(self):
+        for detail in (
+            "the character is on a walk or held by another job",
+            "the character is in combat",
+        ):
+            self.assertEqual(self.rows_asked(detail, {NAME}), 2)
+            self.assertEqual(self.rows_asked(detail, set()), 1)
+        for detail in ("the character is dead", "the character is in an instance"):
+            self.assertEqual(self.rows_asked(detail, {NAME}), 1)
 
     def test_crossing_refused_in_flight_stops_if_no_boat_slot_on_reclaim(self):
         b = runner()

@@ -10,7 +10,7 @@ import unittest
 from datetime import datetime, timezone
 
 from eph_fakes import FakeCluster, FakeGh, make_cfg
-from ephemeral import batchstore, collect, ghx, kube
+from ephemeral import batchstore, collect, ghx, kube, raidrecord
 
 DECREE_TEXT = "decree: v1\nid: demo-decree\n"
 SHA = hashlib.sha256(DECREE_TEXT.encode()).hexdigest()
@@ -416,6 +416,100 @@ class NotProvenTest(Base):
         self.results(["FAIL"] * 3, ["PASS"] * 3)
         self.assertEqual(self.collect(post=False, env={}), {"abc123": "proven"})
         self.assertEqual(self.writes(), [])
+
+
+class RaidRecordTest(Base):
+    """Each raid record becomes one key of the map the site reads (#5041)."""
+
+    def setUp(self):
+        super().setUp()
+        self.c.put("configmaps", "wow-ephemeral", raidrecord.ALL, {"data": {}})
+
+    def raid(self, run, text="{}"):
+        self.c.put(
+            "configmaps",
+            "wow-ephemeral",
+            raidrecord.NAME + run,
+            {
+                "metadata": {"labels": {raidrecord.LABEL: "true"}},
+                "data": {raidrecord.KEY: text},
+            },
+        )
+
+    def patches(self):
+        return [a for a, _in in self.c.calls if "patch" in a]
+
+    def collector(self):
+        return collect.Collector(
+            self.cfg, self.k, self.gh, env=ENV, out=self.logs.append
+        )
+
+    def sent(self):
+        return [json.loads(argv[-1])["data"] for argv in self.patches()]
+
+    def test_every_new_record_is_added_alone_under_its_run(self):
+        self.raid("abc123-t1", '{"run": "abc123-t1"}')
+        self.raid("abc123-c1", '{"run": "abc123-c1"}')
+        self.collector().run()
+        self.assertEqual(
+            [
+                {"abc123-c1": '{"run": "abc123-c1"}'},
+                {"abc123-t1": '{"run": "abc123-t1"}'},
+            ],
+            self.sent(),
+        )
+        self.assertTrue(all(raidrecord.ALL in argv for argv in self.patches()))
+
+    def test_a_raid_the_map_holds_is_never_sent_again(self):
+        self.raid("abc123-t1", '{"new": 1}')
+        self.raid("abc123-t2")
+        self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]["data"] = {
+            "abc123-t1": '{"old": 1}'
+        }
+        self.collector().run()
+        self.collector().run()
+        self.assertEqual([{"abc123-t2": "{}"}], self.sent())
+
+    def test_a_record_too_large_is_said_and_holds_up_no_other(self):
+        self.raid("abc123-c1", "x" * (raidrecord.MAX_BYTES + 1))
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertEqual([{"abc123-t1": "{}"}], self.sent())
+        self.assertTrue([x for x in self.logs if "eph-raid-abc123-c1 is too" in x])
+
+    def test_a_map_that_fills_up_is_said_before_it_is_full(self):
+        held = {"old-t%d" % n: "x" * 3000 for n in range(270)}
+        self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]["data"] = held
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertEqual([{"abc123-t1": "{}"}], self.sent())
+        (said,) = [x for x in self.logs if "of its room" in x]
+        self.assertIn("eph-raids holds 270 raids", said)
+
+    def test_a_map_with_room_says_nothing(self):
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertFalse([x for x in self.logs if "of its room" in x])
+
+    def test_without_the_map_it_says_so_and_goes_on(self):
+        self.raid("abc123-t1")
+        del self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]
+        self.collector().run()
+        self.assertEqual([], self.patches())
+        self.assertTrue([x for x in self.logs if "raid records not read" in x])
+
+    def test_no_record_and_a_dry_run_write_nothing(self):
+        self.collector().run()
+        self.raid("abc123-t1")
+        self.collector().run(post=False)
+        self.assertEqual([], self.patches())
+
+    def test_a_refused_copy_is_said_and_holds_up_no_verdict(self):
+        self.raid("abc123-t1")
+        self.c.fail["patch"] = 1
+        self.results(["FAIL"] * 3, ["PASS"] * 3)
+        self.assertEqual({"abc123": "proven"}, self.collector().run())
+        self.assertTrue([x for x in self.logs if "eph-raid-abc123-t1 not copied" in x])
 
 
 class LostBatchTest(Base):

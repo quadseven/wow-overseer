@@ -9,6 +9,7 @@ banks and post. The numbers in these cases are those.
 import pathlib
 import re
 import unittest
+from dataclasses import replace
 
 import auction
 import bank
@@ -46,6 +47,10 @@ CREW = (
     bf.Member("Totta", 23, {FIRST_AID: 56}),
     bf.Member("Glob", 16, {FIRST_AID: 31}),
 )
+
+
+def tanner(name, skill, family=True):
+    return bf.Member(name, 45, {LEATHERWORKING: skill}, family=family)
 
 
 def linen_stacks(n, first_guid=100):
@@ -229,6 +234,7 @@ class TheVaultKeepsWhatTheGuildWillEat(unittest.TestCase):
         forecast = self.cave(
             stacks=tuple(bf.Stack(i, 8401, 1) for i in (1, 2, 3)),
             items={8401: SCORPID},
+            members=(tanner("Bork", 145),),
             held={},
         )
         (line,) = forecast.lines
@@ -236,6 +242,57 @@ class TheVaultKeepsWhatTheGuildWillEat(unittest.TestCase):
         self.assertEqual(1, line.count(bf.KEEP))
         self.assertEqual(2, line.count(bf.VENDOR))
         self.assertIn("Bork", line.why)
+
+    def recipe_line(self, item, *members, stacks=1, carried=None):
+        forecast = self.cave(
+            stacks=tuple(bf.Stack(i + 1, item.entry, 1) for i in range(stacks)),
+            items={item.entry: item},
+            members=members,
+            held={},
+            carried=carried or {},
+        )
+        return forecast.lines[0]
+
+    def test_a_recipe_far_above_the_best_crafter_leaves_the_vault(self):
+        line = self.recipe_line(SCORPID, tanner("Bork", 144), tanner("Totta", 1))
+        self.assertEqual(bf.SURPLUS, line.kind)
+        self.assertEqual(1, line.count(bf.VENDOR))
+        self.assertIn("101 points", line.why)
+
+    def test_the_best_crafter_counts_also_when_it_knows_the_recipe(self):
+        item = replace(SCORPID, spell_id=77)
+        best = replace(tanner("Bork", 245), spells=frozenset({77}))
+        line = self.recipe_line(item, best, tanner("Totta", 1))
+        self.assertEqual(bf.LATER, line.kind)
+
+    def test_a_far_recipe_that_is_rare_or_has_no_price_stays(self):
+        for item in (replace(SCORPID, quality=3), replace(SCORPID, sell_price=0)):
+            line = self.recipe_line(item, tanner("Bork", 1))
+            self.assertEqual(1, line.count(bf.KEEP))
+
+    def test_a_recipe_somebody_learns_now_is_given_to_the_best_of_the_family(self):
+        line = self.recipe_line(
+            SCORPID,
+            tanner("Bork", 246),
+            tanner("Grug", 250),
+            tanner("Totta", 300, family=False),
+            stacks=2,
+        )
+        (given,) = [d for d in line.decisions if d.action == bf.GIVE]
+        self.assertEqual("Grug", given.taker)
+        self.assertEqual(1, line.count(bf.KEEP))
+
+    def test_nobody_is_given_a_recipe_it_carries_or_lacks_the_craft_for(self):
+        carries = self.recipe_line(
+            SCORPID, tanner("Bork", 250), carried={"Bork": {8401: 1}}
+        )
+        self.assertEqual(0, carries.count(bf.GIVE))
+        special = self.recipe_line(
+            replace(SCORPID, required_spell=10656), tanner("Bork", 250)
+        )
+        self.assertEqual(0, special.count(bf.GIVE))
+        outside = self.recipe_line(SCORPID, tanner("Totta", 250, family=False))
+        self.assertEqual(0, outside.count(bf.GIVE))
 
     def test_a_trade_good_nobody_uses_is_surplus_and_a_grey_one_is_junk(self):
         forecast = self.cave(

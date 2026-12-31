@@ -115,6 +115,7 @@ import logging
 import math
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -526,6 +527,9 @@ HONOR_POTION_WALK_FOR = 5
 # Free slots the buy leaves. Less than SEAT_BAG_FLOOR, which is room for the
 # raid's loot: a seat with fewer potions than it needs has a use for the slot.
 HONOR_POTION_FREE = 2
+# The hearth that starts a potion leave (with_potion_leave): a source of its
+# own, so the leave can be read back, and a hearth on every hearth's clock.
+POTION_LEAVE_ACTION = "potion-leave"
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
 # Free slots a member keeps when it takes a gift out of its bank.
@@ -878,6 +882,8 @@ class Member:
     # The continent an approved raid seat at the level cap keeps to until its
     # guild has cleared the raid (with_attunement), None for any other member.
     raid_map: int | None = None
+    # Its turn to hearth to its honor vendor's continent (with_potion_leave).
+    potion_leave: bool = False
     # Its walk to learn Thorium Point (FlightpointWalk, #765), None for nothing.
     flightpoint: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
@@ -1342,7 +1348,7 @@ def retry_passing(source) -> frozenset:
     short clock after a fight, a move or a cast in flight stopped it
     (PASSING_HEARTH_REASONS), so the gate must not give it up for hours
     (#2138). Empty for every other source."""
-    if action_of(source) == "hearth":
+    if action_of(source) in ("hearth", POTION_LEAVE_ACTION):
         return PASSING_HEARTH_REASONS
     if action_of(source) == guildlevel.ACTION:
         return PASSING_LEVEL_REASONS
@@ -1484,6 +1490,27 @@ def _place_of(member):
     return int(spot[0]), float(spot[1]), float(spot[2])
 
 
+# Two busy refusals of a crossing this close are asks of one step: the step asks
+# again after bridge.IN_FLIGHT_WAIT_SECONDS, a new step not before
+# classquest.CROSS_RETRY_MINUTES. Rows carry whole minutes.
+BUSY_ASK_MINUTES = 2
+
+
+def _one_busy_ask_a_step(rows) -> list:
+    """`rows` with the busy refusals of one crossing step as one, its newest. A head
+    on its trip asks up to ten times in a step (bridge._class_cross_row), and the
+    gate, which gives up after five, would shut the crossing for hours."""
+    out, newer = [], None
+    for age, row in sorted(
+        ((retrygate.tried(r).age_minutes, r) for r in rows), key=lambda pair: pair[0]
+    ):
+        busy = retrygate.tried(row).reason in guildroute.CROSS_BUSY_REASONS
+        if not (busy and newer is not None and age - newer <= BUSY_ASK_MINUTES):
+            out.append(row)
+        newer = age if busy else None
+    return out
+
+
 def retry_hold(source, command, rows):
     """The shared retry gate's hold on a step whose first row is `source` and
     `command`, or None. The one rule for the bridge, which asks it before it
@@ -1496,6 +1523,7 @@ def retry_hold(source, command, rows):
             for r in rows
             if not (r.get("command") == ISLE_CLICK and r.get("status") == "unchanged")
         ]
+        rows = _one_busy_ask_a_step(rows)
     return retrygate.hold(
         rows,
         passing=retry_passing(source),
@@ -3258,12 +3286,133 @@ def honor_potion_step(m, recent, cap, far=None):
     )
 
 
+# A SEAT MAY LEAVE FOR ITS HONOR POTIONS, A FEW OF A GUILD AT ONCE (#2425). The
+# potions bind, so every seat buys its own, and one faction's vendor stands on
+# the other continent from the raid. A seat whose hearthstone is bound there
+# uses it, walks to the vendor (honor_potion_step) and comes back by the raid's
+# boat (_raid_boat). No boat is asked for the way out.
+POTION_LEAVE_AWAY = 3
+# A leave ends after this long, bought or not, and a seat has one only.
+POTION_LEAVE_MINUTES = 180
+
+
+def _tank_or_healer(m) -> bool:
+    return any(
+        raidroles.fits_seat(m.class_id, m.tree, seat)
+        for seat in (raidroles.SEAT_TANK, raidroles.SEAT_HEALER)
+    )
+
+
+def _at_home(m):
+    """The member as its hearthstone would set it down."""
+    return replace(
+        m,
+        map_id=m.home_map,
+        zone_id=m.home_zone,
+        x=m.home_x,
+        y=m.home_y,
+        raid_map=None,
+    )
+
+
+def _may_take_potion_leave(m, classes, recent, cap, now) -> bool:
+    """Whether a raid seat on its raid's continent is bound on its honor
+    vendor's, would buy there, and has nothing that comes first."""
+    if m.raid_map is None or m.map_id is None or m.home_map is None:
+        return False
+    if int(m.map_id) != int(m.raid_map) or int(m.home_map) == int(m.raid_map):
+        return False
+    if m.attune is not None or m.grouped or not _free_alone(m):
+        return False
+    if _cooling(m, "hearth", recent) or classes is None:
+        return False
+    probe = with_recent_takes(replace(m, raid_map=None), recent)
+    if _class_move(probe, classes, recent, None, now)[0] is not None:
+        return False
+    return honor_potion_step(_at_home(m), recent, cap) is not None
+
+
+def _on_potion_leave(m, leaves) -> bool:
+    """Whether the seat's leave still runs: young, and over there or about to
+    be. One that is back on its raid's continent has ended it, except in the
+    first five minutes: until the hearth is cast and the snapshot shows it, the
+    seat still reads as standing there, and no boat brings one back so soon."""
+    age = leaves.get(m.name)
+    if m.raid_map is None or age is None or int(age) >= POTION_LEAVE_MINUTES:
+        return False
+    return m.map_id is None or int(m.map_id) != int(m.raid_map) or int(age) < 5
+
+
+def _potions_wanted(m) -> bool:
+    """Whether the seat still lacks enough honor potions to walk for."""
+    want = [raidsupply.HEALING_POTIONS]
+    if raidsupply.needs_mana_potion(m.class_id, m.tree):
+        want.append(raidsupply.MANA_POTIONS)
+    lacks = (
+        raidsupply.HONOR_POTION_TARGET - sum(m.count(e) for e in kinds)
+        for kinds in want
+    )
+    return sum(max(0, n) for n in lacks) >= HONOR_POTION_WALK_FOR
+
+
+def with_potion_leave(
+    members, classes, recent, cap, now, leaves, *, stops=(False, ()), busy=()
+) -> list:
+    """The members, with the raid seats on potion leave let off the raid's
+    continent (raid_map None) while they still want potions, and the seats whose
+    turn it is marked to hearth (potion_leave).
+
+    `leaves` is name -> minutes since the seat's leave hearth, over all time;
+    None when unread, which starts none. `stops` is the raid orders' say: whether
+    no leave starts at all, and the names that start none. At most
+    POTION_LEAVE_AWAY of a guild are away, one tank or healer among them."""
+    if leaves is None:
+        return list(members)
+    away = [m for m in members if _on_potion_leave(m, leaves)]
+    count = Counter(m.guild for m in away)
+    core = {m.guild for m in away if _tank_or_healer(m)}
+    off = {m.name for m in away if _potions_wanted(m)}
+    going = set()
+    none_starts, called = stops
+    for m in () if none_starts else sorted(members, key=lambda m: m.name):
+        if m.name in leaves or m.name in busy or m.name in called:
+            continue
+        if count[m.guild] >= POTION_LEAVE_AWAY:
+            continue
+        if m.guild in core and _tank_or_healer(m):
+            continue
+        if not _may_take_potion_leave(m, classes, recent, cap, now):
+            continue
+        going.add(m.name)
+        count[m.guild] += 1
+        if _tank_or_healer(m):
+            core.add(m.guild)
+    return [
+        replace(m, raid_map=None, potion_leave=m.name in going)
+        if m.name in off or m.name in going
+        else m
+        for m in members
+    ]
+
+
+def potion_leave_step(m):
+    """The hearth that starts a seat's potion leave, or None."""
+    if not m.potion_leave:
+        return None
+    step = stone_step(m, "%s hearths home to buy its honor potions there" % m.name)
+    if step is None:
+        return None
+    source = source_for(POTION_LEAVE_ACTION, m.name)
+    return replace(step, rows=tuple(replace(r, source=source) for r in step.rows))
+
+
 def raid_seat_step(m, recent, cap, far=None):
     """The flight point Thorium Point, Molten Core attunement, then honor combat
     potions (#2425)."""
     return (
         flightpoint_step(m, recent, cap, far)
         or attune_step(m, recent, cap, far)
+        or potion_leave_step(m)
         or honor_potion_step(m, recent, cap, far)
     )
 
@@ -7191,6 +7340,8 @@ def _plan(
     grouped=(),
     in_run=(),
     raid_active_guilds=(),
+    potion_leaves=None,
+    leave_stops=(False, ()),
 ) -> JobsPlan:
     """Every member's job this pass, and the steps to start.
 
@@ -7270,6 +7421,16 @@ def _plan(
         )
         for m in members
     ]
+    members = with_potion_leave(
+        members,
+        classes,
+        recent,
+        cap,
+        now,
+        potion_leaves,
+        stops=leave_stops,
+        busy=busy,
+    )
     members = with_class_leave(members, classes, recent, now, owing)
     inputs = _PlanInputs(
         members=members,
@@ -9405,14 +9566,16 @@ def _raid_boat(m, step, inputs, state) -> bool:
     """Queue a raid seat for the boat to its raid's continent (raid_cross_step)
     ahead of `step`, the job this pass chose for it; whether it did.
 
-    A crossing of its own, a hearth, a death loop's way out and a class quest
-    under way here come first. With no boat free it waits for one left over
-    (_Boats.ask) and goes on with `step`."""
+    A crossing of its own, a hearth, a death loop's way out, a class quest
+    under way here and a buy at its honor vendor come first. With no boat free it
+    waits for one left over (_Boats.ask) and goes on with `step`."""
     boats = state.boats
     crossing = raid_cross_step(m, inputs.recent)
     if crossing is None or not boats.slots.rations(crossing):
         return False
-    if step is not None and (step.action == "hearth" or _rides_across(step)):
+    if step is not None and (
+        step.action in ("hearth", HONOR_POTION_ACTION) or _rides_across(step)
+    ):
         return False
     if any(_offer_for(found, m.name) for found in (inputs.loops, inputs.risks)):
         return False
@@ -17285,6 +17448,8 @@ def recent_from_rows(rows, map_id_by_name: dict[str, int] | None = None) -> tupl
         action = action_of(row.get("source"))
         if not action:
             continue
+        if action == POTION_LEAVE_ACTION:
+            action = "hearth"
         name = str(row.get("target_name") or "")
         map_id = 0
         command = str(row.get("command") or "")

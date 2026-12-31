@@ -54,7 +54,7 @@ globalThis.document = {
 };
 """
 
-# All 28 routed surfaces across the 19 routed view modules in app/router.js
+# All 29 routed surfaces across the 20 routed view modules in app/router.js
 # (notfound.js is the fallback view, tested separately). nextserver is the
 # #/next/server preview from #4125, not a nav section.
 SURFACES = [
@@ -90,6 +90,7 @@ SURFACES = [
     ("gaming", "#/gaming"),
     ("operator", "#/operator"),
     ("nextserver", "#/next/server"),
+    ("testraids", "#/test-raids"),
 ]
 
 
@@ -260,6 +261,13 @@ def _populated_reads():
                 "families": [],
                 "recent_runs": [],
             },
+        },
+        "/api/v3/test-raids": {
+            "generated_at": 1700000000,
+            "partial": False,
+            "sources": {"records": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {"raids": []},
         },
         "/api/v3/server": {
             "generated_at": 1700000000,
@@ -1044,7 +1052,7 @@ class HeaderStructureContract(unittest.TestCase):
         views = _routed_views()
         # Acceptance criterion (#748): all routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 23, views)
+        self.assertEqual(len(views), 24, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -1072,8 +1080,8 @@ class HeaderStructureContract(unittest.TestCase):
         shutil.which("node"), "node is needed to run the app's modules"
     )
     def test_surface_matrix_covers_every_dashboard_view(self):
-        # Acceptance criterion (#748): every routed dashboard view, 32 routed surfaces.
-        self.assertEqual(len(SURFACES), 32)
+        # Acceptance criterion (#748): every routed dashboard view, 33 routed surfaces.
+        self.assertEqual(len(SURFACES), 33)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)
