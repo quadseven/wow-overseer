@@ -21,6 +21,7 @@ import craft_rhythm
 import guildroute
 import guildrun
 import jev_movement
+import townerrand
 import tradechoice
 import vendor_stall
 
@@ -80,6 +81,15 @@ def _bridge_nodes(*names):
     ]
 
 
+def _bridge_nodes_annotated(name):
+    """The value the module-level `name: type = value` in bridge.py gives."""
+    return next(
+        n.value
+        for n in TREE.body
+        if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", None) == name
+    )
+
+
 class _Log:
     def __init__(self):
         self.lines = []
@@ -106,6 +116,7 @@ def _memo_module(clock, store):
         "tradechoice": tradechoice,
         "craft_rhythm": craft_rhythm,
         "jev_movement": jev_movement,
+        "townerrand": townerrand,
     }
     nodes = _bridge_nodes(
         "_memo_job",
@@ -194,6 +205,45 @@ def _vendor_decision(stall):
         movement_progressed=stall.progressed,
         stalled_seconds=stall.stalled_seconds,
     )
+
+
+class AHubNoWalkReachedStaysReleased(unittest.TestCase):
+    """#4106: the four hours a town errand passes over a hub its walk never
+    reached were kept in memory, so a deploy an hour cut them to one."""
+
+    HUB = {"map_id": 0, "x": -8815.2, "y": 652.9, "z": 94.9, "place": "the auctioneer"}
+
+    def _released(self, memo):
+        # The very statement bridge.py builds it with.
+        node = _bridge_nodes_annotated("_TOWN_ERRAND_RELEASED")
+        ns = dict(vars(memo))
+        return eval(compile(ast.Expression(node), "bridge.py", "eval"), ns)  # noqa: S307 - bridge.py's own source
+
+    def _hours_passed_over(self, deploys):
+        clock, store = Clock(), Store()
+        subject = townerrand.released_key(["Member", "Leader"])
+        kept = self._released(_memo_module(clock, store))
+        kept[subject] = townerrand.remember_released(
+            kept.get(subject), self.HUB, clock.monotonic()
+        )
+        for hour in range(1, 7):
+            clock.tick(3600.0)
+            if deploys:
+                clock.restart(0.0)
+                kept = self._released(_memo_module(clock, store))
+                kept.restore()
+            if not townerrand._was_released(
+                self.HUB, kept.get(subject), clock.monotonic()
+            ):
+                return hour
+        return None
+
+    def test_a_deploy_an_hour_does_not_shorten_it(self):
+        self.assertEqual(4, self._hours_passed_over(deploys=False))
+        self.assertEqual(4, self._hours_passed_over(deploys=True))
+
+    def test_the_bridge_reads_it_back_at_start(self):
+        self.assertIn("asyncio.to_thread(_TOWN_ERRAND_RELEASED.restore)", SOURCE)
 
 
 class AStuckVendorTripKeepsItsTime(unittest.TestCase):
@@ -420,6 +470,7 @@ class Wiring(unittest.TestCase):
                 "attune_hold",
                 "still_hold",
                 "class_hold",
+                "errand_released",
                 "leader_stand",
             },
             set(kinds),

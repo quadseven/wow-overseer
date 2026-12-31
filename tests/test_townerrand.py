@@ -1133,7 +1133,9 @@ class TheAdapter(unittest.TestCase):
             info=lambda fmt, *a: said.append(fmt % a if a else fmt)
         )
         self.ns["_TOWN_ERRAND_RELEASED"] = {
-            ("Bork", "Grug"): [(dict(HUB), self.now - te.UNLANDED_RETRY_SECONDS - 1)]
+            te.released_key(["Grug", "Bork"]): [
+                (dict(HUB), self.now - te.UNLANDED_RETRY_SECONDS - 1)
+            ]
         }
         before = te.State(ended=self.now - te.UNLANDED_RETRY_SECONDS - 1, unlanded=True)
         state = asyncio.run(
@@ -1150,7 +1152,9 @@ class TheAdapter(unittest.TestCase):
 
     def test_a_gear_errand_goes_again_once_the_memory_has_expired(self):
         self.ns["_TOWN_ERRAND_RELEASED"] = {
-            ("Bork", "Grug"): [(dict(HUB), self.now - te.AIM_MEMORY_SECONDS - 1)]
+            te.released_key(["Grug", "Bork"]): [
+                (dict(HUB), self.now - te.AIM_MEMORY_SECONDS - 1)
+            ]
         }
         before = te.State(ended=self.now - te.UNLANDED_RETRY_SECONDS - 1, unlanded=True)
         state = asyncio.run(

@@ -140,6 +140,7 @@ class EnsureStoresResilience(unittest.TestCase):
                     _restore_bag_holds=mock.DEFAULT,
                     _restore_floor_whys=mock.DEFAULT,
                     _restore_vendor_counts=mock.DEFAULT,
+                    _TOWN_ERRAND_RELEASED=mock.DEFAULT,
                 ),
                 mock.patch.object(bridge.Bridge, "__init__", lambda self: None),
             ):
@@ -249,6 +250,7 @@ class EnsureStoresResilience(unittest.TestCase):
                 _restore_bag_holds=mock.DEFAULT,
                 _restore_floor_whys=mock.DEFAULT,
                 _restore_vendor_counts=mock.DEFAULT,
+                _TOWN_ERRAND_RELEASED=mock.DEFAULT,
             ),
             mock.patch.object(bridge.Bridge, "__init__", lambda self: None),
             mock.patch.object(bridge.log, "exception", lambda *a, **k: None),

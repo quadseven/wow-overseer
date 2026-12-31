@@ -799,6 +799,26 @@ def remember_released(released, hub: dict, now: float) -> list:
     return kept
 
 
+def released_key(names) -> str:
+    """The subject one family's released hubs are kept under."""
+    return "|".join(sorted(names))
+
+
+def released_memo(released, offset: float) -> list:
+    """`released` for the memo store, each time as wall time (`offset` is wall
+    time minus monotonic time), so a restart does not forget it (#4106)."""
+    return [[dict(hub), at + offset] for hub, at in released]
+
+
+def released_from_memo(value, offset: float) -> list:
+    return [(dict(hub), float(at) - offset) for hub, at in value]
+
+
+def released_clock(released) -> float:
+    """When the last hub was released."""
+    return max(at for _hub, at in released)
+
+
 def _planar(spot, other) -> float:
     """Yards between two {map_id, x, y} spots; inf on another map or unread."""
     try:
