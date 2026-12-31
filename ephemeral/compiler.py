@@ -63,6 +63,7 @@ class Compiler:
         self.plan = SeedPlan()
         self.positions = {}  # guid -> (map, zone, x, y, z, o)
         self.instances = {}  # alias -> (id, map)
+        self._group_guid = None
         self._item_guid = None
         self._freed = {}
         self._granted = {}
@@ -334,7 +335,12 @@ class Compiler:
             )
         if len(members) > _MAX_RAID:
             raise SeedError("a group holds at most 40")
-        gid = self.r.max_group_guid() + 1
+        # The plan is applied only once it is whole, so the database names the
+        # same highest number for every group: read it once and count on.
+        if self._group_guid is None:
+            self._group_guid = self.r.max_group_guid()
+        self._group_guid += 1
+        gid = self._group_guid
         guids = [m.guid for m in members]
         s = self.plan.statements
         s.append(self.b.delete("group_member", {"memberGuid": guids}))
