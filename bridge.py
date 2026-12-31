@@ -50060,6 +50060,14 @@ def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
     return _holder_full_banks_for_gear(holder)
 
 
+def _raiders_for(holder: str):
+    """The judge of who raids, for a raid seat; None for anybody else (#3731)."""
+    if holder not in seatbags._all_seat_names():
+        return None
+    raid = raidteams.seat_names()
+    return lambda names: tuple(n for n in names if n in raid)
+
+
 def _guild_open_crafts_for(holder: str) -> frozenset | None:
     """Item entries named by any open craft of `holder`'s guild, or None on read error."""
     cache = _plan_cache()
@@ -50525,6 +50533,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     lockbox_judge = globals().get("_is_seat_lockbox_sell")
     mana_rune_judge = globals().get("_is_mana_rune_sell")
     card_judge = globals().get("_is_seat_card_sell")
+    raiders_for = globals().get("_raiders_for")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -50555,6 +50564,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         seat_lockbox_sell=(lambda item: lockbox_judge(holder, item)) if lockbox_judge else None,
         mana_rune_sell=(lambda item: mana_rune_judge(holder, item)) if mana_rune_judge else None,
         seat_card_sell=(lambda item: card_judge(holder, item)) if card_judge else None,
+        raiders=raiders_for(holder) if raiders_for else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
