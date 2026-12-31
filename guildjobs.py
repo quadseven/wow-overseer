@@ -6349,6 +6349,24 @@ def seat_loop_first(m, kept, recent, cap):
     return None
 
 
+def _destroy_had_its_turn(name, recent) -> bool:
+    """Whether the seat's newest destroy that went through is newer than its
+    newest sale row.
+
+    THE TWO TAKE TURNS (#3731). The destroy rests 20 minutes, about as long as
+    one pass of the jobs takes, and a mage's conjured food or a warlock's shards
+    are there to destroy on every pass. As the top rung it took each turn, and
+    the seat stood with full bags and never walked to a vendor. A first destroy
+    still comes first: it costs no walk and frees a slot at once."""
+    age = {SEAT_DESTROY_ACTION: math.inf, SEAT_SELL_ACTION: math.inf}
+    for r in recent or ():
+        if r.name != name or r.action not in age:
+            continue
+        if r.action == SEAT_SELL_ACTION or r.status == "delivered":
+            age[r.action] = min(age[r.action], int(r.age_minutes))
+    return age[SEAT_DESTROY_ACTION] < age[SEAT_SELL_ACTION]
+
+
 def _seat_rungs(m, kept, recent, cap):
     """The seat's bag steps that are due and not cooling, first rung first."""
     rungs = []
@@ -6358,6 +6376,8 @@ def _seat_rungs(m, kept, recent, cap):
             (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap, recent)),
             (SEAT_BANK_ACTION, lambda: _seat_bank_step(m, cap)),
         ]
+        if _destroy_had_its_turn(m.name, recent):
+            rungs[0], rungs[1] = rungs[1], rungs[0]
     if m.banked_gifts and _can_go_to_town(m):
         rungs.append((SEAT_BANK_ACTION, lambda: _gift_fetch_step(m, cap)))
     if m.banked_herbs and _in_capital(m) and _can_go_to_town(m):
