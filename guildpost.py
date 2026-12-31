@@ -23,7 +23,8 @@ item, no gold, no cash on delivery.
 
 BOUNDED, like every guild pass: WALKS_PER_PASS receivers a pass, the ones with
 the most letters waiting first, TAKES_PER_VISIT takes each, never more than
-the free bag slots, never a letter still inside its delivery delay or one
+the free bag slots, for a raid seat only those above eight unless it waits for
+the piece (SEAT_KEEPS_FREE), never a letter still inside its delivery delay or one
 carrying cash on delivery.
 
 PURE MODULE: rows in, a plan and sentences out. No MySQL and no clock.
@@ -111,6 +112,14 @@ CLEAR_SOURCE = "guildpostclear"
 WALKS_PER_PASS = 3
 TAKES_PER_VISIT = 6
 
+# A seat of the forty keeps this many places free for the raid's loot (#3731):
+# it takes a parcel only into a place above them. What it waits for (`needed`),
+# a letter in its last three days and gold are taken as by everybody else, and
+# so is all of a box near the hundred letters the game stops at.
+SEAT_KEEPS_FREE = 8
+LAST_DAYS_SECONDS = 3 * 86400
+FULL_BOX = 80
+
 
 def _int(value, default=0) -> int:
     try:
@@ -130,6 +139,12 @@ class Letter:
     ready: bool = True
     # Copper on a letter of gold (item_guid 0), taken with `take-money`.
     money: int = 0
+    # Until the game returns or deletes the letter; None when unread.
+    seconds_left: int | None = None
+
+    @property
+    def runs_out(self) -> bool:
+        return self.seconds_left is not None and self.seconds_left <= LAST_DAYS_SECONDS
 
 
 def letter_from_row(row) -> Letter | None:
@@ -154,7 +169,9 @@ def letter_from_row(row) -> Letter | None:
     if item_guid == 0:
         return Letter(receiver, mail_id, 0, "%d copper" % money, ready, money)
     name = str(row.get("name") or "item %d" % item_guid)
-    return Letter(receiver, mail_id, item_guid, name, ready)
+    left = row.get("seconds_left")
+    left = None if left is None else _int(left)
+    return Letter(receiver, mail_id, item_guid, name, ready, seconds_left=left)
 
 
 @dataclass(frozen=True)
@@ -207,7 +224,17 @@ def _waiting_by_receiver(letters, roster) -> dict:
     return out
 
 
-def _visit_for(receiver, waiting, online, busy, free_slots):
+def _seat_items(items, room, needed) -> list:
+    """The parcels a raid seat takes with `room` free places, in order: what it
+    waits for and what runs out, then others while SEAT_KEEPS_FREE stay free."""
+    if room < 0 or len(items) >= FULL_BOX:
+        return items
+    first = [x for x in items if x.item_guid in needed or x.runs_out]
+    others = [x for x in items if not (x.item_guid in needed or x.runs_out)]
+    return first + others[: max(0, room - SEAT_KEEPS_FREE - len(first))]
+
+
+def _visit_for(receiver, waiting, online, busy, free_slots, seats, needed):
     """(Visit or None, note) for one receiver with letters waiting."""
     if receiver not in online:
         return None, ""
@@ -221,10 +248,17 @@ def _visit_for(receiver, waiting, online, busy, free_slots):
     items = sorted(
         (x for x in waiting if x.item_guid), key=lambda x: (x.mail_id, x.item_guid)
     )
+    if receiver in seats:
+        items = _seat_items(items, room, needed)
     chosen = (
         gold[:TAKES_PER_VISIT]
         + items[: max(0, min(limit, TAKES_PER_VISIT - len(gold)))]
     )
+    if not chosen and room > 0:
+        return None, "%s leaves %d letter(s) and keeps its bag slots" % (
+            receiver,
+            len(waiting),
+        )
     if not chosen:
         return None, "%s has %d letter(s) and no free bag slot" % (
             receiver,
@@ -243,6 +277,8 @@ def visits(
     sitting_out=frozenset(),
     held=frozenset(),
     died=frozenset(),
+    seats=frozenset(),
+    needed=frozenset(),
 ):
     """(visits, notes): which guild members walk to take out their post.
 
@@ -263,6 +299,9 @@ def visits(
     `died` holds the names whose last walk ended in a death on the road and who
     are no stronger since (died_names); they wait too, and are not walked the
     same road again (#2152).
+
+    `seats` holds the raid seats, which keep SEAT_KEEPS_FREE places free, and
+    `needed` the item guids a seat waits for (bridge._post_needed).
     """
     free_slots = free_slots or {}
     online, busy = set(online or ()), set(busy or ())
@@ -289,7 +328,7 @@ def visits(
             notes.append("%s waits: held by another verb" % receiver)
             continue
         visit, note = _visit_for(
-            receiver, by_receiver[receiver], online, busy, free_slots
+            receiver, by_receiver[receiver], online, busy, free_slots, seats, needed
         )
         if visit is not None:
             out.append(visit)
