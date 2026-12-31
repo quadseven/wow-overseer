@@ -200,6 +200,7 @@ class LiveCaller(unittest.IsolatedAsyncioTestCase):
             _job_leveling=lambda *args: None,
             _keep_class_plan=lambda *args: None,
             _fetch_bag_state=lambda *args: rows,
+            _fetch_backpack_used=lambda *args: {},
             _fetch_bag_vendors=lambda *args: offers,
         ):
             result = await bridge.Bridge._plan_guild_jobs(
@@ -238,6 +239,7 @@ class LiveCaller(unittest.IsolatedAsyncioTestCase):
         ]
         with (
             mock.patch.object(bridge, "_fetch_bag_state", return_value=rows) as read,
+            mock.patch.object(bridge, "_fetch_backpack_used", return_value={}),
             mock.patch.object(bridge, "_fetch_bag_vendors", return_value=offers),
         ):
             steps = await bridge.Bridge._job_bag_steps(
@@ -410,6 +412,7 @@ class TheBridgeReadsBagsForEveryRole(unittest.IsolatedAsyncioTestCase):
         ]
         with (
             mock.patch.object(bridge, "_fetch_bag_state", return_value=rows) as read,
+            mock.patch.object(bridge, "_fetch_backpack_used", return_value={}),
             mock.patch.object(bridge, "_fetch_bag_vendors", return_value=[]),
         ):
             steps = await bridge.Bridge._job_bag_steps(

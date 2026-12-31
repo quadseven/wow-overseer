@@ -29766,8 +29766,15 @@ class Bridge(discord.Client):
         # Every raid seat is read beside them, also one on another job: it may
         # get a bag, for `handovers` is asked with all of `seats`.
         names = list(chosen) + [m.name for m in seats if m.name not in chosen]
+        rows = await asyncio.to_thread(_fetch_bag_state, names)
+        try:
+            backpack_used = await asyncio.to_thread(_fetch_backpack_used, names)
+        except (OSError, pymysql.err.MySQLError) as exc:
+            log.warning("guild bags: the backpack read failed (%s); every "
+                        "backpack counts as full this pass", exc)
+            backpack_used = None
         containers = bag_upgrade.members_from_rows(
-            await asyncio.to_thread(_fetch_bag_state, names), names)
+            rows, names, backpack_used=backpack_used)
         vendors = {}
         for member in members:
             vendors[member.name] = bag_pressure.bag_vendors_from_rows(
@@ -29781,7 +29788,7 @@ class Bridge(discord.Client):
             posts = guildbags.handovers(
                 seats, containers, in_post, busy, recent, cap)
         # A seat's own bag step comes before the bags it hands on.
-        steps = {**posts, **steps}
+        steps = {**posts, **steps, **guildbags.wears(seats, containers, busy, recent)}
         # Why a seat without any bag still gets none is said uncapped (#3731).
         bagless = tuple(
             m.name + end for m in members if guildbags.without_a_bag(m)

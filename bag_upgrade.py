@@ -479,7 +479,11 @@ def _nameable_spares(member):
 
 
 def safe_self_equip_spares(member):
-    """Return (spare, displaced bag) pairs safe for the equip verb."""
+    """Return (spare, displaced bag) pairs safe for the equip verb.
+
+    The verb names an entry and the server takes the first carried copy of it,
+    so only that copy is offered, and not from inside the bag it would replace
+    (#3731)."""
     spares = _nameable_spares(member)
     if member.positions - len(member.worn) > 0:
         return [(bag, None) for bag in spares]
@@ -492,6 +496,7 @@ def safe_self_equip_spares(member):
         if bag.slots > size
         and bag.slots >= target.used
         and not (bag.inside and bag.inside == target.guid)
+        and _found_before(member, bag) is None
     ]
 
 
@@ -568,6 +573,11 @@ def move_out_spare(member):
 def _refusal_reason(member, bag, target):
     """Why the equip verb cannot put `bag` on in place of `target`."""
     if not (bag.inside and bag.inside == target.guid):
+        if bag.entry > 0 and bag.guid > 0:
+            return (
+                "another carried %s is found first, inside the bag it would "
+                "replace, and no free slot comes before that bag" % bag.name
+            )
         return "its item id was not read"
     if _room_ahead_of(member, target) and _found_before(member, bag):
         return (

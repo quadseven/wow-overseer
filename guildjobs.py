@@ -609,6 +609,9 @@ TRAIN_MIN_LEVEL = 5
 # A member is at its field or its door within these many yards. The field is
 # where it gathers, so it is left there while it stays inside; the door is a
 # stone it farms around.
+# PUTTING ON A CARRIED BAG IS ONE ORDER AND NO WALK (#3731): it takes none of
+# the STEPS_PER_GUILD that the guild's walks share. The cap bounds the rows.
+WEAR_STEPS_PER_GUILD = 20
 FIELD_REACH = 400.0
 DOOR_REACH = 500.0
 ON_CALL_REACH = 20.0
@@ -7631,6 +7634,7 @@ def _plan_counters():
         key: {}
         for key in (
             "jobs",
+            "wear",
             "gear",
             "train",
             "profession",
@@ -9336,7 +9340,8 @@ def _allowance(step, counters, per_guild, looping=None):
     ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing),
     FLIGHTPOINT_STEPS_PER_GUILD for the walks to Thorium Point, and
     SEAT_SELL_STEPS_PER_GUILD for a raid seat's sale, and
-    SEAT_BAG_STEPS_PER_GUILD for the rest of its bag loop. A hearth or
+    SEAT_BAG_STEPS_PER_GUILD for the rest of its bag loop, and
+    WEAR_STEPS_PER_GUILD for a carried bag that is put on. A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
     loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's. A crossing
     given one of the realm's counted slots is started against none (_Boats)."""
@@ -9355,6 +9360,8 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters[_bag_turn(step)], SEAT_SELL_STEPS_PER_GUILD
     if step.action in SEAT_BAG_ACTIONS:
         return counters[_bag_turn(step)], SEAT_BAG_STEPS_PER_GUILD
+    if step.action == BAG_ACTION and not step.walk and step.rows[0].kind == "bot":
+        return counters["wear"], WEAR_STEPS_PER_GUILD
     if step.action == HONOR_POTION_ACTION:
         return counters["honorpotion"], HONOR_POTION_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
