@@ -202,6 +202,11 @@ class Compiler:
                     self.plan.notes.append(
                         f"{m.name} is not on the roster: added as a family of one so it logs in"
                     )
+                    self.plan.statements.append(self.b.login_hold(m.name))
+                    self.plan.notes.append(
+                        f"{m.name} is held from the family passes (campaign queue, council, "
+                        "activity, level route): live it is in no family"
+                    )
                 elif not enabled:
                     raise SeedError(
                         f"{m.name} has a disabled roster row, so the world never logs it in"

@@ -274,8 +274,13 @@ Lessons from the runs so far:
   `Overseer.HeadlessRoster` in both arms, and the seed gives one who has no
   roster row a family-of-one row (`Builder.roster_login` in `ephemeral/sqlgen.py`:
   family set to its own name, not a lead, job `rest`). The module then logs it in
-  as a headless bot, and a fidelity delta names it. That row makes the character
-  a roster member for the run, so `quest_aim` and the `roster` act reach it. A
+  as a headless bot, and a fidelity delta names it. The seed also gives it an
+  operator hold (`Builder.login_hold`, `operatorhold.py`) in both arms: the
+  bridge reads the row as a family, and its campaign queue took the character's
+  quest aim and job for a dungeon. The hold covers the queue, the council, the
+  activity choice and the level route, not the farm, craft, bag or town passes.
+  That row makes the character a roster member for the run, so `quest_aim` and
+  the `roster` act reach it. A
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
