@@ -980,8 +980,10 @@ be tried only after its roll. A decree can name one that the realm does not run 
   number. An image without them, or two images of two builds, is refused
   ([candidate](../ephemeral/candidate.py)). `--treatment-pin` is refused beside it.
 - The treatment arm plays the candidate, its database image brings the copy up to date.
-  The control arm is chosen as ever. The settings are the realm's of today: a setting that
-  comes with the roll belongs into `world.config`.
+  The control arm of `--control auto` is the build the realm runs, when that lacks the fix,
+  its images still resolve and the world has no bridge; else it is chosen from the history
+  as ever. The settings are the realm's of today: a setting that comes with the roll
+  belongs into `world.config`.
 - The result says "CANDIDATE, NOT THE REALM'S" in its first line. Whatever the outcome,
   no box is ticked, no label changes and no issue closes: a build that was not live is no
   proof about the realm.
