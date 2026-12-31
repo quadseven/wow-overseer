@@ -979,7 +979,7 @@ def attune_holds(
 # attunement's is (attune_holds): at most SELL_HOLD_SECONDS, and again no sooner
 # than SELL_HOLD_EVERY_SECONDS after that hold began, so a seat that reaches no
 # vendor still gets its runs. A seat no longer due loses its clock.
-SELL_HOLD_SECONDS = 90 * 60
+SELL_HOLD_SECONDS = 45 * 60
 SELL_HOLD_EVERY_SECONDS = 3 * 3600
 
 
