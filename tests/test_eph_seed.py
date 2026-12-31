@@ -1715,6 +1715,54 @@ class CompileTest(unittest.TestCase):
             [s for s in sql_of(compile_(d)) if "overseer_operator_hold" in s]
         )
 
+    def farm_holds(self, *orders):
+        d = doc()
+        d["cast"] = [
+            {"who": "family:zug", "set": {"alive": True}},
+            {"who": "Zork", "set": {"alive": True}},
+        ]
+        d["act"] = [
+            {"at": "0s", "roster": {"who": who, "job": job}} for who, job in orders
+        ]
+        plan = compile_(d)
+        return plan, [s for s in sql_of(plan) if "overseer_operator_hold" in s]
+
+    def test_a_family_ordered_to_farm_is_held_from_its_own_campaign_queue(self):
+        """Its queue hearthed it to a town within minutes, so nobody mined (#2466)."""
+        for job in ("farm:mining", "farm:785", "farm"):
+            with self.subTest(job=job):
+                plan, holds = self.farm_holds(("family:zug", job), ("Zork", "quest"))
+                self.assertEqual(
+                    holds,
+                    [
+                        "REPLACE INTO `acore_characters`.`overseer_operator_hold` "
+                        "(`family`, `reason`, `source`) VALUES ('zug', "
+                        "'ephemeral farm order', 'ephemeral seed')"
+                    ],
+                )
+                self.assertTrue(verify_statement(holds[0], SCHEMA))
+                self.assertTrue(any("family zug is held" in n for n in plan.notes))
+
+    def test_one_family_ordered_to_farm_twice_is_held_once(self):
+        _, holds = self.farm_holds(
+            ("family:zug", "farm:mining"), ("cast[0]", "farm:785")
+        )
+        self.assertEqual(len(holds), 1)
+
+    def test_a_family_named_by_its_place_in_the_cast_is_held_too(self):
+        _, holds = self.farm_holds(("cast[0]", "farm:mining"))
+        self.assertEqual(len(holds), 1)
+
+    def test_any_other_order_leaves_the_family_its_queue(self):
+        for job in ("dungeon:blackrock-depths", "raid:moltencore", "quest"):
+            with self.subTest(job=job):
+                self.assertEqual(self.farm_holds(("family:zug", job))[1], [])
+
+    def test_the_farm_hold_stops_the_queue_and_not_the_farm_pass(self):
+        hold = operatorhold.read([{"family": "zug", "reason": "x", "live": 1}])
+        self.assertIsNotNone(operatorhold.held(hold, "Zug", "queue"))
+        self.assertIsNone(operatorhold.held(hold, "Zug", "farm"))
+
     def test_a_family_member_or_selector_adds_no_roster_row(self):
         d = doc()
         d["cast"] = [

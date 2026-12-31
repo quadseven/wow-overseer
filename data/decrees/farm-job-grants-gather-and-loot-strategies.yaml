@@ -16,6 +16,8 @@
 # Scope: a Mining value above the seeded 5 for at least one member at the end. The strategies themselves
 # are in the bot's memory, not a table, so the skill number is the evidence, as the ticket's box says.
 # Fix: wow-overseer pull 3606.
+# Run again once the seed holds the farming family (docs/EPHEMERAL.md): before it the family's own campaign
+# queue sent it to a town for its next dungeon, so an earlier verdict does not judge the fix.
 decree: v1
 id: farm-job-grants-gather-and-loot-strategies
 proves:
