@@ -17,6 +17,7 @@ from test_campaign_queue import _load
 from test_jev_items import FakeJev
 
 import jev  # noqa: E402
+import jev_family_intent  # noqa: E402
 import jev_items  # noqa: E402
 import jev_movement as jm  # noqa: E402
 import jevview  # noqa: E402
@@ -244,6 +245,62 @@ class WhatIsOffered(unittest.TestCase):
         )
         self.assertEqual(jm.DROP_ERRAND, j.heuristic)
         self.assertEqual(jm.DROP_ERRAND, j.carried_out)
+
+
+class ALeaderHeldByOrderIsNotStuck(unittest.TestCase):
+    """The module holds a leader still for up to twenty minutes while a member
+    walks back. Its trail then reads zero yards with a goal unreached, which is
+    the shape of a stuck leader and is not one: the walk must stay his (#4714).
+    """
+
+    AIM = "at:1:-7700.0,-2873.7,9.7"
+    NEAR = (-6912.0, -2874.0, 9.7)
+
+    def held(self, verdict=sit.STUCK, **book):
+        intent = {
+            "current_kind": "regroup",
+            "current_owner": "regroup",
+            "current_target": "Og",
+            "current_for": 197,
+            "module_age": 3,
+        }
+        intent.update(book)
+        w = where(bork=self.NEAR, travel=self.AIM)
+        self.assertEqual(sit.STUCK, w.lead_progress.verdict)
+        w = dataclasses.replace(
+            w,
+            intent=intent,
+            progress=dict(w.progress, Grug=verdict),
+            lead_progress=dataclasses.replace(w.lead_progress, verdict=verdict),
+        )
+        return facts(w, errand=self.AIM, claimant="attunement")
+
+    def test_it_keeps_its_walk_and_nobody_is_asked(self):
+        for verdict in (sit.STUCK, sit.CIRCLING):
+            with self.subTest(verdict=verdict):
+                f = self.held(verdict)
+                self.assertEqual("", jm.trouble(f))
+                self.assertEqual(jm.CARRY_ON, jm.heuristic(f)[0])
+
+    def test_a_leader_that_should_be_walking_is_still_stuck(self):
+        for kind in ("errand", "quest", "none", None):
+            with self.subTest(kind=kind):
+                f = self.held(current_kind=kind)
+                self.assertIn("the leader is stuck", jm.trouble(f))
+                self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
+
+    def test_a_book_gone_quiet_proves_no_hold(self):
+        for age in (jev_family_intent.FRESH_SECONDS + 1, None):
+            with self.subTest(age=age):
+                f = self.held(module_age=age)
+                self.assertIn("the leader is stuck", jm.trouble(f))
+                self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
+
+    def test_repeat_deaths_end_the_walk_of_a_held_leader_too(self):
+        f = self.held()
+        w = dataclasses.replace(f.where, deaths={"count": jm.DYING_DEATHS})
+        f = facts(w, binds={}, errand=self.AIM, claimant="attunement")
+        self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
 
 
 class ShadowByDefault(unittest.TestCase):
