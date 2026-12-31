@@ -16387,6 +16387,16 @@ def hearth_asks_again(command) -> bool:
     return str(command or "").strip() in ("recall", "use")
 
 
+# A MEMBER WHOSE FEET DO NOT STOP HAS NO GAP TO WAIT FOR (#3844): after this many
+# "moving" in a row the asking ends, and the next pass asks again.
+MOVING_IN_A_ROW = 3
+
+
+def moving_run(count: int, detail) -> int:
+    """`count` with this answer: one more "moving" in a row, or none."""
+    return count + 1 if "is moving" in str(detail or "") else 0
+
+
 def is_recall_row(command) -> bool:
     """Whether a corps row is the stranded knight's `hearth recall`."""
     return str(command or "").strip() == "recall"

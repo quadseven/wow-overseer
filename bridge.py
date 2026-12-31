@@ -30221,7 +30221,8 @@ class Bridge(discord.Client):
         """Write a hearth row (a stranded knight's `recall`, a member's `use`)
         and ask again every guildjobs.RECALL_ASK_SECONDS while the answer says the next moment may
         change it (a fight, a move, a cast that never started); True when it
-        went home."""
+        went home. A `use` ends after guildjobs.MOVING_IN_A_ROW moves in a row."""
+        moving = 0
         for attempt in range(1, guildjobs.RECALL_ATTEMPTS + 1):
             row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
             if not row_id:
@@ -30235,6 +30236,9 @@ class Bridge(discord.Client):
             if status in ("applied", "delivered"):
                 return True
             if not guildjobs.recall_again(status, detail):
+                return False
+            moving = guildjobs.moving_run(moving, detail)
+            if moving >= guildjobs.MOVING_IN_A_ROW and not guildjobs.is_recall_row(row.command):
                 return False
             await asyncio.sleep(guildjobs.RECALL_ASK_SECONDS)
         return False
