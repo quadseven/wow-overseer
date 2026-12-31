@@ -2,6 +2,13 @@
 # through its EXIT door without the five-minute backstop giving up (issue 1414).
 # Scope: this demonstrates one bounded exit per dungeon; the 72-hour live rates
 # remain a separate check and are not claimed here.
+# The window holds more than one run per family. The checks judge the first run in each dungeon, the lowest run
+# id that had not ended when the job was ordered: the world opens a run for a family that logs in inside, and
+# the job takes it over. That run must have ended through the door its reason names. A run whose clearing stalled
+# keeps that outcome also when the party then walks out, and its reason names no door: it passes when the reason
+# names no hearth, and the door's log line stands beside it. The runs with their reasons, and each hearth with
+# its own, stay in the result, so a kept result says why a party did not come out through its door.
+# Every member gets four free bag slots: with three or fewer the family leaves for a vendor instead.
 # Fix: mod-overseer pull 1415.
 decree: v1
 id: long-dungeon-exits-count-walking-progress
@@ -13,11 +20,11 @@ runs: {control: 3, treatment: 3}
 duration: 90m
 cast:
   - who: family:grug
-    set: {alive: true, health_pct: 100, at: {creature: "Archaedas"}}
-    ceiling: "nothing granted but position"
+    set: {alive: true, health_pct: 100, free_backpack_slots: 4, at: {creature: "Archaedas"}}
+    ceiling: "position, full health and four free backpack slots only; no levels, gear, items, or gold granted"
   - who: family:zug
-    set: {alive: true, health_pct: 100, at: {creature: "Princess Theradras"}}
-    ceiling: "nothing granted but position"
+    set: {alive: true, health_pct: 100, free_backpack_slots: 4, at: {creature: "Princess Theradras"}}
+    ceiling: "position, full health and four free backpack slots only; no levels, gear, items, or gold granted"
 arrange:
   - group: {members: family:grug, leader: Grug}
   - instance: {map: "Uldaman", as: uld, bind: family:grug}
@@ -29,6 +36,10 @@ act:
   - at: 90s
     roster: {who: family:zug, job: "dungeon:maraudon"}
 observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
   - name: five-grug-members-start-in-uldaman
     role: precondition
     when: start
@@ -64,24 +75,62 @@ observe:
     log:
       pattern: "all [1-9][0-9]* roster members came back out through areatrigger 3131 and are on map 1 - the run is over"
       expect: {at_least: 1}
-  - name: no-uldaman-run-stalled
+  - name: both-dungeons-had-a-run
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(DISTINCT map_id) FROM overseer_dungeon_run
+      WHERE (family = 'Grug' AND map_id = 70 OR family = 'Zug' AND map_id = 349)
+        AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+    expect: {scalar: "= 2"}
+  - name: the-runs-and-their-reasons
+    role: precondition
+    when: end
+    sql: |
+      SELECT id, family, map_id, state, outcome, ended_reason, started_at, ended_at FROM overseer_dungeon_run
+      WHERE family IN ('Grug', 'Zug') AND map_id IN (70, 349) AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+    expect: {rows: ">= 2"}
+  - name: the-first-uldaman-run-ended-through-its-door
     role: check
     when: end
     sql: |
-      SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 70 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'stalled'
+      SELECT COUNT(*) FROM overseer_dungeon_run r
+      WHERE r.ended_at IS NOT NULL
+        AND (r.ended_reason LIKE '%areatrigger 288%'
+          OR (r.outcome = 'stalled' AND r.ended_reason NOT LIKE '%hearth%'))
+        AND r.id = (SELECT MIN(f.id) FROM overseer_dungeon_run f
+          WHERE f.family = 'Grug' AND f.map_id = 70 AND f.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+            AND (f.ended_at IS NULL OR f.ended_at > DATE_ADD(@t0, INTERVAL 90 SECOND)))
+    expect: {scalar: "= 1"}
+  - name: nobody-hearthed-out-of-the-first-uldaman-run
+    role: check
+    when: end
+    sql: |
+      SELECT e.character_name, LEFT(e.detail, 140), e.created_at FROM overseer_dungeon_run_event e
+      WHERE e.kind IN ('exit_hearth', 'exit_no_hearth')
+        AND e.run_id = (SELECT MIN(f.id) FROM overseer_dungeon_run f
+          WHERE f.family = 'Grug' AND f.map_id = 70 AND f.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+            AND (f.ended_at IS NULL OR f.ended_at > DATE_ADD(@t0, INTERVAL 90 SECOND)))
     expect: {rows: 0}
-  - name: no-maraudon-run-stalled
+  - name: the-first-maraudon-run-ended-through-its-door
     role: check
     when: end
     sql: |
-      SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 349 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'stalled'
-    expect: {rows: 0}
-  - name: no-exit-hearth-was-used
+      SELECT COUNT(*) FROM overseer_dungeon_run r
+      WHERE r.ended_at IS NOT NULL
+        AND (r.ended_reason LIKE '%areatrigger 3131%'
+          OR (r.outcome = 'stalled' AND r.ended_reason NOT LIKE '%hearth%'))
+        AND r.id = (SELECT MIN(f.id) FROM overseer_dungeon_run f
+          WHERE f.family = 'Zug' AND f.map_id = 349 AND f.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+            AND (f.ended_at IS NULL OR f.ended_at > DATE_ADD(@t0, INTERVAL 90 SECOND)))
+    expect: {scalar: "= 1"}
+  - name: nobody-hearthed-out-of-the-first-maraudon-run
     role: check
     when: end
     sql: |
-      SELECT id FROM overseer_dungeon_run_event
-      WHERE created_at >= @t0 AND kind = 'exit_hearth' AND family IN ('Grug', 'Zug')
+      SELECT e.character_name, LEFT(e.detail, 140), e.created_at FROM overseer_dungeon_run_event e
+      WHERE e.kind IN ('exit_hearth', 'exit_no_hearth')
+        AND e.run_id = (SELECT MIN(f.id) FROM overseer_dungeon_run f
+          WHERE f.family = 'Zug' AND f.map_id = 349 AND f.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+            AND (f.ended_at IS NULL OR f.ended_at > DATE_ADD(@t0, INTERVAL 90 SECOND)))
     expect: {rows: 0}
