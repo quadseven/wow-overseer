@@ -17,6 +17,7 @@ from test_campaign_queue import _load
 from test_jev_items import FakeJev
 
 import jev  # noqa: E402
+import jev_family_intent  # noqa: E402
 import jev_items  # noqa: E402
 import jev_movement as jm  # noqa: E402
 import jevview  # noqa: E402
@@ -244,6 +245,62 @@ class WhatIsOffered(unittest.TestCase):
         )
         self.assertEqual(jm.DROP_ERRAND, j.heuristic)
         self.assertEqual(jm.DROP_ERRAND, j.carried_out)
+
+
+class ALeaderHeldByOrderIsNotStuck(unittest.TestCase):
+    """The module holds a leader still for up to twenty minutes while a member
+    walks back. Its trail then reads zero yards with a goal unreached, which is
+    the shape of a stuck leader and is not one: the walk must stay his (#4714).
+    """
+
+    AIM = "at:1:-7700.0,-2873.7,9.7"
+    NEAR = (-6912.0, -2874.0, 9.7)
+
+    def held(self, verdict=sit.STUCK, **book):
+        intent = {
+            "current_kind": "regroup",
+            "current_owner": "regroup",
+            "current_target": "Og",
+            "current_for": 197,
+            "module_age": 3,
+        }
+        intent.update(book)
+        w = where(bork=self.NEAR, travel=self.AIM)
+        self.assertEqual(sit.STUCK, w.lead_progress.verdict)
+        w = dataclasses.replace(
+            w,
+            intent=intent,
+            progress=dict(w.progress, Grug=verdict),
+            lead_progress=dataclasses.replace(w.lead_progress, verdict=verdict),
+        )
+        return facts(w, errand=self.AIM, claimant="attunement")
+
+    def test_it_keeps_its_walk_and_nobody_is_asked(self):
+        for verdict in (sit.STUCK, sit.CIRCLING):
+            with self.subTest(verdict=verdict):
+                f = self.held(verdict)
+                self.assertEqual("", jm.trouble(f))
+                self.assertEqual(jm.CARRY_ON, jm.heuristic(f)[0])
+
+    def test_a_leader_that_should_be_walking_is_still_stuck(self):
+        for kind in ("errand", "quest", "none", None):
+            with self.subTest(kind=kind):
+                f = self.held(current_kind=kind)
+                self.assertIn("the leader is stuck", jm.trouble(f))
+                self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
+
+    def test_a_book_gone_quiet_proves_no_hold(self):
+        for age in (jev_family_intent.FRESH_SECONDS + 1, None):
+            with self.subTest(age=age):
+                f = self.held(module_age=age)
+                self.assertIn("the leader is stuck", jm.trouble(f))
+                self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
+
+    def test_repeat_deaths_end_the_walk_of_a_held_leader_too(self):
+        f = self.held()
+        w = dataclasses.replace(f.where, deaths={"count": jm.DYING_DEATHS})
+        f = facts(w, binds={}, errand=self.AIM, claimant="attunement")
+        self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
 
 
 class ShadowByDefault(unittest.TestCase):
@@ -484,6 +541,20 @@ class TheLeaderBeneathTheGround(unittest.TestCase):
             NAMES, "Grug", rows, tr, 210.0, leader_travel="", death_rows=[]
         )
 
+    def waiting_at_lothos(self):
+        """The leader has arrived and waits; the four are on the road to him,
+        38 yards away on the map, 75 yards higher and 500 yards behind."""
+        rows = [snap("Grug", -7509.0, -1040.0, 181.0)]
+        rows += [snap(n, -7547.0 + i, -1029.0, 256.0) for i, n in enumerate(NAMES[1:])]
+        tr = sit.Tracker()
+        for i in range(8):
+            for r in rows:
+                at = sit.Point(r["map_id"], r["pos_x"], r["pos_y"], r["pos_z"])
+                tr.record(r["name"], at, i * 30.0)
+        return sit.build(
+            NAMES, "Grug", rows, tr, 210.0, leader_travel="", death_rows=[]
+        )
+
     def test_a_leader_far_below_the_members_beside_it_may_hearth(self):
         f = facts(self.under())
         self.assertEqual("Grug", jm.beneath(f))
@@ -543,7 +614,9 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
     """#2144: Uzza was inside Razorfen Downs on a guild run while the Zug leader
     stood under the Tirisfal ground; the movement pass skipped the family."""
 
-    def run_pass(self, w, family_mid_run, leader_mid_run=False):
+    def run_pass(
+        self, w, family_mid_run, leader_mid_run=False, job="quest", picked=None
+    ):
         written = []
         recorded = []
 
@@ -560,20 +633,21 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
             written.append(judgment.carried_out)
 
         ns = _load(
-            ["_movement_for", "_leader_stand_facts"],
+            ["_movement_due", "_movement_for", "_leader_stand_facts"],
             {
                 "asyncio": asyncio,
                 "time": __import__("time"),
                 "jev_movement": jm,
                 "campaignqueue": __import__("campaignqueue"),
                 "jobs": __import__("jobs"),
+                "raidrun": __import__("raidrun"),
+                "_raid_picked": lambda: picked or {},
                 "_staging_phase": lambda leader: "",
                 "_leader_walk_ends": lambda leader: [],
             },
         )
         me = types.SimpleNamespace(
             _movement_seen={},
-            _movement_due=lambda key, job, now: True,
             _mid_run=mid_run,
             _movement_facts=facts_of,
             _movement_record=record,
@@ -581,7 +655,8 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
             _travel_slot_of=lambda key: None,
             _jev=jev.Client("k", transport=FakeJev()),
         )
-        fam = {"names": list(NAMES), "leader": {"name": "Grug", "job": "quest"}}
+        fam = {"names": list(NAMES), "leader": {"name": "Grug", "job": job}}
+        me._movement_due = types.MethodType(ns["_movement_due"], me)
         asyncio.run(ns["_movement_for"](me, "k", fam, jm.policy(ACT)))
         return written, recorded
 
@@ -598,6 +673,38 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
         w = TheLeaderBeneathTheGround().under()
         written, recorded = self.run_pass(w, family_mid_run=True, leader_mid_run=True)
         self.assertEqual(([], []), (written, recorded))
+
+    def test_two_deaths_do_not_send_a_raids_family_home_from_the_door(self):
+        w = where(bork=(-6912.0, -2874.0, 9.7), deaths=DYING)
+        written, _ = self.run_pass(w, family_mid_run=False)
+        self.assertEqual([jm.HEARTH_FAMILY], written, "a questing family goes home")
+        for job in ("raid:moltencore", "raid:ubrs"):
+            with self.subTest(job=job):
+                written, recorded = self.run_pass(w, family_mid_run=False, job=job)
+                self.assertEqual(([], []), (written, recorded))
+
+    def test_a_leader_waiting_in_his_own_familys_muster_stays(self):
+        w = TheLeaderBeneathTheGround().waiting_at_lothos()
+        names = frozenset(NAMES)
+        passed = self.run_pass(
+            w, family_mid_run=False, job="farm", picked={"k": ("moltencore", names)}
+        )
+        self.assertEqual(([], []), passed)
+        for picked in ({"other": ("moltencore", names)}, {"k": ("ubrs", names)}):
+            with self.subTest(picked=picked):
+                written, _ = self.run_pass(
+                    w, family_mid_run=False, job="farm", picked=picked
+                )
+                self.assertEqual([jm.HEARTH_LEADER], written)
+
+    def test_a_raids_leader_below_the_road_his_family_is_on_stays(self):
+        w = TheLeaderBeneathTheGround().waiting_at_lothos()
+        written, _ = self.run_pass(w, family_mid_run=False)
+        self.assertEqual([jm.HEARTH_LEADER], written, "a questing leader is rescued")
+        for job in ("raid:moltencore", "raid:ubrs"):
+            with self.subTest(job=job):
+                written, recorded = self.run_pass(w, family_mid_run=False, job=job)
+                self.assertEqual(([], []), (written, recorded))
 
 
 class TheBridge(unittest.TestCase):

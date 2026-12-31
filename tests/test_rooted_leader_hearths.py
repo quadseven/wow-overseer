@@ -216,6 +216,8 @@ class Realm:
                     exception=self.fail,
                 ),
                 "_fetch_queue_roster": self.roster,
+                "_raid_picked": lambda: {},
+                "raidrun": __import__("raidrun"),
                 "_movement_reads": self.reads,
                 "_staging_phase": lambda leader: self.staging,
                 "_insert_jev_judgment": lambda judgment: None,
