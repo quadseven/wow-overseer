@@ -43,7 +43,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 189 AND started_at >= @t0 AND portal_keyword = 'scarlet-library'
+      WHERE family = 'Grug' AND map_id = 189 AND started_at >= @t0 AND portal_keyword = 'scarlet-library'
     expect: {scalar: ">= 1"}
   - name: library-boss-credited
     role: precondition
@@ -63,5 +63,5 @@ observe:
     when: end
     sql: |
       SELECT id, portal_keyword FROM overseer_dungeon_run
-      WHERE map_id = 189 AND started_at >= @t0 AND portal_keyword IN ('scarlet-armory', 'scarlet-cathedral')
+      WHERE family = 'Grug' AND map_id = 189 AND started_at >= @t0 AND portal_keyword IN ('scarlet-armory', 'scarlet-cathedral')
     expect: {rows: ">= 1"}

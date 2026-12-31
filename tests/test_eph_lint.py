@@ -303,6 +303,22 @@ class CoordinatesTest(unittest.TestCase):
         d["observe"][1]["sql"] = "SELECT guid FROM characters WHERE position_z < -100"
         self.assertIn("coordinates", rules(d))
 
+    def test_an_entry_condition_on_dungeon_runs_names_its_family(self):
+        d = doc()
+        run = "SELECT COUNT(*) FROM overseer_dungeon_run WHERE {}map_id = 230 AND started_at >= @t0"
+        d["observe"][0]["sql"] = run.format("")
+        self.assertIn("family", rules(d))
+        for named in ("family = 'Grug' AND ", "leader_name = 'Grug' AND "):
+            d["observe"][0]["sql"] = run.format(named)
+            self.assertNotIn("family", rules(d), named)
+
+    def test_a_check_may_forbid_a_run_of_any_family(self):
+        d = doc()
+        d["observe"][1]["sql"] = (
+            "SELECT id FROM overseer_dungeon_run WHERE map_id = 230 AND started_at >= @t0"
+        )
+        self.assertNotIn("family", rules(d))
+
     def test_anchor_forms_are_accepted(self):
         for anchor in (
             {"creature": "Some Creature"},

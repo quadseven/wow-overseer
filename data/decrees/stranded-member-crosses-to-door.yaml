@@ -50,5 +50,5 @@ observe:
     role: check
     when: end
     sql: |
-      SELECT id FROM overseer_dungeon_run WHERE map_id = 230 AND started_at >= @t0 AND outcome IN ('stalled', 'split_failed')
+      SELECT id FROM overseer_dungeon_run WHERE (family = 'Zug' OR family = '') AND map_id = 230 AND started_at >= @t0 AND outcome IN ('stalled', 'split_failed')
     expect: {rows: 0}

@@ -37,7 +37,7 @@ observe:
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM overseer_dungeon_run WHERE map_id = 70 AND started_at >= @t0
+      SELECT COUNT(*) FROM overseer_dungeon_run WHERE family = 'Grug' AND map_id = 70 AND started_at >= @t0
     expect: {scalar: ">= 1"}
   - name: family-was-not-sent-home-across-the-sea
     role: check

@@ -192,7 +192,7 @@ class DeathTimeTest(unittest.TestCase):
             CREATE TABLE acore_world.instance_encounters (creditEntry, creditType);
             CREATE TABLE creature_respawn (guid, respawnTime, mapId, instanceId);
             CREATE TABLE overseer_death (id, character_name, character_guid, killer_entry, created_at);
-            CREATE TABLE overseer_dungeon_run (id, map_id, started_at, ended_at);
+            CREATE TABLE overseer_dungeon_run (id, map_id, started_at, ended_at, family, leader_name, outcome);
             CREATE TABLE overseer_dungeon_run_event (id, run_id, family, kind, detail, created_at);
         """)
 
@@ -232,13 +232,40 @@ class DeathTimeTest(unittest.TestCase):
             with self.subTest(opened=opened):
                 self.db.execute("DELETE FROM overseer_dungeon_run")
                 self.db.execute(
-                    "INSERT INTO overseer_dungeon_run VALUES (1, 230, ?, NULL)",
+                    "INSERT INTO overseer_dungeon_run VALUES (1, 230, ?, NULL, 'Grug', 'Grug', '')",
                     (self.at(opened),),
                 )
                 self.assertEqual(
                     self.ask("brd-ale-run-rested-party", "run-opened-in-brd"),
                     [(count,)],
                 )
+
+    def test_a_run_of_another_family_does_not_open_the_scene(self):
+        self.db.execute("DELETE FROM overseer_dungeon_run")
+        self.db.execute(
+            "INSERT INTO overseer_dungeon_run VALUES (1, 230, ?, NULL, 'Jug', 'Jug', '')",
+            (self.at(5),),
+        )
+        for did in ("brd-ale-run-rested-party", "brd-core-fragment-chest"):
+            self.assertEqual(self.ask(did, "run-opened-in-brd"), [(0,)], did)
+
+    def test_a_forbidden_end_is_seen_in_a_run_written_without_its_family(self):
+        # A run that fails before the door has no family, and any member may lead it.
+        for family, leader, count in (
+            ("", "Bork", 1),
+            ("Grug", "Og", 1),
+            ("Jug", "Jork", 0),
+        ):
+            with self.subTest(family=family, leader=leader):
+                self.db.execute("DELETE FROM overseer_dungeon_run")
+                self.db.execute(
+                    "INSERT INTO overseer_dungeon_run VALUES (1, 230, ?, NULL, ?, ?, 'stalled')",
+                    (self.at(5), family, leader),
+                )
+                rows = self.ask(
+                    "brd-paladin-without-redemption", "no-run-closed-stalled"
+                )
+                self.assertEqual(len(rows), count)
 
     def guardian_deaths(self, seconds):
         self.db.execute("DELETE FROM overseer_death")
@@ -265,7 +292,7 @@ class DeathTimeTest(unittest.TestCase):
 
     def run_with_skip(self, skipped, ended=None):
         self.db.execute(
-            "INSERT INTO overseer_dungeon_run VALUES (3, 229, ?, ?)",
+            "INSERT INTO overseer_dungeon_run VALUES (3, 229, ?, ?, 'Grug', 'Grug', '')",
             (self.at(10), None if ended is None else self.at(ended)),
         )
         self.db.execute(
