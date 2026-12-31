@@ -485,6 +485,10 @@ def _functions(*names):
 class Slot:
     def __init__(self):
         self.reserved = []
+        self.back = []
+
+    def handed_back(self, aim):
+        self.back.append(aim)
 
     def reserve(self, claimant, now, why):
         self.reserved.append(claimant)

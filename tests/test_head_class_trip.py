@@ -40,11 +40,13 @@ def realm(
     jobs="quest",
     source="overseer:spire",
     seated=(),
+    clocks=None,
 ):
     """The bridge with its reads replaced; yields what it wrote: the memo rows, the
     job orders and the hearthstone orders."""
-    rows = dict(memos or {})
-    out = types.SimpleNamespace(rows=rows, jobs=[], stones=[])
+    rows, clocks = dict(memos or {}), dict(clocks or {})
+    kept = {headtrip.KIND: rows, headtrip.KIND_HELD: clocks}
+    out = types.SimpleNamespace(rows=rows, clocks=clocks, jobs=[], stones=[])
     roster = [{"name": n, "family": "Zug", "job": jobs} for n in ("Zug", "Zork")]
     answers = {
         headtrip.LAST_RUN_SQL: [{"leader_name": "Zug", "idle": 60}],
@@ -56,14 +58,17 @@ def realm(
     cur.fetchall.side_effect = lambda: answers.get(cur.execute.call_args.args[0], queue)
 
     def upsert(kind, subject, value, since, _expires):
-        assert kind == headtrip.KIND
-        rows[subject] = (value, since)
+        assert kind in (headtrip.KIND, headtrip.KIND_HELD)
+        kept[kind][subject] = (value, since)
 
     with (
         mock.patch.object(bridge, "_HEAD_TRIPS", None),
+        mock.patch.object(bridge, "_HEAD_TRIP_DUE", {}),
+        mock.patch.object(bridge, "_HEAD_TRIP_HELD", None),
+        mock.patch.object(bridge, "_SAID", {}),
         mock.patch.object(bridge, "_connect", return_value=conn),
         mock.patch.object(bridge, "_fetch_queue_roster", return_value=roster),
-        mock.patch.object(bridge, "_memo_read", lambda *_a, **_k: dict(rows)),
+        mock.patch.object(bridge, "_memo_read", lambda kind, **_k: dict(kept[kind])),
         mock.patch.object(bridge, "_memo_upsert", upsert),
         mock.patch.object(bridge, "_insert_job", lambda *a: out.jobs.append(a)),
         mock.patch.object(bridge, "_insert_hearth", lambda *a: out.stones.append(a)),
@@ -283,6 +288,171 @@ class TheErrandWaits(unittest.TestCase):
         for trips in (None, (dataclasses.replace(trip, ended=NOW),)):
             with self.assertRaises(LookupError):
                 self.start(trips)
+
+
+def queue_pass(move):
+    """One family's queue step whose decision is `move`; the moves it applied."""
+    cls = next(
+        c
+        for c in vars(bridge).values()
+        if isinstance(c, type) and "_campaign_queue_family_once" in vars(c)
+    )
+    owner = types.SimpleNamespace(
+        _claims=mock.Mock(),
+        _activity_holds=lambda _key: "",
+        _log_waiting_for_pass=mock.Mock(),
+    )
+    fams = {"Zug": {"leader": {}, "names": ["Zork", "Zug"]}}
+    applied = mock.Mock(return_value="done")
+    with (
+        mock.patch.object(bridge.campaignqueue, "step", return_value=move),
+        mock.patch.object(bridge, "_pass_completed", return_value=False),
+        mock.patch.object(bridge, "_apply_queue_move", applied),
+    ):
+        rows = [{"family": "Zug", "keyword": "dire-maul-north", "status": "queued"}]
+        asyncio.run(cls._campaign_queue_family_once(owner, "Zug", rows, fams, set()))
+    return [c.args[0] for c in applied.call_args_list]
+
+
+class TheTripGoesFirst(unittest.TestCase):
+    ERRAND = {n: familyclass.ON_ERRAND for n in ("Zork", "Zug")}
+
+    def move(self, source="overseer:planner", start=434):
+        return bridge.campaignqueue.Move(
+            start=start, keyword="dire-maul-north", wanted=4, order_source=source
+        )
+
+    def test_the_next_dungeon_waits_and_the_errand_is_the_last(self):
+        with realm(source="overseer:planner") as out:
+            # Zork's full bags are no matter: the head's own alone are asked.
+            every = [head(), head("Zork", follows=True, free_slots=0)]
+            with self.assertLogs(bridge.log, "INFO") as said:
+                run([], self.ERRAND, every=every)
+            self.assertIn("no trip: Zug waits: the member is on", said.output[-1])
+            self.assertEqual(out.rows, {})
+            self.assertTrue(bridge._on_head_trip(["Zork", "Zug"]))
+            self.assertFalse(bridge._on_head_trip(["Grug"]))
+            with self.assertLogs(bridge.log, "INFO") as said:
+                self.assertEqual(queue_pass(self.move()), [])
+            self.assertIn("until Zug has made its class quest trip", said.output[-1])
+            # The errand is over: the trip starts, and nothing is due any more.
+            self.assertTrue(run(every, every=every)["Zug"])
+
+    def test_a_raid_a_person_and_a_run_under_way_do_not_wait(self):
+        with realm(source="overseer:planner"):
+            run([], self.ERRAND, every=[head()])
+            for move in (
+                self.move("overseer:spire"),
+                self.move("web:talk"),
+                self.move(start=0),
+            ):
+                with self.subTest(move):
+                    self.assertEqual(queue_pass(move), [move])
+
+    def test_the_family_runs_again_when_the_minutes_are_over(self):
+        move, minutes = self.move(), headtrip.RESERVE_MINUTES * 60
+        with realm(source="overseer:planner"):
+            for after, applied in (
+                (0, []),
+                (minutes - 1, []),
+                (minutes, [move]),
+                (headtrip.DAY_SECONDS - 1, [move]),
+                (headtrip.DAY_SECONDS, []),
+            ):
+                with (
+                    self.subTest(after),
+                    mock.patch.object(bridge.time, "time", return_value=NOW + after),
+                ):
+                    run([], self.ERRAND, every=[head()])
+                    self.assertEqual(queue_pass(move), applied)
+
+    def at(self, minutes, holds=None):
+        """A new process's first pass, `minutes` after the first thing held."""
+        now = NOW + minutes * 60
+        with (
+            mock.patch.object(bridge.time, "time", return_value=now),
+            mock.patch.object(bridge, "_HEAD_TRIP_HELD", None),
+            mock.patch.object(bridge, "_HEAD_TRIP_DUE", {}),
+        ):
+            run([], holds or self.ERRAND, every=[head()])
+            errand = bridge._on_head_trip(["Zug"])
+            return errand, queue_pass(self.move()) == []
+
+    def test_a_restart_begins_no_new_clock_and_one_clock_holds_both(self):
+        with realm(source="overseer:planner") as out:
+            self.assertEqual(self.at(0), (True, True))
+            self.assertEqual(out.clocks, {"Zug": ({}, NOW)})
+            self.assertEqual(self.at(80), (True, True))
+            self.assertEqual(self.at(95), (False, False))
+            self.assertEqual(self.at(24 * 60 - 1), (False, False))
+            self.assertEqual(out.clocks, {"Zug": ({}, NOW)})
+
+    def test_the_errand_alone_begins_the_clock_and_ends_with_it(self):
+        with realm(source="overseer:planner") as out:
+            run([], self.ERRAND, every=[head()])
+            self.assertEqual(out.clocks, {})
+            self.assertTrue(bridge._on_head_trip(["Zug"]))
+            self.assertEqual(out.clocks, {"Zug": ({}, NOW)})
+            with mock.patch.object(bridge.time, "time", return_value=NOW + 91 * 60):
+                run([], self.ERRAND, every=[head()])
+                self.assertFalse(bridge._on_head_trip(["Zug"]))
+
+    def test_a_head_kept_by_more_than_an_errand_lets_the_errand_start(self):
+        with realm(source="overseer:planner") as out:
+            for holds in ({"Zug": "live dungeon status could not be read"}, {}):
+                with self.subTest(holds):
+                    run([], holds, every=[head()])
+                    self.assertFalse(bridge._on_head_trip(["Zug"]))
+            self.assertEqual(out.clocks, {})
+
+    def test_unread_clocks_hold_nothing(self):
+        with realm(source="overseer:planner"):
+            run([], self.ERRAND, every=[head()])
+            broken = mock.Mock(side_effect=ValueError("no rows"))
+            with (
+                mock.patch.object(bridge, "_HEAD_TRIP_HELD", None),
+                mock.patch.object(bridge, "_memo_read", broken),
+                self.assertLogs(bridge.log, "ERROR"),
+            ):
+                run([], self.ERRAND, every=[head()])
+                self.assertFalse(bridge._on_head_trip(["Zug"]))
+                self.assertEqual(len(queue_pass(self.move())), 1)
+
+    def test_the_switch_holds_nothing(self):
+        with realm(environ={headtrip.ENV_SWITCH: "off"}):
+            run([], self.ERRAND, every=[head()])
+            self.assertFalse(bridge._on_head_trip(["Zug"]))
+            self.assertEqual(len(queue_pass(self.move())), 1)
+
+    def test_a_head_that_is_not_ready_lets_its_family_go_to_town(self):
+        with realm(source="overseer:planner"):
+            run([], self.ERRAND, every=[head(free_slots=0)])
+            self.assertFalse(bridge._on_head_trip(["Zug"]))
+            self.assertEqual(queue_pass(self.move()), [])
+
+
+class TheSpireSaysWho(unittest.TestCase):
+    def test_the_line_names_what_holds_the_family(self):
+        cls = next(
+            c
+            for c in vars(bridge).values()
+            if isinstance(c, type) and "_say_spire_held" in vars(c)
+        )
+        trip = headtrip.Trip("Zug", "Zug", NOW - 60)
+        own = operatorhold.Hold("Zug", "drives by hand")
+        for holds, words in (
+            ({}, "held by a class quest trip, .*Zug is on its class quest trip"),
+            ({"zug": own}, "held by the operator, .*drives by hand"),
+        ):
+            said = mock.Mock()
+            with (
+                mock.patch.object(bridge, "_HEAD_TRIPS", (trip,)),
+                mock.patch.object(bridge.time, "time", return_value=NOW),
+                mock.patch.object(bridge, "_spire_say", said),
+            ):
+                owner = types.SimpleNamespace(_operator_holds=holds)
+                cls._say_spire_held(owner, {"Zug"})
+            self.assertRegex(said.call_args.args[1], words)
 
 
 class Need(unittest.TestCase):

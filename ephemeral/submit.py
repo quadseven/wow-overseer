@@ -733,6 +733,8 @@ def submit(
         }  # fmt: skip
         job = kube.dry_run_json(_render(template, values, used))
         _apply_bridge(job, img.get("bridge"))
+        if build:
+            job["metadata"].setdefault("labels", {})[batchstore.JOB_LABEL_FIRST] = "1"
         _check_job(job, rid, nodecfg.claim, cfg.namespace)
         runs.append(
             {

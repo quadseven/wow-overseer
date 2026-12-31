@@ -15,7 +15,7 @@ import tempfile
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from . import anchors as anchors_mod, batchstore
+from . import anchors as anchors_mod, batchstore, candidate
 from .miniyaml import YamlError, loads
 
 LABEL_WAITING = "awaiting-live-check"
@@ -81,7 +81,11 @@ def _issue_labels(issue):
 
 
 def due(gh, cfg, repos=None):
-    """[(repo, issue number, decree id)] oldest issue first."""
+    """[(repo, issue number, decree id)]: a trial of a candidate build, then oldest issue first.
+
+    A candidate is tried because a roll is near; behind the older tickets its turn
+    would come when the realm already runs that build and submit refuses it.
+    """
     out = []
     if repos is None:
         repos = (
@@ -119,9 +123,11 @@ def due(gh, cfg, repos=None):
             except YamlError:
                 continue
             if proves_issue(decree, repo, it["number"], default_repo=cfg.decree_repo):
-                out.append((it.get("created_at", ""), repo, it["number"], did))
+                world = decree.get("world")
+                later = not (isinstance(world, dict) and candidate.named(world))
+                out.append((later, it.get("created_at", ""), repo, it["number"], did))
     out.sort()
-    return [(repo, number, did) for _, repo, number, did in out]
+    return [(repo, number, did) for _, _, repo, number, did in out]
 
 
 def _undecided_batch(results_dir):

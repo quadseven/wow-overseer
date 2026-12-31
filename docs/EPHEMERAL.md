@@ -284,6 +284,12 @@ Lessons from the runs so far:
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
+- A roster family brings its own campaign queue along from the template, and the
+  queue moves it to its next dungeon within minutes. When a decree orders a whole
+  family (`who: family:<name>`) to `farm` or `farm:<what>`, the seed gives the
+  family the same operator hold in both arms. The farm pass still runs. Under any
+  other order the family keeps its queue. A bridge older than the operator hold
+  does not read it, so such an arm still follows the queue.
 - A decree cannot take an item away. Nothing in `set` removes a named item:
   `spells_remove` drops spells only, and `free_backpack_slots` deletes whatever
   sits in the highest backpack slots, not an item you choose. To test a missing
@@ -401,7 +407,8 @@ the decree now on the default branch) holds nothing either, so a rewritten decre
 comes due again under the same id instead of needing a rename. A pending
 batch, any other outcome for the current version, or an unreadable decision keeps
 it off the list. It
-prints `owner/name#N <id>` oldest first and writes nothing.
+prints `owner/name#N <id>` oldest first (a candidate build before
+all) and writes nothing.
 `submit --due N --control-history FILE` submits the first N due decrees (read from
 the default branch) with `--control auto`, one batch each. Each is tried as a dry
 run first; a decree whose dry run or submit fails is skipped with the reason
@@ -978,6 +985,8 @@ be tried only after its roll. A decree can name one that the realm does not run 
 - The result says "CANDIDATE, NOT THE REALM'S" in its first line. Whatever the outcome,
   no box is ticked, no label changes and no issue closes: a build that was not live is no
   proof about the realm.
+- It goes first: its turn comes before every older ticket's, and its worlds start before
+  the ones that already wait. No running world is stopped for it.
 - Once the realm runs that build, submit refuses the candidate. Set `image: follow-dev`
   again; the changed text is a new trial and proves in the usual way.
 

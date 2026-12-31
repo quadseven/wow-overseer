@@ -67,8 +67,18 @@ arrange:
         - {who: Stakk, role: dps}
         - {who: Totta, role: dps}
 act:
+  # The run reads its order from the head; on the realm the whole family carries it. The five are cast by name, so
+  # each is named here too: `family:grug` finds nobody in a cast that does not use it.
   - at: 0s
-    roster: {who: family:grug, job: "raid:ubrs"}
+    roster: {who: Grug, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Grog, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Og, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Ugga, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Bork, job: "raid:ubrs"}
 observe:
   - name: cast-online
     role: precondition

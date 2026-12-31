@@ -229,6 +229,36 @@ class TheBridgePass(unittest.TestCase):
         self.run_once(_Self(), _guild_social_names=spoken)
         self.assertEqual(told, [{"Idle"}, set()])
 
+    def queued_healer(self, **more):
+        """The ask of `facts` with its healer in a battleground queue."""
+        read = facts()
+        said = [a for a in read["answers"] if a.member != "Healy"]
+        benched = {"Healy"}
+        return dict(read, answers=said, benched=benched, queued_seats=benched, **more)
+
+    def test_a_healer_held_by_its_queue_alone_is_wanted_out_of_it(self):
+        this = _Self()
+        with self.assertLogs("wow-overseer", "INFO") as logs:
+            self.run_once(
+                this, _fetch_guild_social_facts=lambda bounds: self.queued_healer()
+            )
+        self.assertEqual(this._healers_short, {"Cave": (1, frozenset({"Healy"}))})
+        self.assertIn("healers: Cave: Healy waits in a battleground queue", str(logs))
+
+    def test_a_queued_healer_held_for_more_or_not_lacked_stays(self):
+        spent = self.queued_healer()
+        spent["resting"] = {"Healy"}
+        for read in (spent, facts()):
+            this = _Self()
+            self.run_once(this, _fetch_guild_social_facts=lambda bounds, r=read: r)
+            self.assertEqual(this._healers_short, {})
+
+    def test_a_worldserver_just_up_wants_nobody_out_of_a_queue(self):
+        this = _Self()
+        this._healers_short = {"Cave": (1, frozenset({"Healy"}))}
+        self.run_once(this, _guild_run_gate=lambda: {"uptime": 1, "latest": []})
+        self.assertEqual(this._healers_short, {})
+
     def test_a_yes_on_a_guild_job_is_not_seated(self):
         this = _Self()
         this._job_steps = {"Zappy": 1.0}

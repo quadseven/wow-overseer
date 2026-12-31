@@ -17,6 +17,7 @@ import guildjobs
 import guildrun
 from test_attune_before_guild_run import social_pass
 from test_guild_seat_bags import SEAT, carried, seat
+from test_guildsocial import ask, yes
 from test_guildsocial_bridge import _Self, bridge, facts, row
 
 END = datetime(2030, 1, 1, 12, 0, 0)
@@ -149,10 +150,10 @@ class TheNextRunWaitsForTheSale(unittest.TestCase):
 
     def test_a_full_seat_long_out_of_its_last_run_is_not_seated(self):
         self.assertIsNone(pass_with({"Zappy"}, ()).form)
-        self.assertIsNone(pass_with({"Zappy"}, (), held_for=89).form)
+        self.assertIsNone(pass_with({"Zappy"}, (), held_for=44).form)
 
     def test_once_its_time_is_over_it_is_seated(self):
-        self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=91).form)
+        self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=46).form)
         self.assertIsNotNone(pass_with({"Zappy"}, (), held_for=179).form)
 
     def test_three_hours_after_its_hold_began_it_is_held_again(self):
@@ -237,46 +238,122 @@ class TheLastTankAndHealerAreLetGo(unittest.TestCase):
     """A guild whose every free healer sells first would form no group."""
 
     def test_the_one_with_the_most_room_goes_and_the_others_sell(self):
-        rows = [priest("Fullone"), priest("Roomier"), row("Fighty", 60, 4)]
-        held = guildrun.one_of_each_goes(
+        rows = [tank("Fullone"), tank("Roomier"), row("Fighty", 60, 4)]
+        held = guildrun.enough_go(
             {"Fullone", "Roomier", "Fighty"}, rows, room={"Fullone": 0, "Roomier": 5}
         )
         self.assertEqual({"Fullone", "Fighty"}, held)
 
     def test_while_another_is_free_all_of_them_sell(self):
-        rows = [tank("Shieldy"), tank("Freely"), priest("Healy"), priest("Spare")]
+        spare = [priest(n) for n in ("Sparea", "Spareb", "Sparec")]
+        rows = [tank("Shieldy"), tank("Freely"), priest("Healy"), *spare]
         held = {"Shieldy", "Healy"}
-        self.assertEqual(held, guildrun.one_of_each_goes(held, rows))
+        self.assertEqual(held, guildrun.enough_go(held, rows))
 
     def test_one_who_could_not_go_anyway_is_no_other(self):
         rows = [tank("Shieldy"), tank("Busy"), tank("Inside", map_id=429)]
         self.assertEqual(
-            frozenset(), guildrun.one_of_each_goes({"Shieldy"}, rows, taken={"Busy"})
+            frozenset(), guildrun.enough_go({"Shieldy"}, rows, taken={"Busy"})
         )
 
     def test_a_shaman_heals_no_group_and_counts_for_none(self):
         rows = [priest("Healy"), fighter("Totemy", 7, "16182")]
-        self.assertEqual(
-            {"Totemy"}, guildrun.one_of_each_goes({"Healy", "Totemy"}, rows)
-        )
+        self.assertEqual({"Totemy"}, guildrun.enough_go({"Healy", "Totemy"}, rows))
 
     def test_each_guild_keeps_its_own(self):
         rows = [priest("Healy"), priest("Farly", guild_name="Bonkers")]
-        self.assertEqual(frozenset(), guildrun.one_of_each_goes({"Healy"}, rows))
+        self.assertEqual(frozenset(), guildrun.enough_go({"Healy"}, rows))
 
     def test_the_bridge_holds_no_guild_s_only_tank(self):
         with mock.patch.object(
             bridge.raidteams, "seat_names", lambda guild="": {"Tanky"}
         ):
-            held = bridge._sale_held(
-                mock.Mock(
-                    _sale_hold_since={},
-                    _sale_due_by={(): frozenset({"Tanky"})},
-                    _sale_seen_by={},
-                ),
-                {"rows": [tank("Tanky"), priest("Healy")], "bag_room": {"Tanky": 0}},
+            this = mock.Mock(
+                _sale_hold_since={},
+                _sale_due_by={(): frozenset({"Tanky"})},
+                _sale_seen_by={},
             )
-        self.assertEqual(frozenset(), held)
+            given = {
+                "rows": [tank("Tanky"), priest("Healy")],
+                "bag_room": {"Tanky": 0},
+            }
+            wanted = bridge._sale_wanted(this, given)
+        self.assertEqual({"Tanky"}, wanted[0])
+        self.assertEqual(frozenset(), bridge._sale_held(given, wanted))
+
+
+HEALERS = ("Heala", "Healb", "Healc", "Heald", "Heale")
+
+
+class ThreeHealersStayFree(unittest.TestCase):
+    """A guild asks for several doors at a time and healers are what it lacks."""
+
+    def held(self, held, rows=None, **kw):
+        rows = rows or [priest(n) for n in HEALERS]
+        return guildrun.enough_go(held, rows, **kw)
+
+    def test_the_hold_lets_go_until_three_are_free(self):
+        room = {"Heala": 0, "Healb": 4, "Healc": 2, "Heald": 1}
+        held = self.held({"Heala", "Healb", "Healc", "Heald"}, room=room)
+        self.assertEqual({"Heala", "Heald"}, held)
+
+    def test_one_any_other_hold_keeps_is_not_free(self):
+        held = {"Heala", "Healb"}
+        self.assertEqual(held, self.held(held))
+        self.assertEqual({"Healb"}, self.held(held, taken={"Heale"}))
+
+    def test_one_inside_a_dungeon_is_not_free(self):
+        rows = [priest(n) for n in HEALERS[:4]] + [priest("Heale", map_id=429)]
+        self.assertEqual({"Healb"}, self.held({"Heala", "Healb"}, rows))
+
+    def test_one_fresh_out_of_a_run_sells_first_though_fewer_are_free(self):
+        rows = [priest(n) for n in HEALERS[:3]]
+        fresh = {"Heala", "Healb"}
+        self.assertEqual(fresh, self.held(fresh, rows, fresh=fresh))
+
+    def test_the_last_one_goes_though_fresh_out_of_a_run(self):
+        rows = [priest(n) for n in HEALERS[:2]]
+        fresh = {"Heala", "Healb"}
+        self.assertEqual({"Healb"}, self.held(fresh, rows, fresh=fresh))
+
+    def test_a_healer_who_gave_its_word_keeps_it_when_another_comes_free(self):
+        held = {"Heala", "Healb"}
+        self.assertEqual({"Healb"}, self.held(held, promised={"Heala"}))
+        self.assertEqual(held, self.held(held, promised={"Heala"}, fresh={"Heala"}))
+
+    def test_the_word_of_an_ask_that_is_over_holds_nobody_free(self):
+        rows = [priest(n) for n in HEALERS]
+        wanted = ({"Heala", "Healb"}, frozenset())
+        for state, held in (("open", {"Healb"}), ("expired", {"Heala", "Healb"})):
+            given = {
+                "rows": rows,
+                "asks": [ask(7, "Nobody", state=state)],
+                "answers": [yes(1, 7, "Heala", "healer")],
+            }
+            self.assertEqual(held, bridge._sale_held(given, wanted))
+
+    def test_the_social_pass_counts_a_healer_another_hold_keeps_as_not_free(self):
+        """Three others stand free, one of them on its way to Lothos."""
+        names = {"Heala", "Heale"}
+        for due, sells in ((frozenset(), True), (frozenset({"Heale"}), False)):
+            this = _Self()
+            this._sale_due_by = {(): frozenset({"Heala"})}
+            seen = {}
+            census = bridge.guildsocial.census
+
+            def spy(mates, held, seen=seen, census=census):
+                seen.update(held)
+                return census(mates, held)
+
+            with (
+                mock.patch.object(
+                    bridge.raidteams, "seat_names", lambda guild="", n=names: n
+                ),
+                mock.patch.object(bridge.guildsocial, "census", spy),
+            ):
+                rows = [priest(n) for n in HEALERS if n not in ("Healb",)]
+                social_pass(this, rows=rows, asks=[], due=due)
+            self.assertEqual(sells, seen.get("Heala") == guildrun.SELLS_FIRST)
 
 
 class TheJobsPassNamesTheDueSeats(unittest.TestCase):

@@ -1155,9 +1155,26 @@ def tank_releases(
     return frozenset(out)
 
 
-def leaves(seekers, owing, recent, maps, questing=(), tank_needed=()) -> dict:
-    """name -> (Aim, LEAVE Move) for each member in `owing`, `questing`, or
-    `tank_needed` still in a queue.
+def healer_releases(seekers, healers_short: dict, recent, maps) -> frozenset:
+    """The healers to take out of a waiting battleground queue, as
+    tank_releases does for tanks. `healers_short` is the guild social pass's
+    own reading (guildsocial.Pass.healers_short): guild -> (asks no healer
+    answered, the queued healers who could answer one)."""
+    short = healers_short or {}
+    return tank_releases(
+        seekers,
+        {guild: count for guild, (count, _names) in short.items()},
+        recent,
+        maps,
+        frozenset().union(*(names for _count, names in short.values())),
+    )
+
+
+def leaves(
+    seekers, owing, recent, maps, questing=(), tank_needed=(), healer_needed=()
+) -> dict:
+    """name -> (Aim, LEAVE Move) for each member in `owing`, `questing`,
+    `tank_needed` or `healer_needed` still in a queue.
 
     One inside a battleground stays. A leave asked in the last QUEUE_MINUTES
     is not asked again, a failed one after LEAVE_RETRY_MINUTES."""
@@ -1169,6 +1186,8 @@ def leaves(seekers, owing, recent, maps, questing=(), tank_needed=()) -> dict:
             first = "its class quest"
         elif s.name in (tank_needed or ()):
             first = "a guild dungeon ask needs a tank"
+        elif s.name in (healer_needed or ()):
+            first = "a guild dungeon ask needs a healer"
         else:
             continue
         if _battleground_at(maps.get(s.name)):
@@ -1198,6 +1217,7 @@ def gate(
     owing=(),
     questing=(),
     tank_needed=(),
+    healer_needed=(),
 ):
     """(aims, moves, cohorts) once a battleground needs its cohort.
 
@@ -1208,16 +1228,17 @@ def gate(
     it is GATHERING. A member whose leave the module accepted lately is
     COOLING. A queue that has not popped stays WAITING (see the module notes).
     `owing` are the raid seats without the attunement, `questing` those with
-    a class quest to work on, and `tank_needed` the tanks needed for open
-    dungeon asks (#4863); one still in a queue gets the move out of it
+    a class quest to work on, and `tank_needed` and `healer_needed` the tanks
+    and healers needed for open dungeon asks (#4863); one still in a queue gets the move out of it
     (leaves).
     """
     maps = maps or {}
-    leaving = leaves(seekers, owing, recent, maps, questing, tank_needed)
+    leaving = leaves(seekers, owing, recent, maps, questing, tank_needed, healer_needed)
     kept_out = (
         frozenset(owing or ())
         | frozenset(questing or ())
         | frozenset(tank_needed or ())
+        | frozenset(healer_needed or ())
     )
     aims, moves, seekers = attuned_first(aims, moves, seekers, kept_out, maps)
     by_name = {s.name: s for s in seekers or ()}

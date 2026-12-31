@@ -72,6 +72,11 @@ class CandidateTest(Base):
         self.assertTrue(rec["fidelity_deltas"][0].startswith(candidate.HEADLINE))
         self.assertIn(BUILD, rec["fidelity_deltas"][0])
 
+    def test_all_its_jobs_ask_to_start_first_and_no_other_does(self):
+        self.submit()
+        labels = [j["metadata"]["labels"] for j in self.cluster.of("jobs")]
+        self.assertEqual({got.get("eph/first") for got in labels}, {"1"})
+
     def test_without_the_field_nothing_changes(self):
         self.compare(SHA, "ahead")
         rec = self.submit(CHECKED)
@@ -79,6 +84,8 @@ class CandidateTest(Base):
         self.assertNotIn(candidate.HEADLINE, "".join(rec["fidelity_deltas"]))
         images = {r["images"]["worldserver"] for r in rec["runs"]}
         self.assertEqual(images, {WS, OLD_WS})
+        for job in self.cluster.of("jobs"):
+            self.assertNotIn("eph/first", job["metadata"]["labels"])
 
     def test_a_candidate_without_the_fix_is_refused(self):
         self.compare(NEW, "behind")

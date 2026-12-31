@@ -120,9 +120,10 @@ SETTLE_SECONDS = 600
 BENCH_MINUTES = 15
 QUEUE_BENCH_MINUTES = 60
 FAMILY_SEAT_BENCH_HOURS = 6
-# After a run-wipe step-down, the same members do not get the same wing again
-# for this many hours (#2422).
+# After a run lost at WIPE_BAR_DEATHS or more, two deaths a seat, the same
+# members do not get the same wing again for this many hours (#2422).
 WIPE_STEP_DOWN_DOOR_HOURS = 6
+WIPE_BAR_DEATHS = 10
 SHORT_ABANDON_SECONDS = 10 * 60
 MAX_SWAPS = 3
 
@@ -979,7 +980,7 @@ def attune_holds(
 # attunement's is (attune_holds): at most SELL_HOLD_SECONDS, and again no sooner
 # than SELL_HOLD_EVERY_SECONDS after that hold began, so a seat that reaches no
 # vendor still gets its runs. A seat no longer due loses its clock.
-SELL_HOLD_SECONDS = 90 * 60
+SELL_HOLD_SECONDS = 45 * 60
 SELL_HOLD_EVERY_SECONDS = 3 * 3600
 
 
@@ -1022,13 +1023,15 @@ def still_holds(still, since: dict, now: float, exempt=frozenset()) -> tuple:
 #   (c) a seat whose class quest itself needs that dungeon is not held out of
 #       that dungeon (class_quest_doors);
 #   (d) a run already formed is never broken;
-#   (e) tanks and healers stay held too, unless holding tanks leaves a guild
-#       with fewer than CLASS_HOLD_TANK_FLOOR runnable tanks, in which case
-#       the hold yields for tanks in that guild.
+#   (e) tanks and healers stay held too, unless that leaves a guild with fewer
+#       than CLASS_HOLD_TANK_FLOOR runnable tanks, in which case the hold yields
+#       for its tanks, or with fewer than CLASS_HOLD_HEALER_FLOOR runnable
+#       healers, in which case it lets as many go as are missing (#2422).
 MC_CLASS_QUEST_HOLD = "owes an actionable class quest (Molten Core seat)"
 CLASS_HOLD_SECONDS = 6 * 3600
 CLASS_HOLD_EVERY_SECONDS = 12 * 3600
 CLASS_HOLD_TANK_FLOOR = 3
+CLASS_HOLD_HEALER_FLOOR = 3
 
 
 def mc_seats_at_cap(rows, seats=None) -> frozenset:
@@ -1060,11 +1063,7 @@ def _seats_tank(member: Member) -> bool:
 
 
 def _seats_healer(member: Member) -> bool:
-    return (
-        member.plays(HEALER)
-        and covered(member)
-        and member.class_id not in NO_HEALER_CLASSES
-    )
+    return may_heal(member) and covered(member)
 
 
 def _runnable_by_guild(rows, already_held, seats) -> dict:
@@ -1088,18 +1087,46 @@ def _runnable_by_guild(rows, already_held, seats) -> dict:
     return by_guild
 
 
-def one_of_each_goes(held, rows, taken=(), room=None) -> frozenset:
-    """`held` less the one tank and the one healer a guild cannot do without.
+# HOW MANY OF A GUILD THE SALE HOLD LEAVES FREE FOR EACH SCARCE SEAT (#3731).
+# Nearly every ask that found no group found no healer, and a guild asks for
+# several doors at a time, so one free healer is not enough: three.
+SELL_HOLD_TANKS_FREE = 1
+SELL_HOLD_HEALERS_FREE = 3
 
-    A guild whose every free tank, or every free healer, is held to sell forms
-    no group at all. The one of them with the most free slots (`room`, name ->
-    slots) goes in as it is. `taken` are the members no run could have anyway."""
+
+def _let_go(held: set, free: set, floor: int, first) -> None:
+    """Take names out of `held`, by `first`, until `floor` of `free` are out."""
+    short = floor - len(free - held)
+    if short > 0:
+        held.difference_update(sorted(free & held, key=first)[:short])
+
+
+def enough_go(held, rows, taken=(), room=None, fresh=(), promised=()) -> frozenset:
+    """`held` less the tanks and healers a guild cannot do without.
+
+    A guild whose free healers are held to sell forms no group. Of those held,
+    the ones with the most free slots (`room`, name -> slots) go in as they are,
+    until SELL_HOLD_TANKS_FREE and SELL_HOLD_HEALERS_FREE are free. `taken` are
+    the members any other hold keeps out of a run: they are not free.
+
+    `fresh` are those just out of a run, who sell before the next one: of them
+    only the last tank and the last healer goes. `promised` are the members of an
+    open ask: a healer among them, not fresh, keeps the word given, or the ask
+    would lose its healer when another one comes free."""
     held = set(held or ())
+    fresh = held & set(fresh or ())
+    promised = set(promised or ())
     room = room or {}
-    for seats in (_seats_tank, _seats_healer):
-        for free in _runnable_by_guild(rows, taken, seats).values():
-            if free and free <= held:
-                held.discard(min(free, key=lambda n: (-int(room.get(n) or 0), n)))
+
+    def first(name):
+        return -int(room.get(name) or 0), name
+
+    for free in _runnable_by_guild(rows, taken, _seats_tank).values():
+        _let_go(held, free, SELL_HOLD_TANKS_FREE, first)
+    for free in _runnable_by_guild(rows, taken, _seats_healer).values():
+        held -= (free & promised) - fresh
+        _let_go(held, free - (fresh & held), SELL_HOLD_HEALERS_FREE, first)
+        _let_go(held, free, 1, first)
     return frozenset(held)
 
 
@@ -1114,6 +1141,7 @@ def class_quest_holds(
     wait: float = CLASS_HOLD_SECONDS,
     every: float = CLASS_HOLD_EVERY_SECONDS,
     tank_floor: int = CLASS_HOLD_TANK_FLOOR,
+    healer_floor: int = CLASS_HOLD_HEALER_FLOOR,
 ) -> tuple:
     """(names held for an actionable class quest now, the clock to keep).
 
@@ -1140,15 +1168,21 @@ def class_quest_holds(
         clock[name] = (start, mark)
         if now - start < wait:
             held.add(name)
+    due_held = frozenset(held)
     for tanks in _runnable_by_guild(rows, already_held, _seats_tank).values():
         if len(tanks - held) < tank_floor:
-            yielded = tanks & held
-            held -= yielded
-            for name in yielded:
-                if name in prev_map:
-                    clock[name] = prev_map[name]
-                else:
-                    clock.pop(name, None)
+            held -= tanks
+
+    def held_longest(name):
+        return clock[name][0], name
+
+    for healers in _runnable_by_guild(rows, already_held, _seats_healer).values():
+        _let_go(held, healers, healer_floor, held_longest)
+    for name in due_held - held:
+        if name in prev_map:
+            clock[name] = prev_map[name]
+        else:
+            clock.pop(name, None)
     return frozenset(held), clock
 
 
@@ -1332,12 +1366,15 @@ def family_seat_benched(recent: list) -> set:
 
 def wipe_step_down_doors(recent: list) -> frozenset:
     """(member name, keyword) pairs barred for WIPE_STEP_DOWN_DOOR_HOURS after
-    a run-wipe step-down (#2422)."""
+    a run that went in, was not cleared and cost WIPE_BAR_DEATHS (#2422). Read
+    off the end the realm gave the run, so a run cleared after wipes bars
+    nobody."""
     return frozenset(
         (member["name"], str(row.get("keyword") or ""))
         for row in (recent or ())
-        if str(row.get("outcome") or "") == "abandoned"
-        and str(row.get("why") or "").startswith("run wipe (")
+        if str(row.get("outcome") or "") in WENT_IN
+        and str(row.get("outcome") or "") != CLEARED
+        and int(row.get("deaths") or 0) >= WIPE_BAR_DEATHS
         and str(row.get("keyword") or "")
         for member in _member_list(row.get("members"))
         if member.get("name")

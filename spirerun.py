@@ -541,10 +541,11 @@ def _span(seconds: float) -> str:
     return "%d minutes" % (rest // 60)
 
 
-def held_line(reason: str) -> str:
-    """Why a family under an operator hold is never read by this pass."""
-    return "held by the operator, so no Upper Spire order is written (%s)" % (
-        reason or "no reason given"
+def held_line(reason: str, by: str = "the operator") -> str:
+    """Why a family under a hold is never read by this pass."""
+    return "held by %s, so no Upper Spire order is written (%s)" % (
+        by,
+        reason or "no reason given",
     )
 
 

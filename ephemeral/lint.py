@@ -1161,6 +1161,13 @@ def _act_command(lint, path, c, whos):
         "schema",
         "must be non-empty text",
     )
+    if c["kind"] == "hearth":
+        lint.ensure(
+            c["text"] in gamedata.HEARTH_VERBS,
+            f"{path}.text",
+            "schema",
+            f"the module refuses any other word for a hearth; it takes: {gamedata.HEARTH_VERBS}",
+        )
 
 
 def _act_who(lint, path, who, whos, roster=False):
@@ -1175,6 +1182,13 @@ def _act_who(lint, path, who, whos, roster=False):
             path,
             "schema",
             "must name a cast member, cast[N], or a member of a cast family",
+        )
+    elif isinstance(who, str) and (_FAMILY.match(who) or _GUILD.match(who)):
+        lint.ensure(
+            who in whos,
+            path,
+            "schema",
+            "must be a selector the cast uses: the judge finds no member under another",
         )
     else:
         lint.ensure(

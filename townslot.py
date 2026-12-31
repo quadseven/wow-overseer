@@ -449,6 +449,12 @@ YIELDS_TO_BAG_ROOM = frozenset({"gather", GUILD_FUND_CLAIMANT})
 # included; once it stops closing the ordinary rules apply, and
 # attunestep.HOLD_LIMIT_SECONDS bounds the whole of it.
 KEEPS_WHILE_CLOSING = frozenset({"attunement"})
+# ON A WINDING ROAD THE STRAIGHT LINE STOPS SHRINKING WHILE THE LEADER WALKS.
+# The way to Lothos goes round his mountain, and a leader 117 yards short of
+# him had the column taken after STALL_SECONDS, still under way. So while the
+# module's intent book says that it drives the errand, the nearest reading may
+# be this old. A walk that stands ends here all the same.
+DRIVEN_STALL_SECONDS = 1200.0
 # Carried off by this much, such a walk is measured again from where it is. Its
 # ground gained was read against the nearest it had ever been, so a leader a
 # town trip had flown back from 1,461 yards out was closing again from 9,300
@@ -1827,6 +1833,9 @@ class Slot:
         # {(claimant, aim): (best yards, when)} from `closing_yards` (#4185),
         # which says a walk is closing and never arms a give-up.
         self._closing: dict = {}
+        # {(claimant, aim): when the module last said that it drives it} for a
+        # KEEPS_WHILE_CLOSING walk (DRIVEN_STALL_SECONDS).
+        self._driven: dict = {}
         # {(claimant, aim): when given up} for walks that could not land.
         self._spent: dict = {}
         # {(claimant, aim): give-ups in a row}, which grow the refusal.
@@ -2184,6 +2193,23 @@ class Slot:
         strikes = max(1, self._strikes.get((claimant, aim), 1))
         return min(SPENT_SECONDS * 2 ** (strikes - 1), SPENT_CEILING_SECONDS)
 
+    def resting(self, claimant: str, now: float) -> frozenset:
+        """The aims `claimant` gave up and may not ask for yet."""
+        return frozenset(
+            aim
+            for who, aim in self._spent
+            if who == claimant and self.spent(who, aim, now)
+        )
+
+    def handed_back(self, aim: str) -> None:
+        """A pass took its own ground point off the leader.
+
+        RAW_POINT_CEILING_SECONDS is for a point whose writer leaves it
+        standing. A point that is gone from the column holds no other walk.
+        """
+        for character in [c for c, (at, _) in self._ground.items() if at == aim]:
+            del self._ground[character]
+
     def _give_up(self, claimant: str, aim: str, now: float, began: bool = True) -> None:
         """Write the give-up ledger, growing the refusal on a repeat.
 
@@ -2236,6 +2262,8 @@ class Slot:
             self._strikes[key] = max(1, self._strikes.get(key, 1) - 1)
             self._pause(key, now, began)
         self._progress.pop(key, None)
+        if released:
+            self.handed_back(decision.aim)
         if released and self.holder is not None and self.holder.aim == decision.aim:
             self.holder = None
             self._served[decision.claimant] = now
@@ -2258,6 +2286,8 @@ class Slot:
         """
         self._give_up(claimant, aim, now, began)
         self._progress.pop((claimant, aim), None)
+        if released:
+            self.handed_back(aim)
         if released and self.holder is not None and self.holder.aim == aim:
             self.holder = None
             self._served[claimant] = now
@@ -2281,6 +2311,8 @@ class Slot:
         SPENT_SECONDS. An orphan has no writer to refuse, so it records
         nothing.
         """
+        if released and holder is not None:
+            self.handed_back(holder.aim)
         if holder is None or not holder.claimant or not holder.aim:
             return
         # An urgent ask zeroes every lease, so a walk taken off the leader
@@ -2369,6 +2401,7 @@ class Slot:
         trainer_route: bool = False,
         closing_yards: float | None = None,
         walk_held: bool = False,
+        walk_driven: bool = False,
     ) -> Decision:
         """Decide, and register the wait if the answer is no.
 
@@ -2494,6 +2527,7 @@ class Slot:
             )
         if decision.granted and closing_yards is not None:
             self._note_closing(decision, float(closing_yards), now, walk_held)
+            self._note_driven(decision, now, walk_driven)
         if decision.verdict == SLOT_WAIT and decision.aim:
             self._note_wait(claimant, now)
         if decision.verdict == SLOT_HOLD and distance is not None:
@@ -2525,9 +2559,25 @@ class Slot:
             # The mark moves, its clock does not: going away gains no ground.
             self._closing[key] = (yards, best[1])
 
+    def _note_driven(self, decision: Decision, now: float, driven: bool) -> None:
+        """Keep when the module last drove a walk nobody cuts short. An errand
+        it drives while this one is only being written is another one."""
+        key = (decision.claimant, decision.aim)
+        if driven and not decision.writes and key[0] in KEEPS_WHILE_CLOSING:
+            self._driven[key] = now
+        else:
+            self._driven.pop(key, None)
+
+    def _stall_seconds(self, key: tuple, now: float) -> float:
+        """How old the nearest reading of the walk `key` may be."""
+        said = self._driven.get(key)
+        if said is not None and now - said < STALL_SECONDS:
+            return DRIVEN_STALL_SECONDS
+        return STALL_SECONDS
+
     def _closing_holds(self, claimant: str, now: float) -> bool:
         """Whether the holder's walk still keeps the column from `claimant`:
-        it gained ground inside STALL_SECONDS, and either nobody cuts that
+        it gained ground inside `_stall_seconds`, and either nobody cuts that
         walk short (KEEPS_WHILE_CLOSING) or it is a bag-room trip that
         `claimant` yields to (#4185)."""
         holder = self.holder
@@ -2537,8 +2587,9 @@ class Slot:
             claimant not in YIELDS_TO_BAG_ROOM or holder_rank(holder) != 0
         ):
             return False
-        best = self._closing.get((holder.claimant, holder.aim))
-        return best is not None and now - best[1] < STALL_SECONDS
+        key = (holder.claimant, holder.aim)
+        best = self._closing.get(key)
+        return best is not None and now - best[1] < self._stall_seconds(key, now)
 
     def walk_kept(self, aim: str, now: float) -> bool:
         """Whether `aim` is a KEEPS_WHILE_CLOSING walk that bag pressure may

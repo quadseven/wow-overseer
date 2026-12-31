@@ -11,10 +11,11 @@ plays the scenario as intended is what the first end-to-end run shows, and a
 precondition that fails makes that run INVALID rather than a pass.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from . import gamedata, lint
-from .sqlgen import Builder, NowPlus, SeedError
+from .sqlgen import FARM_HOLD_NOTE, Builder, NowPlus, SeedError
 
 BACKPACK_SLOTS = range(23, 39)  # INVENTORY_SLOT_ITEM_START .. END
 # The grey vendor junk `free_slots` fills with: the stack the bag-floor
@@ -183,7 +184,34 @@ class Compiler:
             if kind == "group":
                 self._group(spec, by_entry)
         self._roster_logins(cast, by_entry)
+        self._farm_holds()
         return self.plan
+
+    def _farm_holds(self):
+        """Hold each roster family the decree sends out to farm.
+
+        The template carries the family's own campaign queue. Its pass hearths
+        the family to a town for its next dungeon within minutes of the start,
+        so no farm trial could stand at a node. The hold stops the queue and
+        leaves the farm pass running (operatorhold.py).
+        """
+        cast = self.decree["cast"]
+        families = set()
+        for act in self.decree.get("act") or []:
+            order = act.get("roster") or {}
+            who = str(order.get("who", ""))
+            by_index = re.fullmatch(r"cast\[(\d+)\]", who)
+            if by_index:
+                who = cast[int(by_index.group(1))]["who"]
+            job = str(order.get("job", "")).split(":", 1)[0]
+            if job == "farm" and who.startswith("family:"):
+                families.add(who.split(":", 1)[1].lower())
+        for family in sorted(families):
+            self.plan.statements.append(self.b.family_hold(family, FARM_HOLD_NOTE))
+            self.plan.notes.append(
+                f"family {family} is held from its campaign queue, council, activity "
+                "and level route, so nothing but the farm order moves it"
+            )
 
     def _roster_logins(self, cast, by_entry):
         """Put each named cast member who is off the roster on it, so it logs in.

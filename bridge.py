@@ -5093,20 +5093,31 @@ async def _next_spots(names, before) -> dict:
 # flight across a continent takes with room to spare.
 LANDING_POLL_SECONDS = 10.0
 LANDING_WAIT_SECONDS = 20 * 60
+# A flight path bends, so the straight line between two spots can be slow in the
+# middle of a flight. Landed is LANDED_READINGS in a row not over LANDED_SPEED
+# yards a second, just above the fastest mount (14).
+LANDED_SPEED = 15.0
+LANDED_READINGS = 2
+# The sales whose walk, refused in the air, waits for the landing.
+_SALES_THAT_LAND = guildjobs.SALE_FALLBACK_ACTIONS | {questers.SELL_ACTION}
 
 
 async def _read_flying(members) -> list:
     """The members with `flying` set for those on a flight path (#3731), from
     two readings. A failed read marks nobody: the module still refuses."""
-    names = [str(m.name) for m in members if m.online]
+    flying = await _names_flying([str(m.name) for m in members if m.online])
+    return [dataclasses.replace(m, flying=str(m.name) in flying) for m in members]
+
+
+async def _names_flying(names) -> set:
+    """Those of `names` on a flight path, from two readings; none when a read
+    fails."""
     try:
         before = await asyncio.to_thread(_fetch_spots, names)
-        after = await _next_spots(names, before)
+        return standstill.flying(before, await _next_spots(names, before))
     except pymysql.err.MySQLError:
         log.exception("guild jobs: who is on a flight path could not be read")
-        return list(members)
-    flying = standstill.flying(before, after)
-    return [dataclasses.replace(m, flying=str(m.name) in flying) for m in members]
+        return set()
 
 
 def _flag_death_loop_holds(members, facts) -> None:
@@ -7319,7 +7330,7 @@ def _standin_guest_sales(held) -> tuple:
             frozenset({seat.in_name}),
             (here, float(at["pos_x"]), float(at["pos_y"])),
             guildjobs.GUEST_SALE_EVERY, _fetch_vendor_spots([here]),
-            bag_pressure.TOWN_RUN_FREE_SLOTS + 1))
+            bag_pressure.TOWN_RUN_FREE_SLOTS + 1, guildjobs.GUEST_SALE_RETRY))
     return tuple(out)
 
 
@@ -16607,10 +16618,12 @@ class Bridge(discord.Client):
         # that wait is not read as a walk that stands. Looked up like the
         # holds above.
         intent = globals().get("_walk_intent_signal")
-        walk_held = (
-            intent is not None and closing_yards is not None
-            and claimant in townslot.KEEPS_WHILE_CLOSING
-            and (await asyncio.to_thread(intent, leader))[:2] == ("regroup", True))
+        drives = ("none", False)
+        if (intent is not None and closing_yards is not None
+                and claimant in townslot.KEEPS_WHILE_CLOSING):
+            drives = tuple(await asyncio.to_thread(intent, leader))[:2]
+        walk_held = drives == ("regroup", True)
+        walk_driven = drives == ("errand", True)
         cohort_key = getattr(cohort, "slot_key", getattr(cohort, "key", cohort))
         decision = self._claims.want_column(
             cohort_key,
@@ -16620,6 +16633,7 @@ class Bridge(discord.Client):
             priority_after=priority_after,
             trainer_route=trainer_route,
             closing_yards=closing_yards, walk_held=walk_held,
+            walk_driven=walk_driven,
         )
         lapsed = getattr(slot, "take_lapse", lambda _now: "")(now)
         if lapsed:
@@ -21372,7 +21386,8 @@ class Bridge(discord.Client):
     async def _follow_guild_walk(self, label: str, holder: str, row_id: int,
                                  cap: float, insert, goal: str = "a mailbox") -> tuple:
         """(answer, row id) of a guild walk row, written once more if a fight
-        ended it (#633); the row id is the last one written.
+        ended it (#633), and a few times more while it runs out of time on its
+        way (guildroute.WALK_ONWARD_ROWS); the row id is the last one written.
 
         The module pauses a walk for a fight since tracker-37fc74c4,
         so a fight ending one is the rarer case: a fight longer than the walk's
@@ -21392,6 +21407,20 @@ class Bridge(discord.Client):
             if not again:
                 break
             row_id = again
+            answer = await self._await_mail_walk(holder, row_id, cap, goal)
+        for _ in range(guildroute.WALK_ONWARD_ROWS):
+            if not getattr(answer, "closer", False):
+                break
+            again = await asyncio.to_thread(insert)
+            if not again:
+                break
+            log.info("%s: walk row %d for %s ran out of time on its way; walking on "
+                     "(walk row %d)", label, row_id, holder, again)
+            row_id = again
+            # A job step lives GUILD_STEP_SECONDS from its last walk row.
+            steps = getattr(self, "_job_steps", None) or {}
+            if holder in steps:
+                steps[holder] = time.monotonic()
             answer = await self._await_mail_walk(holder, row_id, cap, goal)
         return answer, row_id
 
@@ -26799,11 +26828,15 @@ class Bridge(discord.Client):
         hunts_left = max(0, QUESTER_HUNTS - min(int(hunts_open or 0), QUESTER_HUNTS))
         # A quester with full bags sells before its move (questers.sell_step,
         # #1813): its bags, worn gear and sale rows are read only for those.
-        full = [m.name for m in members if questers.needs_sale(m, tried)]
+        # A quester in a guild run is that run's until it ends (#2422): no walk
+        # and no hearth here, which once took a tank out of his group.
+        in_run = set(await asyncio.to_thread(_active_guild_run_names))
+        free = [m for m in members if m.name not in in_run]
+        full = [m.name for m in free if questers.needs_sale(m, tried)]
         carried, worn, sold = (await asyncio.to_thread(_fetch_quester_bags, full)
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
-        drinks = await _quester_drink_steps(members, self._job_steps, cap)
+        drinks = await _quester_drink_steps(free, self._job_steps, cap)
         # THE ITEM PLAN'S GIVE, DISENCHANT AND AUCTION STEPS (#3650): the
         # family economy pass carries those routes out for family members
         # only, and questers belong to no family, so their uncommon stacks
@@ -26818,7 +26851,7 @@ class Bridge(discord.Client):
         # The crossings the realm has room for, and the questers that ask for
         # one: given out together, in order, once every quester is planned.
         slots, boats = await _cross_slots_to_plan(), []
-        for m in members:
+        for m in free:
             if self._quester_death_loop_step(m, death_facts, cap, mono, slots):
                 continue
             held = self._quester_broken.setdefault(m.name, {})
@@ -26977,57 +27010,6 @@ class Bridge(discord.Client):
                 self._job_steps.pop(member.name, None)
                 raise
         return True
-
-    async def _run_wipe_escape(self, ended_members: list[str]) -> None:
-        """Route members of runs just ended by run-wipe out of the instance.
-
-        Eligible members (not held by another active run or party) are sent
-        through the death-loop escape. Members held by another active run or
-        party are left to that run's own escape.
-        """
-        if not ended_members:
-            return
-        eligible = [name for name in ended_members if name not in self._guild_run_names]
-        if not eligible:
-            return
-        members = await asyncio.to_thread(self._fetch_ended_members, eligible)
-        if not members:
-            return
-        death_facts = await asyncio.to_thread(_fetch_quester_death_facts, members)
-        cap = float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300"))
-        slots = await _cross_slots_now()
-        mono = time.monotonic()
-        for m in members:
-            if m.name in self._job_steps:
-                continue
-            self._quester_death_loop_step(m, death_facts, cap, mono, slots)
-
-    def _fetch_ended_members(self, eligible: list[str]) -> list:
-        """Read current data for ended-run members so they can be escaped.
-
-        The quester pass's own member read (`questers.MEMBERS_SQL`), so the
-        escape grades the same member shape the death-loop pass grades: the
-        shared escape judges a member by its class and race side, its home
-        bind, its taxi nodes and its online state, and
-        `_quester_death_job_member` reads the taxi mask off it. A narrow
-        characters read left every one of those at its default (online
-        False, class and race 0, no home, no mask), so the live escape
-        planned from them, and a member with a judged loop met the mask
-        read on a member type that never carried it. A schema missing one
-        of the read's tables or columns reads as empty (`_job_read`), and
-        the pass plans without it, as the quester pass itself does."""
-        if not eligible:
-            return []
-        with _connect() as conn, conn.cursor() as cur:
-            marks = ",".join(["%s"] * len(eligible))
-            rows = _job_read(cur, "run-wipe ended members",
-                             questers.MEMBERS_SQL.format(names=marks), list(eligible))
-            if not rows:
-                return []
-            guids = ",".join(str(int(r["guid"])) for r in rows)
-            rewarded = _job_read(cur, "run-wipe ended members' rewarded quests",
-                                 questers.REWARDED_SQL.format(guids=guids))
-        return questers.members_from_rows(rows, (), rewarded)
 
     async def _quester_ledger(
         self, m, plan, held: dict, ledger: dict, ledger_reasons: dict, mono: float
@@ -27754,7 +27736,8 @@ class Bridge(discord.Client):
         seats = raidteams.seat_names() & online
         needed = await asyncio.to_thread(_post_needed, letters, seats, free_slots)
         plan, notes = guildpost.visits(letters, online, busy, free_slots, roster,
-                                       sitting, held, died, seats, needed)
+                                       sitting, held, died, seats, needed,
+                                       await _names_flying(receivers))
         log.info("%s %d letter(s) with items or gold wait for %d guild member(s) of %s's "
                  "guild; %d walk(s) this pass", guildpost.LOG_PREFIX, len(letters),
                  len({x.receiver for x in letters}), names[0] if names else "?",
@@ -29540,9 +29523,13 @@ class Bridge(discord.Client):
         tank_needed = pvpgear.tank_releases(
             facts["seekers"], facts.get("tank_asks") or {}, recent, facts["maps"], tank_names
         )
+        short = getattr(self, "_healers_short", None)
+        healer_needed = pvpgear.healer_releases(
+            facts["seekers"], short if isinstance(short, dict) else {}, recent,
+            facts["maps"])
         aims, moves, cohorts = pvpgear.gate(
             aims, moves, facts["seekers"], facts["minimums"], recent, facts["maps"],
-            owing, questing, tank_needed)
+            owing, questing, tank_needed, healer_needed)
         aims, moves = await asyncio.to_thread(_leave_queues, aims, moves)
         self._pvp_cohorts = cohorts
         _hold_pvp_members(held, moves, cohorts)
@@ -29808,8 +29795,10 @@ class Bridge(discord.Client):
         assigned = {step.holder for step in plan.steps}
         for member in members:
             if member.online and member.alive and member.name not in assigned:
-                log.info("guild jobs: %s held: %s", member.name,
-                         guildjobs.held_reason(plan, member.name))
+                reason = guildjobs.held_reason(plan, member.name)
+                if reason.endswith(guildjobs.ON_ANOTHER_WALK):
+                    reason += _walk_holders(self, member.name)
+                log.info("guild jobs: %s held: %s", member.name, reason)
         # One line per member that did not walk for gear this pass: never silent.
         for line in plan.gear_holds:
             log.info("guild gear: %s", line)
@@ -30298,26 +30287,49 @@ class Bridge(discord.Client):
                 rest, (float(member.x), float(member.y)), member.level, band),
         )
 
-    async def _wait_landing(self, name: str) -> bool:
-        """Wait until `name` is off its flight path (standstill.flying); False
-        when it still flies after LANDING_WAIT_SECONDS or its position is no
-        longer read. A failed read ends the wait: the realm refuses a walk in
-        flight, and the step asks again (IN_FLIGHT_REASKS)."""
-        deadline = time.monotonic() + LANDING_WAIT_SECONDS
+    async def _wait_out_flight(self, step, row_id: int, ask: int, until: float) -> bool:
+        """Wait before a walk refused in the air is asked again; False when it is
+        not. A sale waits for the landing, by `until`: a long flight outlasted its
+        tries and the bags stayed full. So does a step that lands first, once
+        more: a stop between two flights reads as a landing. Any other waits a
+        fixed time."""
+        if step.lands_first or step.action in _SALES_THAT_LAND:
+            log.info("guild jobs: %s is in the air again (walk row %d); waiting for "
+                     "its landing (%d/%d)", step.holder, row_id, ask, IN_FLIGHT_REASKS)
+            return await self._wait_landing(step.holder, until)
+        log.info("guild jobs: %s is in flight (walk row %d); waiting %.0fs "
+                 "for landing before re-asking (%d/%d)",
+                 step.holder, row_id, IN_FLIGHT_WAIT_SECONDS, ask, IN_FLIGHT_REASKS)
+        await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+        return True
+
+    async def _wait_landing(self, name: str, until: float | None = None) -> bool:
+        """Wait until `name` is off its flight path (LANDED_READINGS); False
+        when it still flies after LANDING_WAIT_SECONDS (or at `until`, on the
+        monotonic clock) or its position is no longer read. A failed read ends
+        the wait: the realm refuses a walk in flight, and the step asks again
+        (IN_FLIGHT_REASKS)."""
+        deadline = time.monotonic() + LANDING_WAIT_SECONDS if until is None else until
         try:
             before = await asyncio.to_thread(_fetch_spots, [name])
+            slow = 0
             while time.monotonic() < deadline:
-                await asyncio.sleep(LANDING_POLL_SECONDS)
                 after = await _next_spots([name], before)
                 if name not in after:
                     log.info("guild jobs: %s waits for its landing no longer: its "
                              "position is not read", name)
                     return False
-                if name not in standstill.flying(before, after):
-                    log.info("guild jobs: %s has landed and is asked to walk", name)
-                    return True
-                before = after
                 self._job_steps[name] = time.monotonic()
+                if name not in standstill.flying(before, after, LANDED_SPEED):
+                    slow += 1
+                    if slow >= LANDED_READINGS:
+                        log.info("guild jobs: %s has landed and is asked to walk", name)
+                        return True
+                    before = after
+                    continue
+                slow = 0
+                await asyncio.sleep(LANDING_POLL_SECONDS)
+                before = await asyncio.to_thread(_fetch_spots, [name])
         except pymysql.err.MySQLError:
             log.exception("guild jobs: %s: whether it has landed could not be read", name)
             return True
@@ -30360,6 +30372,7 @@ class Bridge(discord.Client):
                     log.info("guild jobs: %s waits on its profession errand: %s",
                              step.holder, refusal)
                     return
+            land_by = time.monotonic() + LANDING_WAIT_SECONDS
             if step.lands_first and not walk_id and (
                 not await self._wait_landing(step.holder)
             ):
@@ -30393,13 +30406,9 @@ class Bridge(discord.Client):
                         flight_reasks < IN_FLIGHT_REASKS
                     ):
                         flight_reasks += 1
-                        log.info(
-                            "guild jobs: %s is in flight (walk row %d); waiting %.0fs "
-                            "for landing before re-asking (%d/%d)",
-                            step.holder, walk_id, IN_FLIGHT_WAIT_SECONDS,
-                            flight_reasks, IN_FLIGHT_REASKS,
-                        )
-                        await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+                        if not await self._wait_out_flight(
+                                step, walk_id, flight_reasks, land_by):
+                            return
                         if getattr(self, "_job_steps", None) is not None:
                             self._job_steps[step.holder] = time.monotonic()
                         walk_id = 0
@@ -32643,7 +32652,7 @@ class Bridge(discord.Client):
         # `town run`: the module refuses the head's crossing under it.
         # Looked up: the adapter tests load this method in isolation.
         on_trip = globals().get("_on_head_trip")
-        if on_trip is not None and on_trip(names):
+        if on_trip is not None and await asyncio.to_thread(on_trip, names):
             return state
         facts = await asyncio.to_thread(_fetch_gearup_facts, names)
         mail_gear = await asyncio.to_thread(_mail_gear_holders, names)
@@ -33761,7 +33770,8 @@ class Bridge(discord.Client):
         slot.unreserve(TOWN_ERRAND_CLAIMANT)
         column = await asyncio.to_thread(_current_travel_npc, leader)
         if column and _is_economy_aim(column):
-            await asyncio.to_thread(_release_trade_errand, leader, column)
+            if await asyncio.to_thread(_release_trade_errand, leader, column):
+                slot.handed_back(column)
         await asyncio.to_thread(_hand_back_member_aims, names, (leader,))
         restored = await asyncio.to_thread(_town_errand_release_jobs, names)
         log.info("town errand: released%s; %s", label, restored)
@@ -35107,23 +35117,11 @@ class Bridge(discord.Client):
         while not self.is_closed():
             try:
                 await asyncio.to_thread(_follow_guild_runs)
-                changed, ended_members = await asyncio.to_thread(_run_wipe_pass)
-                # Same-pass refresh: reserve active runs and social parties so
-                # the just-ended members are no longer held and become eligible
-                # for escape, while other active runs and social parties stay
-                # reserved.
                 active = await asyncio.to_thread(_active_guild_run_names)
                 self._guild_run_names = (
                     set(active) | set(getattr(self, "_guild_social_names", ()))
                     | _class_party_names(self) | _death_party_names(self)
                     | _raid_ferry_names(self))
-                try:
-                    await self._run_wipe_escape(ended_members)
-                except pymysql.err.MySQLError:
-                    log.exception(
-                        "guild runs: run-wipe escape failed after the run ended; "
-                        "members stay with the death-loop pass"
-                    )
                 await asyncio.to_thread(_hearth_stranded_guild_members)
                 # Its own failure does not cost the cycle its runs.
                 try:
@@ -35214,10 +35212,6 @@ class Bridge(discord.Client):
             seated=frozenset(facts.get("seated", ())))
         # ROOM TO LOOT BEFORE THE DOOR (#1568).
         members = _skip_bag_room(members, skipped, _bag_room_short(self, facts))
-        # ONE SALE AFTER EVERY RUN (#3731).
-        taken = {r["name"] for r in facts["rows"]} - {m.name for m in members}
-        members = _skip_bag_room(members, skipped, _sale_held(self, facts, taken),
-                                 guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
         members = _skip_bag_room(members, skipped, _attune_held(self, facts),
                                  guildrun.GOES_TO_LOTHOS)
@@ -35229,11 +35223,17 @@ class Bridge(discord.Client):
             {str(r["name"]) for r in facts.get("rows") or () if r.get("name")}
             - {m.name for m in members}
         )
+        sellers = _sale_wanted(self, facts)
         members = _skip_bag_room(
             members, skipped,
-            _class_quest_held(self, facts, already_held=already_held),
+            _class_quest_held(self, facts, already_held=already_held | sellers[0]),
             guildrun.MC_CLASS_QUEST_HOLD,
         )
+        # ONE SALE AFTER EVERY RUN (#3731), asked last: it leaves a guild enough
+        # tanks and healers that no other hold keeps.
+        taken = {r["name"] for r in facts["rows"]} - {m.name for m in members}
+        members = _skip_bag_room(members, skipped, _sale_held(facts, sellers, taken),
+                                 guildrun.SELLS_FIRST)
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -35288,6 +35288,7 @@ class Bridge(discord.Client):
         if guildrun.settling(gate["uptime"]):
             log.info("guild social: the worldserver has been up %ds; nobody asks "
                      "before %ds", gate["uptime"], guildrun.SETTLE_SECONDS)
+            self._healers_short = {}
             return
         in_flight = await asyncio.to_thread(_guild_runs_in_flight)
         now = time.monotonic()
@@ -35347,9 +35348,6 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568): a member short of bag room is
         # held, within a bound, while the guild jobs pass sends it to sell.
         held, lent, needs = _hold_bag_room(held, lent, needs, _bag_room_short(self, facts))
-        # A FULL SEAT SELLS BEFORE ITS NEXT RUN (#3731), within a bound.
-        held, lent, needs = _hold_bag_room(held, lent, needs, _sale_held(self, facts, held),
-                                           guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152): a level 60 seat
         # without it is held, within a bound, while the guild jobs pass walks it
         # to Lothos Riftwaker. A run already queued or inside is not touched.
@@ -35362,9 +35360,16 @@ class Bridge(discord.Client):
         # A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT NEW 5-MAN
         # RUNS (#4431), within a 6h/6h bound and tank floor, unless its own
         # class quest needs that dungeon.
+        sellers = _sale_wanted(self, facts)
         held, lent, needs, class_quest_doors = _apply_class_quest_hold(
-            self, facts, held, lent, needs, doors
+            self, facts, held, lent, needs, doors, sellers[0]
         )
+        # A FULL SEAT SELLS BEFORE ITS NEXT RUN (#3731), within a bound, asked
+        # last: it leaves a guild enough tanks and healers no other hold keeps.
+        held, lent, needs = _hold_bag_room(
+            held, lent, needs,
+            _sale_held(facts, sellers, set(held) | set(class_quest_doors)),
+            guildrun.SELLS_FIRST)
         # THE RAID SEATS BELOW 60 GO FIRST (seatlift): their groups are formed
         # here, not asked for, and what is left of the guild asks as before.
         if spaced:
@@ -35374,6 +35379,8 @@ class Bridge(discord.Client):
             in_flight += lifted
         needs = await _member_loop_needs(mates, held, needs, doors)
         log.info("guild social: %s", guildsocial.census(mates, held))
+        log.info("guild social: healers: %s", guildsocial.healer_census(
+            mates, held, facts.get("queued_seats", ())) or "none")
         # PICK-UP GROUPS (guildpug, #591): a pug who said yes counts as free.
         pugs_on = guildpug.enabled()
         pug_all = []
@@ -35394,8 +35401,8 @@ class Bridge(discord.Client):
             n for n, mv in (getattr(self, "_pvp_pass", ({}, {}))[1]).items()
             if mv.kind in (pvpgear.QUEUE, pvpgear.WAITING)
         }
-        releasable_tanks = _releasable_bg_tanks(
-            mates, facts, held, non_pvp_mid_job, waiting_pvp
+        releasable_tanks = _releasable_from_bg(
+            mates, facts, held, non_pvp_mid_job, waiting_pvp, guildsocial.TANK
         )
         self._answerable_tank_names = frozenset(
             m.name for m in mates
@@ -35411,10 +35418,15 @@ class Bridge(discord.Client):
             campaigns=facts["campaigns"], records=records, cleared=cleared, lent=lent,
             recipes=facts.get("recipes"), door_runs=door_runs,
             releasable_tanks=releasable_tanks,
+            releasable_healers=_releasable_from_bg(
+                mates, facts, held, non_pvp_mid_job, waiting_pvp, guildsocial.HEALER),
             fire_asks_today=facts.get("fire_asks_today"),
             fire_askers_today=facts.get("fire_askers_today", frozenset()),
             wipe_barred_doors=facts.get("wipe_barred_doors", frozenset()),
             class_quest_doors=class_quest_doors)
+        # A HEALER COMES OUT OF ITS QUEUE for an ask no free one answers: the
+        # next PvP pass reads this (pvpgear.healer_releases).
+        self._healers_short = social.healers_short
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
             _say_passed_over(social.posts)
@@ -35901,6 +35913,16 @@ class Bridge(discord.Client):
             hold_read = globals().get("_bag_hold_read")
             if hold_read is not None:
                 await asyncio.to_thread(hold_read, fam["names"], self._claims)
+            return
+        # A HEAD THAT OWES A CLASS QUEST TRIP GOES FIRST (headtrip.py, #4431).
+        # Looked up: the queue tests load this method in isolation.
+        trip_first = await asyncio.to_thread(
+            globals().get("_head_trip_first", lambda *a: ""), key, move)
+        if trip_first:
+            log.info("queue: %s holds %s until %s has made its class quest trip, "
+                     "%d minutes at most; the order stands",
+                     campaignqueue._family(key), move.keyword, trip_first,
+                     headtrip.RESERVE_MINUTES)
             return
         try:
             said = await asyncio.to_thread(
@@ -36512,9 +36534,14 @@ class Bridge(discord.Client):
         """Say once per change why a held family gets no Upper Spire order: the
         hold removes it before the pass, so the pass could not say it itself."""
         holds = getattr(self, "_operator_holds", {}) or {}
+        trips = _trip_operator_holds(time.time())
         for key in sorted(stood, key=str):
-            hold = holds.get(campaignqueue._family(key).lower()) or holds.get("*")
-            _spire_say(key, spirerun.held_line(str(getattr(hold, "reason", "") or "")))
+            hold, by = operatorhold.held(holds, key), "the operator"
+            if hold is None:
+                hold = operatorhold.held(trips, key)
+                by = "a class quest trip" if hold else by
+            _spire_say(key, spirerun.held_line(
+                str(getattr(hold, "reason", "") or ""), by))
 
     async def _spire_pass(self, pending: dict, fams: dict) -> bool:
         """Each family's Upper Spire pass; True when any queue moved. A failed
@@ -37362,7 +37389,9 @@ class Bridge(discord.Client):
 
         A FAMILY WITH NO ENTRY IS HELD EVEN WHILE ITS WALK WAITS ITS TURN for
         the town slot. Let go, it was given a new dungeon in the same minute,
-        and the walk then waited for that. HOLD_LIMIT_SECONDS bounds it.
+        and the walk then waited for that. HOLD_LIMIT_SECONDS bounds it. A walk
+        the slot has given up is no turn to wait for: while it rests the
+        planner has the family (attunestep._rests).
 
         attunestep decides; this reads the rows, writes kind='quest' rows for
         members standing at Lothos, and asks the town slot for the leader's
@@ -37389,6 +37418,9 @@ class Bridge(discord.Client):
         facts = await asyncio.to_thread(
             _attunement_facts, key, leader, names,
             str(fam["leader"].get("job") or ""), mid, due, yields)
+        slot = self._cohort_town_slot(None if own else key)
+        facts = dataclasses.replace(facts, resting=slot.resting(
+            ATTUNE_CLAIMANT, time.monotonic()))
         step = attunestep.step(facts)
         if self._attune_hold_spent(key, who, step):
             _ATTUNE_WALKS.discard(key)
@@ -43957,7 +43989,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      "proposed: %s", len(queued), ", ".join(sorted(queued)))
         benched = benched | queued
         cur.execute(
-            "SELECT keyword, members, outcome, why, bosses_done "
+            "SELECT keyword, members, outcome, why, bosses_done, deaths "
             "FROM overseer_guild_run WHERE state = 'ended' "
             "AND ended_at > NOW() - INTERVAL %s HOUR",
             (max(guildrun.FAMILY_SEAT_BENCH_HOURS, guildrun.WIPE_STEP_DOWN_DOOR_HOURS),),
@@ -44507,238 +44539,12 @@ def _follow_guild_runs() -> int:
     return changed
 
 
-# A RUN THAT KEEPS WIPING LEAVES ITS MEMBERS STUCK (#3124). While the run
-# stays open, its members are neither routed out nor stepped down, so one
-# wiping run keeps refilling the stuck list read after read. This pass ends
-# an inside run as abandoned once its members cross the run-wipe threshold
-# inside the run's own map, logs the reason, and leaves the members to the
-# existing death-loop escape on the next guild jobs pass.
-def _run_wipe_read_runs(cur) -> list[dict]:
-    """Read inside guild runs, tolerating only the absent-table migration."""
-    try:
-        cur.execute(
-            "SELECT r.id, r.keyword, r.members, r.created_at, c.status, c.detail, "
-            "c.result, c.updated_at, TIMESTAMPDIFF(SECOND, r.created_at, NOW()) "
-            "AS created_age, TIMESTAMPDIFF(SECOND, c.updated_at, NOW()) "
-            "AS command_age, TIMESTAMPDIFF(SECOND, r.last_boss_at, NOW()) "
-            "AS last_boss_age FROM overseer_guild_run r "
-            "LEFT JOIN overseer_command c ON c.id = r.command_id "
-            "WHERE r.state = 'inside'"
-        )
-    except pymysql.err.MySQLError as exc:
-        if exc.args and exc.args[0] == 1146:
-            return []
-        raise
-    return list(cur.fetchall())
-
-
-def _run_wipe_int(value) -> int | None:
-    """Parse an integer evidence field without turning missing data into zero."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().isdecimal():
-        return int(value.strip())
-    return None
-
-
-_FIVE_MAN_GUILD_DOORS = (
-    guildrun.GUILD_DOORS["Alliance"] | guildrun.GUILD_DOORS["Horde"]
-)
-
-
-def _run_wipe_context(runs: list[dict]) -> dict:
-    """Index only five-man guild runs with a confirmed inside observation.
-
-    Raids and head-family campaign runs are outside this rule (#2422).
-    """
-    run_of: dict = {}
-    run_map: dict = {}
-    levels: dict = {}
-    all_names: list[str] = []
-    run_started_age: dict = {}
-    run_last_boss_age: dict = {}
-    run_member_names: dict = {}
-    for row in runs:
-        keyword = str(row.get("keyword") or "")
-        if keyword not in _FIVE_MAN_GUILD_DOORS:
-            continue
-        door = campaignplan.BY_KEYWORD.get(keyword)
-        result = guildrun._result_of(row)
-        expected_map = _run_wipe_int(door.map_id) if door else None
-        observed_map = _run_wipe_int(result.get("map"))
-        seconds_inside = _run_wipe_int(result.get("seconds_inside"))
-        command_age = _run_wipe_int(row.get("command_age"))
-        if (
-            result.get("phase") != "inside"
-            or expected_map is None
-            or expected_map <= 0
-            or observed_map != expected_map
-            or seconds_inside is None
-            or seconds_inside <= 0
-            or command_age is None
-            or command_age < 0
-        ):
-            continue
-
-        run_id = _run_wipe_int(row.get("id"))
-        if run_id is None or run_id <= 0:
-            continue
-        run_map[run_id] = observed_map
-        # The command age measures from its observation. Add the positive
-        # inside duration to recover the run's entry age at the DB's NOW.
-        started_age = command_age + seconds_inside
-        run_started_age[run_id] = started_age
-        last_boss_age = _run_wipe_int(row.get("last_boss_age"))
-        if last_boss_age is not None and 0 <= last_boss_age < started_age:
-            run_last_boss_age[run_id] = last_boss_age
-        names: list[str] = []
-        for member in guildrun._member_list(row.get("members") or ""):
-            name = str(member["name"])
-            names.append(name)
-            run_of[name] = run_id
-            levels[name] = int(member.get("level") or 0)
-            all_names.append(name)
-        run_member_names[run_id] = names
-    return {
-        "run_of": run_of,
-        "run_map": run_map,
-        "levels": levels,
-        "all_names": all_names,
-        "run_started_age": run_started_age,
-        "run_last_boss_age": run_last_boss_age,
-        "run_member_names": run_member_names,
-    }
-
-
-# The inside roster is bound in one IN clause per death read; a roster larger
-# than this makes a single statement too wide, so the list is read in bounded
-# batches and the rows are re-issued in id order.
-_DEATH_READ_BATCH = 100
-
-
-def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
-    """Read the slow-window death facts for the current inside members.
-
-    The name list is read in bounded batches so a big inside roster never
-    produces one statement with hundreds of placeholders. Each batch keeps the
-    same WHERE clause and ORDER BY id, and the combined rows are re-sorted by
-    id so the caller sees exactly the rows a single read would, in the same
-    order, with the same filters.
-    """
-    if not names:
-        return []
-    # Dedupe while preserving first occurrence: an IN clause matches a row once
-    # no matter how often a name is listed, so duplicates add nothing and must
-    # not be fetched twice across batch boundaries.
-    seen: set[str] = set()
-    unique_names: list[str] = []
-    for name in names:
-        if name not in seen:
-            seen.add(name)
-            unique_names.append(name)
-    rows: list[dict] = []
-    for start in range(0, len(unique_names), _DEATH_READ_BATCH):
-        batch = unique_names[start : start + _DEATH_READ_BATCH]
-        holes = ",".join(["%s"] * len(batch))
-        cur.execute(
-            "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
-            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
-            "UNIX_TIMESTAMP(created_at) AS at, id FROM overseer_death "
-            "WHERE character_name IN ({holes}) "
-            "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
-            (*batch, deathloop.SLOW_READ_SECONDS),
-        )
-        rows.extend(list(cur.fetchall()))
-    rows.sort(key=lambda row: row.get("id", 0))
-    for row in rows:
-        row.pop("id", None)
-    return rows
-
-
-def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]:
-    """Keep only valid same-map deaths after each member's run entry."""
-    scoped = []
-    for row in death_rows:
-        run_id = context["run_of"].get(str(row.get("name") or ""))
-        started_age = context["run_started_age"].get(run_id)
-        expected_map = context["run_map"].get(run_id)
-        death_age = _run_wipe_int(row.get("age"))
-        death_map = _run_wipe_int(row.get("map"))
-        # Reject absent/malformed timing, competing maps, and deaths at or
-        # before entry before `deathloop.loops` chooses a zone for the member.
-        if (
-            started_age is None
-            or expected_map is None
-            or death_age is None
-            or death_age < 0
-            or death_map != expected_map
-            or death_age >= started_age
-        ):
-            continue
-        scoped.append(row)
-    return scoped
-
-
-def _run_wipe_step_downs(death_rows: list[dict], context: dict) -> dict:
-    """Find live guild runs that crossed two wipe waves, lone-member deaths,
-    or the loop threshold."""
-    scoped = _run_wipe_scoped_deaths(death_rows, context)
-    wave_downs = deathloop.run_wipe_wave_step_downs(scoped, context["run_of"])
-    lone_downs = deathloop.run_lone_member_step_downs(
-        scoped, context["run_of"], since_age=context.get("run_last_boss_age")
-    )
-    loops = deathloop.loops(scoped, context["levels"], slow=True)
-    tagged = deathloop.tag_runs(loops, context["run_of"])
-    in_map = {
-        name: loop
-        for name, loop in (tagged or {}).items()
-        if loop.run and loop.map_id == context["run_map"].get(loop.run, -1)
-    }
-    return {**lone_downs, **deathloop.run_step_downs(in_map), **wave_downs}
-
-
-def _run_wipe_persist(cur, step_downs: dict, context: dict) -> tuple[int, list[str]]:
-    """Write one guarded end transition per run and return eligible members."""
-    changed = 0
-    ended_members: list[str] = []
-    for run_id, step_down in step_downs.items():
-        reason = step_down.reason()
-        started_age = context["run_started_age"].get(run_id, 0)
-        cur.execute(
-            "UPDATE overseer_guild_run SET state = 'ended', outcome = 'abandoned', "
-            "why = %s, ended_at = NOW(), deaths = %s, seconds_inside = %s "
-            "WHERE id = %s AND state = 'inside'",
-            (reason[:255], step_down.deaths, started_age, run_id),
-        )
-        if cur.rowcount:
-            changed += 1
-            ended_members.extend(context["run_member_names"].get(run_id, []))
-            log.info(
-                "guild runs: run %d ended - abandoned (%s); %d member(s), %d death(s) in all, %ds inside",
-                run_id,
-                reason,
-                len(step_down.members),
-                step_down.deaths,
-                started_age,
-            )
-    return changed, sorted(set(ended_members))
-
-
-def _run_wipe_pass() -> tuple[int, list[str]]:
-    """Orchestrate run reads, entry-scoped death evidence, and guarded ends."""
-    with _connect() as conn, conn.cursor() as cur:
-        runs = _run_wipe_read_runs(cur)
-        if not runs:
-            return 0, []
-        context = _run_wipe_context(runs)
-        names = context["all_names"]
-        if not names:
-            return 0, []
-        death_rows = _run_wipe_read_deaths(cur, names)
-        step_downs = _run_wipe_step_downs(death_rows, context)
-        return _run_wipe_persist(cur, step_downs, context)
+# THE REALM ENDS A RUN, NEVER THIS BOOK (#2422). A pass here once wrote "ended,
+# abandoned" after two wipes and told the realm nothing. The group stayed inside,
+# most of those runs still killed bosses and half were cleared, and the death
+# step took the tank of two others home by hearthstone. mod-overseer ends a run
+# that wipes on with no boss down (GUILD_RUN_WIPE_LIMIT) and the finder brings
+# its members out; _follow_guild_runs books that end.
 
 
 # THE SOCIAL LAYER (guildsocial, #568, #569). Bridge-owned state like
@@ -45246,14 +45052,14 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
 SALE_HOLD_MEMO_SECONDS = guildrun.SELL_HOLD_EVERY_SECONDS + 3600
 
 
-def _sale_held(owner, facts: dict, taken=()) -> frozenset:
-    """The raid seats held this pass to sell before their next run (#3731):
-    those the guild jobs pass named due (guildjobs.sale_due), while their clock
-    allows it (guildrun.SELL_HOLD_SECONDS) or while they are fresh out of a run
-    and have not sold since (guildrun.unsold_since_run). Only the approved seats
-    of the two raids: the guild's other members take their places meanwhile. A
-    seat under 60 is never held, nor the last tank or healer a guild has free
-    (guildrun.one_of_each_goes; `taken` are those no run could have anyway)."""
+def _sale_wanted(owner, facts: dict) -> tuple:
+    """(the raid seats that would sell before their next run, those of them fresh
+    out of a run) (#3731): those the guild jobs pass named due
+    (guildjobs.sale_due), while their clock allows it (guildrun.SELL_HOLD_SECONDS)
+    or while they are fresh out of a run and have not sold since
+    (guildrun.unsold_since_run). Only the approved seats of the two raids: the
+    guild's other members take their places meanwhile. A seat under 60 is never
+    held."""
     book = getattr(owner, "_sale_hold_since", None)
     if book is None:
         book = owner._sale_hold_since = {}
@@ -45267,9 +45073,22 @@ def _sale_held(owner, facts: dict, taken=()) -> frozenset:
     seen = frozenset().union(
         *(getattr(owner, "_sale_seen_by", None) or {}).values())
     _sync_hold_clock(book, clock, seen - due)
-    fresh = due & frozenset(facts.get("unsold_since_run") or ())
-    return guildrun.one_of_each_goes(
-        held | (fresh - levelling), facts.get("rows"), taken, facts.get("bag_room"))
+    fresh = (due & frozenset(facts.get("unsold_since_run") or ())) - levelling
+    return frozenset(held | fresh), fresh
+
+
+def _sale_held(facts: dict, wanted: tuple, taken=()) -> frozenset:
+    """Those of `wanted` (_sale_wanted) held this pass, less the tanks and healers
+    their guild needs (guildrun.enough_go). Asked after every other hold: `taken`
+    are the members those keep out of a run, who count as nobody free."""
+    held, fresh = wanted
+    live = {a.id: a for a in facts.get("asks") or ()
+            if a.state in (guildsocial.OPEN, guildsocial.FILLED)}
+    promised = {a.asker for a in live.values()} | {
+        a.member for a in facts.get("answers") or ()
+        if a.ask_id in live and a.state in (guildsocial.YES, guildsocial.SEATED)}
+    return guildrun.enough_go(held, facts.get("rows"), taken, facts.get("bag_room"),
+                              fresh=fresh, promised=promised)
 
 
 # The attunement hold's clock outlives a hold and the wait before the next one.
@@ -45380,13 +45199,14 @@ def _class_quest_held(owner, facts: dict, already_held=frozenset()) -> frozenset
 
 
 def _apply_class_quest_hold(owner, facts: dict, held: dict, lent, needs: dict,
-                            doors) -> tuple:
+                            doors, sellers=frozenset()) -> tuple:
     """Apply the bounded Molten Core class-quest hold to social-pass state.
+    `sellers` are about to be held to sell, so its tank floor counts none of them.
 
     Seats whose own class quest needs a dungeon are exempted for that dungeon
     only (returned in `door_limited`); all other held seats are placed in
     `held` via `_hold_bag_room`."""
-    mc_held = _class_quest_held(owner, facts, already_held=held)
+    mc_held = _class_quest_held(owner, facts, already_held=set(held) | sellers)
     if not mc_held:
         return held, lent, needs, {}
     due_quests = {
@@ -46271,10 +46091,12 @@ def _open_tank_asks_by_guild(cur) -> dict:
     return counts
 
 
-def _releasable_bg_tanks(
-    mates: list, facts: dict, held: dict, non_pvp_mid_job: set, waiting_pvp: set
+def _releasable_from_bg(
+    mates: list, facts: dict, held: dict, non_pvp_mid_job: set, waiting_pvp: set,
+    seat: str,
 ) -> frozenset:
-    """Tank names held only by a waiting BG queue (deadlock guard, #4863)."""
+    """The members who play `seat` (guildsocial.TANK or HEALER) and are held
+    only by a waiting BG queue (deadlock guard, #4863)."""
     queued = set(facts.get("queued_seats", ())) | set(waiting_pvp or ())
     if not queued:
         return frozenset()
@@ -46282,7 +46104,7 @@ def _releasable_bg_tanks(
     out = set()
     for m in mates:
         if (
-            guildsocial.role_of(m.member) != guildsocial.TANK
+            guildsocial.role_of(m.member) != seat
             or m.name not in queued
             or m.name in non_pvp_mid_job
             or m.member.map_id not in guildrun.OPEN_WORLD_MAPS
@@ -47865,6 +47687,15 @@ def _fetch_vendor_spots(map_ids) -> tuple:
         for r in rows or ())
 
 
+def _walk_holders(owner, name: str) -> str:
+    """" (raid order)": which passes hold `name` on a walk, "" when none is
+    known. The refusal itself says only that there is one (#3731)."""
+    store = getattr(owner, "_claims", None)
+    held = store.guild_held(owner) if store is not None else {}
+    labels = sorted(label for label, names in held.items() if name in names)
+    return " (%s)" % ", ".join(labels) if labels else ""
+
+
 def _with_fallback_vendors(members, recent) -> list:
     """Attach continent vendor spots only to members with a recent other-side
     vendor walk refusal (#4314) or a walk that stopped short (#3731); zero DB reads when none need it."""
@@ -49364,19 +49195,18 @@ def _fetch_guild_post(names: list) -> list:
 
 
 def _post_needed(letters, seats, free_slots) -> frozenset:
-    """The item guids in `letters` a raid seat short of places waits for (#3731):
+    """The item guids in `letters` a raid seat waits for (#3731):
     a piece the equip pass would put on (`_scored_equips`: our judge's pick out
     of all it wears, carries and has in the post, so of two copies one, that the
     bot's own judge agrees to); a thing a quest in its log names, raid supplies
     and fire gear, and a bag. No letter says so itself.
 
-    Only the letters of seats that would leave some are read. When the read
-    fails nothing is needed: the parcels wait in the box for the next pass."""
-    tight = {name for name in seats
-             if 0 < int(free_slots.get(name, -1))
-             < guildpost.SEAT_KEEPS_FREE + guildpost.TAKES_PER_VISIT}
+    Only the letters of seats with a free place are read: such a piece is taken
+    out first, and its seat walks before the others (guildpost.visits). When the
+    read fails nothing is needed: the parcels wait in the box for the next pass."""
+    roomy = {name for name in seats if int(free_slots.get(name, -1)) > 0}
     owner = {x.item_guid: x.receiver for x in letters
-             if x.item_guid and x.ready and x.receiver in tight}
+             if x.item_guid and x.ready and x.receiver in roomy}
     if not owner:
         return frozenset()
     kit = {s.entry for s in raidsupply.SUPPLIES} | set(raidsupply.FIRE_GEAR_BY_ENTRY)
@@ -55563,10 +55393,59 @@ def _trip_operator_holds(now: float) -> dict:
     }
 
 
+# family -> its headtrip.Due, replaced as a whole by each pass that judges it.
+_HEAD_TRIP_DUE: dict = {}
+# family -> the wall time of the first thing held for its due head, or None until the
+# memo rows were read: until then nothing is held.
+_HEAD_TRIP_HELD: dict | None = None
+
+
+def _read_head_trip_held() -> None:
+    """Read the clocks once a process, so a restart begins none anew."""
+    global _HEAD_TRIP_HELD
+    if _HEAD_TRIP_HELD is not None:
+        return
+    try:
+        _HEAD_TRIP_HELD = {
+            family: since for family, (_value, since)
+            in _memo_read(headtrip.KIND_HELD, strict=True).items()}
+    except (pymysql.err.MySQLError, ValueError, TypeError, KeyError):
+        log.exception("head class trip: the clocks could not be read; nothing is held")
+
+
+def _held_for_trip(family: str) -> str:
+    """The due head for which what would take the gap of `family` waits now, or "".
+    The first thing held begins the clock. Blocking."""
+    clocks, now, head = _HEAD_TRIP_HELD, time.time(), _HEAD_TRIP_DUE.get(family)
+    if clocks is None or head is None:
+        return ""
+    since = clocks.get(family)
+    if since is not None and now - since >= headtrip.DAY_SECONDS:
+        since = None
+    if not headtrip.holds_back(head, since, now):
+        return ""
+    if since is None:
+        clocks[family] = now
+        _memo_upsert(headtrip.KIND_HELD, family, {}, now, now + headtrip.DAY_SECONDS)
+    return head.name
+
+
 def _on_head_trip(names) -> bool:
-    """Whether one of `names` leads its family on a class quest trip now."""
-    return any(t.name in names
-               for t in headtrip.live(_HEAD_TRIPS or (), time.time()).values())
+    """Whether one of `names` leads its family on a class quest trip now, or would if
+    the family stays off a town errand. Blocking."""
+    if any(t.name in names
+           for t in headtrip.live(_HEAD_TRIPS or (), time.time()).values()):
+        return True
+    return any(d.ready and d.name in names and bool(_held_for_trip(family))
+               for family, d in list(_HEAD_TRIP_DUE.items()))
+
+
+def _head_trip_first(family, move) -> str:
+    """The head whose class quest trip goes before the dungeon `move` starts for
+    `family`, or "". Blocking."""
+    if not move.start or move.order_source not in headtrip.PLANNED:
+        return ""
+    return _held_for_trip(family)
 
 
 # The seats of a raid at work: its family is on the raid's job, so its seats are
@@ -55649,8 +55528,11 @@ def _head_class_trips(facts, idle_members, holds) -> list:
                         raid=trip.family in read.raids,
                         person=trip.family in read.persons,
                         need=need[trip.name], in_run=trip.family in running)
+    free = {m.name for m in idle_members} | {
+        n for n, why in holds.items() if why == familyclass.ON_ERRAND}
+    _judge_due_heads(every, read, need, now, free, on)
     if on:
-        _start_head_trips(idle_members, read, need, now)
+        _start_head_trips(idle_members, read, need, now, holds)
     ready = {t.name for t in headtrip.live(_HEAD_TRIPS, now).values()
              if not t.back and _family_on_quest(t, read)}
     return [dataclasses.replace(m, class_trip=True) if m.name in ready else m
@@ -55704,17 +55586,32 @@ def _class_move_need(m, book, recent) -> str:
         return headtrip.UNREAD
 
 
-def _start_head_trips(members, read, need, now) -> None:
-    """Start what headtrip.start allows among the idle family `members`."""
+def _trip_heads(members, read, need) -> list:
+    """The headtrip.Head of each of `members` that is judged for a trip."""
     seats = {s.name: s.seat for guild in raidteams.GROUPS
              for s in raidteams.seats(guild)}
-    heads = [
+    return [
         headtrip.Head(
             m.name, read.family_of[m.name], int(m.level), m.free_slots,
             m.name in seats, seats.get(m.name) == raidroles.SEAT_TANK, need[m.name],
             read.idle.get(read.family_of[m.name]), bool(m.follows), m.map_id)
         for m in members if m.name in need and read.family_of.get(m.name)
     ]
+
+
+def _judge_due_heads(every, read, need, now, free, on) -> None:
+    """Note which heads go before their family's next planned dungeon."""
+    global _HEAD_TRIP_DUE
+    _read_head_trip_held()
+    _HEAD_TRIP_DUE = headtrip.due(
+        _trip_heads(every.values(), read, need), _HEAD_TRIPS, now,
+        read.raids, read.persons, free) if on else {}
+
+
+def _start_head_trips(members, read, need, now, holds) -> None:
+    """Start what headtrip.start allows among the idle family `members`. `holds` says
+    why a head that is not among them is not idle."""
+    heads = _trip_heads(members, read, need)
     # The trip holds the whole family, so it waits for a member that is away on a
     # class walk of its own (classwindow.py).
     away = {read.family_of.get(t.name) for t in _class_trips_now(read.family_of)}
@@ -55726,6 +55623,9 @@ def _start_head_trips(members, read, need, now) -> None:
     for trip in begun:
         _keep_head_trip(trip)
         log.info("%s", headtrip.start_line(trip))
+    idle = {m.name for m in members}
+    refused.update({n: "waits: %s" % holds[n] for n in need
+                    if n in holds and n not in idle})
     said = ["%s %s" % (n, why) for n, why in sorted(refused.items()) if need.get(n)]
     _log_changed("head class trip", [
         "no trip: %s" % "; ".join(said)] if said else [])

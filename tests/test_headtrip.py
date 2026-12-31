@@ -79,6 +79,61 @@ class Start(unittest.TestCase):
         self.assertIn("person", refused["Other"])
 
 
+class First(unittest.TestCase):
+    """The trip goes before the planner's next dungeon."""
+
+    def due(self, h, trips=(), **over):
+        over = {"free": ("Zug",), **over}
+        return ht.due([h], list(trips), NOW, **over).get("Zug")
+
+    def test_a_head_that_only_waits_out_a_town_errand_is_ready(self):
+        self.assertEqual(self.due(head()), ht.Due("Zug", NOW, True))
+
+    def test_what_passes_keeps_it_due_but_not_ready(self):
+        for h, over in (
+            (head(free_slots=0), {}),
+            (head(free_slots=None), {}),
+            (head(idle_minutes=2.0), {}),
+            (head(), {"raids": ("Zug",)}),
+            (head(), {"free": ()}),
+        ):
+            with self.subTest(h=h, over=over):
+                self.assertEqual(self.due(h, **over), ht.Due("Zug", NOW, False))
+
+    def test_who_makes_no_trip_holds_no_dungeon(self):
+        for h in (
+            head("Grug"),
+            head(level=59),
+            head(seated=False),
+            head(need=ht.NONE),
+            head(need=ht.UNREAD),
+            head(follows=True),
+        ):
+            with self.subTest(h=h):
+                self.assertIsNone(self.due(h))
+        self.assertIsNone(self.due(head(), persons=("Zug",)))
+
+    def test_one_start_a_day_holds_the_queue_and_a_landed_trip_a_week(self):
+        self.assertIsNone(self.due(head(), [trip(ago=1439, ended=NOW)]))
+        self.assertIsNotNone(self.due(head(), [trip(ago=1440, ended=NOW)]))
+        landed = trip(ago=1440, ended=NOW, landed=NOW - 86000)
+        self.assertIsNone(self.due(head(), [landed]))
+
+    def test_only_the_overseers_own_dungeons_wait(self):
+        own = {"overseer:%s" % w for w in ("planner", "jev", "stepdown", "idle-quest")}
+        self.assertEqual(ht.PLANNED, own)
+
+    def test_the_wait_has_an_end(self):
+        def waits(since, at=NOW):
+            return ht.holds_back(ht.Due("Zug", at), since, NOW)
+
+        self.assertFalse(ht.holds_back(None, None, NOW))
+        self.assertTrue(waits(NOW - ht.RESERVE_MINUTES * MIN + 1))
+        self.assertFalse(waits(NOW - ht.RESERVE_MINUTES * MIN))
+        self.assertTrue(waits(None, NOW - ht.DUE_SECONDS + 1))
+        self.assertFalse(waits(None, NOW - ht.DUE_SECONDS))
+
+
 class Bound(unittest.TestCase):
     def test_the_hold_ends_by_itself_at_the_wall(self):
         self.assertIn("Zug", ht.live([trip(ago=149)], NOW))

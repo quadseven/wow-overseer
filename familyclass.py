@@ -151,9 +151,12 @@ def _run_holds(roster, live_leaders, inside) -> dict:
     return holds
 
 
+ON_ERRAND = "the member is on a town errand"
+
+
 def _errand_holds(errands) -> dict:
     """The members held by a town errand outside the family run state."""
-    return {name: "the member is on a town errand" for name in set(errands or ())}
+    return {name: ON_ERRAND for name in set(errands or ())}
 
 
 def _yards(m, spot) -> float:

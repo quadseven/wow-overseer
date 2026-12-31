@@ -24,6 +24,11 @@ walks and a crossing included, and the family's queue waits for it.
           ship ends no trip a step before its hand-in, and a road that fails cannot
           eat the family's day. HOME_MINUTES of the wall are kept for the way home.
           One trip that landed a head in KEPT_SECONDS, TRIPS_PER_DAY starts a day.
+  before  a head that is due goes before the planner's next dungeon: the queue starts
+          none, and no town errand begins when the errand alone would keep it. One
+          clock for both, a memo row of KIND_HELD a family: past RESERVE_MINUTES from
+          the first thing held neither waits for the rest of a day. A person's order
+          and a raid are not held.
   switch  HEAD_CLASS_TRIPS=off starts none and turns the ones under way home; a
           number is the minutes from the landing.
 
@@ -38,8 +43,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, replace
 
+import campaignplan
+
 ENV_SWITCH = "HEAD_CLASS_TRIPS"
 KIND = "head_class_trip"
+KIND_HELD = "head_class_trip_held"
 WHO = ("Zug",)
 LEVEL = 60
 FREE_SLOTS = 3
@@ -51,6 +59,17 @@ HEARTH_AGAIN_SECONDS = 240.0
 TRIPS_PER_DAY = 2
 DAY_SECONDS = 86400.0
 KEPT_SECONDS = 7 * DAY_SECONDS
+RESERVE_MINUTES = 90
+# How long one judgement of who is due stands: a pass that stopped holds nobody.
+DUE_SECONDS = 1800.0
+# The queue sources that wait for a due head (campaignplan).
+PLANNED = frozenset(
+    {
+        *campaignplan.PLANNED_SOURCES,
+        campaignplan.SOURCE_STEPDOWN,
+        campaignplan.IDLE_QUEST_SOURCE,
+    }
+)
 
 # What a head's next class quest move asks for (guildjobs.class_move_need).
 NONE, STEP, SAIL, UNREAD = "", "step", "sail", "unread"
@@ -231,6 +250,47 @@ def refusal(head: Head, trips, now: float, raid: bool, person: bool) -> str:
     if person:
         return "a person's order waits for its family"
     return _count_refusal(head, trips, now) or _idle_refusal(head.idle_minutes)
+
+
+@dataclass(frozen=True)
+class Due:
+    """A head whose trip comes before its family's next planned dungeon, as judged at
+    `at`. `ready`: it starts as soon as its family is on no errand."""
+
+    name: str
+    at: float
+    ready: bool = False
+
+
+def due(heads, trips, now: float, raids=(), persons=(), free=()) -> dict:
+    """family -> its Due head, tanks first. The bags, the idle minutes and a raid keep
+    a head from being ready, not from being due: each passes, and the queue would take
+    the gap first. `free` names who is between runs, or kept from it by an errand
+    alone. A head that started a trip in the last day is not due."""
+    out = {}
+    for head in sorted(heads, key=lambda h: (not h.tank, h.name)):
+        tried = any(t.name == head.name and now - t.began < DAY_SECONDS for t in trips)
+        if (
+            head.family in out
+            or tried
+            or head.family in persons
+            or _head_refusal(replace(head, free_slots=FREE_SLOTS))
+            or _count_refusal(head, trips, now)
+        ):
+            continue
+        ready = head.name in free and not refusal(
+            head, trips, now, head.family in raids, False
+        )
+        out[head.family] = Due(head.name, now, ready)
+    return out
+
+
+def holds_back(due_head, since, now: float) -> bool:
+    """Whether what would take the gap waits for `due_head`. `since` is the first
+    thing held for it, None for none."""
+    if due_head is None or now - due_head.at >= DUE_SECONDS:
+        return False
+    return since is None or now - since < RESERVE_MINUTES * 60
 
 
 def start(heads, trips, now: float, done=None, raids=(), persons=()) -> tuple:
