@@ -110,6 +110,7 @@ import headtrip
 import taughtspells
 import classparty
 import classhunt
+import classkept
 import classquest
 import classwindow
 import steps as classquest_steps
@@ -5365,6 +5366,16 @@ def _memo_job(write, *args) -> None:
         # _memo_upsert and _memo_delete log a database failure themselves;
         # this is anything else, which a pool thread would otherwise swallow.
         log.exception("bridge memo: a clock memo write failed")
+
+
+def _class_store(kind: str) -> classkept.Store:
+    """The memo store for one of the class quest books a restart must not empty
+    (classkept.py), written through the memo writer like the clocks below."""
+    return classkept.Store(
+        kind, lambda k: _memo_read(k),
+        lambda *a: _MEMO_WRITER.submit(_memo_job, _memo_upsert, *a),
+        lambda *a: _MEMO_WRITER.submit(_memo_job, _memo_delete, *a),
+        lambda: time.time())
 
 
 def _stored_strand_watch() -> holdclock.SplitWatch:
@@ -14403,8 +14414,10 @@ class Bridge(discord.Client):
         self._guild_social_names: set = set()
         # Each member's class quest hunt clock (classquest.Hunts) and the
         # class quests it asks guild chat for help with (classask.py).
-        self._class_hunts = classquest.Hunts()
-        self._class_use_streaks = classuse.RefusalStreaks()
+        # Both are kept over a restart (classkept.py).
+        self._class_hunts = classkept.Hunts(_class_store(classkept.HUNT_KIND))
+        self._class_use_streaks = classkept.RefusalStreaks(
+            _class_store(classkept.STREAK_KIND))
         self._class_helps: tuple = ()
         # cohort key -> its last job pass's helps and class quest holds, which
         # _keep_class_plan folds into _class_helps and _classquest_held.
@@ -14698,9 +14711,10 @@ class Bridge(discord.Client):
                      "_sale_hold_since",
                      "_attune_hold_since", "_class_roads", "_class_hold_since", "_leader_stands",
                      "_still_hold_since", "_attune_since", "_hydraxian_since",
-                     "_post_died", "_slot_pauses", "_slot_waits", "_level_skip"):
-            # A _ClockMemo; anything else (a test's plain dict) has nothing
-            # to restore.
+                     "_post_died", "_slot_pauses", "_slot_waits", "_level_skip",
+                     "_class_hunts", "_class_use_streaks"):
+            # A _ClockMemo or a book of classkept.py; anything else (a test's
+            # plain dict) has nothing to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
             if restore is not None:
                 await asyncio.to_thread(restore)
