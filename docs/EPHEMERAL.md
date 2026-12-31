@@ -325,6 +325,7 @@ SQL are checked against a snapshot of the game databases
     proves: [{repo: owner/name, issue: <n or TODO>, criterion: "<live-check box text>"}]
     # Legacy format: proves: <issue number> and box: "<checkbox text or stable prefix>"
     fix: {repo: owner/name, commit: <sha or TODO>}
+    needs: {repo: owner/name, commit: <full sha>, why: "<one line>"}   # optional, see the no-control rule
     world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}
     runs: {control: 3, treatment: 3}
     duration: 20m
@@ -949,6 +950,18 @@ open), and `unclear` on an INVALID run. It is never `proven`. The batch record
 also stops the decree from coming due again. An entry whose fix state could not
 be checked still refuses, because one unreadable comparison does not show that
 the fix predates every set.
+
+A trial can need more of an image than the fix: a scene that no image could play
+before some later commit. Its control would then fail, or stay INVALID, for want of
+the scene and not of the fix, and a control that fails for the wrong reason is a false
+proof. `needs` names that later commit, in the fix's own repository, and `why` says what
+an older image cannot do. An image that holds `needs.commit` holds everything before it,
+the fix included, so no control can exist and the no-control rule above applies. Submit
+checks both halves: it refuses when `needs.commit` does not hold the fix (a control may
+exist then), when that cannot be read, and when the treatment image does not hold
+`needs.commit`. The evidence on the issue says "control arm: none, because" and the reason.
+A raid ordered from outside is such a scene: before mod-overseer #1545 a raid formed only
+when a game client was attached to its leader, and a proving world attaches none.
 
 A history entry can carry a `dist_inventory` from its exact worldserver image. It
 records the entry's complete `worldserver` digest reference, `platform: linux/amd64`,
