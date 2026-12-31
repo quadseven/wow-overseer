@@ -97,6 +97,12 @@ class WhoGoes(unittest.TestCase):
         away = there("S0")
         self.assertEqual(["S1", "S2"], going([away, *crew[1:]], {"S0": 60}))
 
+    def test_a_leave_counts_before_its_hearth_shows(self):
+        crew = [bound("S%d" % i) for i in range(5)]
+        for age, goes in ((4, []), (5, ["S3", "S4"])):
+            asked = {"S0": age, "S1": age, "S2": age}
+            self.assertEqual(goes, going(crew, asked), age)
+
     def test_one_tank_or_healer_at_once(self):
         tank = dict(class_id=1, tree="Protection")
         crew = [bound("Tarn", **tank), bound("Tusk", **tank), bound("Ugg")]
