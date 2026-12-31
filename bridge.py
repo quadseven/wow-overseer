@@ -30465,6 +30465,12 @@ class Bridge(discord.Client):
                 # no slot marked (Bridge._far_wait_turn).
                 _FAR_WALKS_STARTING.discard(step.holder)
                 self._job_steps.pop(step.holder, None)
+                if (step.action == classquest.ACTION
+                        and step.holder in globals().get(
+                            "_trip_travellers", frozenset)()):
+                    # A TRIP HAS A CLOCK (#4431): its next step is asked for
+                    # soon, however this one ended, not a cycle from now.
+                    self._note_follow_up()
 
     async def _resume_job_walks_once(self) -> None:
         """Carry on the walks a restart cut (#4458), once per process.
@@ -30701,6 +30707,11 @@ class Bridge(discord.Client):
                                   or "under way"))
         if rest:
             await self._walk_on_ashore(step, row_id, rest, cap, answer)
+        elif (step.holder in globals().get("_trip_travellers", frozenset)()
+                and str(answer.get("status") or "") not in ("applied", "error")):
+            # Followed to its end, so that the step which wakes the next pass for
+            # a head on its trip ends ashore and not at sea (#4431).
+            await self._await_corps_answer(row_id, float(classquest.CROSS_OPEN_SECONDS))
 
     async def _walk_on_ashore(self, step, row_id: int, rest, cap: float,
                               answer=None) -> None:
@@ -37692,6 +37703,19 @@ class Bridge(discord.Client):
                             "town slot: handed %s's %r back so the raid %s "
                             "can gather (released=%s)",
                             member, column, active, released)
+        # A HEAD ON ITS CLASS QUEST TRIP OWNS ITS TRAVELLER THE SAME WAY (#4431).
+        # Its family is not in `pending`, so its slot read as free and the guild
+        # bank sent the head to a vault. Looked up: the tests load this method in
+        # isolation.
+        on_trip = globals().get("_heads_on_trip", dict)()
+        for key, name in on_trip.items():
+            slot = self._town_slot if key == own else self._cohort_town_slot(key)
+            owning.add(id(slot))
+            if slot.campaign != TRIP_OWNS:
+                log.info("town slot: %s is on %s - town errands wait until it is "
+                         "home", name, TRIP_OWNS)
+            slot.yield_to_campaign(TRIP_OWNS)
+            await self._hand_back_for_campaign(slot, name)
         for slot in dict.fromkeys((self._town_slot, *self._claims.all_slots())):
             if id(slot) not in owning and slot.campaign:
                 log.info("town slot: the campaign no longer owns %s - town "
@@ -50129,6 +50153,14 @@ def _is_full_banks_gear_exit(holder: str, row: dict) -> bool:
     return _holder_full_banks_for_gear(holder)
 
 
+def _raiders_for(holder: str):
+    """The judge of who raids, for a raid seat; None for anybody else (#3731)."""
+    if holder not in seatbags._all_seat_names():
+        return None
+    raid = raidteams.seat_names()
+    return lambda names: tuple(n for n in names if n in raid)
+
+
 def _guild_open_crafts_for(holder: str) -> frozenset | None:
     """Item entries named by any open craft of `holder`'s guild, or None on read error."""
     cache = _plan_cache()
@@ -50594,6 +50626,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     lockbox_judge = globals().get("_is_seat_lockbox_sell")
     mana_rune_judge = globals().get("_is_mana_rune_sell")
     card_judge = globals().get("_is_seat_card_sell")
+    raiders_for = globals().get("_raiders_for")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -50624,6 +50657,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         seat_lockbox_sell=(lambda item: lockbox_judge(holder, item)) if lockbox_judge else None,
         mana_rune_sell=(lambda item: mana_rune_judge(holder, item)) if mana_rune_judge else None,
         seat_card_sell=(lambda item: card_judge(holder, item)) if card_judge else None,
+        raiders=raiders_for(holder) if raiders_for else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
@@ -55379,6 +55413,22 @@ def _keep_head_trip(trip) -> None:
     global _HEAD_TRIPS
     _HEAD_TRIPS = (*(t for t in _HEAD_TRIPS or () if t.subject != trip.subject), trip)
     _memo_upsert(headtrip.KIND, trip.subject, trip.value(), trip.began, trip.expires)
+
+
+# What a town slot says owns the traveller while a head is on its trip.
+TRIP_OWNS = "a class quest trip"
+
+
+def _heads_on_trip() -> dict:
+    """family -> the head on a class quest trip now."""
+    return {family: trip.name for family, trip
+            in headtrip.live(_HEAD_TRIPS or (), time.time()).items()}
+
+
+def _trip_travellers() -> frozenset:
+    """The heads on a class quest trip now. Looked up by the methods that ask: some
+    tests load those in isolation."""
+    return frozenset(_heads_on_trip().values())
 
 
 def _trip_operator_holds(now: float) -> dict:

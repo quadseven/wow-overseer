@@ -327,6 +327,7 @@ def decide(
     seat_lockbox_sell=None,
     mana_rune_sell=None,
     seat_card_sell=None,
+    raiders=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -354,6 +355,8 @@ def decide(
     (`guildreach`): a piece is kept as an upgrade only for them, and one that
     upgrades only members out of reach is shelved, never sold or disenchanted
     for it. Without it every name counts.
+    `raiders(names)` is the part of `names` that raids, given for a raid seat:
+    while its bags and banks are full it keeps a piece only for them.
     """
     if "quest_needed" in row:
         # A quest in the holder's log names the item (the item is the quest's
@@ -413,6 +416,7 @@ def decide(
             reach,
             surplus_green_gear,
             full_banks_gear,
+            raiders,
         )
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
@@ -655,11 +659,23 @@ def _wearable_verdict(
     reach=None,
     surplus_green_gear=None,
     full_banks_gear=None,
+    raiders=None,
 ) -> Verdict:
     """A piece some guild class could wear: an upgrade for somebody, or kept."""
     wanted = upgrade(row) if upgrade is not None else None
     if wanted is None:
         return Verdict(HOLD, "the guild's upgrade judge could not answer")
+    # A FULL RAID SEAT KEEPS A PIECE FOR RAIDERS ONLY (#3731). Pieces for members
+    # who do not raid waited on a hand-over in seats that had no free place, and
+    # the seat's sale trips left them where they were.
+    if (
+        wanted
+        and raiders is not None
+        and full_banks_gear is not None
+        and _full_banks_gear_safe(row, quality)
+        and full_banks_gear(row)
+    ):
+        wanted = tuple(raiders(wanted))
     judges = (auction_value, enchanters, copies, surplus_green_gear, full_banks_gear)
     verdict = _wanted_verdict(row, quality, wanted, *judges)
     near = tuple(wanted) if reach is None else tuple(reach(wanted))

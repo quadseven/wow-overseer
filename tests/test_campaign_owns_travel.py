@@ -709,6 +709,23 @@ class TheLiveSequence(unittest.TestCase):
         asyncio.run(self.me._campaign_owns_travel({}, self.world.fams()))
         self.assertEqual("", self.me._cohort_town_slot("Zug").campaign)
 
+    def test_a_head_on_its_class_quest_trip_keeps_its_traveller(self):
+        # 4431: the family of a trip is not in the queue's pass, so its slot was
+        # free and the guild bank sent the head to a vault in the middle of it.
+        self.me.ns["TRIP_OWNS"] = "a class quest trip"
+        self.me.ns["_heads_on_trip"] = lambda: {"Zug": "Zug"}
+        self.assertTrue(self.clearance())
+        self.assertEqual(MAILBOX, self.world.column["Zug"])
+        self.clock.now = townslot.LEASE_SECONDS + 1.0
+        for _ in range(2):
+            asyncio.run(self.me._campaign_owns_travel({}, {}))
+            self.assertEqual("", self.world.column["Zug"], self.log.lines)
+            self.assertFalse(self.clearance())
+        self.me.ns["_heads_on_trip"] = dict
+        self.clock.now += 900.0  # one ground point rests as long before it is taken
+        asyncio.run(self.me._campaign_owns_travel({}, {}))
+        self.assertTrue(self.clearance())
+
     def test_an_individual_walk_goes_at_the_next_pass_however_often(self):
         # #4500: the mail pass aimed the leader past the slot, in the second the
         # queue sent the family in, and the run waited six minutes for it.
