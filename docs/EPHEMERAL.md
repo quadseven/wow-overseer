@@ -469,7 +469,10 @@ in `cast` overrides the same character inside a `family:` entry.
 
 An `arrange` entry `raid_seats` replaces the snapshot's lineup for one `family`
 and raid `keyword` in the disposable world. Its `seats` list names existing
-cast entries with `who` and `role` (`tank`, `healer` or `dps`). Each expanded
+cast entries with `who` and `role` (`tank`, `healer` or `dps`), and optionally
+`duty`, a word of `overseer_raid_spec` that fits the role (`main tank`,
+`off tank`, `healer`, `melee`, `ranged`, `caster`). The module marks the off
+tanks of a raid from it; without it no off tank is marked. Each expanded
 member gets one seat. Groups get up to five seats in order, with a limit of 40
 across the raid. The fixture supplies the lineup before the world loads. Use an
 ordinary `roster` act to start the order. The core evaluates actual character
