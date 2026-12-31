@@ -254,7 +254,7 @@ def refusal(head: Head, trips, now: float, raid: bool, person: bool) -> str:
     if why:
         return why
     if raid:
-        return "a raid musters or is inside"
+        return "a raid musters, is inside or is ordered"
     if person:
         return "a person's order waits for its family"
     return _count_refusal(head, trips, now) or _idle_refusal(head.idle_minutes)
@@ -359,7 +359,7 @@ def over(
     if not on:
         return "the switch is off"
     if raid:
-        return "a raid musters or is inside"
+        return "a raid musters, is inside or is ordered"
     if person and not trip.sailed:
         return "a person's order waits for its family"
     if need == NONE:

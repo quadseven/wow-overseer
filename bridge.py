@@ -55613,8 +55613,8 @@ _RAID_AT_WORK_SQL = (
 @dataclasses.dataclass(frozen=True)
 class _TripFacts:
     """What the trips are judged by: member -> family, member -> job, family ->
-    minutes since its last run, and the families with a raid at work or with a
-    person's order waiting."""
+    minutes since its last run, and the families with a raid at work or ordered
+    (_raid_ordered) or with a person's order waiting."""
 
     family_of: dict
     job_of: dict
@@ -55633,18 +55633,34 @@ def _head_trip_facts() -> _TripFacts:
                 if r.get("idle") is not None}
         cur.execute(_RAID_AT_WORK_SQL)
         seated = {str(r["name"]) for r in cur.fetchall()}
-        cur.execute("SELECT family, source FROM overseer_dungeon_queue "
+        cur.execute("SELECT id, family, keyword, source, status "
+                    "FROM overseer_dungeon_queue "
                     "WHERE status IN ('queued', 'active')")
-        persons = {str(r["family"]) for r in cur.fetchall()
-                   if campaignqueue.ends_trade_turn(r.get("source"))}
+        queue = list(cur.fetchall())
+    persons = {str(r["family"]) for r in queue
+               if campaignqueue.ends_trade_turn(r.get("source"))}
     seated |= _mustering_raid_seats()
     seated |= {n for n, job in job_of.items() if jobs.is_raid_job(job)}
     return _TripFacts(
         family_of, job_of,
         # A family with no run in the table has been idle for ever.
         {f: last.get(f, math.inf) for f in family_of.values() if f},
-        frozenset(family_of[n] for n in seated if family_of.get(n)),
+        frozenset(family_of[n] for n in seated if family_of.get(n))
+        | _raid_ordered(queue),
         frozenset(persons))
+
+
+def _raid_ordered(queue) -> frozenset:
+    """The families with a raid in their pending rows `queue`, whoever ordered it. The
+    queue pass leaves a family on a trip out, so its own raid never gathers and would
+    stand still until the trip ends. A Molten Core order that cannot enter yet
+    (mcorder.held) is none; no pass judges that of a family on a trip, so there a
+    waiting one of the bridge's own is none either."""
+    on_trip = headtrip.live(_HEAD_TRIPS or (), time.time())
+    return frozenset(
+        str(r["family"]) for r in queue if raidrun.is_raid(r.get("keyword"))
+        and not mcorder.held(r, _MC_PARKED,
+                             _MC_HOLD_READ[0] and str(r["family"]) not in on_trip))
 
 
 def _head_class_trips(facts, idle_members, holds) -> list:
