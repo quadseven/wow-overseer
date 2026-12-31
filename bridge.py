@@ -30641,10 +30641,13 @@ class Bridge(discord.Client):
             if went and rest and classuse.is_talk_row(rest[0].command):
                 await self._hear_the_spirit(step, rest[0], cap)
                 return False
-            if went and rest and classuse.is_talk_row(row.command):
-                # The hand-in of a quest that was heard out, with its own walk
+            if went and rest and rest[0].kind == "job":
+                # What follows a use with its own walk: the hand-in of a quest
+                # that was heard out, or the place where a fetched item is used
                 # (guildjobs._rows_after_talk).
-                await self._run_rest(step, rest, cap, "has heard its quest out")
+                await self._run_rest(
+                    step, rest, cap, "has heard its quest out"
+                    if classuse.is_talk_row(row.command) else "has what it came for")
                 return False
             return went
         # A class quest crossing row is written once and left to the module:
