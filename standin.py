@@ -99,6 +99,7 @@ import os
 import time
 from dataclasses import dataclass
 
+import bag_pressure
 import classic
 import craft
 import craft_rhythm
@@ -486,6 +487,9 @@ class Facts:
     # for a family with a locked door and no craft order or stranded member).
     family_members: tuple = ()
     lock_pass: bool = False
+    # name -> free general bag slots of the guild's members; one left out was
+    # not read and counts as having room (`_found`).
+    bag_room: dict | None = None
     # The map the family head stands on, -1 when unread: a guest on another
     # continent is not seated (`across_the_water`, #1143).
     leader_map: int = -1
@@ -698,7 +702,9 @@ def waits_for_the_run(current: Seat, why: str) -> Step:
 def _found(facts: Facts, seat: str, free) -> list:
     """The guests who may take `seat` now, best fit first. When the rest of
     the family cannot open the door's lock (`lock_unmet`), a guest who can
-    goes first (#2056)."""
+    goes first (#2056). Then one with bag room goes before one without (#2117):
+    the module opens no run while a member of the party, the guest too, has
+    bag_pressure.TOWN_RUN_FREE_SLOTS free slots or fewer."""
     found = guests(
         facts.candidates,
         seat,
@@ -710,6 +716,9 @@ def _found(facts: Facts, seat: str, free) -> list:
         free,
         facts.leader_map,
     )
+    floor = bag_pressure.TOWN_RUN_FREE_SLOTS
+    room = facts.bag_room or {}
+    found.sort(key=lambda m: room.get(m.name, floor + 1) <= floor)
     lock = lock_of(facts.door)
     if lock is not None and lock_unmet(facts, facts.ordered):
         found.sort(key=lambda m: not opens(m, lock))

@@ -6358,16 +6358,21 @@ def muster_fire_steps(members, recent, busy, cap) -> list:
 # vendor may lie farther from the raid's door than the seat does.
 MUSTER_SALE_YARDS = 800.0
 MUSTER_SALE_BACK_YARDS = 500.0
+# A family's stand-in guest makes the same trip (#2117), with the family's head
+# in the door's place and this many minutes between two trips.
+GUEST_SALE_EVERY = 60.0
 
 
 @dataclass(frozen=True)
 class Muster:
-    """One waiting Molten Core muster, for the sale trips of its seats."""
+    """One waiting Molten Core muster, for the sale trips of its seats, or one
+    stand-in guest beside its family (bridge._standin_guest_sales)."""
 
     sellers: frozenset  # raidmuster.may_sell
     door: tuple  # (map, x, y)
     minutes: float  # since the muster began
     vendors: tuple = ()  # Spot per vendor on the door's continent
+    below: int = SEAT_BAG_FLOOR  # the trip is for fewer free slots than this
 
 
 def _muster_vendor(m, muster, recent):
@@ -6407,7 +6412,7 @@ def muster_sale_steps(members, musters, kept, recent, cap) -> tuple:
         muster = next((q for q in musters or () if m.name in q.sellers), None)
         if muster is None or m.role != RAIDER or m.flying or not _can_go_to_town(m):
             continue
-        if int(m.free_slots) >= SEAT_BAG_FLOOR or _walk_in_flight(m.name, recent):
+        if int(m.free_slots) >= muster.below or _walk_in_flight(m.name, recent):
             continue
         if _sold_in_muster(m.name, muster.minutes, recent):
             continue
