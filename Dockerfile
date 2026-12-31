@@ -38,12 +38,12 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      craft_rhythm.py \
      skillgoal.py gatheraim.py gatherband.py farmassign.py farmjob.py \
      flightlearn.py \
-     followhold.py \
+     followhold.py restartnotice.py \
      learnaim.py reagentplan.py recipebook.py recipemanual.py \
      craftpleas.py materials.py \
      gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
      armory.py wayout.py wealth.py questlog.py modelviewer.py \
-     relay.py digest.py restartnotice.py \
+     relay.py digest.py \
      achievements.py recap.py agenda.py eye.py decree.py talkorder.py priorities.py operatorhold.py meter.py zone_danger.py \
      dungeonplan.py dungeonpath.py raidgoals.py raidcraft.py raidprep.py raidlineup.py mcencounters.py raidgear.py raidfloor.py raidroles.py raidteams.py tankaudit.py teamsync.py attunestep.py flightseat.py raidready.py roadtoragnaros.py raidrun.py spirerun.py raidsupply.py readcache.py readtimeout.py passwatch.py \
      dungeonprogression.py dungeonquests.py hydraxian.py \
