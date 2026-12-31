@@ -38329,8 +38329,13 @@ class Bridge(discord.Client):
 
     def _movement_due(self, key: str, job: str, now: float) -> bool:
         """Not during a dungeon job (run recovery and the campaign's staging
-        own those), and not inside the family's own ask or act clock."""
-        if jobs.is_dungeon_job(job):
+        own those) or a raid's, and not inside the family's own ask or act clock.
+
+        A RAID ORDER HAS ITS OWN RESCUE (raidhearth, rule 3b). Its leader waits
+        at the door on purpose, and at Molten Core's the road up runs 40 yards
+        over that place, so the family on it made him read as fallen under the
+        ground, and two deaths on the way sent all five home (#4714)."""
+        if jobs.is_dungeon_job(job) or jobs.is_raid_job(job):
             return False
         seen = self._movement_seen.get(key) or {}
         if now - seen.get("asked", -1e9) < jev_movement.ASK_SECONDS:
@@ -38342,12 +38347,17 @@ class Bridge(discord.Client):
         leader = str(fam["leader"].get("name") or "")
         job = str(fam["leader"].get("job") or "").strip().lower()
         now = time.monotonic()
-        if names and jobs.is_dungeon_job(job):
-            # The pass does not act during a dungeon, but its three hours
-            # begin anew there just as they do during a raid (#4558).
+        # A GATHERING FAMILY HAS NO RAID JOB YET (#4714). The job is written when
+        # the muster and the wait at the stone are over, and there a leader waits
+        # longest; the muster sends its seats home by its own stones. Molten Core
+        # only: a spire order waits in town, where this pass is wanted.
+        mustering = _raid_picked().get(key, ("",))[0] == raidrun.MOLTEN_CORE
+        if names and (mustering or jobs.is_dungeon_job(job) or jobs.is_raid_job(job)):
+            # The pass does not act during a dungeon, a muster or a raid, but its
+            # three hours begin anew there (#4558).
             stands = self.__dict__.setdefault("_leader_stands", {})
             jev_movement.start_anew(stands, leader, now)
-        if not names or not self._movement_due(key, job, now):
+        if not names or mustering or not self._movement_due(key, job, now):
             return
         # A MEMBER ON A GUILD RUN DOES NOT SUSPEND THE LEADER'S RESCUE (#2144).
         # Uzza was inside Razorfen Downs on a guild run for over an hour while
@@ -38355,10 +38365,7 @@ class Bridge(discord.Client):
         # whole movement pass was skipped for it. When only a member is mid-run
         # and the leader is not, the one thing the pass may still do is hearth
         # a leader that cannot walk out of where it stands (leader_lost).
-        #
-        # A RAID ORDER IS THE SAME (#4714). Its family stands still at the door on
-        # purpose, so two deaths on the way there would send all five home.
-        leader_only = jobs.is_raid_job(job)
+        leader_only = False
         if await self._mid_run(names):
             if not leader or await self._mid_run([leader]):
                 return

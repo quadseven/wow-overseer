@@ -541,6 +541,20 @@ class TheLeaderBeneathTheGround(unittest.TestCase):
             NAMES, "Grug", rows, tr, 210.0, leader_travel="", death_rows=[]
         )
 
+    def waiting_at_lothos(self):
+        """The leader has arrived and waits; the four are on the road to him,
+        38 yards away on the map, 75 yards higher and 500 yards behind."""
+        rows = [snap("Grug", -7509.0, -1040.0, 181.0)]
+        rows += [snap(n, -7547.0 + i, -1029.0, 256.0) for i, n in enumerate(NAMES[1:])]
+        tr = sit.Tracker()
+        for i in range(8):
+            for r in rows:
+                at = sit.Point(r["map_id"], r["pos_x"], r["pos_y"], r["pos_z"])
+                tr.record(r["name"], at, i * 30.0)
+        return sit.build(
+            NAMES, "Grug", rows, tr, 210.0, leader_travel="", death_rows=[]
+        )
+
     def test_a_leader_far_below_the_members_beside_it_may_hearth(self):
         f = facts(self.under())
         self.assertEqual("Grug", jm.beneath(f))
@@ -600,7 +614,9 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
     """#2144: Uzza was inside Razorfen Downs on a guild run while the Zug leader
     stood under the Tirisfal ground; the movement pass skipped the family."""
 
-    def run_pass(self, w, family_mid_run, leader_mid_run=False, job="quest"):
+    def run_pass(
+        self, w, family_mid_run, leader_mid_run=False, job="quest", picked=None
+    ):
         written = []
         recorded = []
 
@@ -617,20 +633,21 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
             written.append(judgment.carried_out)
 
         ns = _load(
-            ["_movement_for", "_leader_stand_facts"],
+            ["_movement_due", "_movement_for", "_leader_stand_facts"],
             {
                 "asyncio": asyncio,
                 "time": __import__("time"),
                 "jev_movement": jm,
                 "campaignqueue": __import__("campaignqueue"),
                 "jobs": __import__("jobs"),
+                "raidrun": __import__("raidrun"),
+                "_raid_picked": lambda: picked or {},
                 "_staging_phase": lambda leader: "",
                 "_leader_walk_ends": lambda leader: [],
             },
         )
         me = types.SimpleNamespace(
             _movement_seen={},
-            _movement_due=lambda key, job, now: True,
             _mid_run=mid_run,
             _movement_facts=facts_of,
             _movement_record=record,
@@ -639,6 +656,7 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
             _jev=jev.Client("k", transport=FakeJev()),
         )
         fam = {"names": list(NAMES), "leader": {"name": "Grug", "job": job}}
+        me._movement_due = types.MethodType(ns["_movement_due"], me)
         asyncio.run(ns["_movement_for"](me, "k", fam, jm.policy(ACT)))
         return written, recorded
 
@@ -665,10 +683,28 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
                 written, recorded = self.run_pass(w, family_mid_run=False, job=job)
                 self.assertEqual(([], []), (written, recorded))
 
-    def test_a_raids_leader_under_the_ground_is_still_rescued(self):
-        w = TheLeaderBeneathTheGround().under()
-        written, _ = self.run_pass(w, family_mid_run=False, job="raid:moltencore")
-        self.assertEqual([jm.HEARTH_LEADER], written)
+    def test_a_leader_waiting_in_his_own_familys_muster_stays(self):
+        w = TheLeaderBeneathTheGround().waiting_at_lothos()
+        names = frozenset(NAMES)
+        passed = self.run_pass(
+            w, family_mid_run=False, job="farm", picked={"k": ("moltencore", names)}
+        )
+        self.assertEqual(([], []), passed)
+        for picked in ({"other": ("moltencore", names)}, {"k": ("ubrs", names)}):
+            with self.subTest(picked=picked):
+                written, _ = self.run_pass(
+                    w, family_mid_run=False, job="farm", picked=picked
+                )
+                self.assertEqual([jm.HEARTH_LEADER], written)
+
+    def test_a_raids_leader_below_the_road_his_family_is_on_stays(self):
+        w = TheLeaderBeneathTheGround().waiting_at_lothos()
+        written, _ = self.run_pass(w, family_mid_run=False)
+        self.assertEqual([jm.HEARTH_LEADER], written, "a questing leader is rescued")
+        for job in ("raid:moltencore", "raid:ubrs"):
+            with self.subTest(job=job):
+                written, recorded = self.run_pass(w, family_mid_run=False, job=job)
+                self.assertEqual(([], []), (written, recorded))
 
 
 class TheBridge(unittest.TestCase):
