@@ -27910,11 +27910,33 @@ class Bridge(discord.Client):
                 log.exception("%s pass failed; retrying next cycle", classtrain.LOG_PREFIX)
             await self._for_other_families("guild training", self._guild_train_once)
             try:
+                await self._family_train_once()
+            except Exception:
+                log.exception("%s family visit failed; retrying next cycle",
+                              classtrain.LOG_PREFIX)
+            await self._for_other_families("family training", self._family_train_once)
+            try:
                 await self._guild_respec_once()
             except Exception:
                 log.exception("%s pass failed; retrying next cycle", healerrespec.LOG_PREFIX)
             await self._for_other_families("guild respec", self._guild_respec_once)
             await asyncio.sleep(cycle)
+
+    async def _family_train_once(self, cohort=None) -> None:
+        """One follower of an individual family to its class trainer (#4483)."""
+        family = await asyncio.to_thread(_individual_family, cohort)
+        if not individual.enabled(family):
+            return
+        names = await asyncio.to_thread(_names_of, cohort)
+        if not names or await self._mid_run(names):
+            return
+        lock = self._town_errand_lock(names)
+        if lock.locked():
+            return
+        async with lock:
+            leader = await asyncio.to_thread(_family_leader, cohort)
+            await asyncio.to_thread(
+                _family_class_visit, list(names), leader, _family_label(cohort))
 
     async def _guild_train_once(self, cohort=None) -> None:
         """Walk the guild members who can pay for a waiting class spell to
@@ -53600,6 +53622,68 @@ def _fetch_trainees(names: list) -> list:
         _fetch_dues_rows(names), roster, _seated_tank_names())
     due = _class_training_due([str(r["name"]) for r in rows])
     return classtrain.trainees_from_rows(rows, due)
+
+
+_FAMILY_CLASS_VISIT = "family_class_visit"
+
+
+def _raid_order_claims(names: list) -> bool:
+    """Whether a raid has a claim on any of `names`, from the order's first
+    minute to its end (#4483). An order that waits in the queue or musters has
+    written no job, seat or run yet, so _solo_bank_idle does not see it, and the
+    muster list is empty after a restart, so the queue is asked itself. True
+    when the roster does not name the family; a failed read raises, and the
+    caller's pass sends nobody."""
+    families = {str(r.get("family") or "") for r in _fetch_queue_roster()
+                if str(r["name"]) in names}
+    if not families:
+        return True
+    if any(str(r.get("family") or "") in families and jobs.raid_job(str(r.get("keyword") or ""))
+           for r in _fetch_queue_rows(parked=True)):
+        return True
+    called = _fetch_called_raid_seats().union(*(held for _, held in _raid_picked().values()))
+    return not called.isdisjoint(names)
+
+
+def _family_class_visit(names: list, leader: str, label: str = "") -> bool:
+    """Send one capped follower of an idle family to its class trainer (#4483).
+
+    classtrain.family_visit picks it. The aim lands only in an empty column, and
+    the module walks it on the leader's map alone. Blocking; the caller holds
+    the family's town lock, so no town errand starts beside it."""
+    rows, _recent, busy = _solo_bank_rows(names)
+    if leader not in rows or not _solo_bank_idle(
+            names, leader, rows, busy, time.monotonic()) or _raid_order_claims(names):
+        return False
+    dues = [r for r in _fetch_dues_rows(names) if str(r["name"]) in rows]
+    members = sorted(rows)
+    trainees = classtrain.trainees_from_rows(dues, _class_training_due(members))
+    out = _standin_out()
+    trainees = [t for t in trainees if t.name not in out]
+    try:
+        visits = _memo_read(_FAMILY_CLASS_VISIT, strict=True)
+    except (pymysql.err.MySQLError, ValueError, TypeError, KeyError):
+        log.exception("%s the last family visits are unread; nobody is sent",
+                      classtrain.LOG_PREFIX)
+        return False
+    wall = time.time()
+    visit, notes = classtrain.family_visit(
+        trainees, leader, rows, visits, _class_trainer_spawns(), wall)
+    _log_changed("guild training", notes, ("family visit", label), capped=False)
+    if visit is None or _traveller_is_dead(visit.name):
+        return False
+    refused = _member_death_disc_refusals([visit.name], travel.ground_aim(*visit.spot) or "")
+    if refused:
+        _log_changed("guild training", refused.values(),
+                     ("family visit ground", label), capped=False)
+        return False
+    if not _aim_members_alone([visit.name], classtrain.FAMILY_AIM):
+        return False
+    _memo_upsert(_FAMILY_CLASS_VISIT, visit.name, visit.waiting, wall,
+                 wall + classtrain.FAMILY_MISS_SECONDS)
+    log.info("%s %s walks to its class trainer on its own, %d yards, %d spell(s) wait%s",
+             classtrain.LOG_PREFIX, visit.name, visit.yards, visit.waiting, label)
+    return True
 
 
 def _seated_tank_names() -> set:
