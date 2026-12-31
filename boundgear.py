@@ -135,6 +135,16 @@ def _rivals(row: dict, worn) -> list:
     return [w for w in worn if _int(w.get("equipment_slot")) in slots]
 
 
+def newer_than_worn(row: dict, worn) -> bool:
+    """Is `row` of a higher item level than a worn piece it would take the place
+    of, or is there none? An unread level counts as higher."""
+    level = _int(row.get("item_level"))
+    rivals = [_int(w.get("item_level")) for w in _rivals(row, worn)]
+    if level is None or None in rivals:
+        return True
+    return not rivals or level > min(rivals)
+
+
 def _blue_hold(row: dict, wearer, worn, book) -> str:
     if equipscore.waits_on_skill(row, wearer):
         return "the holder can still learn its weapon skill"
