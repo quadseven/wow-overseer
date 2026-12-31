@@ -53,12 +53,12 @@ observe:
     when: end
     sql: |
       SELECT id, outcome, ended_reason FROM overseer_dungeon_run
-      WHERE map_id = 230 AND started_at >= @t0 AND outcome = 'stalled'
+      WHERE map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'stalled'
     expect: {rows: 0}
   - name: no-run-is-active-with-no-progress-for-twenty-minutes
     role: check
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 230 AND started_at >= @t0 AND state <> 'ended' AND last_progress_at <= DATE_SUB(NOW(), INTERVAL 20 MINUTE)
+      WHERE map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND state <> 'ended' AND last_progress_at <= DATE_SUB(NOW(), INTERVAL 20 MINUTE)
     expect: {rows: 0}
