@@ -58,6 +58,7 @@ def realm(
     cur.fetchall.side_effect = lambda: answers.get(cur.execute.call_args.args[0], queue)
 
     def upsert(kind, subject, value, since, _expires):
+        assert kind in (headtrip.KIND, headtrip.KIND_HELD)
         kept[kind][subject] = (value, since)
 
     with (

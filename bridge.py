@@ -55224,7 +55224,7 @@ def _held_for_trip(family: str) -> str:
     """The due head for which what would take the gap of `family` waits now, or "".
     The first thing held begins the clock. Blocking."""
     clocks, now, head = _HEAD_TRIP_HELD, time.time(), _HEAD_TRIP_DUE.get(family)
-    if clocks is None:
+    if clocks is None or head is None:
         return ""
     since = clocks.get(family)
     if since is not None and now - since >= headtrip.DAY_SECONDS:
