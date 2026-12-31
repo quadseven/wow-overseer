@@ -7201,6 +7201,22 @@ def _raid_stone_active_walks() -> dict:
 
 _RAID_MUSTER_WAIT: dict = {}
 _RAID_MUSTER_HELD: dict = {}
+# family -> (raidmuster.may_sell, the door, seconds since the muster began, the
+# last look), for the seats' sale trips (_raid_musters).
+_RAID_MUSTER_SALES: dict = {}
+
+
+def _raid_musters() -> tuple:
+    """guildjobs.Muster per waiting Molten Core muster looked at lately, without
+    the clickers at the stone. Blocking."""
+    now = time.monotonic()
+    clickers = frozenset().union(*list(_RAID_STONE_HELD.values()))
+    return tuple(
+        guildjobs.Muster(
+            sellers - clickers, (int(door["map"]), door["x"], door["y"]),
+            (elapsed + now - at) / 60.0, _fetch_vendor_spots([door["map"]]))
+        for sellers, door, elapsed, at in list(_RAID_MUSTER_SALES.values())
+        if sellers - clickers and now - at <= raidmuster.STALE_SECONDS)
 
 
 def _mustering_raid_seats() -> frozenset:
@@ -7362,6 +7378,8 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         )
         return raidmuster.read_failure_why(keyword, elapsed)
     _RAID_MUSTER_HELD[family] = set(decision.held)
+    _RAID_MUSTER_SALES[family] = (
+        raidmuster.may_sell(decision, head, followers), door, elapsed, now)
     if decision.log_line:
         log.info("%s", decision.log_line)
     if decision.ready:
@@ -7549,6 +7567,7 @@ def _raid_picked() -> dict:
 def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
     """Release the muster hold and wall-clock memo after lineup persists."""
     _RAID_MUSTER_HELD.pop(family, None)
+    _RAID_MUSTER_SALES.pop(family, None)
     _RAID_MUSTER_WAIT.pop(family, None)
     if keyword in raidmuster.KEYWORDS:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
@@ -11479,6 +11498,44 @@ def _hearth_goes_nowhere(name: str, source: str) -> bool:
     return True
 
 
+# A WALK OF OURS STILL HAS THE MEMBER (#3844): the worldserver holds it for that
+# walk, so a hearth is refused as moving and the hold casts nothing. A row left
+# open past a far walk and its longest stay is under way no more.
+_OWN_WALK_OPEN_SQL = (
+    "SELECT id, command FROM overseer_command WHERE target_name = %s "
+    "AND command LIKE 'walk-to-%%' AND status IN ('pending', 'claimed', 'verifying') "
+    "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id DESC LIMIT 1"
+)
+OWN_WALK_OPEN_SECONDS = 4500
+
+
+def _own_walk_open(name: str) -> dict:
+    """The newest walk row of `name` that is not finished, or {}. A failed read
+    is {}: the hearth is asked, as it was before this was read."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_OWN_WALK_OPEN_SQL, (name, OWN_WALK_OPEN_SECONDS))
+            return cur.fetchone() or {}
+    except pymysql.err.MySQLError:
+        log.exception("hearth: the open walks of %s could not be read", name)
+        return {}
+
+
+def _stands_at_home(name: str) -> bool:
+    """Whether `name` stands where its hearthstone is bound. A member not read,
+    or a failed read, does not."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_HEARTH_ENDS_SQL, (name,))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError:
+        log.exception("hearth: whether %s is home could not be read", name)
+        return False
+    return bool(row) and hearthcast.lands_where_it_stands(
+        (row["map_id"], row["pos_x"], row["pos_y"], row["pos_z"]),
+        (row["home_map"], row["home_x"], row["home_y"], row["home_z"]))
+
+
 def _insert_hearth(name: str, source: str = jev_movement.SOURCE) -> int:
     """One kind='hearth' row: the character uses its hearthstone. 0, and no
     row, when it is bound where it stands (_hearth_goes_nowhere)."""
@@ -14099,7 +14156,13 @@ class Bridge(discord.Client):
         self._post_walks: dict = {}
         self._post_held_until: dict = {}
         # name -> (level at its death on the road, hold end); guildpost.died_names
-        self._post_died: dict = {}
+        # The day a member that died on the road to its post is not walked again
+        # (guildpost.died_names), kept in the memo store: in memory only, every
+        # deploy sent it down the same road again.
+        self._post_died: dict = _ClockMemo(
+            "post_died", "hold after a death on the way to the post",
+            guildpost.died_memo, guildpost.died_from_memo, guildpost.died_since,
+            guildpost.DIED_HOLD_SECONDS)
         self._ground_hearths: dict = {}
         # THE ACTIVITY CHOICE (#216). Per family key: what the last cycle saw
         # (breakpoint marks, when Jev was last asked, since when the family has
@@ -14311,7 +14374,8 @@ class Bridge(discord.Client):
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
                      "_attune_hold_since", "_class_roads", "_class_hold_since", "_leader_stands",
-                     "_still_hold_since", "_attune_since", "_hydraxian_since"):
+                     "_still_hold_since", "_attune_since", "_hydraxian_since",
+                     "_post_died"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
@@ -18264,6 +18328,7 @@ class Bridge(discord.Client):
             return False
         if allow_family is None:
             allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
+        faults = book.setdefault("faults", {})
         step = stonegather.summon(
             seats,
             stone,
@@ -18272,11 +18337,13 @@ class Bridge(discord.Client):
             allow_family=allow_family,
             door=door,
             stalled=stalled,
+            faults=faults,
         )
         if step is None:
             if (not book["released"]
                     and len(stonegather.clickers(
-                        seats, stone, allow_family=allow_family)) < 2):
+                        seats, stone, allow_family=allow_family,
+                        off=stonegather.off_stone(seats, faults))) < 2):
                 await self._raid_stone_regather(
                     family,
                     seats,
@@ -18288,6 +18355,14 @@ class Bridge(discord.Client):
             return False
         answer = await self._raid_stone_summon(step)
         said = answer.get("detail") or answer.get("status") or "no answer"
+        bad = stonegather.off_ground(step, said)
+        if bad:
+            # The clicker's fault and not the summoned seat's: no try of its own.
+            stonegather.note_fault(faults, bad, seats)
+            log.info("raid stone: %s: %s cannot click from where it stands (%s); "
+                     "%s is asked again with another clicker",
+                     campaignqueue._family(family), bad, said, step.who)
+            return True
         tries, waits, _at = book["seats"].get(step.who, (0, 0, 0.0))
         passing = stonegather.passes(said)
         book["seats"][step.who] = (
@@ -18314,7 +18389,8 @@ class Bridge(discord.Client):
             if walk is None or not walk.no_try:
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(
-            seats, stone, walks, tries, allow_family=allow_family)
+            seats, stone, walks, tries, allow_family=allow_family,
+            faults=book.get("faults"))
         written = []
         held = []
         for name in step.walkers:
@@ -28430,7 +28506,11 @@ class Bridge(discord.Client):
         class quest's and a seat's walk to a banker) is keyed on the step's
         first command as well: its own newest rows are read too, and a refusal
         of another pack's walk does not hold a hunt the planner moved
-        (#4431)."""
+        (#4431).
+
+        A vendor road refused from a place the member has left is left out
+        (guildjobs.still_there, #4314). Where it stands is read only when a row
+        holds such a refusal."""
         source = retrygate.first_source(step)
         if not source:
             return False
@@ -28447,6 +28527,9 @@ class Bridge(discord.Client):
         if command and guildjobs.retry_targeted(source):
             own = await asyncio.to_thread(_retry_rows_of, step.holder, source, command)
             rows = retrygate.merged(rows, own)
+        if guildjobs.names_a_place(rows):
+            place = await asyncio.to_thread(_place_now, step.holder)
+            rows = guildjobs.still_there(rows, place)
         hold = guildjobs.retry_hold(source, command, rows)
         if hold is None:
             _retry_said_of(self).pop((step.holder, source), None)
@@ -28765,6 +28848,10 @@ class Bridge(discord.Client):
         muster_steps = guildjobs.muster_fire_steps(
             members, facts["recent"], other_busy, cap
         )
+        # A seat that musters with full bags sells once (#4874); the errand that
+        # has it already goes first.
+        muster_steps += [s for s in plan.muster_sales if s.holder not in other_busy
+                         and s.holder not in {f.holder for f in muster_steps}]
         if muster_steps:
             plan = dataclasses.replace(
                 plan, steps=tuple(plan.steps) + tuple(muster_steps)
@@ -29018,6 +29105,7 @@ class Bridge(discord.Client):
         )
         blackrock_idle = guildjobs.blackrock_idle_minutes(
             self._blackrock_idle_since, blackrock_now)
+        musters = await asyncio.to_thread(_raid_musters)
         # Last before the plan: the reads above take minutes, a flight as long.
         members = await _read_flying(members)
         plan_started = time.perf_counter()
@@ -29069,7 +29157,7 @@ class Bridge(discord.Client):
             blackrock_idle=blackrock_idle,
             grouped=crater_grouped,
             in_run=crater_in_run,
-            raid_active_guilds=raid_active_guilds)
+            raid_active_guilds=raid_active_guilds, musters=musters)
         log.info("guild jobs: the plan took %.2f s on the event loop for %d "
                  "member(s)%s", time.perf_counter() - plan_started, len(members),
                  _family_label(cohort))
@@ -30249,7 +30337,17 @@ class Bridge(discord.Client):
         """Write a hearth row (a stranded knight's `recall`, a member's `use`)
         and ask again every guildjobs.RECALL_ASK_SECONDS while the answer says the next moment may
         change it (a fight, a move, a cast that never started); True when it
-        went home."""
+        went home. A `use` refused as moving is cast by the worldserver's own hold
+        (guildjobs.hold_casts), so where the member stands is read before the
+        next ask, and it ends after guildjobs.MOVING_IN_A_ROW moves in a row. It
+        is not asked at all while a walk of ours has the member."""
+        moving, own = 0, not guildjobs.is_recall_row(row.command)
+        walk = await asyncio.to_thread(_own_walk_open, step.holder) if own else {}
+        if walk:
+            # The way out looks every minute: said once for each walk.
+            _log_changed("guild jobs", ["no hearth for %s while walk row %d has it (%s)" % (
+                step.holder, walk["id"], walk["command"])], (step.holder, walk["id"]))
+            return False
         for attempt in range(1, guildjobs.RECALL_ATTEMPTS + 1):
             row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
             if not row_id:
@@ -30264,7 +30362,16 @@ class Bridge(discord.Client):
                 return True
             if not guildjobs.recall_again(status, detail):
                 return False
-            await asyncio.sleep(guildjobs.RECALL_ASK_SECONDS)
+            held = own and guildjobs.hold_casts(moving, detail)
+            await asyncio.sleep(
+                guildjobs.HOLD_CASTS_SECONDS if held else guildjobs.RECALL_ASK_SECONDS)
+            if held and await asyncio.to_thread(_stands_at_home, step.holder):
+                log.info("guild jobs: %s is home: the hold of hearth row %d cast its "
+                         "stone", step.holder, row_id)
+                return True
+            moving = guildjobs.moving_run(moving, detail)
+            if own and moving >= guildjobs.MOVING_IN_A_ROW:
+                return False
         return False
 
     async def _class_cross_row(self, step, row, cap: float) -> None:
@@ -43789,6 +43896,11 @@ def _hearth_stranded_guild_members() -> int:
     for name in due:
         if name in recent:
             continue
+        walk = _own_walk_open(name)
+        if walk:
+            _log_changed("guild runs", ["no hearth for %s while walk row %d has it (%s)" % (
+                name, walk["id"], walk["command"])], (name, walk["id"]))
+            continue
         if _insert_hearth(name, guildrun.SOURCE):
             sent.append(name)
     if sent:
@@ -53648,6 +53760,19 @@ def _retry_rows_of(holder: str, source: str, command: str) -> list:
         cur.execute(_RETRY_COMMAND_ROWS_SQL,
                     (source, holder, command, retrygate.ROWS_READ))
         return list(cur.fetchall())
+
+
+def _place_now(holder: str):
+    """(map, x, y) of where `holder` stands, None when it is not in the world
+    or could not be read: the retry gate then holds as if it had not moved."""
+    try:
+        row = _fetch_positions([holder]).get(holder)
+    except pymysql.err.MySQLError as exc:
+        log.warning("retry gate: could not read where %s stands: %s", holder, exc)
+        return None
+    if row is None:
+        return None
+    return int(row["map_id"]), float(row["pos_x"]), float(row["pos_y"])
 
 
 def _insert_corps_row(holder: str, row) -> int:

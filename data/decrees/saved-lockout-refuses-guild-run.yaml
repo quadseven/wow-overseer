@@ -1,6 +1,7 @@
-# One real character is bound to an arranged BRD instance. The decree proves
+# The Grug family is bound to an arranged BRD instance. The decree proves
 # the stored lockout and refusal result; it cannot compare against a human
-# client screen in the headless world.
+# client screen in the headless world. The instance is only a lock
+# (`lock: true`): nobody fights in it, so the judge asks for that lock.
 decree: v1
 id: saved-lockout-refuses-guild-run
 proves:
@@ -14,7 +15,7 @@ cast:
     set: {alive: true, at: {creature: "Franclorn Forgewright"}}
     ceiling: "position only; no items, gear, levels, spells or gold"
 arrange:
-  - instance: {map: "Blackrock Depths", as: brd, bind: family:grug}
+  - instance: {map: "Blackrock Depths", as: brd, bind: family:grug, lock: true}
 act:
   - at: 0s
     command: {who: "cast[0]", kind: guild, text: "run blackrock-depths"}
@@ -22,10 +23,7 @@ observe:
   - name: the-instance-lockout-is-stored
     role: precondition
     when: start
-    sql: |
-      SELECT COUNT(*) FROM character_instance
-      WHERE guid IN (@cast) AND instance = @brd AND permanent = 1
-    expect: {scalar: ">= 1"}
+    lock: brd
   - name: the-proposal-records-a-lockout-refusal
     role: check
     when: end

@@ -22,10 +22,7 @@ observe:
   - name: magmus-was-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 230 AND creditEntry = 9938 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: brd, boss: Magmus}
   - name: a-family-member-is-by-an-ironhand-guardian-spawn
     role: precondition
     when: end
@@ -35,14 +32,19 @@ observe:
       WHERE ch.guid IN (@cast) AND ch.map = 230 AND ch.instance_id > 0
         AND POW(ch.position_x - g.position_x, 2) + POW(ch.position_y - g.position_y, 2) <= 1600
     expect: {scalar: ">= 1"}
+  # The core's respawn row stands for Magmus's death plus the spawn's delay plus up to 300 s for the corpse of an
+  # elite. All 300 s come off, so a guardian death shortly before his counts too and one after it is never
+  # missed. Without that row every guardian death of the run counts.
   - name: no-family-member-dies-to-a-guardian-after-magmus-credit
     role: check
     when: end
     sql: |
       SELECT d.id, d.character_name, d.created_at FROM overseer_death d
       WHERE d.character_guid IN (@cast) AND d.killer_entry = 8982
-        AND d.created_at >= (
-            SELECT MAX(le.time) FROM log_encounter le
-            WHERE le.map = 230 AND le.creditEntry = 9938 AND le.time >= @t0
-        )
+        AND d.created_at >= @t0
+        AND UNIX_TIMESTAMP(d.created_at) >= COALESCE((
+            SELECT MAX(r.respawnTime - c.spawntimesecs - 300) FROM creature_respawn r
+            JOIN acore_world.creature c ON c.guid = r.guid
+            WHERE r.instanceId = @brd AND c.id = 9938
+        ), 0)
     expect: {rows: 0}

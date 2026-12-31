@@ -23,6 +23,7 @@ import attunestep
 import bank
 import campaignqueue
 import craft_rhythm
+import guildpost
 import guildroute
 import guildrun
 import hydraxian
@@ -461,6 +462,7 @@ class Wiring(unittest.TestCase):
             "_leader_stands",
             "_attune_since",
             "_hydraxian_since",
+            "_post_died",
         ):
             self.assertIn(f'"{attribute}"', text)
 
@@ -482,6 +484,7 @@ class Wiring(unittest.TestCase):
                 "leader_stand",
                 "attune_walk",
                 "hydraxian_walk",
+                "post_died",
             },
             set(kinds),
         )
@@ -739,3 +742,56 @@ class AWalkThatNeverLandsGivesThePlannerBack(unittest.TestCase):
         self._attuning(owner, holds=False)
         clock.restart(self.LIMIT + 600.0)
         self.assertFalse(self._attuning(_walk_hold(clock, store)))
+
+
+class ADeathOnTheMailRoadIsRememberedOverADeploy(unittest.TestCase):
+    """The hold of a day after a death on the way to the mailbox was kept in
+    memory only, so with a deploy an hour the member set out again at once."""
+
+    def _process(self, clock, store):
+        space = dict(vars(_memo_module(clock, store)))
+        space["guildpost"] = guildpost
+        died = _clocks(types.SimpleNamespace(**space), "_post_died")
+        getattr(died, "restore", lambda: None)()
+        return died
+
+    def _held(self, died, clock, level=60):
+        return guildpost.died_names(died, {"Runner": level}, clock.monotonic())
+
+    def test_the_hold_lasts_its_day_over_hourly_restarts(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (60, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        for hour in range(1, 24):
+            clock.restart(3600.0)
+            died = self._process(clock, store)
+            self.assertEqual({"Runner"}, self._held(died, clock), hour)
+        clock.restart(3600.0)
+        self.assertEqual(frozenset(), self._held(self._process(clock, store), clock))
+
+    def test_a_new_level_still_ends_the_hold_after_a_restart(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (48, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        clock.restart(60.0)
+        died = self._process(clock, store)
+        self.assertEqual({"Runner"}, self._held(died, clock, level=48))
+        self.assertEqual(frozenset(), self._held(died, clock, level=49))
+
+    def test_a_level_that_was_not_read_is_kept_as_unread(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (None, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        clock.restart(60.0)
+        self.assertIsNone(self._process(clock, store)["Runner"][0])
+
+    def test_a_hold_that_ended_is_taken_out_of_the_store(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (60, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        died.pop("Runner", None)
+        self.assertEqual({}, store.read("post_died"))

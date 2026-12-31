@@ -35,10 +35,10 @@ When the fork's Molten Core strategy keeps melee off a Damage Shield target
 itself.
 
 diff --git a/src/Ai/Raid/MC/MCHelpers.h b/src/Ai/Raid/MC/MCHelpers.h
-index 1bc12c3..2b9a1aa 100644
+index 8f86eccc..111cce37 100644
 --- a/src/Ai/Raid/MC/MCHelpers.h
 +++ b/src/Ai/Raid/MC/MCHelpers.h
-@@ -35,6 +35,8 @@ enum MoltenCoreSpells
+@@ -49,6 +49,8 @@ enum MoltenCoreSpells
      // Majordomo Executus: every 30s he casts this on himself and the adds
      // around him
      SPELL_MAGIC_REFLECTION = 20619,
@@ -48,10 +48,10 @@ index 1bc12c3..2b9a1aa 100644
  
  constexpr uint32 MAGMA_SPLASH_BACK_OFF_STACKS = 20;
 diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
-index cbde15a..e3edc39 100644
+index 7d178125..13a03912 100644
 --- a/src/Ai/Raid/MC/MCStrategy.cpp
 +++ b/src/Ai/Raid/MC/MCStrategy.cpp
-@@ -125,6 +125,9 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
+@@ -148,6 +148,9 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
      Player* bot = botAI->GetBot();
      bool const casterHolds = type == TargetValueExclusionType::DpsTarget && PlayerbotAI::IsCaster(bot);
      Unit* reflecting = nullptr;
@@ -61,7 +61,7 @@ index cbde15a..e3edc39 100644
      for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
      {
          Unit* unit = botAI->GetUnit(guid);
-@@ -139,6 +142,9 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
+@@ -162,6 +165,9 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
              exclusions.insert(guid);
              reflecting = unit;
          }
