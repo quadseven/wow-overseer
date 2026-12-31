@@ -407,7 +407,8 @@ the decree now on the default branch) holds nothing either, so a rewritten decre
 comes due again under the same id instead of needing a rename. A pending
 batch, any other outcome for the current version, or an unreadable decision keeps
 it off the list. It
-prints `owner/name#N <id>` oldest first and writes nothing.
+prints `owner/name#N <id>` oldest first (a candidate build before
+all) and writes nothing.
 `submit --due N --control-history FILE` submits the first N due decrees (read from
 the default branch) with `--control auto`, one batch each. Each is tried as a dry
 run first; a decree whose dry run or submit fails is skipped with the reason
@@ -984,6 +985,8 @@ be tried only after its roll. A decree can name one that the realm does not run 
 - The result says "CANDIDATE, NOT THE REALM'S" in its first line. Whatever the outcome,
   no box is ticked, no label changes and no issue closes: a build that was not live is no
   proof about the realm.
+- It goes first: its turn comes before every older ticket's, and its worlds start before
+  the ones that already wait. No running world is stopped for it.
 - Once the realm runs that build, submit refuses the candidate. Set `image: follow-dev`
   again; the changed text is a new trial and proves in the usual way.
 
