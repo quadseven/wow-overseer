@@ -32604,6 +32604,13 @@ class Bridge(discord.Client):
         claimant: str = "bag pressure",
     ) -> int:
         """Give an isolated, pressured member its own same-map vendor walk."""
+        # NOBODY IS SENT OFF WHILE THE FAMILY'S RAID IS UNDER WAY (#2571). The
+        # campaign pass takes such an aim back, and until then the module may not
+        # walk the member to the raid's door.
+        # Looked up: the adapter tests load this method in isolation.
+        raid_phase = globals().get("_active_raid_phase")
+        if raid_phase is not None and await asyncio.to_thread(raid_phase, leader):
+            return 0
         if explicit_targets is not None:
             targets = list(explicit_targets)
         else:

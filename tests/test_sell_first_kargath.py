@@ -220,12 +220,21 @@ class SellFirstKargathRules(unittest.TestCase):
             mock.patch.object(bridge, "_current_travel_npc", side_effect=fake_current),
             mock.patch.object(bridge, "_raid_door_walk", return_value=False),
             mock.patch.object(bridge, "_write_trade_errand", side_effect=fake_write),
+            mock.patch.object(bridge, "_active_raid_phase", return_value="") as phase,
         ):
             count = asyncio.run(
                 bridge.Bridge._aim_nearby_vendor_sellers(
                     owner, candidates, "Oak", in_run=False, free_slots=free_slots
                 )
             )
+            # While the family's raid gathers nobody is aimed either (#2571).
+            phase.return_value = "ASSEMBLE"
+            gathering = asyncio.run(
+                bridge.Bridge._aim_nearby_vendor_sellers(
+                    owner, candidates, "Oak", in_run=False, free_slots=free_slots
+                )
+            )
+        self.assertEqual(gathering, 0)
         self.assertEqual(count, 1)
         self.assertEqual(written, [("Ash", "vendor")])
 
