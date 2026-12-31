@@ -406,6 +406,10 @@ the default branch) with `--control auto`, one batch each. Each is tried as a dr
 run first; a decree whose dry run or submit fails is skipped with the reason
 printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
 slot. With `--dry-run` it only checks them and creates nothing.
+The default branch's `anchors.yaml` is read with them and travels into each run
+beside the decree, so an image older than an anchor still knows it. When a decree
+was skipped because it does not lint, or because it or `anchors.yaml` does not
+parse, the command ends with exit code 1 after the others were sent.
 `eph report` accepts a single issue proof in the configured decree repository,
 using either the proof list or the legacy issue number and box. It posts the
 named decree's batch result, including each run's UTC
