@@ -55715,9 +55715,14 @@ def _start_head_trips(members, read, need, now) -> None:
             read.idle.get(read.family_of[m.name]), bool(m.follows), m.map_id)
         for m in members if m.name in need and read.family_of.get(m.name)
     ]
+    # The trip holds the whole family, so it waits for a member that is away on a
+    # class walk of its own (classwindow.py).
+    away = {read.family_of.get(t.name) for t in _class_trips_now(read.family_of)}
     begun, refused = headtrip.start(
-        heads, _HEAD_TRIPS, now, {m.name: m.quests_done for m in members},
-        read.raids, read.persons)
+        [h for h in heads if h.family not in away], _HEAD_TRIPS, now,
+        {m.name: m.quests_done for m in members}, read.raids, read.persons)
+    refused.update((h.name, "waits for a family member on its class quest walk")
+                   for h in heads if h.family in away)
     for trip in begun:
         _keep_head_trip(trip)
         log.info("%s", headtrip.start_line(trip))

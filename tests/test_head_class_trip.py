@@ -118,6 +118,28 @@ class Trips(unittest.TestCase):
         with realm(muster=frozenset({"Stranger"})):
             self.assertEqual(run([head()]), {"Zug": True})
 
+    def test_a_follower_on_its_class_walk_lets_the_head_wait(self):
+        """The head's trip holds the whole family (classwindow.py)."""
+
+        def walk(name):
+            return bridge.classwindow.Trip(
+                name, "Zug", "after a run", bridge.time.monotonic() + 600, NOW
+            )
+
+        for away, started in (
+            ({"Zork": walk("Zork")}, False),
+            ({"Stranger": walk("Stranger")}, True),
+            ({}, True),
+        ):
+            with (
+                self.subTest(sorted(away)),
+                mock.patch.object(bridge, "_CLASS_TRIPS", away),
+                mock.patch.object(bridge.classwindow, "over", return_value=False),
+                realm() as out,
+            ):
+                self.assertEqual(run([head()]), {"Zug": started})
+                self.assertEqual(bool(out.rows), started)
+
     def test_the_head_steps_only_when_its_family_is_on_quest(self):
         for job in ("town run", "dungeon:dire-maul-north"):
             with self.subTest(job), realm(jobs=job) as out:

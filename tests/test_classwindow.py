@@ -15,6 +15,7 @@ import classquest
 import classwindow
 import familyclass
 import guildjobs
+import headtrip
 import spirerun
 import townerrand
 from test_classquest_item_start import book
@@ -270,6 +271,19 @@ class TheBridgeReadsTheWindows(BridgeTest):
         self.assertEqual(window.kind, classwindow.NO_QUORUM)
         self.assertAlmostEqual(window.left, 89 * MINUTE, delta=5)
 
+    def test_a_family_whose_head_is_on_its_own_trip_has_none(self):
+        now = bridge.time.time()
+        for trip, windows in (
+            (headtrip.Trip("Boss", "Boss", now - 60), {}),
+            (headtrip.Trip("Boss", "Boss", now - 60, ended=now), {"Boss": RUN_WINDOW}),
+            (headtrip.Trip("Other", "Other", now - 60), {"Boss": RUN_WINDOW}),
+        ):
+            with (
+                self.subTest(trip.name),
+                mock.patch.object(bridge, "_HEAD_TRIPS", (trip,)),
+            ):
+                self.assertEqual(self.windows(run_age=90), windows)
+
     def test_a_family_on_a_run_or_a_raid_has_none(self):
         for job in ("dungeon:dire-maul-west-north", "raid:ubrs"):
             with self.subTest(job=job):
@@ -278,12 +292,6 @@ class TheBridgeReadsTheWindows(BridgeTest):
     def test_a_waiting_raid_order_closes_it(self):
         raid = {"keyword": "ubrs", "source": "overseer:spire"}
         self.assertEqual(self.windows(pending=[raid], run_age=90), {})
-
-    def test_a_family_whose_head_is_on_its_trip_has_none(self):
-        with mock.patch.object(bridge, "_on_head_trip", lambda names: "Boss" in names):
-            self.assertEqual(self.windows(run_age=90), {})
-        with mock.patch.object(bridge, "_on_head_trip", lambda names: False):
-            self.assertEqual(self.windows(run_age=90), {"Boss": RUN_WINDOW})
 
     def test_a_class_walk_of_the_family_closes_the_half_hour(self):
         self.assertEqual(self.windows(recent=[recent_walk(200)], run_age=90), {})
