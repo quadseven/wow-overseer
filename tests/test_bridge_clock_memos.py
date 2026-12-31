@@ -493,6 +493,7 @@ class Wiring(unittest.TestCase):
                 "slot_pause",
                 "slot_wait",
                 "level_skip",
+                "raid_bag_wait",
             },
             set(kinds),
         )

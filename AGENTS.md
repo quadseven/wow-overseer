@@ -344,6 +344,8 @@ Give every ticket and epic in this repo and in `quadseven/mod-overseer` exactly 
 
 One line per trap that cost an agent a retry or a wrong turn: the trap, the symptom, the fix. Add a regression test or check where code can catch it.
 
+- A wait of twenty minutes or longer that only the process remembers does not exist: the bridge restarts about as often as code ships, and each restart begins the wait again. Keep its clock in the memo store (`_ClockMemo` in `bridge.py`, or a row of its own as `_store_floor_waits` does), restore it in `_ensure_stores`, and test it over a restart. `_ClockMemo` stores on assignment and on `del` or `pop`; `setdefault` and `clear` store nothing. Still in memory only: `_class_ashore_since` (a boat for a class quest), `_start_still` (idle bots in the starting lands) and `_level_aims` (a quest aimed at for too long).
+
 - A scripted item-use stand at a quest starter or ender lingers after the spawn walk and refuses the use. Choose a marker with no quest relations, and keep both the walk radius and the no-walk radius inside the spell focus.
 
 - One suite in a lane shell: `python3 -m unittest tests.test_x` from the root fails with ModuleNotFoundError for the flat modules or the sibling test helpers, because only the CI runner puts the repo root and `tests/` on the path; run `PYTHONPATH=.:tests python3 -m unittest tests.test_x`.

@@ -7838,7 +7838,16 @@ def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
 
 
-_RAID_BAG_WAIT_SINCE: dict = {}
+# "name,name" of a family -> when its bridge-owned raid order first waited for
+# bag room (_raid_bag_wait). In the memo store, so a restart does not begin the
+# 45 minutes again; a row ends a quarter of an hour past them, so an order that
+# went away while it waited does not shorten a later one.
+RAID_BAG_WAIT_MEMO_SECONDS = bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS + 900
+_RAID_BAG_WAIT_SINCE: dict = _ClockMemo(
+    "raid_bag_wait", "raid order bag wait",
+    lambda start, offset: float(start) + offset,
+    lambda value, offset: float(value) - offset, float,
+    RAID_BAG_WAIT_MEMO_SECONDS)
 
 
 def _raid_bag_wait(
@@ -7851,7 +7860,7 @@ def _raid_bag_wait(
     """
     if order_source != spirerun.SOURCE:
         return ""
-    key = tuple(sorted(names))
+    key = ",".join(sorted(names))
     hold_stuck = globals().get("_bag_hold_stuck")
     free_slots, _stuck = _campaign_bags(
         names,
@@ -7862,7 +7871,9 @@ def _raid_bag_wait(
         _RAID_BAG_WAIT_SINCE.pop(key, None)
         return ""
     now = time.monotonic()
-    since = _RAID_BAG_WAIT_SINCE.setdefault(key, now)
+    since = _RAID_BAG_WAIT_SINCE.get(key)
+    if since is None:  # assigned, not setdefault: that is what stores it
+        since = _RAID_BAG_WAIT_SINCE[key] = now
     if now - since >= bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS:
         _RAID_BAG_WAIT_SINCE.pop(key, None)
         return ""
@@ -14691,6 +14702,7 @@ class Bridge(discord.Client):
         await asyncio.to_thread(_restore_floor_waits)
         await asyncio.to_thread(_restore_vendor_counts)
         await asyncio.to_thread(_TOWN_ERRAND_RELEASED.restore)
+        await asyncio.to_thread(_RAID_BAG_WAIT_SINCE.restore)
         # The stall and borrow clocks a deploy must not restart (#817).
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
