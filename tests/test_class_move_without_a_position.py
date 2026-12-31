@@ -13,6 +13,7 @@ from _stub_modules import PYMYSQL, stub_modules
 with stub_modules(pymysql=PYMYSQL):
     import guildjobs
 
+    from test_blackrock_idle_evac import _member, _world
     from test_raidferry_class_quest_leave import SHAMAN_CLASS, _book
 
 UNREAD = {"x": None, "y": None}
@@ -54,6 +55,19 @@ class ClassMoveWithoutAPositionTest(unittest.TestCase):
         self.assertEqual(
             {m.name: m.raid_map for m in out}, {"Lostdo": 0, "Seendo": None}
         )
+
+    def test_one_such_member_does_not_stop_the_way_out_of_blackrock(self):
+        # Whoever idles in the mountain has the plan ask every member for class
+        # quest work there, and the distance sum then met the unread place.
+        lost = _shaman("Lostdo", **UNREAD)
+        idler = _member("Idler")
+        res = guildjobs.plan(
+            [lost, idler],
+            classes=_book(),
+            leveling=_world(),
+            blackrock_idle={"Idler": 6.0},
+        )
+        self.assertEqual(["Idler"], [s.holder for s in res.steps])
 
 
 if __name__ == "__main__":
