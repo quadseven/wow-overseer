@@ -16595,10 +16595,12 @@ class Bridge(discord.Client):
         # that wait is not read as a walk that stands. Looked up like the
         # holds above.
         intent = globals().get("_walk_intent_signal")
-        walk_held = (
-            intent is not None and closing_yards is not None
-            and claimant in townslot.KEEPS_WHILE_CLOSING
-            and (await asyncio.to_thread(intent, leader))[:2] == ("regroup", True))
+        drives = ("none", False)
+        if (intent is not None and closing_yards is not None
+                and claimant in townslot.KEEPS_WHILE_CLOSING):
+            drives = tuple(await asyncio.to_thread(intent, leader))[:2]
+        walk_held = drives == ("regroup", True)
+        walk_driven = drives == ("errand", True)
         cohort_key = getattr(cohort, "slot_key", getattr(cohort, "key", cohort))
         decision = self._claims.want_column(
             cohort_key,
@@ -16608,6 +16610,7 @@ class Bridge(discord.Client):
             priority_after=priority_after,
             trainer_route=trainer_route,
             closing_yards=closing_yards, walk_held=walk_held,
+            walk_driven=walk_driven,
         )
         lapsed = getattr(slot, "take_lapse", lambda _now: "")(now)
         if lapsed:

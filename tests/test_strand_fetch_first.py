@@ -16,6 +16,7 @@ import unittest
 import hearthcast as hc
 import situation
 import strandhearth as sh
+import townerrand
 from test_errand_recall_loop import FUNCTIONS, World, _load
 
 WALKING = sh.WALKING_BACK
@@ -161,13 +162,17 @@ class TheDoorYields(unittest.TestCase):
                 self.assertEqual(world.writes, [("Tug", aim)] if taken else [])
 
     def test_the_module_holding_the_leader_reaches_the_slot(self):
-        """Only a fresh regroup hold pauses the clock of the walk to Lothos."""
+        """Only a fresh regroup hold pauses the clock of the walk to Lothos, and
+        only a fresh errand says that the module drives it."""
         aim = "at:0:-5603.6,-513.8,401.6"
-        for claimant, intent, held in (
-            ("attunement", ("regroup", True), True),
-            ("attunement", ("regroup", False), False),
-            ("attunement", ("errand", True), False),
-            ("mail", ("regroup", True), False),
+        walks = townerrand.WALKING_KIND
+        for claimant, intent, held, driven in (
+            ("attunement", ("regroup", True), True, False),
+            ("attunement", ("regroup", False), False, False),
+            ("attunement", (walks, True), False, True),
+            ("attunement", (walks, False), False, False),
+            ("mail", ("regroup", True), False, False),
+            ("mail", (walks, True), False, False),
         ):
             with self.subTest(claimant=claimant, intent=intent):
                 _world, ns, adapter = self.world({}, 1000.0)
@@ -179,10 +184,10 @@ class TheDoorYields(unittest.TestCase):
                 want = adapter._claims.want_column
                 asked = []
                 adapter._claims.want_column = lambda *a, _w=want, _n=asked, **k: (
-                    _n.append(k["walk_held"]) or _w(*a, **k)
+                    _n.append((k["walk_held"], k["walk_driven"])) or _w(*a, **k)
                 )
                 self.ask(ns, adapter, aim, claimant, closing_yards=240.0)
-                self.assertEqual(asked, [held])
+                self.assertEqual(asked, [(held, driven)])
 
     def test_no_errand_before_the_head_has_used_the_stone_others_wait_for(self):
         """Its family cannot leave a finished run until it stands at their inn."""
