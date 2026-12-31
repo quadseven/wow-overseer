@@ -8,9 +8,9 @@ Mirrors guildrun.attune_holds (#4152) with five bounds:
   (c) a seat whose class quest itself needs that dungeon is not held out of
       that dungeon;
   (d) a run already formed is never broken;
-  (e) tanks and healers stay held too, unless holding tanks leaves a guild
-      with fewer than 3 runnable tanks, in which case the hold yields for
-      tanks in that guild.
+  (e) tanks and healers stay held too, unless that leaves a guild with fewer
+      than 3 runnable tanks or 3 runnable healers: then it yields for the tanks
+      of that guild, and for as many of its healers as are missing.
 """
 
 import asyncio
@@ -308,6 +308,7 @@ class BoundETankFloorYield(unittest.TestCase):
             mc_row(
                 "Bramble", class_id=5, target_tree="Holy", has_shield=0, has_tank_kit=0
             ),
+            *(healer(n) for n in ("Clover", "Daisy", "Elder")),
         ]
         due = {"Alder": (1795, ("m1",)), "Bramble": (5742, ("m2",))}
         held, _ = guildrun.class_quest_holds(due, {}, 1000.0, rows=rows)
@@ -328,6 +329,7 @@ class BoundETankFloorYield(unittest.TestCase):
                 has_shield=0,
                 has_tank_kit=0,
             ),
+            *(healer(n) for n in ("Clover", "Daisy", "Elder")),
         ]
         due = {
             "Alder": (1795, ("m1",)),
@@ -373,6 +375,75 @@ class BoundETankFloorYield(unittest.TestCase):
         due = {"Alder": (1795, ("m1",)), "Ironbark": (1795, ("m2",))}
         held, _ = guildrun.class_quest_holds(due, {}, 1000.0, rows=rows)
         self.assertEqual(held, frozenset({"Ironbark"}))
+
+
+def healer(name: str, guild: str = "Oakwatch", **over) -> dict:
+    return mc_row(
+        name,
+        class_id=5,
+        target_tree="Holy",
+        guild=guild,
+        has_shield=0,
+        has_tank_kit=0,
+        **over,
+    )
+
+
+class BoundEHealerFloorYield(unittest.TestCase):
+    """A guild whose free healers all owe a class quest forms no group (#2422)."""
+
+    OWED = (5742, ("m",))
+
+    def held(self, due, rows, since=None, **kw):
+        return guildrun.class_quest_holds(
+            dict.fromkeys(due, self.OWED), since or {}, 50_000.0, rows=rows, **kw
+        )
+
+    def test_healers_stay_held_while_three_others_can_run(self):
+        rows = [healer(n) for n in ("Bramble", "Clover", "Daisy", "Elder")]
+        self.assertEqual(self.held(["Bramble"], rows)[0], {"Bramble"})
+
+    def test_only_as_many_healers_go_as_are_missing(self):
+        rows = [healer(n) for n in ("Bramble", "Clover", "Daisy", "Elder", "Fennel")]
+        held, clock = self.held(["Bramble", "Clover", "Daisy"], rows)
+        self.assertEqual(len(held), 2)
+        self.assertEqual(set(clock), set(held))
+
+    def test_the_healer_held_longest_goes_first(self):
+        rows = [healer(n) for n in ("Bramble", "Clover", "Daisy", "Elder")]
+        since = {
+            "Bramble": (49_000.0, self.OWED),
+            "Clover": (40_000.0, self.OWED),
+        }
+        held, clock = self.held(["Bramble", "Clover"], rows, since)
+        self.assertEqual(held, {"Bramble"})
+        self.assertEqual(clock["Clover"], since["Clover"])
+
+    def test_the_same_healer_stays_free_on_the_next_passes(self):
+        rows = [healer(n) for n in ("Bramble", "Clover", "Daisy", "Elder")]
+        due = dict.fromkeys(("Bramble", "Clover"), self.OWED)
+        clock, freed = {}, []
+        for i in range(6):
+            held, clock = guildrun.class_quest_holds(
+                due, clock, 1000.0 + 60 * i, rows=rows
+            )
+            freed.append(set(due) - held)
+        self.assertEqual([len(f) for f in freed], [1] * 6)
+        self.assertEqual(freed[1:], [freed[1]] * 5)
+
+    def test_a_healer_another_hold_keeps_is_not_free(self):
+        rows = [healer(n) for n in ("Bramble", "Clover", "Daisy", "Elder")]
+        held, _ = self.held(["Bramble"], rows, already_held=frozenset({"Elder"}))
+        self.assertEqual(held, frozenset())
+
+    def test_a_healer_who_cannot_run_now_is_not_let_go(self):
+        rows = [healer("Bramble", in_combat=1), healer("Clover")]
+        self.assertEqual(self.held(["Bramble"], rows)[0], {"Bramble"})
+
+    def test_the_floor_is_each_guilds_own(self):
+        rows = [healer("Bramble")]
+        rows += [healer(n, "Ashvale") for n in ("Clover", "Daisy", "Elder", "Fennel")]
+        self.assertEqual(self.held(["Bramble", "Clover"], rows)[0], {"Clover"})
 
 
 class BoundCQuestNeedsThatDungeon(unittest.TestCase):

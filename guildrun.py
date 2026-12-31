@@ -1023,13 +1023,15 @@ def still_holds(still, since: dict, now: float, exempt=frozenset()) -> tuple:
 #   (c) a seat whose class quest itself needs that dungeon is not held out of
 #       that dungeon (class_quest_doors);
 #   (d) a run already formed is never broken;
-#   (e) tanks and healers stay held too, unless holding tanks leaves a guild
-#       with fewer than CLASS_HOLD_TANK_FLOOR runnable tanks, in which case
-#       the hold yields for tanks in that guild.
+#   (e) tanks and healers stay held too, unless that leaves a guild with fewer
+#       than CLASS_HOLD_TANK_FLOOR runnable tanks, in which case the hold yields
+#       for its tanks, or with fewer than CLASS_HOLD_HEALER_FLOOR runnable
+#       healers, in which case it lets as many go as are missing (#2422).
 MC_CLASS_QUEST_HOLD = "owes an actionable class quest (Molten Core seat)"
 CLASS_HOLD_SECONDS = 6 * 3600
 CLASS_HOLD_EVERY_SECONDS = 12 * 3600
 CLASS_HOLD_TANK_FLOOR = 3
+CLASS_HOLD_HEALER_FLOOR = 3
 
 
 def mc_seats_at_cap(rows, seats=None) -> frozenset:
@@ -1139,6 +1141,7 @@ def class_quest_holds(
     wait: float = CLASS_HOLD_SECONDS,
     every: float = CLASS_HOLD_EVERY_SECONDS,
     tank_floor: int = CLASS_HOLD_TANK_FLOOR,
+    healer_floor: int = CLASS_HOLD_HEALER_FLOOR,
 ) -> tuple:
     """(names held for an actionable class quest now, the clock to keep).
 
@@ -1165,15 +1168,21 @@ def class_quest_holds(
         clock[name] = (start, mark)
         if now - start < wait:
             held.add(name)
+    due_held = frozenset(held)
     for tanks in _runnable_by_guild(rows, already_held, _seats_tank).values():
         if len(tanks - held) < tank_floor:
-            yielded = tanks & held
-            held -= yielded
-            for name in yielded:
-                if name in prev_map:
-                    clock[name] = prev_map[name]
-                else:
-                    clock.pop(name, None)
+            held -= tanks
+
+    def held_longest(name):
+        return clock[name][0], name
+
+    for healers in _runnable_by_guild(rows, already_held, _seats_healer).values():
+        _let_go(held, healers, healer_floor, held_longest)
+    for name in due_held - held:
+        if name in prev_map:
+            clock[name] = prev_map[name]
+        else:
+            clock.pop(name, None)
     return frozenset(held), clock
 
 
