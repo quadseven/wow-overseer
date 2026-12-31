@@ -31026,8 +31026,11 @@ class Bridge(discord.Client):
 
     async def _hear_the_spirit(self, step, row, cap: float) -> None:
         """Ask the talk with the spirit a use brings until it is heard: it rises
-        only when the fight is won. The walk back keeps the member at the place;
-        one that fights is refused it (#4431)."""
+        only when the fight is won. The walk back keeps the member at the place
+        until the next ask; one that fights is refused it (#4431)."""
+        if step.walk is not None:
+            step = dataclasses.replace(step, walk=dataclasses.replace(
+                step.walk, command=classuse.spirit_walk(step.walk.command)))
         began = self._job_steps[step.holder] = time.monotonic()
         answer, verdict = {}, None
         while time.monotonic() - began < classuse.SPIRIT_SECONDS:
