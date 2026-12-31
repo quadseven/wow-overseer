@@ -6365,6 +6365,11 @@ MUSTER_SALE_BACK_YARDS = 500.0
 # A family's stand-in guest makes the same trip (#2117), with the family's head
 # in the door's place and this many minutes between two trips.
 GUEST_SALE_EVERY = 60.0
+# A member who follows a group is let through by the world to any vendor that
+# buys, at this many free slots or fewer, and to no vendor by name
+# (mod-overseer#1395). So its trip takes that walk, with the world's own near
+# limit, which a cap of MUSTER_SALE_YARDS leaves in force.
+FOLLOWER_SALE_FLOOR = 1
 
 
 @dataclass(frozen=True)
@@ -6424,8 +6429,13 @@ def muster_sale_steps(members, musters, kept, recent, cap) -> tuple:
         if step is None or len(step.rows) < SEAT_DUE_MIN_SALES:
             continue
         spot = _muster_vendor(m, muster, recent)
-        if spot is not None:
+        if spot is None:
+            continue
+        if not m.follows:
             steps.append(_to_vendor_spot(m, SEAT_SELL_ACTION, step, spot, cap))
+        elif int(m.free_slots) <= FOLLOWER_SALE_FLOOR:
+            near = _seat_sell_step(m, kept, min(float(cap), MUSTER_SALE_YARDS), ())
+            steps.append(near)
     return tuple(steps)
 
 

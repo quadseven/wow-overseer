@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import bag_pressure
+import followhold
 import guildjobs
 import standin
 from test_guildsocial_bridge import bridge
@@ -119,6 +120,24 @@ class TheTrip(unittest.TestCase):
     def test_a_guest_that_keeps_no_door_shut_stays_with_its_family(self):
         self.assertEqual(1, len(self.trips(self.guest(free_slots=FLOOR))))
         self.assertEqual((), self.trips(self.guest(free_slots=FLOOR + 1)))
+
+    def test_a_guest_that_follows_takes_the_walk_a_follower_may_take(self):
+        """The world lets a grouped follower walk to any vendor that buys, at one
+        free slot or none, and to no vendor by name."""
+        (step,) = self.trips(self.guest(follows=True))
+        self.assertTrue(followhold.passes_following(step.walk.command, sale=True))
+        self.assertEqual("walk-to-vendor any", step.walk.command)
+        (alone,) = self.trips(self.guest())
+        self.assertFalse(followhold.is_sale_walk(alone.walk.command))
+
+    def test_a_guest_that_follows_with_more_room_is_not_asked_in_vain(self):
+        for free, asked in ((0, 1), (1, 1), (2, 0)):
+            with self.subTest(free=free):
+                m = self.guest(follows=True, free_slots=free)
+                self.assertEqual(asked, len(self.trips(m)))
+
+    def test_a_guest_that_follows_stays_when_no_vendor_is_near(self):
+        self.assertEqual((), self.trips(self.guest(follows=True, x=9000.0)))
 
     def test_not_twice_in_one_spell_and_not_from_inside_a_dungeon(self):
         soon = walked(guildjobs.GUEST_SALE_EVERY - 1, "applied")
