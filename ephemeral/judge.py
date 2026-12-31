@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from typing import ClassVar
 
-from . import acts, batchstore, dbschema, gamedata, guard, lint, worldlog
+from . import acts, batchstore, dbschema, gamedata, guard, lint, raidrecord, worldlog
 from . import anchors as anchors_mod
 from .miniyaml import YamlError, loads
 from .seedrun import LIVE_SCHEMA_SQL, inputs_from_env
@@ -994,7 +994,7 @@ def result_configmap(result, namespace):
 
 
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
-_NAME = re.compile(r"^eph-result-[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
+_NAME = re.compile(r"^eph-(?:result|raid)-[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
 
 
 def urllib_http(ca_path=None):
@@ -1015,7 +1015,7 @@ def urllib_http(ca_path=None):
 
 
 class ConfigMapStore:
-    """Creates the run's result and log ConfigMaps, and nothing else, in the world's own namespace."""
+    """Creates the run's result, log and raid ConfigMaps, and nothing else, in the world's own namespace."""
 
     def __init__(
         self,
@@ -1071,7 +1071,8 @@ class ConfigMapStore:
         meta = cm.get("metadata", {})
         if cm.get("kind") != "ConfigMap" or not _NAME.match(str(meta.get("name", ""))):
             raise JudgeError(
-                "the judge writes a ConfigMap named eph-result-<run-id> only"
+                "the judge writes a ConfigMap named eph-result-<run-id> "
+                "or eph-raid-<run-id> only"
             )
         if meta.get("namespace") != self.namespace:
             raise JudgeError("the judge writes into its own namespace only")
@@ -1189,6 +1190,7 @@ def run(
         out(f"INVALID: {'; '.join(result['reasons'])}")
         out(encode_result(result))
         return 2
+    raids = []
     try:
         raw = pathlib.Path(decree_path).read_bytes()
     except OSError as exc:
@@ -1197,8 +1199,9 @@ def run(
         sha = hashlib.sha256(raw).hexdigest()
         anchors_path = anchors_path or anchors_mod.path_for(decree_path)
         result = _judge(
-            raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path
-        )
+            raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path,
+            on_raid=raids.append,
+        )  # fmt: skip
     out(
         f"{result['verdict']}: {result['decree'] or decree_path} "
         + "; ".join(result["reasons"])
@@ -1210,6 +1213,11 @@ def run(
         out(f"harness error: result not written: {exc}")
         out(encode_result(result))
         return 2
+    for raid in filter(None, raids):
+        try:
+            store.write(raidrecord.configmap(raid, ns))
+        except JudgeError as exc:
+            out(f"raid record not kept: {exc}")
     if result["verdict"] != PASS:
         paths = {worldlog.SERVER: log_path, worldlog.BRIDGE: bridge_log_path}
         logs = worldlog.configmap(cm, result["run_id"], paths, out)
@@ -1221,7 +1229,21 @@ def run(
     return 0
 
 
-def _judge(raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path=None):
+def _raid_of(world, result):
+    """The raid record of this run (#5041), or None. It never moves a verdict."""
+    if not result["t0"]:
+        return None
+    try:
+        return raidrecord.read(world, result["run_id"], result["t0"], result["decree"])
+    except Exception as exc:  # noqa: BLE001 - a page's record is not a verdict
+        print(f"raid record not made: {exc!r}")
+        return None
+
+
+def _judge(
+    raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path=None,
+    on_raid=None,
+):  # fmt: skip
     try:
         decree = loads(raw.decode("utf-8"))
         anchors_doc = loads(
@@ -1264,13 +1286,17 @@ def _judge(raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_pat
         live = dbschema.Schema.from_rows(g.query(LIVE_SCHEMA_SQL))
         g.use_schema(live)
         g.set_query_timeout(QUERY_TIMEOUT_SECONDS)
-        return Judge(
-            decree, GuardedWorldDb(g, live), handoff,
+        world = GuardedWorldDb(g, live)
+        result = Judge(
+            decree, world, handoff,
             log_text=log_reader(decree, log_path, bridge_log_path),
             clock=clock.monotonic, sleep=clock.sleep,
             run_id=env.get("EPH_RUN_ID", ""), sha=sha, arm=env.get("EPH_ARM", ""),
             schema=live, start_wait=start_wait_from_env(env),
         ).run()  # fmt: skip
+        if on_raid:
+            on_raid(_raid_of(world, result))
+        return result
     except Exception as exc:  # noqa: BLE001 - a broken world is INVALID, never a verdict on the fix
         return _invalid(decree_id, env, sha, f"the world could not be judged: {exc!r}")
     finally:
