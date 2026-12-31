@@ -26514,6 +26514,7 @@ class Bridge(discord.Client):
         carried, worn, sold = (await asyncio.to_thread(_fetch_quester_bags, full)
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
+        drinks = await _quester_drink_steps(members, self._job_steps, cap)
         # THE ITEM PLAN'S GIVE, DISENCHANT AND AUCTION STEPS (#3650): the
         # family economy pass carries those routes out for family members
         # only, and questers belong to no family, so their uncommon stacks
@@ -26588,11 +26589,12 @@ class Bridge(discord.Client):
             self._quester_judged[m.name] = questers.judged_stalls(
                 judged, retry_stalls, plan.broken, held, m.quest_log)
             # Leftovers are destroyed first: no walk, and a slot back at once.
-            sale = (await asyncio.to_thread(
-                        questers.destroy_step, m, carried.get(m.name, ()),
-                        kept, cat, sold, tried,
-                        _quester_destroy_guard(m.name))
-                    if m.name in full else None)
+            # A healer's drink goes ahead of both: its group waits for it.
+            sale = drinks.get(m.name)
+            if sale is None and m.name in full:
+                sale = await asyncio.to_thread(
+                    questers.destroy_step, m, carried.get(m.name, ()),
+                    kept, cat, sold, tried, _quester_destroy_guard(m.name))
             if sale is None and m.name in full and await self._quester_may_sell(
                     m.name, mono):
                 guard = _quester_sale_guard(m.name)
@@ -26605,6 +26607,15 @@ class Bridge(discord.Client):
                 sale = await asyncio.to_thread(
                     questers.sell_step, m, carried.get(m.name, ()),
                     worn.get(m.name), kept, cat, sold, cap, tried, guard, relief)
+                if (sale is None and carried.get(m.name)
+                        and m.name not in self._job_steps
+                        and not questers.selling_lately(m.name, sold)):
+                    # Nothing by its own rules: what the item plan sells.
+                    planned = await asyncio.to_thread(_quester_plan_sales, m)
+                    sale = await asyncio.to_thread(
+                        questers.plan_sell_step, m, planned,
+                        carried.get(m.name, ()), kept, cat, sold, cap, tried, guard,
+                        (aims.get(m.name, 0), plan.move.quest if plan.move else 0))
                 if sale is None and guard.refused:
                     # Nothing the loot policy lets go: judged again after the
                     # sale's cooldown, not every pass (#1813).
@@ -46981,6 +46992,22 @@ def _muster_own_fire_banked(mustering: frozenset) -> set:
 _QUESTER_BAG_MEMO = seatbags.Memo()
 
 
+def _quester_plan_sales(member) -> tuple:
+    """The stacks the item plan sells for one quester short of room, blocking
+    (#1813): the plan `_quester_bank_plan` reads, held in the same memo. A
+    failed read or plan is logged and sells nothing."""
+    try:
+        sales, lines = seatbags.sale_plans(
+            [member], _read_seat_bags, time.monotonic(), _QUESTER_BAG_MEMO)
+    except Exception:
+        log.exception("questers: the bag plan for %s failed; nothing is sold by "
+                      "it", member.name)
+        return ()
+    for line in lines:
+        log.info("questers: %s", line)
+    return tuple(sales.get(member.name, ()))
+
+
 def _quester_bank_plan(member, cap):
     """(the stacks the item plan banks, the nearest banker) for one quester
     short of room, or None, blocking (#3995).
@@ -60957,6 +60984,55 @@ def _fetch_quester_bags(names: list) -> tuple:
             have.extend(c for c in stacks if c.guid not in seen)
     carried = {name: tuple(stacks) for name, stacks in carried.items()}
     return carried, _job_worn(worn_rows), guildjobs.recent_from_rows(sale_rows)
+
+
+QUESTER_SUPPLY_LIKE = guildjobs.SOURCE + ":" + restsupply.ACTION + "%"
+
+
+def _fetch_quester_rations(names: list) -> tuple:
+    """(name -> (food units, drink units), the guildjobs.Recent supply rows) for
+    the questers named; nothing for a read that failed (restsupply.py)."""
+    marks = ",".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        rows = _job_read(cur, "questers", questers.MEMBERS_SQL.format(names=marks),
+                         list(names))
+        if not rows:
+            return {}, ()
+        guids = ",".join(str(int(r["guid"])) for r in rows)
+        supplies = _job_supplies(cur, guids)
+        recent = _job_read(cur, "quester supplies", _JOB_RECENT_SQL,
+                           (QUESTER_SUPPLY_LIKE,))
+    if supplies is None:
+        return {}, ()
+    return ({str(r["name"]): supplies.get(int(r["guid"]), (0, 0)) for r in rows},
+            guildjobs.recent_from_rows(recent))
+
+
+async def _quester_drink_steps(members, busy, cap) -> dict:
+    """name -> the step that buys a drink, for the healers among the questers
+    that carry none (questers.drink_step). A failed read buys nothing and never
+    stops the questers' pass."""
+    healers = [m for m in members if m.name not in busy and questers.may_buy_drink(m)]
+    if not healers:
+        return {}
+    try:
+        rations, recent = await asyncio.to_thread(
+            _fetch_quester_rations, [m.name for m in healers])
+        dry = [m for m in healers if rations.get(m.name, (0, 1))[1] <= 0]
+        out = {}
+        for m in dry:
+            offer = await asyncio.to_thread(
+                _fetch_supply_vendors, m, guildjobs.GUILD_GEAR_VENDOR_YARDS)
+            step, why = questers.drink_step(m, rations[m.name], offer, recent, cap)
+            if step is not None:
+                out[m.name] = step
+            elif why:
+                log.info("questers: %s", why)
+        return out
+    except pymysql.err.MySQLError:
+        log.exception("questers: the healers' drink could not be judged; none is "
+                      "bought this pass")
+        return {}
 
 
 def _share_quester_quests(names: set) -> None:
