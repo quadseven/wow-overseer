@@ -1305,6 +1305,12 @@ PASSING_MOONGLADE_REASONS = frozenset(
 )
 
 
+# A level walk refused because the member was busy or dead judged neither the road nor
+# the hub: the planner asks again on the short clock (_step_row_wait), and the
+# shared retry gate does not count it (retry_passing, #3844).
+PASSING_LEVEL_REASONS = PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
+
+
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
     step whose first row is `source`: this pass's hearth asks again on the
@@ -1313,6 +1319,8 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
+    if action_of(source) == guildlevel.ACTION:
+        return PASSING_LEVEL_REASONS
     if action_of(source) == classquest.MOONGLADE_ACTION:
         return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
@@ -1480,7 +1488,7 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
         r.action == guildlevel.ACTION
         and r.status == "error"
         and r.retryable
-        and (r.refusal or r.reason) in PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
+        and (r.refusal or r.reason) in PASSING_LEVEL_REASONS
     ):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     if r.action == "collect" and not r.walk and _refused_for_room(r):
