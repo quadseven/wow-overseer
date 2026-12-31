@@ -937,6 +937,12 @@ class _World:
                 return name
         return None
 
+    def holds_darkmoon_ace(self, stack: Stack) -> bool:
+        """Whether a member of the holder's family holds an ace of the suit."""
+        _rank, suit = bag_pressure.darkmoon_card(stack.name)
+        family = self.by_family.get(self.members[stack.holder].family, ())
+        return any((m.name, suit) in self.darkmoon_aces for m in family)
+
     def keeps_darkmoon_card(self, stack: Stack) -> bool:
         card = bag_pressure.darkmoon_card(stack.name)
         if card is None:
@@ -1010,11 +1016,15 @@ def _listing_options(w: _World, s: Stack, rule: str, why: str, goal: str) -> lis
 
 
 def _seat_card_vendor_allowed(w: _World, s: Stack, me: Member) -> bool:
-    """Whether a raid seat under BAG_FLOOR sells this Darkmoon card (#3731).
+    """Whether a raider under BAG_FLOOR sells this Darkmoon card (#3731).
 
-    The loot policy is the judge (`cardsale.spare` behind it): with no policy
-    wired in, or none that says vendor, the card keeps its place."""
-    if not (w.ctx.seat_mode and s.carried and s.sell > 0):
+    The loot policy is the judge (`cardsale.spare` behind it) and names the
+    raiders: with no policy wired in, or none that says vendor, the card keeps
+    its place. A family that holds an ace keeps every card of the suit, because
+    its members can hand each other what the deck still lacks."""
+    if not (s.carried and s.sell > 0):
+        return False
+    if not w.ctx.seat_mode and w.holds_darkmoon_ace(s):
         return False
     if s.name.startswith("Ace of "):
         return False

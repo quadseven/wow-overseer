@@ -57,6 +57,7 @@ class ADeathLoopHearthWalk(unittest.TestCase):
             mock.patch.object(bridge, "_insert_corps_row", insert),
             mock.patch.object(bridge.guildjobs, "LOOP_HEARTH_WALK_RETRY_SECONDS", 0),
             mock.patch.object(bridge.asyncio, "to_thread", to_thread),
+            mock.patch.object(bridge, "_last_death_ago", return_value=None),
         ):
             result = asyncio.run(loop._job_row(step, row, 5000.0))
         return result, loop

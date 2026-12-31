@@ -680,6 +680,10 @@ class Carried:
     # the holder has not been rewarded (bag_pressure.QUEST_NEEDED_SQL). A row
     # that does not say is kept: only an explicit False lets the stack go.
     quest_needed: bool = True
+    # What a destroy row must say beside the stack, as bag_pressure.
+    # destroy_command writes it: "allow:starter" for a grey quest starter,
+    # "allow:bound" with it for a bound piece. '' for every other stack.
+    destroy_flags: str = ""
 
     @property
     def material(self) -> str:
@@ -6360,16 +6364,21 @@ def muster_fire_steps(members, recent, busy, cap) -> list:
 # vendor may lie farther from the raid's door than the seat does.
 MUSTER_SALE_YARDS = 800.0
 MUSTER_SALE_BACK_YARDS = 500.0
+# A family's stand-in guest makes the same trip (#2117), with the family's head
+# in the door's place and this many minutes between two trips.
+GUEST_SALE_EVERY = 60.0
 
 
 @dataclass(frozen=True)
 class Muster:
-    """One waiting Molten Core muster, for the sale trips of its seats."""
+    """One waiting Molten Core muster, for the sale trips of its seats, or one
+    stand-in guest beside its family (bridge._standin_guest_sales)."""
 
     sellers: frozenset  # raidmuster.may_sell
     door: tuple  # (map, x, y)
     minutes: float  # since the muster began
     vendors: tuple = ()  # Spot per vendor on the door's continent
+    below: int = SEAT_BAG_FLOOR  # the trip is for fewer free slots than this
 
 
 def _muster_vendor(m, muster, recent):
@@ -6409,7 +6418,7 @@ def muster_sale_steps(members, musters, kept, recent, cap) -> tuple:
         muster = next((q for q in musters or () if m.name in q.sellers), None)
         if muster is None or m.role != RAIDER or m.flying or not _can_go_to_town(m):
             continue
-        if int(m.free_slots) >= SEAT_BAG_FLOOR or _walk_in_flight(m.name, recent):
+        if int(m.free_slots) >= muster.below or _walk_in_flight(m.name, recent):
             continue
         if _sold_in_muster(m.name, muster.minutes, recent):
             continue
@@ -6478,12 +6487,23 @@ def _seat_destroy_step(m, kept, recent=()):
             m.name,
             len(stacks),
             SEAT_DESTROY_WHY,
-            ", ".join("%s x%d" % (c.name or c.entry, int(c.count)) for c in stacks),
+            ", ".join(
+                "%s x%d%s"
+                % (
+                    c.name or c.entry,
+                    int(c.count),
+                    " (starts a quest far below its level)" if c.destroy_flags else "",
+                )
+                for c in stacks
+            ),
         ),
         rows=tuple(
             guildcorps.Row(
                 "sell",
-                "destroy guid:%d count:%d" % (int(c.guid), int(c.count)),
+                (
+                    "destroy guid:%d count:%d %s"
+                    % (int(c.guid), int(c.count), c.destroy_flags)
+                ).rstrip(),
                 "",
                 source_for(SEAT_DESTROY_ACTION, m.name),
             )
@@ -11066,13 +11086,54 @@ LOOP_HEARTH_WALK_RETRY_SECONDS = 30
 LOOP_HEARTH_WALK_HELD = "character is held by another verb"
 
 
-def is_loop_hearth_walk(step, row) -> bool:
-    """Whether row is the onward level walk in a death-loop hearth step."""
+# THE WORLDSERVER HOLDS A MEMBER LONG AFTER ITS DEATH (#3844), far past the retries
+# above: of all walks asked in the twelve minutes after a death most were refused for
+# it, and none later than this. The walk on is written seconds after the hearth, so it
+# meets that hold, and nobody asked again.
+HOLD_AFTER_DEATH_SECONDS = 960
+
+
+def hold_after_death_left(ago) -> float:
+    """Seconds until no hold of its last death, `ago` seconds back, is left."""
+    return 0.0 if ago is None else max(0.0, HOLD_AFTER_DEATH_SECONDS - float(ago))
+
+
+# A held member stands still, so one that has moved this far is held no more, or was
+# refused with the same words for the ground under it: the walk is asked at once.
+HOLD_MOVED_YARDS = 40.0
+
+
+def refused_at(result):
+    """(map, x, y) a walk was refused at, from its row's result, or None."""
+    try:
+        said = json.loads(result or "{}")
+        return int(said["map"]), float(said["from"]["x"]), float(said["from"]["y"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def has_moved(was, now) -> bool:
+    """Whether a member stands elsewhere than where its walk was refused. Either
+    place unread is no."""
+    if was is None or now is None:
+        return False
+    return was[0] != now[0] or math.dist(was[1:], now[1:]) > HOLD_MOVED_YARDS
+
+
+def is_onward_walk(step, row) -> bool:
+    """Whether row is the level walk on in a hearth step, a death loop's or the
+    way out's."""
     return (
         getattr(step, "action", "") == "hearth"
-        and LOOP_HEARTH_ERRAND in str(getattr(step, "said", ""))
         and str(getattr(row, "source", "")).startswith("guildjobs:level:")
         and str(getattr(row, "command", "")).startswith("walk-to-spawn ")
+    )
+
+
+def is_loop_hearth_walk(step, row) -> bool:
+    """Whether row is the onward level walk in a death-loop hearth step."""
+    return is_onward_walk(step, row) and LOOP_HEARTH_ERRAND in str(
+        getattr(step, "said", "")
     )
 
 

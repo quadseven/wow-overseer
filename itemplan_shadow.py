@@ -203,6 +203,9 @@ class Extras:
     guild_entry_totals: Mapping[tuple, int] | None = None
     # True when planning raid seats (`seatbags.plan_for`).
     seat_mode: bool = False
+    # True while the running module takes `allow:starter` on a destroy row, so a
+    # raid seat may let its grey quest starters go (seatbags.plan_for, #3731).
+    destroy_starter: bool = False
     unread: Mapping[str, str] = field(default_factory=dict)
 
 

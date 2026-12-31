@@ -463,6 +463,9 @@ class Wiring(unittest.TestCase):
             "_attune_since",
             "_hydraxian_since",
             "_post_died",
+            "_slot_pauses",
+            "_slot_waits",
+            "_level_skip",
         ):
             self.assertIn(f'"{attribute}"', text)
 
@@ -485,6 +488,9 @@ class Wiring(unittest.TestCase):
                 "attune_walk",
                 "hydraxian_walk",
                 "post_died",
+                "slot_pause",
+                "slot_wait",
+                "level_skip",
             },
             set(kinds),
         )
