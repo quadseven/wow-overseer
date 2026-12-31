@@ -723,7 +723,8 @@ ${raidersFold(card, teams)}
 ${upgradesSection(ctx, card, teams)}
 ${consumablesSection(card)}
 ${tierSection(card)}
-${basis(goalsRead.data, card)}`;
+${basis(goalsRead.data, card)}
+<p class="muted"><a class="raid-rehearsals" href="#/test-raids">Test raids on a throwaway server</a></p>`;
   },
   // The family's upgrade reads are known only once the raid read names the
   // family. When they were not among this route's reads, route again (same

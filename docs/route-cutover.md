@@ -80,6 +80,7 @@ Rollback for every row except the operator page is the same: revert the preview 
 | `#/quests/<id>` | quests | `/api/v2/quests/<id>` | Same catalogue, one quest. | 3 | No old hash. |
 | `#/gear-changes` | gearchanges | `/api/v2/gear/changes` | No composed gear-changes read. | 3 | No old hash. |
 | `#/raid/mc/<guild>` | raid | `/api/v2/raidteams`, `/api/v2/ragnaros` | No composed raid read. A name that is not a guild redirects toward the raid home. | 3 | `#raid` redirects to `#/raid/mc`. |
+| `#/test-raids` | testraids | `/api/v3/test-raids` | The hash is the page. The read is already the composed answer. It shows the rehearsal server alone, never the realm. | 3 | No old hash. |
 | `#/economy` | economy | `/api/wealth` | Bags and gold, the default tab. Preview `#/next/economy` exists over `/api/v3/economy`; `#/economy` stays until its cutover ticket records the gates. | 3 | `#bags` redirects here. |
 | `#/economy/auction` | economy | `/api/wealth` | Auction tab. | 3 | No old hash. |
 | `#/economy/trades` | economy | `/api/trades` | Trades tab. | 3 | `#trades` redirects here. |
