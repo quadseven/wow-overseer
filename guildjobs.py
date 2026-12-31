@@ -9634,9 +9634,33 @@ def _bag_first(member, recovery, recent, far):
     return recovery.step
 
 
-def _capacity_first(m, bag, kept, recent, cap, far):
-    """A due bag step, else a raid seat's bag loop (#2609)."""
-    return _bag_first(m, bag, recent, far) or seat_loop_first(m, kept, recent, cap)
+def _healer_drink_first(m, recent, cap, kept, supply, book, crafters, master):
+    """The drink of a healer that carries none, ahead of its bag loop, or None.
+
+    The bag loop stands ahead of the food rung, so a healer that always had
+    something to sell sold at every turn and went into its group dry, and a
+    group waits for its healer's mana before every pull. With no slot free the
+    bags still come first, and after a try the supply cooldown gives the bag
+    loop its turn."""
+    if (
+        m.free_slots is None
+        or int(m.free_slots) <= 0
+        or m.drink is None
+        or int(m.drink) > 0
+        or not raidroles.fits_seat(m.class_id, m.tree, raidroles.SEAT_HEALER)
+    ):
+        return None
+    return _supply_first(m, supply, recent, cap, kept, book, crafters, master)[0]
+
+
+def _capacity_first(m, bag, kept, recent, cap, far, rations):
+    """A due bag step, else a dry healer's drink (`rations`: what
+    _healer_drink_first reads), else a raid seat's bag loop (#2609)."""
+    return (
+        _bag_first(m, bag, recent, far)
+        or _healer_drink_first(m, recent, cap, kept, *rations)
+        or seat_loop_first(m, kept, recent, cap)
+    )
 
 
 def _loop_first(
@@ -9875,7 +9899,9 @@ def _member_step(
     )
     if found is not None:
         return found
-    step = _capacity_first(m, bag, kept, recent, cap, far)
+    step = _capacity_first(
+        m, bag, kept, recent, cap, far, (supply, classes, crafters, master)
+    )
     if step is not None:
         return step, step.said, quest_note, ""
     found, supply_note, gear_note = _upkeep_first(
