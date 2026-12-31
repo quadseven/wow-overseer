@@ -34,7 +34,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 230 AND started_at >= @t0
+      WHERE map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The verdict needs the core's own credited-encounter record, never the run's
   # completion flag: the core sets a bit in the arranged instance's encounter mask.

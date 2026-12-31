@@ -6,6 +6,7 @@ and could never pass; one compared a death to its empty time and could never fai
 
 import calendar
 import pathlib
+import re
 import sqlite3
 import time
 import unittest
@@ -126,6 +127,40 @@ class ShippedTest(unittest.TestCase):
                 self.assertIn("), 0)", sql)
 
 
+class StartsInsideTest(unittest.TestCase):
+    """A family that logs in inside a dungeon opens its run before the clock starts."""
+
+    # Their run opens on the order, not on the login: a raid's own run, and a
+    # guild that stands outside the door.
+    OPENS_ON_THE_ORDER = frozenset(
+        {
+            "molten-core-timeline-names-credited-boss",
+            "raid-durability-before-each-boss",
+            "saved-lockout-refuses-guild-run",
+        }
+    )
+
+    def test_a_trial_that_starts_inside_does_not_look_past_its_own_run(self):
+        seen = 0
+        for path in DECREES:
+            d = loads(path.read_text(encoding="utf-8"))
+            at = [(c.get("set") or {}).get("at") or {} for c in d.get("cast") or []]
+            if (
+                path.stem in self.OPENS_ON_THE_ORDER
+                or not any("instance" in s for s in d.get("arrange") or [])
+                or not at
+                or "areatrigger" in at[0]
+            ):
+                continue
+            seen += 1
+            for o in d["observe"]:
+                with self.subTest(decree=path.stem, observation=o["name"]):
+                    self.assertNotRegex(
+                        str(o.get("sql", "")), r"\bstarted_at\s*>=?\s*@t0"
+                    )
+        self.assertGreater(seen, 10)
+
+
 def unix(text):
     return calendar.timegm(time.strptime(text, "%Y-%m-%d %H:%M:%S"))
 
@@ -183,7 +218,27 @@ class DeathTimeTest(unittest.TestCase):
             "@cast": "1, 2", "@brd": "7", "@lbrs": "7", "@t0": f"'{self.T0}'"
         }.items():  # fmt: skip
             sql = sql.replace(key, value)
+        # SQLite knows no INTERVAL
+        sql = re.sub(
+            rf"DATE_SUB\('{self.T0}', INTERVAL (\d+) MINUTE\)",
+            lambda m: f"'{self.at(-60 * int(m[1]))}'",
+            sql,
+        )
         return self.db.execute(sql).fetchall()
+
+    def test_a_run_opened_by_the_login_inside_counts_and_an_old_one_does_not(self):
+        # The login inside opens the run some seconds before the clock.
+        for opened, count in ((-3, 1), (-600, 1), (5, 1), (-3600, 0)):
+            with self.subTest(opened=opened):
+                self.db.execute("DELETE FROM overseer_dungeon_run")
+                self.db.execute(
+                    "INSERT INTO overseer_dungeon_run VALUES (1, 230, ?, NULL)",
+                    (self.at(opened),),
+                )
+                self.assertEqual(
+                    self.ask("brd-ale-run-rested-party", "run-opened-in-brd"),
+                    [(count,)],
+                )
 
     def guardian_deaths(self, seconds):
         self.db.execute("DELETE FROM overseer_death")

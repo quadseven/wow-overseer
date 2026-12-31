@@ -46,7 +46,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 229 AND portal_keyword = 'lower-blackrock-spire' AND started_at >= @t0
+      WHERE map_id = 229 AND portal_keyword = 'lower-blackrock-spire' AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The judge needs the core's own credited-encounter record when an instance is
   # arranged. Vosh'gajin (creature 9236, LBRS bit 1) is the boss before Voone,
@@ -80,7 +80,7 @@ observe:
       JOIN overseer_dungeon_run_event k ON k.family = 'Grug' AND k.kind = 'dc_skip'
         AND k.created_at >= @t0
       JOIN overseer_dungeon_run r ON r.id = k.run_id AND r.map_id = 229
-        AND r.started_at >= @t0
+        AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
         AND (r.ended_at IS NULL OR r9568.respawnTime - c.spawntimesecs - 300 <= UNIX_TIMESTAMP(r.ended_at))
       WHERE r9568.instanceId = @lbrs
         AND r9568.respawnTime - c.spawntimesecs - 300 >= UNIX_TIMESTAMP(k.created_at)
@@ -115,7 +115,7 @@ observe:
       JOIN overseer_dungeon_run_event k ON k.run_id = b.run_id AND k.family = 'Grug'
         AND k.kind = 'dc_skip' AND k.created_at >= @t0 AND k.created_at <= b.created_at
       JOIN overseer_dungeon_run r ON r.id = b.run_id AND r.map_id = 229
-        AND r.started_at >= @t0 AND b.created_at <= r.ended_at
+        AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND b.created_at <= r.ended_at
       WHERE b.kind = 'boss' AND b.created_at >= @t0
         AND (SUBSTRING_INDEX(SUBSTRING_INDEX(b.detail, '(mask ', -1), ' -> ', 1) & 260) = 256
         AND (SUBSTRING_INDEX(SUBSTRING_INDEX(b.detail, ' -> ', -1), ')', 1) & 260) = 260
@@ -126,6 +126,6 @@ observe:
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run r
       JOIN overseer_dungeon_run_event k ON k.run_id = r.id AND k.kind = 'dc_skip'
-      WHERE r.map_id = 229 AND r.started_at >= @t0 AND r.state = 'ended'
+      WHERE r.map_id = 229 AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND r.state = 'ended'
         AND r.outcome = 'complete' AND k.created_at >= @t0 AND r.ended_at >= k.created_at
     expect: {scalar: ">= 1"}

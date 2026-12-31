@@ -551,6 +551,12 @@ bound on that count:
 - `{at_most: N}`: N or fewer matching lines.
 - `{at_least: N, at_most: M}`: a range, with N no greater than M.
 
+A family placed inside a dungeon opens its run when it logs in, seconds before `@t0`.
+A decree that starts inside therefore reads its run with
+`started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)`: `started_at >= @t0` misses the run,
+and a check that expects no bad row then holds without having looked at it. Rows of
+the template are older than that.
+
 Use `role: precondition` and `when: end` for a log line that establishes the
 scenario happened in both arms. Its bound must require a positive match and
 its pattern must require nonempty text.
