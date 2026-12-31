@@ -252,10 +252,24 @@ class HandOversHappenInTheWorld(unittest.TestCase):
             [self.route],
             {"Avenah": _pos(1, 0, 0), "Grog": _pos(0, 5, 5)},
             {"Avenah"},
-            {"Grog": 0},
+            {"Grog": 1},
         )
         self.assertEqual([r.verb for r in ready.grants], [gear.MAIL])
         self.assertEqual(ready.grants[0].command, "send item:4909901 subject:Destiny")
+
+    def test_a_letter_waits_while_its_receiver_has_no_place_to_open_it(self):
+        ready = gear.route_deliverable(
+            [self.route],
+            {"Avenah": _pos(1, 0, 0), "Grog": _pos(0, 5, 5)},
+            {"Avenah"},
+            {"Grog": 0},
+        )
+        self.assertEqual(ready.grants, ())
+        self.assertEqual(ready.crowded, ())
+        self.assertEqual(
+            ready.notes[0],
+            "Destiny stays with Avenah: Grog has no free bag slot to open a letter",
+        )
 
     def test_apart_and_no_mailbox_waits_and_says_why(self):
         ready = gear.route_deliverable(
