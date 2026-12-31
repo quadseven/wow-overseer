@@ -120,9 +120,10 @@ SETTLE_SECONDS = 600
 BENCH_MINUTES = 15
 QUEUE_BENCH_MINUTES = 60
 FAMILY_SEAT_BENCH_HOURS = 6
-# After a run-wipe step-down, the same members do not get the same wing again
-# for this many hours (#2422).
+# After a run lost at WIPE_BAR_DEATHS or more, two deaths a seat, the same
+# members do not get the same wing again for this many hours (#2422).
 WIPE_STEP_DOWN_DOOR_HOURS = 6
+WIPE_BAR_DEATHS = 10
 SHORT_ABANDON_SECONDS = 10 * 60
 MAX_SWAPS = 3
 
@@ -1356,12 +1357,15 @@ def family_seat_benched(recent: list) -> set:
 
 def wipe_step_down_doors(recent: list) -> frozenset:
     """(member name, keyword) pairs barred for WIPE_STEP_DOWN_DOOR_HOURS after
-    a run-wipe step-down (#2422)."""
+    a run that went in, was not cleared and cost WIPE_BAR_DEATHS (#2422). Read
+    off the end the realm gave the run, so a run cleared after wipes bars
+    nobody."""
     return frozenset(
         (member["name"], str(row.get("keyword") or ""))
         for row in (recent or ())
-        if str(row.get("outcome") or "") == "abandoned"
-        and str(row.get("why") or "").startswith("run wipe (")
+        if str(row.get("outcome") or "") in WENT_IN
+        and str(row.get("outcome") or "") != CLEARED
+        and int(row.get("deaths") or 0) >= WIPE_BAR_DEATHS
         and str(row.get("keyword") or "")
         for member in _member_list(row.get("members"))
         if member.get("name")
