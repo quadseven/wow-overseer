@@ -32,17 +32,17 @@ act:
   # All five are inside, so the run is adopted as CLEARING first. Og's hearth then takes one member off the
   # map, and the census stages the run with four inside.
   - at: 90s
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   # The module refuses a hearth while the character moves or fights and says to ask later, so it is asked again
   # each minute. Once home, a further one is refused for the cooldown and changes nothing.
   - at: 3m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 4m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 5m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 6m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
 observe:
   - name: cast-online
     role: precondition

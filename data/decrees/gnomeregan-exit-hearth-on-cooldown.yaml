@@ -25,7 +25,7 @@ arrange:
   - group: {members: family:grug, leader: Grug}
 act:
   - at: 0s
-    command: {who: family:grug, kind: hearth, text: "hearth"}
+    command: {who: family:grug, kind: hearth, text: "use"}
   - at: 5m
     roster: {who: family:grug, job: "town run"}
 observe:

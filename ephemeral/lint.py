@@ -1161,6 +1161,13 @@ def _act_command(lint, path, c, whos):
         "schema",
         "must be non-empty text",
     )
+    if c["kind"] == "hearth":
+        lint.ensure(
+            c["text"] in gamedata.HEARTH_VERBS,
+            f"{path}.text",
+            "schema",
+            f"the module refuses any other word for a hearth; it takes: {gamedata.HEARTH_VERBS}",
+        )
 
 
 def _act_who(lint, path, who, whos, roster=False):
