@@ -326,11 +326,26 @@ def off_dungeon(jobs_now: dict, in_a_run, elapsed: float, blocked=()) -> tuple:
     Outside, the job ends at once. While one of the family is inside, the run
     has LEAVE_RUN_SECONDS to finish; after that the job ends too, and the
     module walks the party out through the door. A member that is not seen
-    counts as inside: after a server restart it may be loading there."""
+    counts as inside: after a server restart it may be loading there.
+
+    Another raid's job, such as the Upper Spire's, ends only outside: left on,
+    its phase and its clock went over into this raid, and ended inside, the
+    module lets that raid go without walking anybody out."""
     unseen = {name for name, why in blocked or () if why in UNSEEN}
-    if set(jobs_now) & (set(in_a_run or ()) | unseen) and elapsed < LEAVE_RUN_SECONDS:
+    inside = bool(set(jobs_now) & (set(in_a_run or ()) | unseen))
+    if inside and elapsed < LEAVE_RUN_SECONDS:
         return ()
-    return tuple(name for name, job in jobs_now.items() if jobs.is_dungeon_job(job))
+    return tuple(
+        name
+        for name, job in jobs_now.items()
+        if jobs.is_dungeon_job(job) or (not inside and _another_raids(job))
+    )
+
+
+def _another_raids(job) -> bool:
+    """Whether `job` is a raid's that no muster gathers for (KEYWORDS)."""
+    own = {jobs.raid_job(keyword) for keyword in KEYWORDS}
+    return jobs.is_raid_job(job) and str(job).strip().lower() not in own
 
 
 def evaluate(

@@ -230,9 +230,24 @@ class MusterEndsTheFamilysDungeonJob(unittest.TestCase):
         )
         self.assertEqual(self._bridge_step(self.JOBS, decision, 0.0), [])
 
-    def test_a_raid_job_and_a_town_job_stay(self):
+    def test_this_raids_job_and_a_town_job_stay(self):
         jobs_now = {"Mog": "raid:moltencore", "Tib": "town run", "Wek": ""}
         self.assertEqual(raidmuster.off_dungeon(jobs_now, (), 90 * 60.0), ())
+
+    def test_another_raids_job_ends_while_the_family_is_outside(self):
+        # Left on, the module carries that raid's phase and clock into this one.
+        jobs_now = {"Mog": "raid:ubrs", "Tib": "raid:ubrs", "Wek": "quest"}
+        self.assertEqual(raidmuster.off_dungeon(jobs_now, (), 0.0), ("Mog", "Tib"))
+
+    def test_another_raid_goes_on_while_one_of_the_family_is_inside_or_not_seen(self):
+        # Ended there, the module lets the raid go and walks nobody out.
+        jobs_now = {"Mog": "raid:ubrs", "Tib": "raid:ubrs"}
+        late = 80 * 60.0
+        self.assertEqual(raidmuster.off_dungeon(jobs_now, ("Tib",), late), ())
+        self.assertEqual(
+            raidmuster.off_dungeon(jobs_now, (), late, blocked=(("Mog", "offline"),)),
+            (),
+        )
 
     def _bridge_step(self, jobs_now, decision, elapsed):
         import ast

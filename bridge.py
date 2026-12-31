@@ -7469,7 +7469,7 @@ def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float) -> 
                       "the next pass tries again", campaignqueue._family(family))
         return
     if off:
-        log.info("raid muster: %s: the dungeon job of %s ends, the raid gathers",
+        log.info("raid muster: %s: the run job of %s ends, the raid gathers",
                  campaignqueue._family(family), ", ".join(off))
 
 
