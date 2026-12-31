@@ -603,6 +603,24 @@ so no row from an earlier run can satisfy it). The observation reads
 alias, or are unqualified when it is the only table. A run with no core encounter
 evidence is INVALID.
 
+A trial about a saved character fights nobody: its instance is only a lock. Write
+`lock: true` on the arranged instance, `bind` it, and read it with a `lock` start
+precondition. The judge then asks for that lock in place of the boss credit:
+
+```yaml
+arrange:
+  - instance: {map: "Molten Core", as: mc, bind: Og, lock: true}
+observe:
+  - {name: og-is-saved-to-the-arranged-copy, role: precondition, when: start, lock: mc}
+```
+
+The judge writes that query itself. It holds only when every member the entry
+binds has a permanent save to that very instance on that map. It asks nothing
+about the rest of the cast; a trial that needs them unsaved says so itself. Such a trial arranges no unlocked instance, and no condition of it may
+speak of a fight (a boss, a clear, a kill, an encounter or its credit). Lint
+refuses it otherwise, and so does the judge. The list of words does not know
+every boss by name, so the reader of the pull request looks for one.
+
 Use a typed `encounter` end precondition for the supported bosses in Blackrock
 Depths, Molten Core and Razorfen Downs. Its alias must identify the decree's only arranged
 instance, on the boss's map and bound to a member of the cast. The judge reads

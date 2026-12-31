@@ -50,6 +50,11 @@ _DATA_SAVE_SQL = "SELECT data FROM instance WHERE id = @instance_id AND map = @m
 _MASK_SAVE_SQL = (
     "SELECT completedEncounters FROM instance WHERE id = @instance_id AND map = @map_id"
 )
+_LOCK_SQL = (
+    "SELECT ci.guid FROM character_instance ci JOIN instance i ON i.id = ci.instance "
+    "WHERE ci.guid IN (@cast) AND ci.instance = @instance_id AND ci.permanent = 1 "
+    "AND i.map = @map_id"
+)
 QUERY_TIMEOUT_SECONDS = 30
 # The world's port opens before the family has logged in (measured: one to two
 # minutes later), so `start` preconditions are polled for up to this long.
@@ -509,6 +514,8 @@ class Judge:
                         "map_id": map_id,
                     },
                 )
+            elif "lock" in o:
+                sql = self._render_lock(name, o, variables)
             else:
                 continue
             problems = dbschema.check_select(sql, self.schema)
@@ -516,6 +523,40 @@ class Judge:
                 raise JudgeError(f"observation {name}: " + "; ".join(problems))
             rendered[name] = sql
         return rendered
+
+    def _bound_guids(self, observation):
+        """The guids of the cast members the observed lock is bound to."""
+        found = lint.lock_instance(self.decree, observation)
+        if found is None:
+            return set()
+        members = self.handoff.get("members") or []
+        return {int(m["guid"]) for m in members if m.get("who") == found[2]}
+
+    def _render_lock(self, name, observation, variables):
+        found = lint.lock_instance(self.decree, observation)
+        guids = self._bound_guids(observation)
+        if not guids:
+            raise JudgeError(f"observation {name}: needs a cast-bound lock")
+        alias, map_id, _ = found
+        instance_id = variables.get(alias)
+        if type(instance_id) is not int or instance_id <= 0:
+            raise JudgeError(
+                f"observation {name}: needs a positive instance ID for the lock {alias}"
+            )
+        return render_sql(
+            _LOCK_SQL,
+            {
+                "cast": ", ".join(map(str, sorted(guids))),
+                "instance_id": instance_id,
+                "map_id": map_id,
+            },
+        )
+
+    def _lock_holds(self, observation, rows):
+        """Held only when exactly the bound members hold this very lock."""
+        want = self._bound_guids(observation)
+        have = {int(row[0]) for row in rows}
+        return have == want, f"saved={len(have & want)}/{len(want)}"
 
     def _window(self, steps, duration, started):
         """The measured window: fire due acts, sample continuous observations."""
@@ -601,6 +642,8 @@ class Judge:
         ]
         if not instances:
             return []
+        if any("lock" in instance for instance in instances):
+            return self._lock_reasons()
         maps = {
             gamedata.INSTANCE_MAPS[instance["map"]]
             for instance in instances
@@ -634,6 +677,16 @@ class Judge:
                 "run-scoped log_encounter precondition must hold"
             )
         ]
+
+    def _lock_reasons(self):
+        """A trial about a lock owes the lock where another owes a boss.
+
+        Every arranged instance is a lock, its own start precondition held, and
+        no condition speaks of a fight. A lock that did not hold is reported by
+        its own precondition.
+        """
+        problems = lint.lock_problems(self.decree)
+        return [f"no lock evidence: {'; '.join(problems)}"] if problems else []
 
     def _credit_shape_problems(self, obs, maps, rendered):
         """Why this observation could hold without a credit earned in this run."""
@@ -843,16 +896,19 @@ class Judge:
         rec["when"] = o["when"]
         rec["sql"] = self.rendered[name]
         encounter = o.get("encounter")
-        rec["expect"] = (
-            {"encounter": f"{encounter['boss']} DONE"} if encounter else o["expect"]
-        )
+        lock = "lock" in o
+        if encounter:
+            rec["expect"] = {"encounter": f"{encounter['boss']} DONE"}
+        else:
+            rec["expect"] = {"lock": o["lock"]} if lock else o["expect"]
         try:
             rows = self.world.select(rec["sql"])
-            held, observed = (
-                _encounter_done(rows, encounter["boss"])
-                if encounter
-                else expectation_holds(o["expect"], rows)
-            )
+            if encounter:
+                held, observed = _encounter_done(rows, encounter["boss"])
+            elif lock:
+                held, observed = self._lock_holds(o, rows)
+            else:
+                held, observed = expectation_holds(o["expect"], rows)
             rec["status"] = "held" if held else "violated"
             rec["observed"] = observed
             rec["sample"] = _sample(rows)
