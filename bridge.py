@@ -18236,6 +18236,7 @@ class Bridge(discord.Client):
             return False
         if allow_family is None:
             allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
+        faults = book.setdefault("faults", {})
         step = stonegather.summon(
             seats,
             stone,
@@ -18244,11 +18245,13 @@ class Bridge(discord.Client):
             allow_family=allow_family,
             door=door,
             stalled=stalled,
+            faults=faults,
         )
         if step is None:
             if (not book["released"]
                     and len(stonegather.clickers(
-                        seats, stone, allow_family=allow_family)) < 2):
+                        seats, stone, allow_family=allow_family,
+                        off=stonegather.off_stone(seats, faults))) < 2):
                 await self._raid_stone_regather(
                     family,
                     seats,
@@ -18260,6 +18263,14 @@ class Bridge(discord.Client):
             return False
         answer = await self._raid_stone_summon(step)
         said = answer.get("detail") or answer.get("status") or "no answer"
+        bad = stonegather.off_ground(step, said)
+        if bad:
+            # The clicker's fault and not the summoned seat's: no try of its own.
+            stonegather.note_fault(faults, bad, seats)
+            log.info("raid stone: %s: %s cannot click from where it stands (%s); "
+                     "%s is asked again with another clicker",
+                     campaignqueue._family(family), bad, said, step.who)
+            return True
         tries, waits, _at = book["seats"].get(step.who, (0, 0, 0.0))
         passing = stonegather.passes(said)
         book["seats"][step.who] = (
@@ -18286,7 +18297,8 @@ class Bridge(discord.Client):
             if walk is None or not walk.no_try:
                 tries[name] = tries.get(name, 0) + 1
         step = stonegather.regather(
-            seats, stone, walks, tries, allow_family=allow_family)
+            seats, stone, walks, tries, allow_family=allow_family,
+            faults=book.get("faults"))
         written = []
         held = []
         for name in step.walkers:
