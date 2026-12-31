@@ -1218,6 +1218,49 @@ class CompileTest(unittest.TestCase):
         self.assertEqual(plan.variables["cast"], "1, 2")
         self.assertEqual(plan.variables["Ugga"], 2)
 
+    def test_a_small_group_inside_a_raid_is_a_raid_group(self):
+        # #1659: a family of five placed in Molten Core was written as a party,
+        # and the core sent it out at login. In the core's `groups` table a
+        # groupType of 0 is a party and 2 is a raid.
+        for place, map_id, group_type in (
+            ("Blackrock Depths", 230, 0),
+            ("Molten Core", 409, 2),
+        ):
+            with self.subTest(place=place):
+                resolver = FakeResolver()
+                resolver.creatures = {
+                    "Test Boss": [
+                        {
+                            "map": map_id,
+                            "zone": 0,
+                            "x": 1.0,
+                            "y": 2.0,
+                            "z": 3.0,
+                            "o": 0.0,
+                        }
+                    ]
+                }
+                d = doc()
+                d["cast"] = [
+                    {"who": "family:grug", "set": {"at": {"creature": "Test Boss"}}}
+                ]
+                d["arrange"] = [
+                    {"instance": {"map": place, "as": "inst", "bind": "family:grug"}},
+                    {"group": {"members": "family:grug", "leader": "Grug"}},
+                ]
+                plan = compile_(d, resolver)
+                (row,) = [
+                    s.sql
+                    for s in plan.statements
+                    if s.table == "groups" and s.op == "insert"
+                ]
+                columns, values = row.split(" VALUES ")
+                names = (
+                    columns[columns.index("(") + 1 : -1].replace("`", "").split(", ")
+                )
+                written = dict(zip(names, values.strip("();").split(", "), strict=True))
+                self.assertEqual(written["groupType"], str(group_type))
+
     def test_a_repeated_instance_alias_is_invalid_even_if_lint_is_bypassed(self):
         d = doc()
         d["cast"][0]["set"] = {}

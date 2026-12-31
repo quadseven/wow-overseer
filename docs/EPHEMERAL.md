@@ -958,6 +958,10 @@ still refuses roster writes.
 
 Use a list under `arrange.group.members` to group distinct cast entries with
 different starting positions or homebinds. A single selector continues to work.
+A group of more than five is written as a raid group, and so is a smaller one with
+a member who stands on a raid map: the core lets only a raid group into a raid.
+What counts is where the decree places the living member or the ghost: a group whose
+member lies dead inside a raid with the ghost outside stays a party.
 
 ## Rehearsal world: a raid night (#2574)
 

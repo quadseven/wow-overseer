@@ -173,13 +173,15 @@ class Compiler:
             if kind == "instance":
                 self._instance(spec, by_entry)
         for kind, spec in arrange:
-            if kind == "group":
-                self._group(spec, by_entry)
-            elif kind == "creature":
+            if kind == "creature":
                 self._creature_dead(spec)
             elif kind == "raid_seats":
                 self._raid_seats(spec, by_entry)
         self._cast_rows(cast, by_entry)
+        # After the cast: a group's kind depends on where its members stand.
+        for kind, spec in arrange:
+            if kind == "group":
+                self._group(spec, by_entry)
         self._roster_logins(cast, by_entry)
         return self.plan
 
@@ -342,13 +344,20 @@ class Compiler:
         self._group_guid += 1
         gid = self._group_guid
         guids = [m.guid for m in members]
+        # The core sends a character who logs in inside a raid without a raid
+        # group back out, so a small group there is written as a raid too.
+        in_raid = any(
+            self.positions[guid][0] in gamedata.RAID_MAPS
+            for guid in guids
+            if guid in self.positions
+        )
         s = self.plan.statements
         s.append(self.b.delete("group_member", {"memberGuid": guids}))
         s.append(
             self.b.insert(
                 "groups",
                 {"guid": gid, "leaderGuid": leader[0].guid, "lootMethod": 3, "looterGuid": 0, "lootThreshold": 2,
-                 **{f"icon{n}": 0 for n in range(1, 9)}, "groupType": 2 if len(members) > 5 else 0,
+                 **{f"icon{n}": 0 for n in range(1, 9)}, "groupType": 2 if in_raid or len(members) > 5 else 0,
                  "difficulty": 0, "raidDifficulty": 0, "masterLooterGuid": 0},
             )
         )  # fmt: skip
@@ -427,6 +436,8 @@ class Compiler:
         return 0
 
     def _member(self, m, s, at, corpse, home):
+        if at is not None:
+            self.positions[m.guid] = at
         cols = self._character_columns(m, s, at)
         if cols:
             self.plan.statements.append(
