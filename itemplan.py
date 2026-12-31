@@ -1009,9 +1009,38 @@ def _listing_options(w: _World, s: Stack, rule: str, why: str, goal: str) -> lis
     return out
 
 
+def _seat_card_vendor_allowed(w: _World, s: Stack, me: Member) -> bool:
+    """Whether a raid seat under BAG_FLOOR sells this Darkmoon card (#3731).
+
+    The loot policy is the judge (`cardsale.spare` behind it): with no policy
+    wired in, or none that says vendor, the card keeps its place."""
+    if not (w.ctx.seat_mode and s.carried and s.sell > 0):
+        return False
+    if s.name.startswith("Ace of "):
+        return False
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return False
+    if w.free_now.get(me.name, BAG_FLOOR) >= BAG_FLOOR:
+        return False
+    return (
+        w.ctx.loot_route is not None
+        and w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    )
+
+
 def _rule_quest(w: _World, s: Stack, me: Member):
     card = bag_pressure.darkmoon_card(s.name)
     if card:
+        if _seat_card_vendor_allowed(w, s, me):
+            return [
+                _opt(
+                    SELL_VENDOR,
+                    ROOM,
+                    "Darkmoon card the guild has to spare, raid seat under bag floor",
+                    "R3",
+                )
+            ]
         if w.keeps_darkmoon_card(s):
             return [
                 _opt(
