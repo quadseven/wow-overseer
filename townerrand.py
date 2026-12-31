@@ -762,6 +762,16 @@ GO_PROGRESS_YARDS = 20.0
 # times without the leader gaining GO_PROGRESS_YARDS: the world is refusing the
 # walk, and a fifth identical try is not a plan (#2151).
 GO_RESTART_BOUND = 4
+# The same for a walk the module itself ended, by giving it up or on arrival
+# (#4106). Its second try is a real walk (HANDBACK_GAP_SECONDS), so the second
+# end is an answer: 7 errands given up on the way were written four times each
+# and none landed.
+GO_ENDED_BOUND = 2
+# HOW LONG A HANDED-BACK AIM STAYS OUT OF THE COLUMN (#4106). The module does not
+# begin an aim it has put down until one poll of its travel drive, every 5
+# seconds, finds the column without it, or 15 minutes pass. Written back in the
+# same instant the aim was never seen gone, and nobody walked.
+HANDBACK_GAP_SECONDS = 8.0
 AIM_MEMORY_SECONDS = 4 * 3600.0
 # Two aims this close on one map are the same aim (a town square's counters).
 AIM_SAME_YARDS = 120.0
@@ -787,6 +797,26 @@ def remember_released(released, hub: dict, now: float) -> list:
     if hub:
         kept.append((dict(hub), now))
     return kept
+
+
+def released_key(names) -> str:
+    """The subject one family's released hubs are kept under."""
+    return "|".join(sorted(names))
+
+
+def released_memo(released, offset: float) -> list:
+    """`released` for the memo store, each time as wall time (`offset` is wall
+    time minus monotonic time), so a restart does not forget it (#4106)."""
+    return [[dict(hub), at + offset] for hub, at in released]
+
+
+def released_from_memo(value, offset: float) -> list:
+    return [(dict(hub), float(at) - offset) for hub, at in value]
+
+
+def released_clock(released) -> float:
+    """When the last hub was released."""
+    return max(at for _hub, at in released)
 
 
 def _planar(spot, other) -> float:
@@ -1764,6 +1794,7 @@ def advance(
     hub_yards: float | None = None,
     home_yards: float | None = None,
     aim_lost: bool = False,
+    walk_over: bool = False,
 ) -> tuple:
     """The next state and one sentence about what changed ('' when nothing).
 
@@ -1772,6 +1803,8 @@ def advance(
     step. `bag_pressure_needed` is a fresh reading that the campaign still
     waits and the family still needs the counter; it lets that errand continue
     past the campaign ceiling until the bags can support a run.
+    `aim_lost` is the leader's aim found gone, `walk_over` that the module had
+    ended its walk and this pass handed the aim back.
     `bag_room_made` is the opposite fresh reading: the campaign waits and the
     admission gate would let it in (no member at or below the town-run floor,
     none below the resume floor).
@@ -1844,7 +1877,7 @@ def advance(
                 )
         if aim_lost:
             state = replace(state, go_restarts=state.go_restarts + 1)
-            if state.go_restarts >= GO_RESTART_BOUND:
+            if state.go_restarts >= (GO_ENDED_BOUND if walk_over else GO_RESTART_BOUND):
                 return end(
                     state,
                     now,

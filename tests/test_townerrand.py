@@ -548,7 +548,10 @@ class TheAdapter(unittest.TestCase):
         ]
         ns = {
             "claims": claims,
-            "asyncio": asyncio,
+            # A pause passes at once and tells the test how long it was.
+            "asyncio": types.SimpleNamespace(
+                to_thread=asyncio.to_thread, sleep=self.pause
+            ),
             "_pass_completed": lambda name: True,
             "log": types.SimpleNamespace(info=lambda *a, **k: None),
             "time": types.SimpleNamespace(monotonic=lambda: self.now),
@@ -658,6 +661,9 @@ class TheAdapter(unittest.TestCase):
         )
 
     setup = None
+
+    async def pause(self, seconds):
+        self.now += seconds
 
     def capital(self, standing):
         return dict(HUB)
@@ -788,6 +794,71 @@ class TheAdapter(unittest.TestCase):
         self.assertEqual(te.DONE, state.phase)
         self.assertTrue(state.unlanded)
         self.assertEqual([("Grug", "at:0:100,100,10")], released)
+
+    def server_that_ends_each_walk(self):
+        """The leader's column and the module's travel drive beside it: it polls
+        every 5 seconds, ends each walk it begins at the next poll, and does not
+        begin the same aim again until one poll has found the column empty.
+        Returns the walks it began."""
+        aim = "at:0:100,100,10"
+        column, begun, fenced = [""], [], [False]
+
+        def poll():
+            if not column[0]:
+                fenced[0] = False
+            elif not fenced[0]:
+                begun.append(self.now)
+                fenced[0] = True
+
+        async def pause(seconds):
+            for _ in range(int(seconds // 5)):
+                self.now += 5.0
+                poll()
+            self.now += seconds % 5
+
+        async def claim(claimant, leader, target, **_kw):
+            column[0] = target
+            return True
+
+        async def release(*_a):
+            column[0] = ""
+
+        self.ns["asyncio"].sleep = pause
+        self.fam._claim_town_slot = claim
+        self.fam._town_errand_release = release
+        self.ns["_current_travel_npc"] = lambda name: column[0]
+        self.ns["_walk_intent_signal"] = lambda leader: ("none", True)
+        self.ns["_release_trade_errand"] = lambda name, target: (
+            target == aim and not column.__setitem__(0, "")
+        )
+        self.poll = poll
+        return begun
+
+    def test_a_handed_back_aim_is_walked_a_second_time(self):
+        # #4106: the pass handed the ended aim back and wrote it again in the
+        # same instant. The module needs one poll on an empty column to begin
+        # the same aim anew, saw none, and nobody walked for 15 minutes.
+        begun = self.server_that_ends_each_walk()
+        self.tick()
+        self.poll()
+        self.assertEqual(1, len(begun))
+        state = self.tick()
+        self.poll()
+        self.assertEqual(2, len(begun))
+        self.assertEqual(te.GO, state.phase)
+        # The second walk is timed from its own aim, not from the pass's start.
+        self.assertEqual(self.now, state.go_aimed_at)
+
+    def test_the_second_walk_the_server_ends_is_the_last(self):
+        begun = self.server_that_ends_each_walk()
+        self.tick()
+        self.poll()
+        self.tick()
+        self.poll()
+        state = self.tick()
+        self.assertEqual(te.DONE, state.phase)
+        self.assertTrue(state.unlanded)
+        self.assertEqual(te.GO_ENDED_BOUND, len(begun))
 
     def through_the_portal(self):
         """The family gathered at home for bag room, its bank by portal."""
@@ -1062,7 +1133,9 @@ class TheAdapter(unittest.TestCase):
             info=lambda fmt, *a: said.append(fmt % a if a else fmt)
         )
         self.ns["_TOWN_ERRAND_RELEASED"] = {
-            ("Bork", "Grug"): [(dict(HUB), self.now - te.UNLANDED_RETRY_SECONDS - 1)]
+            te.released_key(["Grug", "Bork"]): [
+                (dict(HUB), self.now - te.UNLANDED_RETRY_SECONDS - 1)
+            ]
         }
         before = te.State(ended=self.now - te.UNLANDED_RETRY_SECONDS - 1, unlanded=True)
         state = asyncio.run(
@@ -1079,7 +1152,9 @@ class TheAdapter(unittest.TestCase):
 
     def test_a_gear_errand_goes_again_once_the_memory_has_expired(self):
         self.ns["_TOWN_ERRAND_RELEASED"] = {
-            ("Bork", "Grug"): [(dict(HUB), self.now - te.AIM_MEMORY_SECONDS - 1)]
+            te.released_key(["Grug", "Bork"]): [
+                (dict(HUB), self.now - te.AIM_MEMORY_SECONDS - 1)
+            ]
         }
         before = te.State(ended=self.now - te.UNLANDED_RETRY_SECONDS - 1, unlanded=True)
         state = asyncio.run(
@@ -2546,6 +2621,25 @@ class AWalkThatKeepsRestartingIsReleased(unittest.TestCase):
         self.assertIn("restarted %d times" % te.GO_RESTART_BOUND, line)
         self.assertTrue(s.unlanded)
 
+    def test_a_walk_the_server_ended_has_the_shorter_bound(self):
+        # #4106: 7 errands whose leader the server gave up on the way were
+        # written four times each and none landed. An aim another pass cleared
+        # says less, and keeps the longer bound.
+        s = self._aimed()
+        for tick in range(1, te.GO_ENDED_BOUND):
+            s, line = te.advance(
+                s, 5.0 + tick * 30.0, hub_yards=900.0, aim_lost=True, walk_over=True
+            )
+            self.assertEqual(te.GO, s.phase, line)
+        s, line = te.advance(s, 400.0, hub_yards=900.0, aim_lost=True, walk_over=True)
+        self.assertEqual(te.DONE, s.phase)
+        self.assertIn("restarted %d times" % te.GO_ENDED_BOUND, line)
+        self.assertTrue(s.unlanded)
+        self.assertLess(te.GO_ENDED_BOUND, te.GO_RESTART_BOUND)
+
+    def test_the_gap_is_longer_than_one_poll_of_the_travel_drive(self):
+        self.assertGreater(te.HANDBACK_GAP_SECONDS, 5.0)
+
     def test_a_walk_that_gains_ground_between_restarts_is_not_cut(self):
         s = self._aimed()
         yards = 900.0
@@ -2631,7 +2725,7 @@ class AnAimStillStandingOverAnEndedWalkIsTheErrandsToHandBack(unittest.TestCase)
 class TheBridgeCountsALostAim(unittest.TestCase):
     def test_the_pass_hands_advance_whether_the_aim_was_cleared(self):
         self.assertIn("aim_lost=aim_lost", BRIDGE)
-        self.assertIn("townerrand.aimed(state, now, again=aim_lost)", BRIDGE)
+        self.assertIn("townerrand.aimed(state, written_at, again=aim_lost)", BRIDGE)
 
     def test_only_an_empty_column_after_our_own_aim_is_a_lost_aim(self):
         self.assertIn("state.go_aimed", BRIDGE)
