@@ -55290,8 +55290,8 @@ _LAST_RUN_AGE_SQL = (
 def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
     """family -> its open classwindow.Window. `families` maps the idle families
     to their members' names. A family on a dungeon or raid job, with an order
-    that goes first, or whose head is on its own trip (headtrip.py), has none; a
-    window that cannot be read is no window."""
+    that goes first, with a seat a raid has called, or whose head is on its own trip
+    (headtrip.py), has none; a window that cannot be read is no window."""
     out: dict = {}
     asked = {f: names for f, names in families.items()
              if not individual.linked(jobs_by_family.get(f, {}))
@@ -55300,9 +55300,11 @@ def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
         return out
     try:
         pending = campaignqueue.pending_by_family(_fetch_queue_rows())
+        # Also while the raid only gathers, and also another family's raid.
+        called = _fetch_called_raid_seats()
         with _connect() as conn, conn.cursor() as cur:
             for family, names in asked.items():
-                if classwindow.ordered_first(pending.get(family)):
+                if classwindow.ordered_first(pending.get(family)) or called & names:
                     continue
                 cur.execute(spirerun.LAST_SQL,
                             (family, spirerun.KEYWORD, spirerun.SOURCE))

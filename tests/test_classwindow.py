@@ -246,10 +246,14 @@ class BridgeTest(unittest.TestCase):
 
 
 class TheBridgeReadsTheWindows(BridgeTest):
-    def windows(self, jobs=None, pending=(), recent=(), **rows):
+    def windows(self, jobs=None, pending=(), recent=(), called=(), **rows):
         self.database(**rows)
-        rows = [dict(r, family="Boss", status="queued") for r in pending]
-        with mock.patch.object(bridge, "_fetch_queue_rows", return_value=rows):
+        rows = [dict({"status": "queued"}, **r, family="Boss") for r in pending]
+        seats = mock.Mock(side_effect=lambda: frozenset(called))
+        with (
+            mock.patch.object(bridge, "_fetch_queue_rows", return_value=rows),
+            mock.patch.object(bridge, "_fetch_called_raid_seats", seats),
+        ):
             return bridge._class_windows(
                 {"Boss": {"Boss", "Dwarf"}},
                 {"Boss": jobs or {"Boss": "quest", "Dwarf": "town run"}},
@@ -304,6 +308,19 @@ class TheBridgeReadsTheWindows(BridgeTest):
     def test_a_waiting_raid_order_closes_it(self):
         raid = {"keyword": "ubrs", "source": "overseer:spire"}
         self.assertEqual(self.windows(pending=[raid], run_age=90), {})
+
+    def test_a_raid_that_only_gathers_closes_it(self):
+        """From the order's first minute, for its own family and for a family of
+        which another one's raid has called a seat."""
+        raid = {"keyword": "moltencore", "source": "overseer:x", "status": "active"}
+        self.assertEqual(self.windows(pending=[raid], run_age=90), {})
+        for called, windows in (
+            ({"Dwarf"}, {}),
+            ({"Boss"}, {}),
+            ({"Stranger"}, {"Boss": RUN_WINDOW}),
+        ):
+            with self.subTest(called=called):
+                self.assertEqual(self.windows(called=called, run_age=90), windows)
 
     def test_a_class_walk_of_the_family_closes_the_half_hour(self):
         self.assertEqual(self.windows(recent=[recent_walk(200)], run_age=90), {})
