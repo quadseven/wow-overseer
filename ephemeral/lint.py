@@ -1298,10 +1298,9 @@ def encounter_instance(doc, observation):
     arrange, cast = doc.get("arrange"), doc.get("cast")
     if not isinstance(arrange, list) or not isinstance(cast, list):
         return None
-    instances = [
-        e["instance"] for e in arrange if isinstance(e, dict) and "instance" in e
-    ]
-    if len(instances) != 1 or not isinstance(instances[0], dict):
+    # Two instances are told apart by map; two of one map are not.
+    instances = [i for i in _instances(doc) if i.get("map") == map_name]
+    if len(instances) != 1:
         return None
     instance = instances[0]
     bound = instance.get("bind")
@@ -1513,6 +1512,18 @@ def _expect_ok(ex):
     return False
 
 
+def _reads_empty_credit(sql, schema):
+    """True for a read of log_encounter that names no map outside the old world.
+
+    The core writes that table in Wrath raids only, so on every map a decree may
+    arrange it stays empty and the observation can never hold.
+    """
+    if ("acore_characters", "log_encounter") not in dbschema.tables_read(sql, schema):
+        return False
+    maps = {int(n) for n in re.findall(r"\bmap\s*=\s*(\d+)", sql, re.IGNORECASE)}
+    return not maps or bool(maps & set(gamedata.INSTANCE_MAPS.values()))
+
+
 def _observe_sql(lint, path, o, known_var):
     sql = o["sql"]
     if not isinstance(sql, str):
@@ -1532,6 +1543,12 @@ def _observe_sql(lint, path, o, known_var):
     )
     for problem in dbschema.check_select(sql, lint.schema, known_var):
         lint.err(f"{path}.sql", "sql", problem)
+    lint.ensure(
+        not _reads_empty_credit(sql, lint.schema),
+        f"{path}.sql",
+        "credit",
+        "reads log_encounter, which the core fills in Wrath raids only; use `encounter:`, or creature_respawn for one boss",
+    )
     lint.ensure(
         not _COORD_SQL.search(sql),
         f"{path}.sql",

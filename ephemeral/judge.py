@@ -41,11 +41,6 @@ from .sqlgen import SeedError
 PASS, FAIL, INVALID = "PASS", "FAIL", "INVALID"
 POLL_SECONDS = 10
 CREDIT_DB, CREDIT_TABLE = "acore_characters", "log_encounter"
-_MASK_BOSSES = frozenset(
-    boss
-    for boss, (map_name, _) in gamedata.INSTANCE_ENCOUNTERS.items()
-    if map_name in gamedata.ENCOUNTER_MASK_MAPS
-)
 _DATA_SAVE_SQL = "SELECT data FROM instance WHERE id = @instance_id AND map = @map_id"
 _MASK_SAVE_SQL = (
     "SELECT completedEncounters FROM instance WHERE id = @instance_id AND map = @map_id"
@@ -290,7 +285,7 @@ def _run_bound_problems(bare, maps, alias=None, sole=True):
 def _encounter_done(rows, boss):
     """Read the selected encounter slots from the pinned core's instance save."""
     map_name, slots = gamedata.INSTANCE_ENCOUNTERS[boss]
-    if map_name in gamedata.ENCOUNTER_MASK_MAPS:
+    if boss in gamedata.ENCOUNTER_MASK_BOSSES:
         return _encounter_mask_done(rows, map_name)
     if len(rows) != 1 or len(rows[0]) != 1 or not isinstance(rows[0][0], str):
         raise JudgeError(f"expected one {map_name} instance save")
@@ -507,7 +502,7 @@ class Judge:
                     )
                 sql = render_sql(
                     _MASK_SAVE_SQL
-                    if o["encounter"]["boss"] in _MASK_BOSSES
+                    if o["encounter"]["boss"] in gamedata.ENCOUNTER_MASK_BOSSES
                     else _DATA_SAVE_SQL,
                     {
                         "instance_id": instance_id,

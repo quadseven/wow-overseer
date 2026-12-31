@@ -55,15 +55,24 @@ INSTANCE_ENCOUNTERS = {
     "Majordomo Executus": ("Molten Core", (8,)),
     "Ragnaros": ("Molten Core", (9,)),
     "Any Molten Core boss": ("Molten Core", tuple(range(10))),
+    "Any Blackfathom Deeps boss": ("Blackfathom Deeps", ()),
+    "Any Blackrock Depths boss": ("Blackrock Depths", ()),
+    "Any Blackrock Spire boss": ("Blackrock Spire", ()),
+    "Any Deadmines boss": ("The Deadmines", ()),
+    "Any Maraudon boss": ("Maraudon", ()),
     "Any Razorfen Downs boss": ("Razorfen Downs", ()),
+    "Any Scarlet Monastery boss": ("Scarlet Monastery", ()),
+    "Any Stratholme boss": ("Stratholme", ()),
+    "Any Uldaman boss": ("Uldaman", ()),
 }
 
-# Maps whose instance script keeps no boss states in its save. The core still
-# sets a bit of `instance.completedEncounters` for each DungeonEncounter.dbc
-# credit, so a selector on these maps reads that mask instead of `data`. Which
-# bit is which boss lives only in that client file, so these selectors accept
-# any bit.
-ENCOUNTER_MASK_MAPS = frozenset({"Razorfen Downs"})
+# A selector with no slots reads `instance.completedEncounters` and not `data`:
+# the core sets a bit of that mask for each DungeonEncounter.dbc credit, in every
+# dungeon, whether its script keeps boss states or not. Which bit is which boss
+# lives only in that client file, so such a selector accepts any bit.
+ENCOUNTER_MASK_BOSSES = frozenset(
+    boss for boss, (_, slots) in INSTANCE_ENCOUNTERS.items() if not slots
+)
 
 # Profession and secondary skill lines a decree may set, to skill ids.
 SKILLS = {

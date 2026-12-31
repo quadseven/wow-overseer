@@ -621,9 +621,12 @@ speak of a fight (a boss, a clear, a kill, an encounter or its credit). Lint
 refuses it otherwise, and so does the judge. The list of words does not know
 every boss by name, so the reader of the pull request looks for one.
 
-Use a typed `encounter` end precondition for the supported bosses in Blackrock
-Depths, Molten Core and Razorfen Downs. Its alias must identify the decree's only arranged
-instance, on the boss's map and bound to a member of the cast. The judge reads
+In the dungeons and raids of the old world that table stays empty, so a decree that
+reads it there can never pass. Lint refuses it. A check that compares to a time from
+it is worse: it never matches, and `rows: 0` holds whatever happened.
+
+Use a typed `encounter` end precondition instead. Its alias must identify the decree's
+only arranged instance of the boss's map, bound to a member of the cast. The judge reads
 the same instance save before any act and again at the end. A missing or malformed
 save or a selected encounter that is already DONE before the first act makes
 the run INVALID. The precondition holds when a selected encounter reaches DONE
@@ -637,11 +640,20 @@ in that instance.
   Ragnaros's death.
 - `encounter: {instance: mc, boss: "Any Molten Core boss"}` accepts any of the ten
   Molten Core encounters on an instance where all ten began incomplete.
-- `encounter: {instance: rfd, boss: "Any Razorfen Downs boss"}` reads the
-  instance's `completedEncounters` mask instead of its save, because the Razorfen
-  Downs instance script keeps no boss states. The core sets one bit of that mask
-  per DungeonEncounter.dbc credit, and which bit is which boss is not known here,
-  so any bit counts. The mask must start at zero.
+- `encounter: {instance: brd, boss: "Any Blackrock Depths boss"}`, and the same for
+  Blackfathom Deeps, Blackrock Spire, Deadmines, Maraudon, Razorfen Downs, Scarlet
+  Monastery, Stratholme and Uldaman, reads the instance's `completedEncounters`
+  mask instead of its save. The core sets one bit of that mask per
+  DungeonEncounter.dbc credit, and which bit is which boss is not known here, so
+  any bit counts. The mask must start at zero.
+
+For one named boss outside that list, add a precondition on `creature_respawn`
+joined to `acore_world.creature` for the arranged instance: the core writes that row
+when the creature dies. It is no exact clock: `respawnTime - spawntimesecs` is the
+death plus the time the corpse may lie there, up to 300 seconds for an elite. In a
+comparison take the side that cannot help the trial, or read the module's own `boss`
+row in `overseer_dungeon_run_event`, which stands to the second.
+It stands beside the typed `encounter`, which the judge still asks for.
 
 The judge finds the API server from the pod's `KUBERNETES_SERVICE_HOST` and
 `KUBERNETES_SERVICE_PORT`; without them it prints an INVALID verdict and exits 2,
