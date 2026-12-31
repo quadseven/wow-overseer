@@ -10,6 +10,11 @@
 # With the head inside, the raid run goes from the order to HOLD and CLEAR by its own rules. The door is not
 # part of this trial; molten-core-ten-seats-cross-the-door has it.
 #
+# A bot leaves its group as it logs in when its master is not in that group, and here nobody has a master: the
+# first run lost all forty from the raid within a minute, before a pull. KeepAltsInGroup keeps a group with one
+# member off the random bot accounts, which Zug is. It is set for both arms. The seats carry the duty the raid
+# plan gives them, so the off tanks are marked as on the realm.
+#
 # The result also keeps what the first fight looks like: the raid's phase, boss and wipe rows with their times,
 # the first deaths on the raid map in order, and who killed how many. A result keeps the first 20 rows of each.
 # The two death observations bound the run as well: past 200 deaths, more than five for each seat, the raid was
@@ -27,7 +32,7 @@ id: molten-core-timeline-names-credited-boss
 proves:
   - {repo: quadseven/mod-overseer, issue: 1459, criterion: "a credited Molten Core boss writes a boss row that names it (for example 'Lucifron done') beside the kept count row (the wipe row is not asserted here)"}
 fix: {repo: quadseven/mod-overseer, commit: "e801a127fca59ceffca24a125cd103205ad3dcd7"}
-world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
+world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {Playerbots.KeepAltsInGroup: 1}}
 runs: {control: 3, treatment: 3}
 duration: 2h
 cast:
@@ -200,46 +205,46 @@ arrange:
       family: Zug
       keyword: moltencore
       seats:
-        - {who: Zug, role: tank}
-        - {who: Oz, role: dps}
-        - {who: Uzza, role: healer}
-        - {who: Zork, role: dps}
-        - {who: Zrog, role: dps}
-        - {who: Bigmon, role: healer}
-        - {who: Bigzug, role: tank}
-        - {who: Blingz, role: healer}
-        - {who: Bonesy, role: dps}
-        - {who: Bongo, role: dps}
-        - {who: Chillmon, role: tank}
-        - {who: Coiffure, role: healer}
-        - {who: Cooltusk, role: dps}
-        - {who: Coom, role: dps}
-        - {who: Cowpoke, role: dps}
-        - {who: Dairymoo, role: healer}
-        - {who: Dazzlebow, role: dps}
-        - {who: Deadbeat, role: dps}
-        - {who: Divalicious, role: healer}
-        - {who: Dreadlox, role: tank}
-        - {who: Elbowbone, role: dps}
-        - {who: Elfabulous, role: dps}
-        - {who: Everymon, role: dps}
-        - {who: Eyeliner, role: healer}
-        - {who: Eyesocket, role: tank}
-        - {who: Fancyhair, role: dps}
-        - {who: Femur, role: healer}
-        - {who: Fleshless, role: tank}
-        - {who: Frostymon, role: dps}
-        - {who: Funkymon, role: dps}
-        - {who: Ghoulish, role: tank}
-        - {who: Gnarlytusk, role: dps}
-        - {who: Grassfed, role: healer}
-        - {who: Groovymon, role: healer}
-        - {who: Grumpzug, role: dps}
-        - {who: Hairspray, role: tank}
-        - {who: Halfdead, role: dps}
-        - {who: Highlights, role: dps}
-        - {who: Hoofhearted, role: healer}
-        - {who: Hungrygrunt, role: dps}
+        - {who: Zug, role: tank, duty: main tank}
+        - {who: Oz, role: dps, duty: caster}
+        - {who: Uzza, role: healer, duty: healer}
+        - {who: Zork, role: dps, duty: melee}
+        - {who: Zrog, role: dps, duty: melee}
+        - {who: Bigmon, role: healer, duty: healer}
+        - {who: Bigzug, role: tank, duty: off tank}
+        - {who: Blingz, role: healer, duty: healer}
+        - {who: Bonesy, role: dps, duty: caster}
+        - {who: Bongo, role: dps, duty: caster}
+        - {who: Chillmon, role: tank, duty: off tank}
+        - {who: Coiffure, role: healer, duty: healer}
+        - {who: Cooltusk, role: dps, duty: melee}
+        - {who: Coom, role: dps, duty: melee}
+        - {who: Cowpoke, role: dps, duty: ranged}
+        - {who: Dairymoo, role: healer, duty: healer}
+        - {who: Dazzlebow, role: dps, duty: ranged}
+        - {who: Deadbeat, role: dps, duty: melee}
+        - {who: Divalicious, role: healer, duty: healer}
+        - {who: Dreadlox, role: tank, duty: off tank}
+        - {who: Elbowbone, role: dps, duty: melee}
+        - {who: Elfabulous, role: dps, duty: melee}
+        - {who: Everymon, role: dps, duty: melee}
+        - {who: Eyeliner, role: healer, duty: healer}
+        - {who: Eyesocket, role: tank, duty: off tank}
+        - {who: Fancyhair, role: dps, duty: melee}
+        - {who: Femur, role: healer, duty: healer}
+        - {who: Fleshless, role: tank, duty: off tank}
+        - {who: Frostymon, role: dps, duty: caster}
+        - {who: Funkymon, role: dps, duty: ranged}
+        - {who: Ghoulish, role: tank, duty: off tank}
+        - {who: Gnarlytusk, role: dps, duty: caster}
+        - {who: Grassfed, role: healer, duty: healer}
+        - {who: Groovymon, role: healer, duty: healer}
+        - {who: Grumpzug, role: dps, duty: caster}
+        - {who: Hairspray, role: tank, duty: off tank}
+        - {who: Halfdead, role: dps, duty: caster}
+        - {who: Highlights, role: dps, duty: caster}
+        - {who: Hoofhearted, role: healer, duty: healer}
+        - {who: Hungrygrunt, role: dps, duty: caster}
 act:
   - at: 0s
     roster: {who: Zug, job: "raid:moltencore"}
