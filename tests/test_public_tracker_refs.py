@@ -52,6 +52,9 @@ SCRUBBED = (
     # Chunk 3, second half: the map server. Same token rule. The rewrite
     # touched spans only and kept every line.
     "map_server.py",
+    # Chunk 5: the enroll module and the test that pins it. Same token rule.
+    "enroll.py",
+    "tests/test_enroll.py",
 )
 
 # The scanner's repo_ref_pattern with an allow-list of this repo alone: not

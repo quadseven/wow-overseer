@@ -1,6 +1,6 @@
 """Enrolling a second cohort, and proving the first one does not notice.
 
-infra#4241. `overseer_roster` has five rows and nothing in this codebase can
+tracker-cd953381. `overseer_roster` has five rows and nothing in this codebase can
 give it a sixth: `bridge._ensure_roster` re-asserts names it already has,
 `tools/seed_roster.py` prints the same two columns for a family that is a
 hardcoded Python dict, and every other roster write is an UPDATE matching a
@@ -18,13 +18,13 @@ WHAT THIS FILE HAS TO PROVE, AND WHY EACH HALF IS HARD ON ITS OWN.
 
   2. THE GATES HOLD. Enrollment is refused entirely on two facts about the
      deployed world, and the second is the one that binds today. The bridge is
-     cohort-scoped (infra#4232, #4235, #4236, all merged); `mod_overseer.cpp`
+     cohort-scoped (tracker-015ccb2e, #4235, #4236, all merged); `mod_overseer.cpp`
      is not, and it is the half that logs characters in and groups them. The
      test that pins this reads the pinned submodule, so the day mod-overseer
      gains the reader is a failing test rather than a discovery.
 
   3. CAVE IS UNAFFECTED. Not asserted - measured, with the technique
-     `tests/test_cohort_scope.py` built for infra#4221 and imported from it
+     `tests/test_cohort_scope.py` built for tracker-e91e0b06 and imported from it
      rather than copied. Cave's five real rows are put in a table, the real
      statements are lifted out of `bridge.py` and run over it, and the result
      is compared against the same run over a table with three enrolled rows
@@ -38,7 +38,7 @@ documented substitutions that file's `_sqlite` asserts are total.
 WHAT THIS DOES NOT COVER, ON PURPOSE. Whether Bonkers can travel. It cannot,
 and `TheEnrolledCohortCannotTakeTheTravelColumn` below proves that rather than
 assuming it - which is the honest state of the single-traveller question
-infra#4221 left open and infra#4241 asked to answer. Making a second cohort
+tracker-e91e0b06 left open and tracker-cd953381 asked to answer. Making a second cohort
 travel needs a leader model `bonds.py` does not have, and that is its own
 issue, not this one.
 """
@@ -64,7 +64,7 @@ import townslot  # noqa: E402
 
 # THE HARNESS IS IMPORTED, NOT COPIED, and that is the point of importing it.
 # `_statement`, `_assigned` and `_sqlite` lift the real SQL out of `bridge.py`
-# and translate it; a second copy here would drift from the one infra#4221's
+# and translate it; a second copy here would drift from the one tracker-e91e0b06's
 # own proof runs, and the two suites would then disagree about what the bridge
 # emits while both stayed green. Reverting a scope clause in `bridge.py` must
 # break this file for the same reason it breaks that one.
@@ -316,7 +316,7 @@ class TheGatesRefuseTheWholeBatch(unittest.TestCase):
         caller then emits the table-wide statement it emitted before the
         scoping work existed. Enrolling into such a world does not produce a
         scoped system with two cohorts in it. It produces the UNSCOPED one with
-        two cohorts in it, which is every bug infra#4232/#4235/#4236 fixed,
+        two cohorts in it, which is every bug tracker-015ccb2e/#4235/#4236 fixed,
         re-armed and silent.
         """
         plan = _plan(["Mozkisdo"], has_family_column=False)
@@ -367,7 +367,7 @@ class TheGatesRefuseTheWholeBatch(unittest.TestCase):
         self.assertEqual(plan.blocked, "")
 
     def test_a_batch_larger_than_the_limit_is_refused_not_truncated(self):
-        """infra#4241's own test plan: enrol a handful, not all of them.
+        """tracker-cd953381's own test plan: enrol a handful, not all of them.
 
         REFUSED RATHER THAN TRUNCATED. Enrolling the first N of a list somebody
         meant as a whole is a partial write that reads as a successful one, and
@@ -415,7 +415,7 @@ class TheModuleReadsTheRosterPerFamily(unittest.TestCase):
     to assert that no roster query in the module named `family` and that
     `KeepRosterGrouped` took every enabled row into one party, and its docstring
     said it was meant to fail the day mod-overseer gained a cohort-scoped read.
-    mod-overseer#550-#553 are that day, so it is rewritten to pin the NEW truth
+    tracker-e97edb41-#553 are that day, so it is rewritten to pin the NEW truth
     rather than deleted: a test that could only ever report the old bad news
     would stop protecting anything the moment the news changed.
 
@@ -598,7 +598,7 @@ class TheCandidatesAreChecked(unittest.TestCase):
 # `craft_spell` on four of the five.
 #
 # `family` is NOT in this tuple because the live table has no such column. It
-# is supplied by the fixture's own DEFAULT, exactly as mod-overseer#506's
+# is supplied by the fixture's own DEFAULT, exactly as tracker-f8b83909's
 # backfill supplies it, which is what makes CAVE below the right value.
 CAVE = "Grug"
 
@@ -639,7 +639,7 @@ _CREATE = (
     # TINYINT(1) UNSIGNED NOT NULL DEFAULT 0.
     "  buy_recipe_item TEXT NOT NULL DEFAULT '',"
     "  lockpick INTEGER NOT NULL DEFAULT 0,"
-    # NOT NULL DEFAULT 'Grug', exactly as mod-overseer#506 declares it, which
+    # NOT NULL DEFAULT 'Grug', exactly as tracker-f8b83909 declares it, which
     # is what backfills Cave's rows into one cohort with no statement to run.
     "  family TEXT NOT NULL DEFAULT 'Grug')"
 )
@@ -692,7 +692,7 @@ def _all(db: sqlite3.Connection) -> list:
 # The three characters enrolled below are real, and were confirmed on wow-dev
 # on 2026-09-19 to exist, to be level 60, to be Horde, to be guildless and to
 # have no roster row: Mozkisdo (Orc warrior), Biannise (Undead priest),
-# Knongul (Tauren druid). Which characters Bonkers ends up with is infra#4162's
+# Knongul (Tauren druid). Which characters Bonkers ends up with is tracker-a84d2c1d's
 # decision and not this file's; these are here so the fixture is a real
 # enrollment rather than an imagined one.
 BONKERS_NAMES = ("Mozkisdo", "Biannise", "Knongul")
@@ -816,7 +816,7 @@ def _chain(func: str) -> tuple:
 class CaveIsUnaffected(unittest.TestCase):
     """The before/after comparison, run rather than asserted.
 
-    THE TECHNIQUE IS infra#4221's, and the statements are lifted out of
+    THE TECHNIQUE IS tracker-e91e0b06's, and the statements are lifted out of
     `bridge.py` by the helpers imported from `test_cohort_scope`. Nothing below
     compares against SQL this file made up, so reverting a cohort scope in
     `bridge.py` fails these tests as well as that suite's.
@@ -848,7 +848,7 @@ class CaveIsUnaffected(unittest.TestCase):
         self.assertEqual(_assigned("_aim_traveller", "scope", {"cohort": None}), "")
 
     def test_cave_keeps_its_leader_when_the_other_cohort_has_one(self):
-        """`_mark_party_leader` had no WHERE clause at all before infra#4232.
+        """`_mark_party_leader` had no WHERE clause at all before tracker-015ccb2e.
 
         THE DAMAGE RUNS BOTH WAYS AND THE FIXTURE HAS TO SHOW BOTH. An enrolled
         row arrives with `lead = 0`, so a table-wide write that zeroed it would
@@ -885,7 +885,7 @@ class CaveIsUnaffected(unittest.TestCase):
     def test_a_cave_quest_aim_leaves_the_enrolled_rows_alone(self):
         """`_aim_traveller`'s clear-everyone-else half.
 
-        Before infra#4232 it was `SET drive_quest = 0 WHERE drive_quest <> 0
+        Before tracker-015ccb2e it was `SET drive_quest = 0 WHERE drive_quest <> 0
         AND name NOT IN (<Cave>)`, so every Bonkers row was cleared every time
         Cave aimed at anything. Nothing logs a cleared aim; the character
         simply free-roams its own quest log again, which is the 937-yard
@@ -1045,7 +1045,7 @@ class TheAdapterNeverAsksForAColumnThatIsNotThere(unittest.TestCase):
 
 
 class TheEnrolledCohortCannotTakeTheTravelColumn(unittest.TestCase):
-    """The single-traveller question infra#4221 left open, answered by proof.
+    """The single-traveller question tracker-e91e0b06 left open, answered by proof.
 
     THE COLUMN IS NOT A COHORT'S, IT IS ONE CHARACTER'S. `townslot` arbitrates
     `overseer_roster.travel_npc` on exactly the character `bridge._head_now()`
@@ -1082,7 +1082,7 @@ class TheEnrolledCohortCannotTakeTheTravelColumn(unittest.TestCase):
     def test_an_enrolled_row_registers_no_want_and_so_ranks_nowhere(self):
         """It cannot even queue, which is why #4227's ordering is untouched.
 
-        infra#4227 fixed `_ahead_of` to rank a pass by its own recorded wait.
+        tracker-2e3f440c fixed `_ahead_of` to rank a pass by its own recorded wait.
         That comparator runs between CLAIMANTS - pass names like 'guild bank'
         and 'flight' - inside one ledger, and has no notion of a cohort. An
         enrolled character never reaches it, so enrollment cannot make that
@@ -1123,7 +1123,7 @@ class TheEnrolledCohortCannotTakeTheTravelColumn(unittest.TestCase):
 
     def test_an_enrolled_row_holds_no_aim_for_the_ledger_to_adopt(self):
         """An unrecognised value in the column becomes an ORPHAN on the long
-        lease (infra#4194), so a non-empty enrolled aim would be a lease
+        lease (tracker-56c3254c), so a non-empty enrolled aim would be a lease
         nobody can out-wait. The row arrives empty, and `_reconcile` turns an
         empty column into None."""
         self.assertEqual(enroll.ROSTER_DEFAULTS["travel_npc"], "")
