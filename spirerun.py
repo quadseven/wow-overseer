@@ -108,7 +108,9 @@ _REPLACED = (
 # WHEN THE MODULE ENDS AN ORDER FOR NO QUORUM (#2571). mod-overseer writes a
 # phase=IDLE event whose detail ends with this phrase (overseer_decisions.cpp)
 # and holds IDLE permanently until a new order is given. A wipe also returns to
-# IDLE, without this suffix, because the module re-forms after sickness.
+# IDLE, without this suffix, because the module re-forms after sickness. A raid
+# that went in and spent its tries at the bosses ends with the same phrase; it
+# entered, so it rests AFTER_FAILURE_SECONDS.
 ORDER_ENDED = "the order ends"
 _QUORUM_ENDED_AT = (
     "(SELECT UNIX_TIMESTAMP(e.created_at) FROM overseer_dungeon_run_event e WHERE "  # noqa: S608 - constant fragments only
@@ -605,8 +607,8 @@ def ending(
     `keyword` and `source` name the raid and the self-order's writer: this
     module's, or mcorder's for Molten Core.
 
-    It ends on a clear, when the module ended the order for want of a quorum
-    (IDLE with ORDER_ENDED), at the night's ceiling, or once the head has
+    It ends on a clear, when the module ended the order for want of a quorum or
+    with its tries at the bosses spent (IDLE with ORDER_ENDED), at the night's ceiling, or once the head has
     failed the door walk RESTAGES_TO_END times without arriving. An operator's
     own standing order is left to the operator. One typed as a sentence asks for
     one run now and leaves nobody to end it, so it ends as a self-order does
@@ -625,7 +627,10 @@ def ending(
     if cleared:
         why = "cleared"
     elif quorum_ended:
-        why = "the module ended the order for want of a quorum at the door"
+        why = (
+            "the module ended the order: no quorum at the door, or its tries at "
+            "the bosses are spent"
+        )
     elif int(restages) >= RESTAGES_TO_END:
         why = "the head failed the door walk %d times" % int(restages)
     elif age_seconds >= CEILING_SECONDS:
