@@ -362,6 +362,11 @@ FOCUS_ITEMS = {
     # beside a Gorishi Hive Hatchery, spell focus 463 (gameobject 174793).
     11132: 463,
 }
+# ONE STONE EACH. Several objects can carry the focus an item works beside,
+# while the script it starts brings the creature to one fixed place. The Moonkin
+# Stone of Auberdine is the Alliance dust's, the one between Mulgore and the
+# Barrens the Horde's (item -> gameobject spawn, #4431).
+OWN_FOCUS = {15208: 48565, 15710: 13477}
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
 # The item's spell completes the quest objective; unlike spell-focus items,
@@ -1593,6 +1598,8 @@ def _item_use(item, provided, aims):
     foci = focus.get(item, ())
     if foci:
         spots = tuple(s for g in foci for s in object_spawns.get(g, ()))
+        if item in OWN_FOCUS:
+            spots = tuple(s for s in spots if int(s.guid) == OWN_FOCUS[item])
         if not spots:
             spots = _scripted_focus(item, creature_spawns)
         return Use(USE_HERE, item, 1, foci, spots, handed, fetch)
