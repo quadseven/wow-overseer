@@ -252,7 +252,7 @@ class TheStart(unittest.TestCase):
 
     def test_an_inn_released_unlanded_lately_is_not_asked_for(self):
         self.h.ns["_TOWN_ERRAND_RELEASED"] = {
-            tuple(NAMES): [(dict(harness.STORMWIND_BIND), self.h.now - 60)]
+            "|".join(NAMES): [(dict(harness.STORMWIND_BIND), self.h.now - 60)]
         }
         self.scattered()
         self.assertNotIn(True, self.asked)

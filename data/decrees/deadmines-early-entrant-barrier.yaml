@@ -48,9 +48,7 @@ observe:
   - name: encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter WHERE map = 36 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: deadmines, boss: "Any Deadmines boss"}
   - name: barrier-names-the-early-entrant
     role: check
     log: {pattern: "dungeon run BARRIER (holds|satisfied).*inside already.*Zork", expect: {at_least: 1}}

@@ -9,6 +9,7 @@ walks themselves numbered none. These tests run the real counting function
 against a fake command log.
 """
 
+import asyncio
 import types
 import unittest
 from unittest import mock
@@ -100,6 +101,55 @@ class TheWalkBudgetIsNotSpentByHearthstones(unittest.TestCase):
         )
         plan_budget = max(0, 30 - spent)
         self.assertEqual(30, plan_budget)
+
+
+class TheWalkBudgetIsNotSpentByLetters(unittest.TestCase):
+    """A letter written by a holder that stood at a box on another errand is no
+    walk. The guild's shared cloth and herbs go by post as well, and more of
+    them in a day than either budget has walks."""
+
+    # Two walks are on record; the letters are more than the 30 walks a day.
+    LOG = (
+        [("mail", "guildshare")] * 25
+        + [("mail", "guildroute:12")] * 15
+        + [("mail", "guildwalk:12")] * 2
+    )
+
+    def spent(self, rows, starts=()):
+        """What `_walk_route_holders` tells the planner is spent."""
+        log = _Log(rows)
+        seen = []
+
+        def plan(_routes, _walkers, _running, spent, **_kwargs):
+            seen.append(spent)
+            return guildroute.MailRunPlan()
+
+        me = types.SimpleNamespace(
+            _guild_mail_runs={},
+            _guild_mail_run_starts=list(starts),
+            _mail_walk_unsupported_until=0.0,
+        )
+        waiting = [types.SimpleNamespace(holder="Ugg")]
+        with (
+            mock.patch.object(bridge, "_connect", log.connect),
+            mock.patch.object(bridge, "_route_walkers", lambda *a, **k: {}),
+            mock.patch.object(bridge.guildroute, "plan_mail_runs", plan),
+        ):
+            asyncio.run(bridge.Bridge._walk_route_holders(me, waiting, [], per_day=30))
+        return seen
+
+    def test_letters_spend_no_walk(self):
+        self.assertEqual([2], self.spent(self.LOG))
+
+    def test_a_day_of_letters_and_no_walk_leaves_the_budget_whole(self):
+        self.assertEqual([0], self.spent(self.LOG[:40]))
+
+    def test_the_walks_on_record_still_spend_it(self):
+        self.assertEqual([30], self.spent([("mail", "guildwalk:12")] * 30))
+
+    def test_a_leaders_walk_leaves_no_row_and_is_counted_from_memory(self):
+        now = bridge.time.monotonic()
+        self.assertEqual([3], self.spent(self.LOG, starts=[now, now, now]))
 
 
 if __name__ == "__main__":

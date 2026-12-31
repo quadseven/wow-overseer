@@ -44,10 +44,7 @@ observe:
   - name: encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 329 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: strat, boss: "Any Stratholme boss"}
   - name: all-five-ended-outside-the-yard
     role: check
     when: end

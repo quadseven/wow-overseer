@@ -94,8 +94,16 @@ ASK_AGAIN_SECONDS = 60.0
 STANDING_FOR_HEAD = 6
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
+# A clicker the module found no step for (off_ground) counts as not at the stone
+# until it stands this far from that spot. It is sent there once more by a fresh
+# walk; refused again it makes room for the next seat, and after this many
+# refusals it clicks no more in the order (#2571).
+OFF_SPOT_YARDS = 5.0
+GROUND_WALKS = 1
+MAX_GROUND_FAULTS = 4
 # These refusals end by themselves, so they are asked again more often: the raid
-# has not taken the seat in yet, or the seat is on its way somewhere.
+# has not taken the seat in yet, the seat is on its way somewhere, or a clicker
+# was not where it had to be.
 PASSING = (
     "not in the same party",
     "in combat",
@@ -103,6 +111,8 @@ PASSING = (
     "being teleported",
     "already casting",
     "summon pending",
+    "meeting stone within reach of",
+    "the second clicker did not reach the summoner",
 )
 MAX_WAITS = 10
 # A summon ends within the module's own ceiling for one row.
@@ -190,6 +200,16 @@ class Ask:
 
 
 @dataclass(frozen=True)
+class Fault:
+    """The spot where the module last found no step for a clicker."""
+
+    count: int
+    map_id: int
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
 class Pair:
     ready: bool
     clickers: tuple = ()
@@ -231,17 +251,54 @@ def is_stone_walk(command) -> bool:
     return str(command or "").startswith("walk-to-spawn gameobject:")
 
 
-def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
+def off_ground(step: Summon, detail) -> str:
+    """The clicker a refused summon names: the module found no safe step for it.
+    "" when the refusal is about anything else."""
+    said = str(detail or "")
+    if "does not hold" not in said:
+        return ""
+    if "the ground between the second clicker and" in said:
+        return step.helper
+    return step.clicker if "the ground between the summoner and" in said else ""
+
+
+def note_fault(faults: dict, name: str, seats) -> None:
+    """Remember in `faults` (name -> Fault) where `name` stands now."""
+    for seat in seats:
+        if seat.name == name and seat.map_id is not None:
+            count = faults[name].count + 1 if name in faults else 1
+            faults[name] = Fault(count, int(seat.map_id), seat.x, seat.y)
+
+
+def off_stone(seats, faults: dict | None) -> frozenset:
+    """Who may stand in reach of the stone and still not click: it has not left
+    the spot of its last fault, or it had MAX_GROUND_FAULTS of them."""
+    out = set()
+    for seat in seats:
+        fault = (faults or {}).get(seat.name)
+        if fault is None:
+            continue
+        stays = yards(seat, fault) < OFF_SPOT_YARDS
+        if stays or fault.count >= MAX_GROUND_FAULTS:
+            out.add(seat.name)
+    return frozenset(out)
+
+
+def clickers(
+    seats, stone, *, allow_family: bool = False, off: frozenset | set = ()
+) -> tuple:
     """The seats that can click the stone now, the nearest first. When the first
     two stand further apart than SIDE_BY_SIDE_YARDS, as on two sides of a large
     stone, the two nearest to each other come before the rest. The leader is
     summoned and never clicks; non-head family seats may click only when
-    `allow_family` is true (the module carries STONE_STANDER_FACT)."""
+    `allow_family` is true (the module carries STONE_STANDER_FACT). Nor does a
+    seat in `off` (off_stone)."""
     there = [
         s
         for s in seats
         if s.alive
         and not s.head
+        and s.name not in off
         and (allow_family or not s.family)
         and yards(s, stone) <= AT_STONE_YARDS
     ]
@@ -428,19 +485,22 @@ def regather(
     tries: dict | None = None,
     *,
     allow_family: bool = False,
+    faults: dict | None = None,
 ) -> Pair:
     """Send seats of the active raid's own group to the stone while under way.
 
     Picks the nearest eligible seats on the stone's continent (within NEAR_YARDS
     or not), at most two standing or walking there at a time, at most
     MAX_REGATHER_WALKS per seat per order, with REGATHER_REST_SECONDS between
-    two walks of one seat.
+    two walks of one seat. A clicker that is off the stone (`faults`) gets
+    GROUND_WALKS fresh walks itself before the next seat is asked.
     """
     raid = raid_group(seats)
     if not raid:
         return Pair(False, why="the raid has not formed yet")
     raid_seats = [s for s in seats if s.group == raid]
-    there = clickers(raid_seats, stone, allow_family=allow_family)
+    off = off_stone(raid_seats, faults)
+    there = clickers(raid_seats, stone, allow_family=allow_family, off=off)
     if len(there) >= 2:
         why = "%s and %s stand at the stone" % there[:2]
         return Pair(True, there[:2], why=why, names=there[:2])
@@ -459,6 +519,7 @@ def regather(
             s
             for s in raid_seats
             if s.name not in there
+            and (s.name not in off or faults[s.name].count <= GROUND_WALKS)
             and _may_regather(s, stone, walks, counts, raid, allow_family=allow_family)
         ),
         key=lambda s: (yards(s, stone), s.name),
@@ -540,15 +601,17 @@ def summon(
     allow_family: bool = False,
     door=None,
     stalled: frozenset | set = (),
+    faults: dict | None = None,
 ) -> Summon | None:
     """The next seat to summon, or None when there is nobody or no pair.
 
     The leader comes as soon as STANDING_FOR_HEAD stand at the stone, since the
     raid ends its approach when the leader stays away; else tanks, healers and
     the rest come before. A seat that could not come is asked again after every
-    other seat had its turn. `asked` is name -> Ask.
+    other seat had its turn. `asked` is name -> Ask, `faults` name -> Fault.
     """
-    pair_now = clickers(seats, stone, allow_family=allow_family)
+    off = off_stone(seats, faults)
+    pair_now = clickers(seats, stone, allow_family=allow_family, off=off)
     if len(pair_now) < 2:
         return None
     raid = {seat.name: seat.group for seat in seats}[pair_now[0]]

@@ -900,6 +900,39 @@ def choose(wearer: Wearer, worn, carried, book=None) -> tuple:
     return tuple(out)
 
 
+def bot_wears(row: dict, wearer: Wearer, worn, book=None) -> bool:
+    """Would the member's own bot put `row` on over what it wears now?
+
+    The bot has the last word at the dressing: a piece it does not settle on
+    stays in the bags, whatever `choose` says (#3731)."""
+    return drive_verdict(row, wearer, worn, book)[0] == DRIVE_WEAR
+
+
+def choose_settled(
+    wearer: Wearer, worn, carried, book=None, said: dict | None = None
+) -> tuple:
+    """`choose` among the pieces the member's bot would really put on.
+
+    A pick the bot declines makes way for the next best piece of its slot, so
+    it never stands in front of one the bot would wear. `said` keeps the bot's
+    word by item guid, for one member and what it wears in one pass."""
+    said = {} if said is None else said
+    rows = {
+        guid: r
+        for r in carried or ()
+        if said.get(guid := _int(r.get("item_guid"))) is not False
+    }
+    while True:
+        picks = choose(wearer, worn, list(rows.values()), book)
+        for guid in {_int(p.guid) for p in picks} - set(said):
+            said[guid] = bot_wears(rows[guid], wearer, worn, book)
+        declined = [p.guid for p in picks if not said[_int(p.guid)]]
+        if not declined:
+            return picks
+        for guid in declined:
+            del rows[_int(guid)]
+
+
 def _fire(row, book=None) -> int:
     return armory.fire_resistance(row, book)
 
@@ -1115,7 +1148,12 @@ def _members(wearer_rows, worn_rows) -> tuple:
 
 
 def wanted_by(
-    row: dict, wearer_rows, worn_rows, book=None, kept: Kept | None = None
+    row: dict,
+    wearer_rows,
+    worn_rows,
+    book=None,
+    kept: Kept | None = None,
+    settled: bool = False,
 ) -> tuple:
     """The members whose own judge (`choose`) would put `row` on over what
     they wear now, in name order (#2389).
@@ -1124,25 +1162,36 @@ def wanted_by(
     members' gear rows (`holder`, `equipment_slot`), of which only the worn
     ones count. `row` is judged as the only piece each member carries, so the
     answer is "an upgrade over what is worn", not "the best piece anywhere".
+    With `settled` a member other than the piece's holder is left out when its
+    own bot has settled not to put the piece on (#3731): it would only lie in
+    that member's bags. An undecided bot still counts here, where a no may sell
+    the piece. The holder's bot is the caller's question.
 
     `kept` belongs to exactly these member and worn rows and this book: the
     same piece asked again over the same read is answered from it.
     """
     if kept is None:
-        return _wanted_by(row, _members(wearer_rows, worn_rows), book)
+        return _wanted_by(row, _members(wearer_rows, worn_rows), book, settled)
     if kept.members is None:
         kept.members = _members(wearer_rows, worn_rows)
-    return kept.answers.get(_row_key(row), lambda: _wanted_by(row, kept.members, book))
+    return kept.answers.get(
+        (_row_key(row), settled), lambda: _wanted_by(row, kept.members, book, settled)
+    )
 
 
-def _wanted_by(row: dict, members: tuple, book) -> tuple:
+def _wanted_by(row: dict, members: tuple, book, settled: bool) -> tuple:
     wearers, worn = members
     guid = _int(row.get("item_guid"))
     out = []
     for name in sorted(wearers):
         picks = choose(wearers[name], worn.get(name, ()), [row], book)
-        if any(e.guid == guid for e in picks):
-            out.append(name)
+        if not any(e.guid == guid for e in picks):
+            continue
+        if settled and name != str(row.get("holder") or ""):
+            said, _why = drive_verdict(row, wearers[name], worn.get(name, ()), book)
+            if said in (DRIVE_KEEP, DRIVE_REFUSED):
+                continue
+        out.append(name)
     return tuple(out)
 
 

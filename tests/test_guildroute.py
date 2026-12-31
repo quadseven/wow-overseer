@@ -850,20 +850,12 @@ class TheBridgeWalksAndNeverGives(unittest.TestCase):
         escort = self.body("async def _walk_guild_gift_holders(")
         self.assertIn("escort=(leader, key)", escort)
         walkers = bridge[bridge.index("def _route_walkers(") :]
-        walkers = walkers[: walkers.index("\ndef _route_letters_today")]
+        walkers = walkers[: walkers.index("\n# The `source` prefix of a walk row")]
         self.assertIn("out[holder] = guildroute.walker_from(", walkers)
         self.assertIn("walker_name, state, leader_of", walkers)
         run = self.body("async def _walk_route_holders(")
         self.assertIn("walker_name, run.aim", run)
         self.assertIn("cohort=run.cohort or None", run)
-
-    def test_guild_gift_mail_runs_count_toward_the_daily_mailbox_cap(self):
-        bridge = (HERE / "bridge.py").read_text(encoding="utf-8")
-        letters = bridge[bridge.index("def _route_letters_today(") :]
-        letters = letters[: letters.index("\ndef _route_walks_today")]
-        self.assertIn("source = %s", letters)
-        self.assertIn('"guildshare"', letters)
-        self.assertIn('guildroute.SOURCE + ":%"', letters)
 
     def test_a_run_is_reserved_before_its_claim_is_awaited(self):
         body = self.body("async def _walk_route_holders(")

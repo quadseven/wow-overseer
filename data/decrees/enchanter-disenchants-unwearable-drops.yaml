@@ -38,10 +38,7 @@ observe:
   - name: encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 36 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: dm, boss: "Any Deadmines boss"}
   - name: enchanter-holds-enchanting
     role: precondition
     when: start
