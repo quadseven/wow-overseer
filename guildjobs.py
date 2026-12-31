@@ -1009,6 +1009,9 @@ class JobsPlan:
     # One line per guild that names the seats whose bag step got no turn this
     # pass (_bag_waits). Its own field for the same reason as loop_lines.
     bag_waits: tuple = ()
+    # The sale trips of mustering raid seats (muster_sale_steps). Its own field:
+    # `steps` leaves out every seat a raid has called.
+    muster_sales: tuple = ()
     # name -> plain reason an owed class quest was not offered this pass.
     class_holds: dict = field(default_factory=dict)
     # name -> why the step chosen for it was refused this pass. A member given
@@ -6295,6 +6298,73 @@ def muster_fire_steps(members, recent, busy, cap) -> list:
     return steps
 
 
+# A mustering seat's sale trip (muster_sale_steps): how far its vendor may stand,
+# so that the raid's own call waits minutes for it at most, and by how much the
+# vendor may lie farther from the raid's door than the seat does.
+MUSTER_SALE_YARDS = 800.0
+MUSTER_SALE_BACK_YARDS = 500.0
+
+
+@dataclass(frozen=True)
+class Muster:
+    """One waiting Molten Core muster, for the sale trips of its seats."""
+
+    sellers: frozenset  # raidmuster.may_sell
+    door: tuple  # (map, x, y)
+    minutes: float  # since the muster began
+    vendors: tuple = ()  # Spot per vendor on the door's continent
+
+
+def _muster_vendor(m, muster, recent):
+    """The nearest vendor of the seat's side within MUSTER_SALE_YARDS that does
+    not lead it away from the door, or None."""
+    here, x, y = muster.door
+    if int(m.map_id) != int(here):
+        return None
+    reach = _yards(m.x, m.y, x, y) + MUSTER_SALE_BACK_YARDS
+    near = tuple(v for v in muster.vendors if _yards(v.x, v.y, x, y) <= reach)
+    return _fallback_vendor_spot(replace(m, vendors=near), recent, MUSTER_SALE_YARDS)
+
+
+def _sold_in_muster(name, minutes, recent) -> bool:
+    """Whether the seat made its trip since the muster began. A walk refused at
+    once for a passing reason was no trip."""
+    return any(
+        r.name == name
+        and r.action in SALE_FALLBACK_ACTIONS
+        and _is_walk_row(r)
+        and int(r.age_minutes) <= float(minutes)
+        and not (
+            r.status == "error" and (r.refusal or r.reason) in PASSING_SALE_REASONS
+        )
+        for r in recent or ()
+    )
+
+
+def muster_sale_steps(members, musters, kept, recent, cap) -> tuple:
+    """One sale trip for each full seat of a waiting Molten Core muster (#4874).
+
+    The muster holds its seats as called, so no job step sold for them and a
+    seat that came with full bags went to the door with full bags. The start of
+    the raid does not wait for the trip."""
+    steps = []
+    for m in members:
+        muster = next((q for q in musters or () if m.name in q.sellers), None)
+        if muster is None or m.role != RAIDER or m.flying or not _can_go_to_town(m):
+            continue
+        if int(m.free_slots) >= SEAT_BAG_FLOOR or _walk_in_flight(m.name, recent):
+            continue
+        if _sold_in_muster(m.name, muster.minutes, recent):
+            continue
+        step = _seat_sell_step(m, kept, cap, ())
+        if step is None or len(step.rows) < SEAT_DUE_MIN_SALES:
+            continue
+        spot = _muster_vendor(m, muster, recent)
+        if spot is not None:
+            steps.append(_to_vendor_spot(m, SEAT_SELL_ACTION, step, spot, cap))
+    return tuple(steps)
+
+
 # The world's word for a refusal it will not lift (SellRetryWord in the module).
 RETRY_NEVER_MARK = '"retry":"never"'
 _DESTROY_GUID_RE = re.compile(r"destroy guid:(\d+)\b")
@@ -6908,11 +6978,22 @@ def _on_call_step(m, door, recent, cap, shards):
     )
 
 
-def plan(members, *, sale_ok=None, **kwargs):
+def plan(members, *, sale_ok=None, musters=(), **kwargs):
     """`_plan`, with the loot policy's read of this pass (`sale_policy`, #1592)
-    held for it: `sale_ok` is bridge._guild_sale_policy's answer."""
+    held for it: `sale_ok` is bridge._guild_sale_policy's answer. The sale trips
+    of the seats in `musters` (Muster) are planned under the same read."""
     with sale_policy(sale_ok):
-        return _plan(members, **kwargs)
+        result = _plan(members, **kwargs)
+        if not musters:
+            return result
+        trips = muster_sale_steps(
+            members,
+            musters,
+            kwargs.get("kept", None),
+            kwargs.get("recent", ()),
+            kwargs.get("cap", guildroute.MAIL_RUN_YARDS),
+        )
+        return replace(result, muster_sales=trips)
 
 
 def _plan(
