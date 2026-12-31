@@ -38,32 +38,32 @@ act:
   # anybody leaves. Both leave on the same held observation, which leaves three inside.
   - when: magmus-was-credited
     by: 20m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - when: magmus-was-credited
     by: 20m
-    command: {who: Bork, kind: hearth, text: "hearth"}
+    command: {who: Bork, kind: hearth, text: "use"}
   # The module refuses a hearth while the character moves or fights and says to ask later, so it is asked again
   # each minute. Once home, a further one is refused for the cooldown and changes nothing.
   - at: 2m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 2m
-    command: {who: Bork, kind: hearth, text: "hearth"}
+    command: {who: Bork, kind: hearth, text: "use"}
   - at: 3m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 3m
-    command: {who: Bork, kind: hearth, text: "hearth"}
+    command: {who: Bork, kind: hearth, text: "use"}
   - at: 4m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 4m
-    command: {who: Bork, kind: hearth, text: "hearth"}
+    command: {who: Bork, kind: hearth, text: "use"}
   - at: 5m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 5m
-    command: {who: Bork, kind: hearth, text: "hearth"}
+    command: {who: Bork, kind: hearth, text: "use"}
   - at: 6m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - at: 6m
-    command: {who: Bork, kind: hearth, text: "hearth"}
+    command: {who: Bork, kind: hearth, text: "use"}
 observe:
   - name: cast-online
     role: precondition

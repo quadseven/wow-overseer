@@ -144,6 +144,15 @@ class RosterActTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0].rule, "schema")
 
+    def test_a_hearth_says_a_word_the_module_takes(self):
+        d = doc()
+        who = d["cast"][0]["who"]
+        for text, wrong in (("use", 0), ("recall", 1), ("hearth", 1), ("use now", 1)):
+            order = {"who": who, "kind": "hearth", "text": text}
+            d["act"] = [{"at": "0s", "command": order}]
+            found = [f for f in errors(d) if f.path == "decree.act[0].command.text"]
+            self.assertEqual(len(found), wrong, text)
+
     def test_an_act_may_not_name_a_family_the_cast_does_not_use(self):
         # The judge finds members by the selector the cast used, so a cast of
         # single names has nobody under `family:grug`.
@@ -152,7 +161,7 @@ class RosterActTest(unittest.TestCase):
         for who in ("family:grug", "guild:Bonkers:officer"):
             for step in (
                 {"roster": {"who": who, "job": "quest"}},
-                {"command": {"who": who, "kind": "hearth", "text": "hearth"}},
+                {"command": {"who": who, "kind": "hearth", "text": "use"}},
             ):
                 d["act"] = [{"at": "0s", **step}]
                 [kind] = step
