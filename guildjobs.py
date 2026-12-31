@@ -108,6 +108,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import deathloop
 import functools
 import json
 import logging
@@ -10371,6 +10372,73 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
         walks = (walk,)
         said = "%s, then walks on to the flight master at %s" % (said, place)
     return stone_step(m, said, walks)
+
+
+# THE WAY OUT WITHOUT WAITING FOR THE PASS (#3844, wayout.py). The bridge looks
+# once a minute for a member that just died alone on ground shut to it and still
+# stands there. One ask a member in this many minutes, whatever came of it.
+WAY_OUT_GAP_MINUTES = 10
+
+
+def _stone_takes_it_off(m, avoided, deaths, onward) -> bool:
+    """Whether the hearthstone leads off the ground `m` keeps dying on.
+
+    Bound on open ground it does. Bound in another shut zone it does when that
+    zone killed the member less in the last day than this one. Bound in this very
+    zone it does only with a walk on from the inn (`onward`): the inn is safe, the
+    ground around it is what kills. stone_step refuses a member at its inn."""
+    home = _zone_number(_home_zone(m))
+    here = _zone_number(m.zone_id)
+    if home not in _avoid_ids(avoided):
+        return True
+    if home == here:
+        return onward is not None
+    killed = deaths or {}
+    return int(killed.get(home, 0)) < int(killed.get(here, 0))
+
+
+def way_out(m, avoided, deaths, recent, world, cap):
+    """The hearth of a capped member off a zone shut to it, or None.
+
+    `avoided` is the member's shut zones as the server holds them (deathavoid),
+    `deaths` zone -> its lone deaths there in the last day. The bridge has already
+    left out everybody on a walk, a run or a raid.
+
+    THE ZONE OF ITS OWN INN IS NEVER ON THAT LIST (deathloop.idle_shut_zones,
+    Guard 3), and members keep dying in such a zone too. So the ground it stands
+    on also counts with the deaths that shut any other zone,
+    IDLE_CAP_MIN_DEATHS of its own."""
+    if int(m.level or 0) < guildlevel.LEVEL_CAP or m.grouped or m.in_combat:
+        return None
+    if not (m.online and m.alive and _in_the_open(m)):
+        return None
+    here = _zone_number(m.zone_id)
+    avoided = _avoid_ids(avoided)
+    if int((deaths or {}).get(here, 0)) >= deathloop.IDLE_CAP_MIN_DEATHS:
+        avoided.add(here)
+    if not _stands_in_avoided(m, avoided) or _loop_hearth_cooled(m, recent):
+        return None
+    if any(
+        r.name == m.name
+        and r.action == "hearth"
+        and int(r.age_minutes) < WAY_OUT_GAP_MINUTES
+        for r in recent or ()
+    ):
+        return None
+    onward = death_loop_onward(m, None, world, recent, cap, avoided_zones=avoided)
+    if not _stone_takes_it_off(m, avoided, deaths, onward):
+        return None
+    said = "%s hearths out of %s, where it just died: %d lone deaths there in a day" % (
+        m.name,
+        _stand_place(m),
+        int((deaths or {}).get(here, 0)),
+    )
+    if onward is None:
+        return stone_step(m, said)
+    walk, place = onward
+    return stone_step(
+        m, "%s, then walks on to the flight master at %s" % (said, place), (walk,)
+    )
 
 
 # THE ASK THAT MET THE MEMBER DEAD IS BOUNDED (#3844). A corpse run ends on
