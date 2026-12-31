@@ -27642,9 +27642,11 @@ class Bridge(discord.Client):
         process: the subjects said live in a set, pruned to the rows still
         stored. A window already over is marked without a word. The posted
         flag lives in the memo, so a bridge restart in between says nothing
-        twice.
+        twice. The memo is read strict: a failed read raises and the loop
+        retries it next cycle, rather than returning an empty dict that would
+        wipe the said set and say a still-unposted window again.
         """
-        rows = await asyncio.to_thread(_memo_read, restartnotice.KIND)
+        rows = await asyncio.to_thread(_memo_read, restartnotice.KIND, strict=True)
         said = getattr(self, "_restart_said", None)
         if said is None:
             said = self._restart_said = set()

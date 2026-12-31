@@ -476,6 +476,7 @@ class BridgePass(unittest.TestCase):
     def setUp(self):
         self.upserts = []
         self.fail_marks = 0
+        self.db_down = False
         self.channel = FakeChannel()
         self.me = types.SimpleNamespace(get_channel=lambda cid: self.channel)
         self.once = _pass_once()
@@ -489,6 +490,15 @@ class BridgePass(unittest.TestCase):
             self.channel = channel
             self.me.get_channel = lambda cid: self.channel
 
+        def read(kind, *, strict=False):
+            # The real _memo_read: a failed read raises when strict, else
+            # logs and returns an empty dict.
+            if self.db_down:
+                if strict:
+                    raise PYMYSQL.err.MySQLError("read failed")
+                return {}
+            return memo
+
         def upsert(*args, **kwargs):
             if self.fail_marks > 0:
                 self.fail_marks -= 1
@@ -498,12 +508,17 @@ class BridgePass(unittest.TestCase):
         with mock.patch.dict(
             self.once.__globals__,
             {
-                "_memo_read": lambda kind: memo,
+                "_memo_read": read,
                 "_memo_upsert": upsert,
                 "time": types.SimpleNamespace(time=lambda: now),
             },
         ):
-            asyncio.run(self.once(self.me))
+            try:
+                asyncio.run(self.once(self.me))
+            except PYMYSQL.err.MySQLError:
+                # A strict read that fails raises out of the pass; the loop
+                # catches it and retries next cycle without touching `said`.
+                pass
 
     def test_an_unposted_window_is_said_once_and_marked(self):
         self.run_once(self.memo())
@@ -570,6 +585,22 @@ class BridgePass(unittest.TestCase):
         self.run_once(memo)
         self.assertEqual(self.channel.said, [LINE])
         self.assertEqual(len(self.upserts), 1)
+
+    def test_a_failed_read_does_not_forget_what_was_said(self):
+        # Mend 6: the window is said, its mark fails, then a read fails. A
+        # non-strict read returns an empty dict and wipes the in-process said
+        # set, so the still-unposted row is said a second time when the read
+        # recovers. A strict read raises instead, the loop retries, and the
+        # window stays said once.
+        memo = self.memo()
+        self.fail_marks = 1
+        self.run_once(memo)
+        self.assertEqual(self.channel.said, [LINE])
+        self.db_down = True
+        self.run_once(memo)
+        self.db_down = False
+        self.run_once(memo)
+        self.assertEqual(self.channel.said, [LINE])
 
 
 if __name__ == "__main__":
