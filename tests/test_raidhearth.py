@@ -117,7 +117,7 @@ class WhichRaids(unittest.TestCase):
 
 
 class TheBridge(unittest.TestCase):
-    def run_pass(self, where, keyword="ubrs"):
+    def run_pass(self, where, keyword="ubrs", left=()):
         names = frozenset({"Head", "Healer"})
         wrote = []
         facts = types.SimpleNamespace(
@@ -132,6 +132,7 @@ class TheBridge(unittest.TestCase):
                 _movement_reads=lambda asked: reads,
                 _hearth_backed_off_names=lambda *a: set(),
                 _fetch_raid_family=lambda family: ("Head", {"Healer"}),
+                _left_inside_of_forming_raid=lambda *asked: left,
                 _insert_hearth=lambda name, source: wrote.append((name, source)),
             ),
             mock.patch.object(bridge.hearthcast_data, "read_from", lambda *a: facts),
@@ -159,6 +160,12 @@ class TheBridge(unittest.TestCase):
     def test_a_follower_waits_for_as_long_as_its_head_stays_away(self):
         stuck = {"Head": at(429, 0.0, 0.0), "Healer": FAR}
         self.assertEqual([self.run_pass(stuck) for _ in range(2)], [[], []])
+
+    def test_who_keeps_the_raid_from_forming_goes_home_in_the_same_pass(self):
+        there = {"Head": at(0, TOWN.x, TOWN.y), "Healer": at(0, TOWN.x, TOWN.y)}
+        self.assertEqual(
+            self.run_pass(there, left=("Guest",)), [("Guest", "raid-hearth")]
+        )
 
     def test_a_raid_with_no_known_door_moves_nobody(self):
         self.assertEqual(self.run_pass({"Head": FAR, "Healer": FAR}, "nowhere"), [])
@@ -429,6 +436,7 @@ class StuckRaidFamilyMemberRule3b(unittest.TestCase):
                 _movement_reads=lambda asked: reads,
                 _hearth_backed_off_names=lambda *a: set(),
                 _fetch_raid_family=lambda family: ("Head", {"Hunter"}),
+                _left_inside_of_forming_raid=lambda *asked: (),
                 _insert_hearth=lambda name, source: wrote.append((name, source)),
             ),
             mock.patch.object(bridge.hearthcast_data, "read_from", lambda *a: facts),

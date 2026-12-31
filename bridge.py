@@ -7463,6 +7463,40 @@ def _fetch_muster_snapshots(names: list) -> dict:
         return {str(row["name"]): dict(row) for row in cur.fetchall()}
 
 
+# Everybody in the group the raid's head stands in, itself included.
+_HEAD_GROUP_SQL = (
+    "SELECT m.name FROM overseer_snapshot h JOIN overseer_snapshot m "
+    "ON m.group_leader = h.group_leader "
+    "WHERE h.name = %s AND h.group_leader <> 0 "
+    "AND h.updated_at > NOW() - INTERVAL 60 SECOND "
+    "AND m.updated_at > NOW() - INTERVAL 60 SECOND"
+)
+
+
+def _left_inside_of_forming_raid(family: str, keyword: str, lineup) -> tuple:
+    """The people whose stay inside an instance keeps the raid of `family` from
+    forming (raidmuster.left_inside, #4874). Asked only while the raid stands in
+    FORM; what cannot be read sends nobody."""
+    try:
+        head, followers = _fetch_raid_family(family)
+        if not head or _active_raid_phase(head) != "FORM":
+            return ()
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_HEAD_GROUP_SQL, (head,))
+            group = {str(r["name"]) for r in cur.fetchall()}
+        seats = _raid_muster_seats([], sorted(group | set(lineup)))
+        backed_off = _hearth_backed_off_names(
+            [s.name for s in seats], raidhearth.SOURCE,
+            guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
+        return raidmuster.left_inside(
+            seats, {head, *followers}, set(lineup), raidrun.MAPS.get(keyword),
+            backed_off)
+    except Exception:
+        log.exception("raid hearth: %s to %s: who is left inside could not be "
+                      "read; the next pass tries again", family, keyword)
+        return ()
+
+
 def _raid_muster_seats(seats: list, names: list) -> list:
     """Build raidmuster.Seat rows for every planned seat from live reads."""
     seat_names = sorted({str(seat[2]) for seat in seats} | set(names))
@@ -24667,7 +24701,9 @@ class Bridge(discord.Client):
                 stone=stone,
                 stone_held=_RAID_STONE_HELD.get(family, ()),
             )
-            all_go = list(dict.fromkeys((*go, *stuck_go)))
+            left = await asyncio.to_thread(
+                _left_inside_of_forming_raid, family, keyword, names)
+            all_go = list(dict.fromkeys((*go, *stuck_go, *left)))
             for name in all_go:
                 await asyncio.to_thread(_insert_hearth, name, raidhearth.SOURCE)
             sent += len(all_go)
