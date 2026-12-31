@@ -49,12 +49,19 @@ def ask(slot, claimant, aim, column, now, **over):
 HELD = ((0.0, 900.0), (240.0, 154.0), (360.0, 240.0), (480.0, 240.0), (720.0, 239.0))
 
 
-def walking(readings, claimant="attunement", held=()):
+# The road winds round his mountain: near him, then farther, still under way.
+WINDING = ((0.0, 7107.0), (440.0, 520.0), (510.0, 258.0), (580.0, 117.0))
+WINDING += ((650.0, 138.0), (720.0, 150.0), (790.0, 237.0), (860.0, 212.0))
+
+
+def walking(readings, claimant="attunement", held=(), driven=()):
     """A slot whose leader walks to Lothos, with a pass starved behind it."""
     slot = townslot.Slot(releasable=releasable, long_leases={claimant: LEASE})
     column = ""
     for now, yards in readings:
         over = {"walk_held": True} if now in held else {}
+        if now in driven:
+            over["walk_driven"] = True
         got = ask(slot, claimant, WAY, column, now, closing_yards=yards, **over)
         assert got.granted, got.reason
         slot.settle(got, True, now)
@@ -134,6 +141,62 @@ class WhileTheModuleHoldsHim(unittest.TestCase):
         slot = walking(HELD, claimant="economy", held=(360.0, 480.0, 720.0))
         self.assertFalse(slot.walk_kept(WAY, 800.0))
         self.assertEqual(slot._closing[("economy", WAY)], (154.0, 240.0))
+
+
+class OnAWindingRoad(unittest.TestCase):
+    """The straight line stops shrinking while the module still walks him."""
+
+    TIMES = tuple(now for now, _ in WINDING)
+    BEST = 580.0
+
+    def bank_asks(self, now, driven=TIMES, readings=WINDING):
+        slot = walking(readings, driven=driven)
+        return ask(slot, "guild bank", VAULT, WAY, now)
+
+    def test_a_walk_the_module_drives_keeps_the_column(self):
+        got = self.bank_asks(870.0)
+        self.assertEqual(got.verdict, townslot.SLOT_WAIT, got.reason)
+        self.assertIn("still closing", got.reason)
+        self.assertTrue(walking(WINDING, driven=self.TIMES).walk_kept(WAY, 870.0))
+
+    def test_the_same_walk_nobody_drives_has_stopped(self):
+        self.assertEqual(self.bank_asks(870.0, ()).verdict, townslot.SLOT_PREEMPT)
+
+    def test_the_last_word_counts_and_goes_stale(self):
+        let_go = self.TIMES[:-1]
+        self.assertEqual(self.bank_asks(870.0, let_go).verdict, townslot.SLOT_PREEMPT)
+        late = 860.0 + townslot.STALL_SECONDS
+        self.assertEqual(self.bank_asks(late).verdict, townslot.SLOT_PREEMPT)
+        self.assertEqual(self.bank_asks(late - 1.0).verdict, townslot.SLOT_WAIT)
+
+    def test_it_ends_twenty_minutes_after_the_nearest_reading(self):
+        end = self.BEST + 1200.0  # the lead's bound, not read from the module
+        on = tuple((now, 200.0) for now in range(920, int(end), 60))
+        readings = WINDING + on
+        driven = tuple(now for now, _ in readings)
+        self.assertEqual(
+            self.bank_asks(end - 1.0, driven, readings).verdict, townslot.SLOT_WAIT
+        )
+        self.assertEqual(
+            self.bank_asks(end, driven, readings).verdict, townslot.SLOT_PREEMPT
+        )
+
+    def test_no_other_walk_is_kept_for_being_driven(self):
+        slot = walking(WINDING, claimant="economy", driven=self.TIMES)
+        self.assertFalse(slot.walk_kept(WAY, 870.0))
+        self.assertEqual(slot._driven, {})
+
+    def test_an_errand_driven_while_the_aim_is_written_is_another_one(self):
+        slot = walking(WINDING[:1], driven=self.TIMES)
+        self.assertEqual(slot._driven, {})
+
+    def test_a_persons_order_takes_the_column_at_once(self):
+        slot = walking(WINDING, driven=self.TIMES)
+        slot.yield_to_campaign("an order")
+        back = slot.campaign_release(
+            leader=LEADER, column=WAY, now=870.0, ground=travel.is_ground_aim
+        )
+        self.assertEqual((back.claimant, back.aim), ("attunement", WAY))
 
 
 class WhenItsTurnComes(unittest.TestCase):
