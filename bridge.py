@@ -6846,6 +6846,9 @@ def _plan_raid_seats(cur, keyword: str, family: str, names: list,
     extras: list = []
     if ordered_extras is not None:
         members, extras = ordered_extras(cur, keyword, family, members)
+    leave_stuck = globals().get("_without_stuck_seats")
+    if leave_stuck is not None:
+        members, names = leave_stuck(cur, keyword, family, members, names)
     reach = globals().get("_with_raid_reach")
     if reach is not None:
         members = reach(cur, keyword, family, members)
@@ -7018,6 +7021,31 @@ def _raid_flying(family: str, names) -> frozenset:
         return frozenset()
     _RAID_FLYING[family] = (time.monotonic(), want, flying)
     return flying
+
+
+def _without_stuck_seats(cur, keyword: str, family: str, members: list,
+                         names: list) -> tuple:
+    """(members, names) of an Upper Spire order without who cannot leave its
+    place (spirerun.stuck), so a guildmate takes that seat for this order. The
+    family's jobs and queue stay as they are, and a failed read changes nothing."""
+    if keyword != raidrun.UPPER_SPIRE or not members:
+        return members, names
+    try:
+        found = tuple(str(m["name"]) for m in members)
+        cur.execute(spirerun.STUCK_SQL.format(
+            holes=", ".join(["%s"] * len(found))), found)
+        stuck = spirerun.stuck(cur.fetchall())
+    except Exception:
+        log.exception("raid: %s: who is stuck could not be read; the family keeps "
+                      "its seats", campaignqueue._family(family))
+        return members, names
+    left, kept = spirerun.without_stuck(members, names, family, stuck)
+    if len(kept) < len(names):
+        log.info("raid: %s: %s cannot leave the place it stands in, its stone is "
+                 "refused every time; a guildmate takes the seat for this order",
+                 campaignqueue._family(family),
+                 ", ".join(n for n in names if n not in kept))
+    return left, kept
 
 
 def _with_raid_reach(cur, keyword: str, family: str, members: list) -> list:

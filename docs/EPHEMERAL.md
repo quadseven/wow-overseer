@@ -274,8 +274,13 @@ Lessons from the runs so far:
   `Overseer.HeadlessRoster` in both arms, and the seed gives one who has no
   roster row a family-of-one row (`Builder.roster_login` in `ephemeral/sqlgen.py`:
   family set to its own name, not a lead, job `rest`). The module then logs it in
-  as a headless bot, and a fidelity delta names it. That row makes the character
-  a roster member for the run, so `quest_aim` and the `roster` act reach it. A
+  as a headless bot, and a fidelity delta names it. The seed also gives it an
+  operator hold (`Builder.login_hold`, `operatorhold.py`) in both arms: the
+  bridge reads the row as a family, and its campaign queue took the character's
+  quest aim and job for a dungeon. The hold covers the queue, the council, the
+  activity choice and the level route, not the farm, craft, bag or town passes.
+  That row makes the character a roster member for the run, so `quest_aim` and
+  the `roster` act reach it. A
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
@@ -464,7 +469,10 @@ in `cast` overrides the same character inside a `family:` entry.
 
 An `arrange` entry `raid_seats` replaces the snapshot's lineup for one `family`
 and raid `keyword` in the disposable world. Its `seats` list names existing
-cast entries with `who` and `role` (`tank`, `healer` or `dps`). Each expanded
+cast entries with `who` and `role` (`tank`, `healer` or `dps`), and optionally
+`duty`, a word of `overseer_raid_spec` that fits the role (`main tank`,
+`off tank`, `healer`, `melee`, `ranged`, `caster`). The module marks the off
+tanks of a raid from it; without it no off tank is marked. Each expanded
 member gets one seat. Groups get up to five seats in order, with a limit of 40
 across the raid. The fixture supplies the lineup before the world loads. Use an
 ordinary `roster` act to start the order. The core evaluates actual character

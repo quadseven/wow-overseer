@@ -6,6 +6,8 @@ import re
 import unittest
 from unittest.mock import Mock
 
+import operatorhold
+
 from ephemeral import anchors as anchors_mod
 from ephemeral import dbschema, guard, lint, resolve, sqlgen
 from ephemeral.compiler import compile_seed
@@ -1632,6 +1634,43 @@ class CompileTest(unittest.TestCase):
         )
         self.assertTrue(verify_statement(logins[0], SCHEMA))
         self.assertTrue(any("Kellan is not on the roster" in n for n in plan.notes))
+
+    def test_a_cast_member_logged_in_that_way_is_held_from_the_family_passes(self):
+        """The campaign queue read the family of one as a family, planned it a
+        dungeon and took its quest aim and its job (#2002)."""
+        r = FakeResolver()
+        r.chars["Kellan"] = 9
+        d = doc()
+        d["cast"] = [{"who": "Kellan", "set": {"alive": True}}]
+        plan = compile_(d, r)
+        holds = [s for s in sql_of(plan) if "overseer_operator_hold" in s]
+        self.assertEqual(
+            holds,
+            [
+                "REPLACE INTO `acore_characters`.`overseer_operator_hold` (`family`, "
+                "`reason`, `source`) VALUES ('Kellan', 'ephemeral cast login', "
+                "'ephemeral seed')"
+            ],
+        )
+        self.assertTrue(verify_statement(holds[0], SCHEMA))
+        self.assertTrue(any("Kellan is held from" in n for n in plan.notes))
+
+    def test_the_hold_covers_what_would_take_its_job_or_its_aim(self):
+        hold = operatorhold.read([{"family": "Kellan", "reason": "x", "live": 1}])
+        for writer in ("queue", "council", "activity", "levelroute"):
+            with self.subTest(writer=writer):
+                self.assertIsNotNone(operatorhold.held(hold, "Kellan", writer))
+        self.assertIsNone(operatorhold.held(hold, "Grug", "queue"))
+
+    def test_a_family_of_the_roster_is_not_held(self):
+        d = doc()
+        d["cast"] = [
+            {"who": "family:zug", "set": {"alive": True}},
+            {"who": "Grug", "set": {"alive": True}},
+        ]
+        self.assertFalse(
+            [s for s in sql_of(compile_(d)) if "overseer_operator_hold" in s]
+        )
 
     def test_a_family_member_or_selector_adds_no_roster_row(self):
         d = doc()
