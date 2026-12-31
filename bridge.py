@@ -54459,7 +54459,8 @@ def _class_book_reads(cur) -> tuple:
         quests_sql=classquest.QUESTS_SQL,
         late_sql=classquest.LATE_QUESTS_SQL,
         givers_sql=classquest.GIVERS_SQL,
-        gameobject_givers_sql=classquest.GAMEOBJECT_GIVERS_SQL,
+        gameobject_givers_sql=(classquest.GAMEOBJECT_GIVERS_SQL + " UNION ALL "
+                               + questworld.GAMEOBJECT_ENDERS_SQL),
         drop_sql=questworld.DROP_SQL,
         trained_sql=classquest.TRAINED_SQL,
         spawns_sql=classquest.SPAWNS_SQL,
