@@ -5070,6 +5070,13 @@ async def _next_spots(names, before) -> dict:
             return after
 
 
+# A step planned for a member in the air asks for its walk once it has landed
+# (Bridge._wait_landing). Its position is read this often, for at most the time a
+# flight across a continent takes with room to spare.
+LANDING_POLL_SECONDS = 10.0
+LANDING_WAIT_SECONDS = 20 * 60
+
+
 async def _read_flying(members) -> list:
     """The members with `flying` set for those on a flight path (#3731), from
     two readings. A failed read marks nobody: the module still refuses."""
@@ -30246,6 +30253,33 @@ class Bridge(discord.Client):
                 rest, (float(member.x), float(member.y)), member.level, band),
         )
 
+    async def _wait_landing(self, name: str) -> bool:
+        """Wait until `name` is off its flight path (standstill.flying); False
+        when it still flies after LANDING_WAIT_SECONDS or its position is no
+        longer read. A failed read ends the wait: the realm refuses a walk in
+        flight, and the step asks again (IN_FLIGHT_REASKS)."""
+        deadline = time.monotonic() + LANDING_WAIT_SECONDS
+        try:
+            before = await asyncio.to_thread(_fetch_spots, [name])
+            while time.monotonic() < deadline:
+                await asyncio.sleep(LANDING_POLL_SECONDS)
+                after = await _next_spots([name], before)
+                if name not in after:
+                    log.info("guild jobs: %s waits for its landing no longer: its "
+                             "position is not read", name)
+                    return False
+                if name not in standstill.flying(before, after):
+                    log.info("guild jobs: %s has landed and is asked to walk", name)
+                    return True
+                before = after
+                self._job_steps[name] = time.monotonic()
+        except pymysql.err.MySQLError:
+            log.exception("guild jobs: %s: whether it has landed could not be read", name)
+            return True
+        log.info("guild jobs: %s is still on a flight path after %.0f minutes; the next "
+                 "pass plans it again", name, LANDING_WAIT_SECONDS / 60)
+        return False
+
     async def _run_job_step(self, step, cap: float, walk_id: int = 0,
                             ashore: bool = False) -> None:
         """Write one job step's rows in order, each after the last has answered.
@@ -30281,6 +30315,10 @@ class Bridge(discord.Client):
                     log.info("guild jobs: %s waits on its profession errand: %s",
                              step.holder, refusal)
                     return
+            if step.lands_first and not walk_id and (
+                not await self._wait_landing(step.holder)
+            ):
+                return
             if step.walk is not None:
                 # A walk the realm refused for its far walk ceiling is asked
                 # again in this step when a slot frees (#4431), bounded by
