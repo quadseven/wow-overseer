@@ -33760,7 +33760,8 @@ class Bridge(discord.Client):
         slot.unreserve(TOWN_ERRAND_CLAIMANT)
         column = await asyncio.to_thread(_current_travel_npc, leader)
         if column and _is_economy_aim(column):
-            await asyncio.to_thread(_release_trade_errand, leader, column)
+            if await asyncio.to_thread(_release_trade_errand, leader, column):
+                slot.handed_back(column)
         await asyncio.to_thread(_hand_back_member_aims, names, (leader,))
         restored = await asyncio.to_thread(_town_errand_release_jobs, names)
         log.info("town errand: released%s; %s", label, restored)
@@ -37375,7 +37376,9 @@ class Bridge(discord.Client):
 
         A FAMILY WITH NO ENTRY IS HELD EVEN WHILE ITS WALK WAITS ITS TURN for
         the town slot. Let go, it was given a new dungeon in the same minute,
-        and the walk then waited for that. HOLD_LIMIT_SECONDS bounds it.
+        and the walk then waited for that. HOLD_LIMIT_SECONDS bounds it. A walk
+        the slot has given up is no turn to wait for: while it rests the
+        planner has the family (attunestep._rests).
 
         attunestep decides; this reads the rows, writes kind='quest' rows for
         members standing at Lothos, and asks the town slot for the leader's
@@ -37402,6 +37405,9 @@ class Bridge(discord.Client):
         facts = await asyncio.to_thread(
             _attunement_facts, key, leader, names,
             str(fam["leader"].get("job") or ""), mid, due, yields)
+        slot = self._cohort_town_slot(None if own else key)
+        facts = dataclasses.replace(facts, resting=slot.resting(
+            ATTUNE_CLAIMANT, time.monotonic()))
         step = attunestep.step(facts)
         if self._attune_hold_spent(key, who, step):
             _ATTUNE_WALKS.discard(key)

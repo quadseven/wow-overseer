@@ -2184,6 +2184,23 @@ class Slot:
         strikes = max(1, self._strikes.get((claimant, aim), 1))
         return min(SPENT_SECONDS * 2 ** (strikes - 1), SPENT_CEILING_SECONDS)
 
+    def resting(self, claimant: str, now: float) -> frozenset:
+        """The aims `claimant` gave up and may not ask for yet."""
+        return frozenset(
+            aim
+            for who, aim in self._spent
+            if who == claimant and self.spent(who, aim, now)
+        )
+
+    def handed_back(self, aim: str) -> None:
+        """A pass took its own ground point off the leader.
+
+        RAW_POINT_CEILING_SECONDS is for a point whose writer leaves it
+        standing. A point that is gone from the column holds no other walk.
+        """
+        for character in [c for c, (at, _) in self._ground.items() if at == aim]:
+            del self._ground[character]
+
     def _give_up(self, claimant: str, aim: str, now: float, began: bool = True) -> None:
         """Write the give-up ledger, growing the refusal on a repeat.
 
@@ -2236,6 +2253,8 @@ class Slot:
             self._strikes[key] = max(1, self._strikes.get(key, 1) - 1)
             self._pause(key, now, began)
         self._progress.pop(key, None)
+        if released:
+            self.handed_back(decision.aim)
         if released and self.holder is not None and self.holder.aim == decision.aim:
             self.holder = None
             self._served[decision.claimant] = now
@@ -2258,6 +2277,8 @@ class Slot:
         """
         self._give_up(claimant, aim, now, began)
         self._progress.pop((claimant, aim), None)
+        if released:
+            self.handed_back(aim)
         if released and self.holder is not None and self.holder.aim == aim:
             self.holder = None
             self._served[claimant] = now
@@ -2281,6 +2302,8 @@ class Slot:
         SPENT_SECONDS. An orphan has no writer to refuse, so it records
         nothing.
         """
+        if released and holder is not None:
+            self.handed_back(holder.aim)
         if holder is None or not holder.claimant or not holder.aim:
             return
         # An urgent ask zeroes every lease, so a walk taken off the leader
