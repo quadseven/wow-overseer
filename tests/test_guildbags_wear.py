@@ -4,10 +4,12 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import bag_market
+import bag_pressure
 import bag_upgrade
 import guildbags
 import guildjobs
-from test_guildbags_handover import HERE, seat
+from test_guildbags_handover import HERE, bags, seat
 from test_guildjobs import member
 
 WORN = (6, 6, 8, 8)
@@ -59,6 +61,55 @@ class TheCopyTheServerFindsFirst(unittest.TestCase):
     def test_another_kind_of_bag_is_put_on_instead(self):
         (move,) = self.moves((12, 1001, 0), (12, 1002, 0), (10, 1002, 1))
         self.assertEqual(move.entry, 110)
+
+
+class AQuiverTakesABagPlace(unittest.TestCase):
+    """The server counts a hunter's quiver among the four places; arrows are
+    all it holds."""
+
+    def hunter(self, quiver, *worn, spare):
+        worn = [
+            row("Abel", 1000 + n, size, 0, 20 + n, 100 + size, used=size)
+            for n, size in enumerate(worn)
+        ]
+        arrows = dict(row("Abel", 900, quiver, 0, 19, 90, used=quiver), item_class=11)
+        loose = dict(row("Abel", 901, 16, 0, 30, 91), item_class=11)
+        found = worn + [arrows, loose, row("Abel", 1050, spare, 0, 23, 100 + spare)]
+        return bag_upgrade.members_from_rows(found, ["Abel"], backpack_used={"Abel": 9})
+
+    def test_its_place_is_not_empty(self):
+        self.assertEqual(
+            bag_upgrade.self_equips(self.hunter(12, 8, 8, 10, spare=6)), []
+        )
+        empty = bag_pressure.open_bag_positions(self.hunter(12, 8, 8, 10, spare=6))
+        self.assertEqual(empty.get("Abel", 0), 0)
+
+    def test_a_better_bag_takes_the_place_of_a_bag(self):
+        (move,) = bag_upgrade.self_equips(self.hunter(12, 8, 8, 10, spare=12))
+        self.assertEqual((move.replaces, move.slots_gained), ("Sack of 8", 4))
+
+    def test_a_free_place_beside_it_is_filled(self):
+        (move,) = bag_upgrade.self_equips(self.hunter(12, 8, 8, spare=6))
+        self.assertIsNone(move.replaces)
+
+    def test_the_quiver_itself_is_never_replaced(self):
+        # The server takes the smallest of the four, which is the quiver here.
+        found = self.hunter(6, 8, 8, 8, spare=12)
+        self.assertEqual(bag_upgrade.self_equips(found), [])
+        self.assertIsNone(bag_market.smallest_worn(found[0]), "none is bought either")
+        hunter, giver = seat("Abel"), seat("Bert")
+        other = bags("Bert", spare=(12,))
+        posts = guildbags.handovers([hunter, giver], found + [other], (), (), (), HERE)
+        self.assertNotIn("Bert", posts, "and none is posted to it")
+        # On a tie the server takes the last, a bag.
+        (move,) = bag_upgrade.self_equips(self.hunter(8, 8, 8, 8, spare=12))
+        self.assertEqual(move.replaces, "Sack of 8")
+
+    def test_the_read_brings_what_is_worn_beside_the_bags(self):
+        from test_guildsocial_bridge import bridge
+
+        self.assertIn("it.class AS item_class", bridge._BAG_STATE_SQL)
+        self.assertIn("it.class IN (1, 11)", bridge._BAG_STATE_SQL)
 
 
 class EverySeatInEveryPass(unittest.IsolatedAsyncioTestCase):
@@ -116,8 +167,8 @@ class WearingTakesNoTurnFromTheJobs(unittest.TestCase):
         steps = {}
         for n, one in enumerate(seats):
             found = rows(one.name, 1000 * (n + 1), (12, 0, 23))
-            (bags,) = bag_upgrade.members_from_rows(found, [one.name])
-            steps[one.name] = guildbags.wear(one, bags)
+            (have,) = bag_upgrade.members_from_rows(found, [one.name])
+            steps[one.name] = guildbags.wear(one, have)
         plan = guildjobs.plan(seats, bags=steps)
         wearing = {s.holder for s in plan.steps if s.action == guildjobs.BAG_ACTION}
         self.assertEqual(wearing, {s.name for s in seats})
