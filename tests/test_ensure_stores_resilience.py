@@ -142,6 +142,7 @@ class EnsureStoresResilience(unittest.TestCase):
                     _restore_floor_waits=mock.DEFAULT,
                     _restore_vendor_counts=mock.DEFAULT,
                     _TOWN_ERRAND_RELEASED=mock.DEFAULT,
+                    _RAID_BAG_WAIT_SINCE=mock.DEFAULT,
                 ),
                 mock.patch.object(bridge.Bridge, "__init__", lambda self: None),
             ):
@@ -253,6 +254,7 @@ class EnsureStoresResilience(unittest.TestCase):
                 _restore_floor_waits=mock.DEFAULT,
                 _restore_vendor_counts=mock.DEFAULT,
                 _TOWN_ERRAND_RELEASED=mock.DEFAULT,
+                _RAID_BAG_WAIT_SINCE=mock.DEFAULT,
             ),
             mock.patch.object(bridge.Bridge, "__init__", lambda self: None),
             mock.patch.object(bridge.log, "exception", lambda *a, **k: None),

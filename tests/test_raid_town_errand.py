@@ -181,6 +181,7 @@ class RaidTownErrandRules(unittest.TestCase):
 
         # Bridge-owned overseer:spire order is withheld while a freeable member is below floor.
         with (
+            mock.patch.object(bridge, "_MEMO_WRITER"),
             mock.patch.dict(bridge._RAID_BAG_WAIT_SINCE, clear=True),
             mock.patch.object(
                 bridge,
@@ -207,6 +208,7 @@ class RaidTownErrandRules(unittest.TestCase):
 
         # A person's order (any source != overseer:spire) starts at once, always.
         with (
+            mock.patch.object(bridge, "_MEMO_WRITER"),
             mock.patch.dict(bridge._RAID_BAG_WAIT_SINCE, clear=True),
             mock.patch.object(
                 bridge, "_fetch_free_slots", return_value={"Oak": 0, "Ash": 0, "Elm": 0}
