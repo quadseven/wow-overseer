@@ -11074,6 +11074,28 @@ def hold_after_death_left(ago) -> float:
     return 0.0 if ago is None else max(0.0, HOLD_AFTER_DEATH_SECONDS - float(ago))
 
 
+# A held member stands still, so one that has moved this far is held no more, or was
+# refused with the same words for the ground under it: the walk is asked at once.
+HOLD_MOVED_YARDS = 40.0
+
+
+def refused_at(result):
+    """(map, x, y) a walk was refused at, from its row's result, or None."""
+    try:
+        said = json.loads(result or "{}")
+        return int(said["map"]), float(said["from"]["x"]), float(said["from"]["y"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def has_moved(was, now) -> bool:
+    """Whether a member stands elsewhere than where its walk was refused. Either
+    place unread is no."""
+    if was is None or now is None:
+        return False
+    return was[0] != now[0] or math.dist(was[1:], now[1:]) > HOLD_MOVED_YARDS
+
+
 def is_onward_walk(step, row) -> bool:
     """Whether row is the level walk on in a hearth step, a death loop's or the
     way out's."""
