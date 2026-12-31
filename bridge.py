@@ -38355,7 +38355,10 @@ class Bridge(discord.Client):
         # whole movement pass was skipped for it. When only a member is mid-run
         # and the leader is not, the one thing the pass may still do is hearth
         # a leader that cannot walk out of where it stands (leader_lost).
-        leader_only = False
+        #
+        # A RAID ORDER IS THE SAME (#4714). Its family stands still at the door on
+        # purpose, so two deaths on the way there would send all five home.
+        leader_only = jobs.is_raid_job(job)
         if await self._mid_run(names):
             if not leader or await self._mid_run([leader]):
                 return

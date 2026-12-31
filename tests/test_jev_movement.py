@@ -600,7 +600,7 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
     """#2144: Uzza was inside Razorfen Downs on a guild run while the Zug leader
     stood under the Tirisfal ground; the movement pass skipped the family."""
 
-    def run_pass(self, w, family_mid_run, leader_mid_run=False):
+    def run_pass(self, w, family_mid_run, leader_mid_run=False, job="quest"):
         written = []
         recorded = []
 
@@ -638,7 +638,7 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
             _travel_slot_of=lambda key: None,
             _jev=jev.Client("k", transport=FakeJev()),
         )
-        fam = {"names": list(NAMES), "leader": {"name": "Grug", "job": "quest"}}
+        fam = {"names": list(NAMES), "leader": {"name": "Grug", "job": job}}
         asyncio.run(ns["_movement_for"](me, "k", fam, jm.policy(ACT)))
         return written, recorded
 
@@ -655,6 +655,20 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
         w = TheLeaderBeneathTheGround().under()
         written, recorded = self.run_pass(w, family_mid_run=True, leader_mid_run=True)
         self.assertEqual(([], []), (written, recorded))
+
+    def test_two_deaths_do_not_send_a_raids_family_home_from_the_door(self):
+        w = where(bork=(-6912.0, -2874.0, 9.7), deaths=DYING)
+        written, _ = self.run_pass(w, family_mid_run=False)
+        self.assertEqual([jm.HEARTH_FAMILY], written, "a questing family goes home")
+        for job in ("raid:moltencore", "raid:ubrs"):
+            with self.subTest(job=job):
+                written, recorded = self.run_pass(w, family_mid_run=False, job=job)
+                self.assertEqual(([], []), (written, recorded))
+
+    def test_a_raids_leader_under_the_ground_is_still_rescued(self):
+        w = TheLeaderBeneathTheGround().under()
+        written, _ = self.run_pass(w, family_mid_run=False, job="raid:moltencore")
+        self.assertEqual([jm.HEARTH_LEADER], written)
 
 
 class TheBridge(unittest.TestCase):
