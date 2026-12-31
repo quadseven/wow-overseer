@@ -16397,8 +16397,9 @@ MOVING_IN_A_ROW = 3
 # the next ask met "already casting", which was that cast, or a stone on cooldown
 # reported as "moving", and the step let go of a member that was home, with the walk
 # on still unwritten. So after such an answer the step waits this long, the hold, the
-# cast and the landing, and reads where the member stands before it asks again.
-HOLD_CASTS_SECONDS = 30.0
+# cast and the landing, and reads where the member stands before it asks again. Such
+# a member landed 27 to 30 seconds after its row; the snapshot follows a little later.
+HOLD_CASTS_SECONDS = 40.0
 
 
 def hold_casts(moving: int, detail) -> bool:
