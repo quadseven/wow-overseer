@@ -246,6 +246,85 @@ class NextChatPagingAndIdentity(unittest.TestCase):
         self.assertFalse(out["hasMoreAfter"])
         self.assertEqual(out["keys"], ["99", "10", "20", "15", "5"])
 
+    def test_load_more_in_flight_does_not_draw_old_channel_after_scope_change(self):
+        # A Load more click starts a fetch for the guild channel; while it is
+        # in flight the reader switches to the party channel. The old guild
+        # page must not land in the party pager state nor be drawn over it.
+        cursor_g = "guild_page_2"
+        cursor_p = "party_page_2"
+        g1 = line(10, channel="guild", text="Guild line one.")
+        g2 = line(40, channel="guild", text="Guild page two line.")
+        p1 = line(30, channel="party", text="Party line one.")
+        gp1 = envelope(
+            page_data(
+                [g1],
+                channel="guild",
+                guild="Alphaguild",
+                page={"next_cursor": cursor_g},
+            )
+        )
+        pp1 = envelope(
+            page_data(
+                [p1], channel="party", family="Grug", page={"next_cursor": cursor_p}
+            )
+        )
+        gp2 = envelope(
+            page_data(
+                [g2], channel="guild", guild="Alphaguild", page={"next_cursor": None}
+            )
+        )
+        dom_setup = "globalThis.document = { addEventListener() {}, querySelector() { return null; } };\n"
+        script = (
+            "const gp1 = %s; const pp1 = %s; const gp2 = %s;\n"
+            "const NOW = %s; const AT = %s;\n"
+            "const rd = (payload) => ({ data: payload, at: AT, error: null, failures: 0, loading: false, saved: false });\n"
+            "const readsG = { %s: rd(gp1) };\n"
+            "const readsP = { %s: rd(pp1) };\n"
+            "const ctxG = { params: {}, query: { channel: 'guild', guild: 'alphaguild' }, now: NOW, get(p) { return readsG[p]; } };\n"
+            "const ctxP = { params: {}, query: { channel: 'party' }, now: NOW, get(p) { return readsP[p]; } };\n"
+            "function makeBtn(cursor) { return { _c: cursor, disabled: false, textContent: 'Load more', _click: null,\n"
+            "  getAttribute(k) { return k === 'data-cursor' ? this._c : null; },\n"
+            "  addEventListener(ev, fn) { if (ev === 'click') this._click = fn; } }; }\n"
+            "const main = { _btn: null, _children: null,\n"
+            "  querySelector(sel) { return sel === '#nch-more' ? this._btn : null; },\n"
+            "  replaceChildren(node) { this._children = node; } };\n"
+            "globalThis.DOMParser = class { parseFromString(s) { return { body: { firstElementChild: { _markup: s } } }; } };\n"
+            "const gMarkup = String(M.default.render(ctxG));\n"
+            'const cursorG = gMarkup.match(/data-cursor="([^"]+)"/)[1];\n'
+            "main._btn = makeBtn(cursorG);\n"
+            "M.default.after(main, ctxG);\n"
+            "const fetched = []; let resolveFetch;\n"
+            "globalThis.fetch = (url) => { fetched.push(url); return new Promise((res) => { resolveFetch = res; }); };\n"
+            "const h1 = main._btn._click();\n"
+            "const pMarkup = String(M.default.render(ctxP));\n"
+            'const cursorP = (pMarkup.match(/data-cursor="([^"]+)"/) || [])[1] || \'\';\n'
+            "main._btn = makeBtn(cursorP);\n"
+            "main._children = null;\n"
+            "M.default.after(main, ctxP);\n"
+            "resolveFetch({ ok: true, status: 200, async json() { return gp2; } });\n"
+            "await h1;\n"
+            "const finalP = String(M.default.render(ctxP));\n"
+            "console.log(JSON.stringify({ fetched,\n"
+            "  clobbered: main._children ? main._children._markup : null,\n"
+            "  finalHasGuildPage2: finalP.includes('Guild page two line.'),\n"
+            "  finalHasParty: finalP.includes('Party line one.') }));"
+            % (
+                json.dumps(gp1),
+                json.dumps(pp1),
+                json.dumps(gp2),
+                json.dumps(NOW_MS),
+                json.dumps(AT_SEC * 1000),
+                json.dumps(GUILD_PATH),
+                json.dumps(PARTY_PATH),
+            )
+        )
+        out = node_module("views/nextchat.js", script, setup=dom_setup, realm=REALM)
+        self.assertEqual(out["fetched"], [f"{GUILD_PATH}&cursor={cursor_g}"])
+        # The in-flight guild page must not be drawn over the party channel.
+        self.assertIsNone(out["clobbered"])
+        self.assertFalse(out["finalHasGuildPage2"])
+        self.assertTrue(out["finalHasParty"])
+
 
 @needs_node
 class NextChatStatesAndSafety(unittest.TestCase):

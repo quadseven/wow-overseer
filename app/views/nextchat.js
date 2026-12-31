@@ -7,7 +7,8 @@
 // channel is widened and the server validates every parameter. Loaded pages
 // stay in view state across 30 s refreshes, with newer lines merged on top by
 // id. Load more calls u(path) and follows next_cursor verbatim, stopping when
-// it is null. Null lines say not measured (never an empty channel); the raw
+// it is null; a page that answers after the channel or scope changed is
+// dropped, never drawn over the new scope. Null lines say not measured (never an empty channel); the raw
 // scanned and addon dropped counts are shown so a truncated window is honest.
 
 import { ago, html, notMeasured, pageHead, pendingRead, raw, readState, state } from "../ui.js";
@@ -245,9 +246,15 @@ function summaryFor(wait, payload, combined) {
 export async function loadNextPage(basePath, cursor, fetchFn = fetch) {
   const clean = cleanCursor(cursor);
   if (!clean || !basePath) return null;
+  // The pager is keyed by scope: render resets it when the channel or scope
+  // changes. Remember the scope this page was asked for, so a page that
+  // answers after the reader moved on is dropped, not merged into the new
+  // channel's state.
+  const keyAtCall = pagerState.baseKey;
   const resp = await fetchFn(u(basePath + "&cursor=" + encodeURIComponent(clean)));
   if (!resp.ok) throw new Error("status " + resp.status);
   const body = await resp.json();
+  if (pagerState.baseKey !== keyAtCall) return null;
   const data = body && body.data && typeof body.data === "object" ? body.data : null;
   const incoming = data ? lineList(data.lines) : null;
   if (!incoming) throw new Error("missing lines");
@@ -302,7 +309,10 @@ export default {
       btn.disabled = true;
       btn.textContent = "Loading...";
       try {
-        await loadNextPage(base, cursor, fetch);
+        const res = await loadNextPage(base, cursor, fetch);
+        // A null result means the scope changed while the page was in flight;
+        // the new channel owns the page now, so this old page is not drawn.
+        if (!res) return;
         const nextTree = new DOMParser().parseFromString(String(this.render(ctx)), "text/html").body.firstElementChild;
         if (nextTree) main.replaceChildren(nextTree);
         this.after(main, ctx);
