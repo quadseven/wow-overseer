@@ -18,7 +18,6 @@ import json
 import logging
 import pathlib
 import sys
-import time
 import types
 import unittest
 from unittest import mock
@@ -416,8 +415,8 @@ class Route(unittest.TestCase):
         self.assertEqual(kind, restartnotice.KIND)
         self.assertEqual(subject, restartnotice.subject(NOTICE))
         self.assertEqual(json.loads(value), restartnotice.value(NOTICE))
-        self.assertAlmostEqual(since, time.time(), delta=5)
-        self.assertAlmostEqual(expires, since + DAY, delta=5)
+        self.assertEqual(since, NOW)
+        self.assertEqual(expires, NOW + DAY)
         self.assertEqual(json.loads(body)["line"], LINE)
 
     def test_a_simple_content_type_is_refused_and_stores_nothing(self):
@@ -448,14 +447,14 @@ class Route(unittest.TestCase):
     def test_a_new_window_within_ten_minutes_is_a_429(self):
         # The lead's limit: a window stored less than ten minutes ago holds
         # a new one back, with a reason and nothing stored.
-        self.rows = [{"subject": "last", "since": time.time() - 60}]
+        self.rows = [{"subject": "last", "since": NOW - 60}]
         code, _, raw = self.post(BODY)
         self.assertEqual(code, 429)
         self.assertTrue(json.loads(raw)["error"])
         self.assertEqual(self.inserts(), [])
 
     def test_a_seventh_window_in_a_day_is_a_429(self):
-        now = time.time()
+        now = NOW
         self.rows = [{"subject": "w%d" % i, "since": now - 3600 - i} for i in range(6)]
         code, _, raw = self.post(BODY)
         self.assertEqual(code, 429)
@@ -463,7 +462,7 @@ class Route(unittest.TestCase):
         self.assertEqual(self.inserts(), [])
 
     def test_the_same_window_again_is_a_quiet_200_at_the_limit(self):
-        now = time.time()
+        now = NOW
         subject = restartnotice.subject(NOTICE)
         self.rows = [{"subject": "w%d" % i, "since": now - 3600 - i} for i in range(6)]
         self.rows.append({"subject": subject, "since": now - 60})
