@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 
 from apiv2 import realm_status
 from apiv2._context import shared_build
@@ -101,8 +102,8 @@ def _raids(records) -> tuple[list, int]:
     return raids, broken
 
 
-def build(ctx) -> dict:
-    now = int(ctx.now)
+def build(_ctx) -> dict:
+    now = int(time.time())
     try:
         raids, broken = _raids((_fetch().get("data") or {}).values())
     except Exception as err:  # noqa: BLE001 - an unread map is null, not a 500

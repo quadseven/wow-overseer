@@ -3,10 +3,10 @@
 import json
 import pathlib
 import re
-import types
 import unittest
 from unittest import mock
 
+from apiv2._context import Context
 from apiv3 import testraids
 from ephemeral import raidrecord
 
@@ -42,7 +42,9 @@ def answer(*records, error=None):
         else r
         for n, r in enumerate(records)
     }
-    ctx = types.SimpleNamespace(now=1700000000, shared=None)
+    # The context the server hands every read: a stand-in with a field more hid
+    # that this read asked for one the real context does not have.
+    ctx = Context(read=None, server=None)
     fetch = mock.Mock(return_value={"data": data}, side_effect=error)
     with mock.patch.object(testraids, "_fetch", fetch):
         return testraids.test_raids({}, ctx)
