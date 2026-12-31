@@ -84,7 +84,7 @@ applying, rebase it; if upstream ever adds an aimable ChangeToWanderNpc of its
 own, delete this and adapt the call to upstream's signature in the same commit.
 
 Verified against the pins in UPSTREAM-PINS.env:
-  module 40884e9c135c1daf27ffd894a6047502a5701130
+  module 013ecfd1f5d8003ca7105667fe9eae65096cc9f8
 Every upstream member used here is already used by this same file at this same
 pin: MoveFarTo, INTERACTION_DISTANCE, Player::FindNearestCreature,
 Unit::IsAlive and WorldPosition's default-comparison all appear in

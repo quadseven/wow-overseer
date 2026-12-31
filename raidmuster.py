@@ -195,6 +195,17 @@ def _meets(have: tuple[int, int, int], want: tuple[int, int, int]) -> bool:
     return have[0] >= want[0] and have[1] >= want[1] and have[2] >= want[2]
 
 
+def may_sell(decision: Decision, head: str = "", family_members=()) -> frozenset:
+    """The seats a waiting muster lets make their one sale trip
+    (guildjobs.muster_sale_steps): on the door's continent, outside an instance
+    and not told to hearth. Never the head or its family, and nobody once the
+    order may start."""
+    if decision.ready:
+        return frozenset()
+    away = {head, *(family_members or ()), *decision.hearths}
+    return frozenset(decision.here) - away
+
+
 def _format_log(
     family: str,
     keyword: str,

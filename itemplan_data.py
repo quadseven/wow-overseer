@@ -53,6 +53,7 @@ ITEM_TEMPLATE_SQL = (
     "it.spellid_2 AS spell_id, "
     "it.startquest AS start_quest, "
     "it.lockid AS lock_id, "
+    "it.spellcategory_1 AS spell_category, "
     "it.ContainerSlots AS container_slots, "
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
@@ -93,6 +94,7 @@ _OPTIONAL_TEMPLATE_FIELDS = (
     "spell_id",
     "start_quest",
     "lock_id",
+    "spell_category",
 )
 
 MEMBER_GUILDS_SQL = (
@@ -113,6 +115,23 @@ GUILD_ENTRY_TOTALS_SQL = (
     "FROM guild_bank_item gbi "
     "JOIN item_instance ii ON ii.guid = gbi.item_guid "
     "WHERE gbi.guildid IN (%s) AND ii.itemEntry IN (%s)"
+    ") totals GROUP BY guild_id, entry"
+)
+
+GUILD_RESERVE_ALL_TOTALS_SQL = (
+    "SELECT guild_id, entry, SUM(units) AS units FROM ("
+    "SELECT gm.guildid AS guild_id, ii.itemEntry AS entry, ii.count AS units "
+    "FROM guild_member gm "
+    "JOIN character_inventory ci ON ci.guid = gm.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE gm.guildid = %%s AND (it.class = 3 OR ii.itemEntry IN (%s)) "
+    "UNION ALL "
+    "SELECT gbi.guildid AS guild_id, ii.itemEntry AS entry, ii.count AS units "
+    "FROM guild_bank_item gbi "
+    "JOIN item_instance ii ON ii.guid = gbi.item_guid "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE gbi.guildid = %%s AND (it.class = 3 OR ii.itemEntry IN (%s))"
     ") totals GROUP BY guild_id, entry"
 )
 

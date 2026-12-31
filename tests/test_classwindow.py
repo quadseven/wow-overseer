@@ -15,6 +15,7 @@ import classquest
 import classwindow
 import familyclass
 import guildjobs
+import headtrip
 import spirerun
 import townerrand
 from test_classquest_item_start import book
@@ -270,6 +271,31 @@ class TheBridgeReadsTheWindows(BridgeTest):
         self.assertEqual(window.kind, classwindow.NO_QUORUM)
         self.assertAlmostEqual(window.left, 89 * MINUTE, delta=5)
 
+    def test_a_family_whose_head_is_on_its_own_trip_has_none(self):
+        now = bridge.time.time()
+        for trip, windows in (
+            (headtrip.Trip("Boss", "Boss", now - 60), {}),
+            (headtrip.Trip("Boss", "Boss", now - 60, ended=now), {"Boss": RUN_WINDOW}),
+            (headtrip.Trip("Other", "Other", now - 60), {"Boss": RUN_WINDOW}),
+        ):
+            with (
+                self.subTest(trip.name),
+                mock.patch.object(bridge, "_HEAD_TRIPS", (trip,)),
+            ):
+                self.assertEqual(self.windows(run_age=90), windows)
+
+    def test_a_head_that_goes_first_is_asked_without_a_clock(self):
+        due = {"Boss": headtrip.Due("Boss", bridge.time.time(), ready=True)}
+        written = mock.Mock()
+        with (
+            mock.patch.object(bridge, "_HEAD_TRIPS", ()),
+            mock.patch.object(bridge, "_HEAD_TRIP_DUE", due),
+            mock.patch.object(bridge, "_HEAD_TRIP_HELD", {}),
+            mock.patch.object(bridge, "_memo_upsert", written),
+        ):
+            self.assertEqual(self.windows(run_age=90), {})
+        written.assert_not_called()
+
     def test_a_family_on_a_run_or_a_raid_has_none(self):
         for job in ("dungeon:dire-maul-west-north", "raid:ubrs"):
             with self.subTest(job=job):
@@ -368,16 +394,26 @@ class TheTrip(BridgeTest):
         step, _doing, _note = guildjobs.class_step(m, book(), [], CAP)
         now = bridge.time.monotonic()
         with self.assertLogs(bridge.log, "INFO") as said:
-            bridge._note_class_trip(step, now)
+            bridge._note_class_trip(step)
         self.assertIn("it is given 24 minutes", said.output[0])
         return bridge._CLASS_TRIPS["Dwarf"].until - now
 
     def test_it_lasts_as_long_as_the_way_takes(self):
         self.assertAlmostEqual(self.set_off(), 5 * 60 + 1190, delta=1)
 
+    def test_it_ends_on_the_clock_that_is_asked(self):
+        """The end is monotonic, the start an epoch second for the rows it asks."""
+        after = bridge.time.monotonic() + classwindow.AFTER_RUN_SECONDS + 5
+        wall = bridge.time.time()
+        self.set_off()
+        self.assertAlmostEqual(bridge._CLASS_TRIPS["Dwarf"].began, wall, delta=5)
+        self.assertEqual(bridge._class_trip_names(["Dwarf"]), {"Dwarf"})
+        with mock.patch.object(bridge.time, "monotonic", return_value=after):
+            self.assertEqual(bridge._class_trip_names(["Dwarf"]), set())
+
     def test_a_step_with_no_window_is_no_trip(self):
         step, _doing, _note = guildjobs.class_step(member(), book(), [], CAP)
-        bridge._note_class_trip(step, 0.0)
+        bridge._note_class_trip(step)
         self.assertEqual(bridge._CLASS_TRIPS, {})
 
     def held(self, row, **over):
@@ -422,7 +458,7 @@ class TheTrip(BridgeTest):
             ),
             self.assertLogs(bridge.log, "ERROR"),
         ):
-            bridge._note_class_trip(step, 0.0)
+            bridge._note_class_trip(step)
         self.assertEqual(bridge._CLASS_TRIPS, {})
         self.set_off()
         with (

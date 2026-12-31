@@ -38,6 +38,7 @@ not once a cycle. Pure: the bridge reads the rows.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 
@@ -164,6 +165,36 @@ class Hold:
             "%s waits %d minutes to ask %s again after %d refusal(s) in a row: %s"
             % (holder, self.minutes_left, source, self.failures, why)
         )
+
+
+# A refusal about the road is about the place it was asked from (#4314). A
+# member further from there than this stands at another place.
+PLACE_YARDS = 300.0
+_NUMBER = r"(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)"
+_HEAD_PLACE = re.compile(
+    r'"map":(\d+),"from":\{"x":' + _NUMBER + r',"y":' + _NUMBER + r"[,}]"
+)
+
+
+def asked_from(result):
+    """(map, x, y) of where the member stood when the module answered this walk
+    row, None when the row does not say. The module writes both at the head of
+    the result, before anything a read of the first 400 characters cuts off."""
+    found = _HEAD_PLACE.search(str(result or ""))
+    if not found:
+        return None
+    return int(found.group(1)), float(found.group(2)), float(found.group(3))
+
+
+def left_place(result, place) -> bool:
+    """Whether a member at `place` (map, x, y) has left the place this walk row
+    was asked from. False when either is not known."""
+    asked = asked_from(result)
+    if asked is None or place is None:
+        return False
+    if asked[0] != place[0]:
+        return True
+    return math.dist(asked[1:], place[1:]) > PLACE_YARDS
 
 
 _CAP_WORD = re.compile(r"\s+max:\d+\b")

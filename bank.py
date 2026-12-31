@@ -1323,7 +1323,11 @@ def _wanted_back(holding, member, family, totals, storage):
 
     A stack the item plan leaves in the bank (`Storage.plan_stays`) comes out
     only for a hand-off, a craft errand or a recipe to learn: the plan
-    deposits it, so any other fetch is undone by the next trip.
+    deposits it, so any other fetch is undone by the next trip. A recipe the
+    crafter route has down for a guildmate is such a fetch: the plan names the
+    crafters who can reach it (`plan_leaves`), and banks it for its holder when
+    it names none. Asked first, the route took one recipe out four times in a
+    day (#4710).
     """
     verdict = _verdict(holding, family, member.level, totals)
     if storage is None:
@@ -1345,13 +1349,13 @@ def _wanted_back(holding, member, family, totals, storage):
         return ""
     if disposition.recipe(holding.item) and _learnable(holding, storage):
         return "%s can learn it now" % member.name
+    if stays:
+        return ""
     if disposition.recipe(holding.item) and holding.guid in storage.routed:
         return "%s is to go to %s, a designated crafter" % (
             holding.item.name,
             storage.routed[holding.guid],
         )
-    if stays:
-        return ""
     if bag_pressure.is_darkmoon(holding.item.name):
         # THE ITEM PLAN BANKS A DARKMOON CARD FOR ITS DECK (#4485), and to
         # disposition it is a quest item, which belongs in the bags. Each trip

@@ -116,7 +116,9 @@ def release_enabled(environ=None) -> bool:
     return enabled(env) and raw in ("on", "1", "true", "yes")
 
 
-def pressure_for(names, free_slots, sellable_counts) -> dict:
+def pressure_for(
+    names, free_slots, sellable_counts, target: int = RELEASE_TARGET_FREE
+) -> dict:
     """holder -> slots still to free, for members under the plan's trigger.
 
     A member that is not under the trigger, or whose free slots were not
@@ -129,7 +131,7 @@ def pressure_for(names, free_slots, sellable_counts) -> dict:
         if free is None or free >= itemplan.TRIGGER_FREE:
             continue
         sellable = max(0, _int((sellable_counts or {}).get(name)))
-        need = RELEASE_TARGET_FREE - max(0, _int(free)) - sellable
+        need = target - max(0, _int(free)) - sellable
         if need > 0:
             out[name] = need
     return out

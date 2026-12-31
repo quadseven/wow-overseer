@@ -36,10 +36,10 @@ WHEN THIS PATCH SHOULD BE DELETED
 When the fork's Molten Core strategy orders the Majordomo adds itself.
 
 diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
-index 1a31df1..f7604b3 100644
+index 13a03912..f8053214 100644
 --- a/src/Ai/Raid/MC/MCStrategy.cpp
 +++ b/src/Ai/Raid/MC/MCStrategy.cpp
-@@ -148,6 +148,37 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
+@@ -170,6 +170,37 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
              exclusions.insert(guid);
      }
  

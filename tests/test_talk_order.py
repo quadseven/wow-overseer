@@ -642,6 +642,52 @@ class DecreeHttpTalkSeamTests(unittest.TestCase):
         self.assertEqual(body["order"]["keyword"], "ubrs")
         apply_mock.assert_called_once()
 
+    def post_with_record_table(self, present):
+        """The answer to one order, on a realm with or without the table."""
+        characters, presence, active = _healthy_world()
+        facts = {"characters": characters, "presence": presence, "active_runs": active}
+
+        class Cursor:
+            rowcount = 1
+            lastrowid = 99
+
+            def execute(self, sql, params=()):
+                if not present and sql in (talkorder.CREATE_SQL, talkorder.INSERT_SQL):
+                    raise map_server.pymysql.err.ProgrammingError(1146, "no table")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        conn = mock.Mock(cursor=Cursor)
+        with (
+            mock.patch.object(map_server, "_note_module_crossing"),
+            mock.patch.object(
+                map_server, "_mysql_lock", lambda *_a, **_k: contextlib.nullcontext()
+            ),
+            mock.patch.object(
+                map_server, "_fetch_roster_rows", return_value=_roster_rows()
+            ),
+            mock.patch.object(map_server, "_fetch_talk_facts", return_value=facts),
+            mock.patch.object(map_server, "_connect", return_value=conn),
+        ):
+            return self._post(
+                {"section": "talk", "text": "run UBRS with Grug's family"}
+            )
+
+    def test_an_order_whose_record_was_not_written_is_not_called_accepted(self):
+        code, body = self.post_with_record_table(present=False)
+        self.assertEqual(200, code)
+        self.assertEqual("unrecorded", body["order"]["state"])
+        self.assertIn("This run is not recorded", body["note"])
+
+    def test_an_order_whose_record_was_written_is_accepted(self):
+        _code, body = self.post_with_record_table(present=True)
+        self.assertEqual("accepted", body["order"]["state"])
+        self.assertNotIn("not recorded", body["note"])
+
     def test_post_decree_talk_refusal_returns_400_and_writes_nothing(self):
         characters, presence, active = _healthy_world()
         presence["Bork"] = {"online": False, "life": None, "fresh_at": None}

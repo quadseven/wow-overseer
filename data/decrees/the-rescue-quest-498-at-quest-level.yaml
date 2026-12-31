@@ -7,6 +7,8 @@
 # this world is where it can be shown. Level 22 takes every level 35 to 45
 # quest in Saelis's log out of the hunt, and with 22 quests held the log fills
 # after a few takes, so the two objects are the nearest work.
+# Run again after #4975: before it the seed's cast login was a family to the campaign queue, which could take
+# the quest aim and the job, so an earlier verdict of this decree does not judge the fix.
 decree: v1
 id: the-rescue-quest-498-at-quest-level
 proves:

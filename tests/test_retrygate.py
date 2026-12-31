@@ -12,6 +12,7 @@ import pathlib
 import re
 import unittest
 
+import guildjobs
 import retrygate
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -153,6 +154,30 @@ class PassingRefusalsAreLeftOut(unittest.TestCase):
         self.assertEqual(
             retrygate.hold(rows, passing=passing).kind, retrygate.PERMANENT
         )
+
+
+class ALevelWalkRefusedToABusyMember(unittest.TestCase):
+    """#3844: the walk off deadly ground is asked while the worldserver still holds
+    the member after its death. Five such answers held its level walks for hours."""
+
+    SOURCE, WALK = "guildjobs:level:Pebble", "walk-to-spawn creature:5 max:20000"
+
+    def hold(self, *reasons):
+        rows = [
+            {**row("error", 60 * (i + 1), reason), "command": self.WALK}
+            for i, reason in enumerate(reasons)
+        ]
+        return guildjobs.retry_hold(self.SOURCE, self.WALK, rows)
+
+    def test_busy_answers_are_no_failed_walks(self):
+        for words in guildjobs.PASSING_LEVEL_REASONS:
+            with self.subTest(words):
+                self.assertIsNone(self.hold(*[words] * 6))
+
+    def test_a_walk_that_failed_behind_them_still_counts(self):
+        died = "died on the way to the spawn"
+        held = self.hold("character is held by another verb", *[died] * 5)
+        self.assertEqual((retrygate.GAVE_UP, died), (held.kind, held.reason))
 
 
 class AMisShapedAgeIsNotACrash(unittest.TestCase):

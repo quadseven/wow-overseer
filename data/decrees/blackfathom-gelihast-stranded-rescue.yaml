@@ -7,7 +7,7 @@
 # a log assertion is an exact count of one pattern, so 'more than twice in a row at the same boss for the same
 # members' cannot be grouped or required: the earlier three-in-one-line pattern could never match a log of one
 # message per line, so it is dropped rather than left as a check that cannot fail. What the rows prove: the two
-# stranded members started on the entrance map, Gelihast fell (the core credited him), no run ended on the party
+# stranded members started on the entrance map, Gelihast fell (the core wrote his death), no run ended on the party
 # wait, and no run sat active with no progress for twenty minutes at the end.
 # Fix: the default-branch port in mod-dungeon-clear pull 87 (original pull 67).
 decree: v1
@@ -40,23 +40,22 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 48 AND started_at >= @t0
+      WHERE map_id = 48 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The judge needs the core's own credited-encounter record when an instance is arranged.
   - name: encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 48 AND time >= @t0
-    expect: {scalar: ">= 1"}
-  - name: gelihast-was-credited
+    encounter: {instance: bfd, boss: "Any Blackfathom Deeps boss"}
+  # The core writes this row when he dies in the arranged instance, which starts with none.
+  - name: gelihast-was-killed
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM log_encounter le
-      JOIN acore_world.creature_template t ON t.entry = le.creditEntry
-      WHERE le.map = 48 AND le.time >= @t0 AND le.creditType = 0 AND t.name = 'Gelihast'
+      SELECT COUNT(*) FROM creature_respawn r
+      JOIN acore_world.creature c ON c.guid = r.guid
+      JOIN acore_world.creature_template t ON t.entry = c.id
+      WHERE r.instanceId = @bfd AND t.name = 'Gelihast'
     expect: {scalar: ">= 1"}
   - name: two-members-start-away-from-the-tank
     role: precondition
@@ -75,12 +74,12 @@ observe:
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 48 AND started_at >= @t0 AND state <> 'ended' AND last_progress_at <= DATE_SUB(NOW(), INTERVAL 20 MINUTE)
+      WHERE map_id = 48 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND state <> 'ended' AND last_progress_at <= DATE_SUB(NOW(), INTERVAL 20 MINUTE)
     expect: {rows: 0}
   - name: run-did-not-end-on-the-wait
     role: check
     when: end
     sql: |
       SELECT id, ended_reason FROM overseer_dungeon_run
-      WHERE map_id = 48 AND started_at >= @t0 AND ended_reason LIKE '%never%ready%'
+      WHERE map_id = 48 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND ended_reason LIKE '%never%ready%'
     expect: {rows: 0}

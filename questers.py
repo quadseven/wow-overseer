@@ -210,6 +210,10 @@ import classic
 import bag_pressure
 import classquest
 import questworld
+import raidroles
+import raidteams
+import restsupply
+import retrygate
 import guildcorps
 import guildjobs
 import guildlevel
@@ -595,7 +599,11 @@ SHOP_SQL = (
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, c.money, "
-    "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
+    # The snapshot's map while it is fresh, as its position is: characters.map is
+    # saved late, so a quester back from a dungeon still read as inside it and was
+    # sent to a creature in there (#2002).
+    "COALESCE(s.map_id, c.map) AS map_id, "
+    "c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
     "s.zone_id, s.health, s.in_combat, "
     "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse "
@@ -1832,7 +1840,9 @@ def left_spawns(name, tried, kind="creature") -> frozenset:
     """The spawn ids this quester leaves for now: the gone ones, and those a
     walk was refused for a lasting reason (classquest.SPAWN_REFUSALS: a drop on
     the way, the other side's ground, a road through ground far above its
-    level) inside classquest.SPAWN_REFUSED_MINUTES,
+    level) inside classquest.SPAWN_REFUSED_MINUTES, or inside
+    retrygate.PERMANENT_MINUTES when the module said no retry can help, which
+    is as long as the shared retry gate holds a walk there,
     or for a short one (stopped getting nearer, died on the way) inside
     classquest.SPAWN_SHORT_MINUTES. Only the gone ones say the quest is broken:
     the rest say the way there is, for now."""
@@ -1843,11 +1853,12 @@ def left_spawns(name, tried, kind="creature") -> frozenset:
         if a.spawn_kind != kind:
             continue
         short = a.reason in classquest.SPAWN_SHORT_REFUSALS
-        hold = (
-            classquest.SPAWN_SHORT_MINUTES
-            if short
-            else classquest.SPAWN_REFUSED_MINUTES
-        )
+        if short:
+            hold = classquest.SPAWN_SHORT_MINUTES
+        elif a.final:
+            hold = retrygate.PERMANENT_MINUTES
+        else:
+            hold = classquest.SPAWN_REFUSED_MINUTES
         if a.age_minutes < hold:
             out.add(a.spawn)
     return frozenset(out)
@@ -4336,6 +4347,60 @@ def _seller(member, carried, worn) -> guildjobs.Member:
     )
 
 
+def may_buy_drink(member) -> bool:
+    """Whether a drink could be bought for this quester now: one whose part in
+    its party is the healer's (raidteams.QUESTERS), in the world, alive, out of
+    combat and placed, with a free bag slot and a purse that was read."""
+    return bool(
+        member.name in healer_names()
+        and member.online
+        and member.alive
+        and not member.in_combat
+        and member.placed
+        and member.free_slots
+        and member.money
+    )
+
+
+def healer_names() -> frozenset:
+    """The questers who heal their party."""
+    return frozenset(
+        q.name
+        for party in raidteams.QUESTERS.values()
+        for q in party
+        if q.role == raidroles.SEAT_HEALER
+    )
+
+
+def drink_step(member, rations, offer, recent, cap):
+    """(the guildcorps.Step that sends a healer with no drink to a vendor, or
+    None; why not).
+
+    The guild jobs pass buys the guild members' food and drink and drives no
+    quester, and the questers' pass bought none, so a quester who heals the
+    guild's dungeon groups went into every one of them dry. The step is the
+    members' own (guildjobs.supply_step, with its cooldown). `rations` is (food
+    units, drink units), None when unread.
+
+    IT SELLS NOTHING. The members' step makes room by their sale, which knows
+    nothing of the items a quester keeps for its quests, so the buyer is shown
+    with no stacks and full bags wait for the questers' own sale (sell_step)."""
+    if rations is None or int(rations[1]) > 0 or not may_buy_drink(member):
+        return None, ""
+    buyer = replace(
+        _seller(member, (), None),
+        map_id=member.map_id,
+        x=member.x,
+        y=member.y,
+        money=int(member.money),
+        food=int(rations[0]),
+        drink=int(rations[1]),
+    )
+    if not offer or guildjobs._cooling(buyer, restsupply.ACTION, recent):
+        return None, ""
+    return guildjobs.supply_step(buyer, offer, cap)
+
+
 def selling_lately(name, recent) -> bool:
     """A sale row of this quester's younger than SELL_COOLDOWN_MINUTES."""
     return any(
@@ -4363,9 +4428,10 @@ def policy_may_sell(stack) -> bool:
     return int(stack.quality) <= lootpolicy.COMMON
 
 
-def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
+def _sale_quest_entries(cat: Catalogue, member, tried, only=None) -> frozenset:
     """Every item entry a sale leaves in the bags for a quest: one a catalogue
-    quest in the quester's log names, or one it may still take.
+    quest in the quester's log names, or one it may still take (`only`: the
+    log's quests and those ids alone, for `plan_sell_step`).
 
     A QUEST'S NAME ON AN ITEM IS NOT A USE FOR IT (#1813). The sale used to keep
     every item any catalogue quest names. Read live on 2026-12-28: of 79 gray
@@ -4378,9 +4444,12 @@ def _sale_quest_entries(cat: Catalogue, member, tried) -> frozenset:
     for qid, q in cat.book.quests.items():
         if qid in seen.quests_done:
             continue
+        if only is not None and qid not in seen.quest_log and qid not in only:
+            continue
         facts = cat.facts.get(qid)
         if (
-            qid not in seen.quest_log
+            only is None
+            and qid not in seen.quest_log
             and facts is not None
             and under_worth(seen, facts)
             and not classquest.elite_only(q)
@@ -4430,11 +4499,7 @@ def sell_step(
     `guard(stack)`, the bridge's read of the same policy for a `sell` row, drops
     what it refuses before the MAX_SALES cut, a relief piece too. Unset, nothing
     more is dropped here; the row writer asks again."""
-    if not needs_sale(member, tried) or kept is None:
-        return None
-    if not member.online or not member.alive or not member.placed:
-        return None
-    if selling_lately(member.name, recent):
+    if not _may_sell_now(member, kept, recent, tried):
         return None
     seller = replace(
         _seller(member, carried, worn),
@@ -4449,6 +4514,65 @@ def sell_step(
             and (guard is None or guard(c))
         ),
     )
+    return _sale_walk(member, stacks, cap, tried)
+
+
+def plan_sell_step(
+    member,
+    planned,
+    carried,
+    kept,
+    cat: Catalogue,
+    recent,
+    cap,
+    tried=(),
+    guard=None,
+    soon=(),
+):
+    """The step that sells what the item plan sells for a quester whose own sale
+    (`sell_step`) found nothing, or None.
+
+    `sell_step` keeps an item for any quest the quester may still take and sells
+    nothing above common, so bags of such stacks alone stayed full for good
+    (#1813). `planned` is what the seat loop's plan sells over the whole bags
+    (seatbags.sale_plans). Kept here are what a quest in the log or one of
+    `soon` (the ids it goes for next) asks for, the trades' tools, the
+    reservations, and all that `guard`, the loot policy's read, refuses. The
+    plan may be some minutes old, so only what is still
+    carried counts."""
+    if not planned or not _may_sell_now(member, kept, recent, tried):
+        return None
+    held = guildjobs._protected_entries(None) | _sale_quest_entries(
+        cat, member, tried, only=frozenset(soon)
+    )
+    guids = {int(c.guid) for c in planned}
+    stacks = [
+        c
+        for c in carried or ()
+        if int(c.guid) in guids
+        and int(c.entry) not in held
+        and int(c.sell_price) > 0
+        and not guildjobs._kept(member.name, c, kept)
+        and (guard is None or guard(c))
+    ]
+    stacks.sort(key=lambda c: (-int(c.sell_price) * int(c.count), int(c.guid)))
+    return _sale_walk(member, stacks[: guildjobs.MAX_SALES], cap, tried)
+
+
+def _may_sell_now(member, kept, recent, tried) -> bool:
+    """Whether a quester short of room can be sent to sell now."""
+    return bool(
+        needs_sale(member, tried)
+        and kept is not None
+        and member.online
+        and member.alive
+        and member.placed
+        and not selling_lately(member.name, recent)
+    )
+
+
+def _sale_walk(member, stacks, cap, tried):
+    """The walk to any vendor that sells `stacks`, None for no stacks."""
     if not stacks:
         return None
     source = guildjobs.source_for(SELL_ACTION, member.name)

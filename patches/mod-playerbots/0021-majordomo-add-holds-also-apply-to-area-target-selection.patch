@@ -72,7 +72,7 @@ Shield step-off to its AoE checks itself.
 diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
 --- a/src/Ai/Raid/MC/MCStrategy.cpp
 +++ b/src/Ai/Raid/MC/MCStrategy.cpp
-@@ -111,121 +111,155 @@ void RaidMcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
+@@ -133,121 +133,155 @@ void RaidMcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
  void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type)
  {
      if (type == TargetValueExclusionType::Aoe && PlayerbotAI::IsTank(botAI->GetBot()))

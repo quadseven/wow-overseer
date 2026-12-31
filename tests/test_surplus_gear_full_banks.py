@@ -25,7 +25,9 @@ import itemplan
 import itemplan_shadow
 import lootpolicy
 import raidsupply
+import raidteams
 import seatbags
+from test_guildsocial_bridge import bridge
 
 
 def _stack(
@@ -346,6 +348,44 @@ class TestLootPolicyFullBanksGearExit(unittest.TestCase):
             full_banks_gear=lambda _r: True,
         )
         self.assertEqual(v_blue_sb.route, lootpolicy.VENDOR)
+
+    def for_raiders(self, wanted, full=True, reach=None, **row):
+        """The route of an unbound green `wanted` would wear, held by a raid seat
+        of a guild whose only raiders are Mira and Tobin."""
+        facts = {"quality": lootpolicy.UNCOMMON, "instance_flags": 0, "bonding": 2}
+        return lootpolicy.decide(
+            _policy_row(**{**facts, **row}),
+            self.GUILD,
+            upgrade=lambda _r: wanted,
+            reach=reach,
+            enchanters=lambda: {},
+            full_banks_gear=lambda _r: full,
+            raiders=lambda names: tuple(n for n in names if n in ("Mira", "Tobin")),
+        ).route
+
+    def test_a_full_raid_seat_sells_what_helps_no_raider(self):
+        self.assertEqual(self.for_raiders(("Nobbin", "Wessa")), lootpolicy.VENDOR)
+
+    def test_it_keeps_what_helps_one_raider(self):
+        self.assertEqual(self.for_raiders(("Nobbin", "Tobin")), lootpolicy.UPGRADE)
+
+    def test_with_room_it_keeps_what_helps_any_member(self):
+        self.assertEqual(self.for_raiders(("Nobbin",), full=False), lootpolicy.UPGRADE)
+
+    def test_a_blue_that_can_be_given_stays(self):
+        blue = self.for_raiders(("Nobbin",), quality=lootpolicy.RARE)
+        self.assertEqual(blue, lootpolicy.UPGRADE)
+
+    def test_a_judge_that_did_not_answer_sells_nothing(self):
+        self.assertEqual(self.for_raiders(None), lootpolicy.HOLD)
+
+    def test_the_bridge_asks_it_for_raid_seats_only(self):
+        seat = sorted(seatbags._all_seat_names())[0]
+        head = sorted(raidteams.seat_names() - seatbags._all_seat_names())[0]
+        judge = bridge._raiders_for(seat)
+        self.assertEqual(judge(("Nobbin", seat, head)), (seat, head))
+        self.assertIsNone(bridge._raiders_for(head))
+        self.assertIsNone(bridge._raiders_for("Nobbin"))
 
     def test_policy_never_epic(self):
         for bonding, flags in ((2, 0), (1, 1)):

@@ -21,15 +21,25 @@ inputs; the stone is the hand-written pair's own, no loot row behind it.
 """
 
 import contextlib
+import pathlib
 import unittest
 from unittest import mock
 
 import classquest
 import questers
+from ephemeral import lint
+from ephemeral.miniyaml import loads
 from test_guildsocial_bridge import bridge
 from test_questers import ended, giver, mirra, quest, started
 
 TABLET_OF_THE_SEVEN = 4296
+DECREE = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "data"
+    / "decrees"
+    / "tablet-of-the-seven-quest-4296-reads-the-stone.yaml"
+)
+BOX = "Live: A quester can finish this quest, or the ticket says why no one can"
 BURNING_STEPPES = 46
 TRANSCRIPT = 11470
 STONE = 169294
@@ -259,6 +269,47 @@ class TheCatalogueReadsTheStonesSpawns(unittest.TestCase):
             [s.guid for use in cat.quest(TABLET_OF_THE_SEVEN).uses for s in use.spots],
             [9991],
         )
+
+
+class TheProvingWorld(unittest.TestCase):
+    """The decree's start is one from which the planner writes the row it counts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = DECREE.read_text(encoding="utf-8")
+        cls.doc = loads(cls.text)
+        cls.seed = cls.doc["cast"][0]["set"]
+        cls.sql = {o["name"]: o.get("sql", "") for o in cls.doc["observe"]}
+
+    def test_it_lints_and_names_the_box(self):
+        self.assertEqual(lint.lint_text(self.text), [])
+        self.assertEqual(
+            self.doc["proves"],
+            [{"repo": "quadseven/wow-overseer", "issue": 4539, "criterion": BOX}],
+        )
+
+    def test_from_that_start_the_aim_uses_the_stone_it_counts(self):
+        self.assertEqual(self.seed["at"], {"creature": "Maxwort Uberglint"})
+        self.assertIn(
+            {"at": "0s", "quest_aim": {"who": "Mortane", "quest": TABLET_OF_THE_SEVEN}},
+            self.doc["act"],
+        )
+        cat = tablet_world()
+        holder = tablet_member(
+            x=0.0,
+            level=self.seed["level"],
+            free_slots=self.seed["free_backpack_slots"],
+            quest_log={TABLET_OF_THE_SEVEN: questers.STATUS_INCOMPLETE},
+            quest_item_objectives={TABLET_OF_THE_SEVEN: {TRANSCRIPT: 0}},
+        )
+        move = questers.plan(
+            cat, holder, questers.Clock(), 0.0, aim=TABLET_OF_THE_SEVEN
+        ).move
+        step = questers.step_for(holder, move, 300, cat.quest(TABLET_OF_THE_SEVEN))
+        (row,) = step.rows
+        sql = self.sql["the-quester-used-the-stone"]
+        self.assertIn("command = '%s'" % row.command, sql)
+        self.assertIn("source = '%s'" % row.source.replace(holder.name, "Mortane"), sql)
 
 
 if __name__ == "__main__":

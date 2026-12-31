@@ -14,6 +14,8 @@
 # the arms differ, and the ledger's completed row is the ticket's box.
 # Scope: the walk to the crates, the ten picks and the hand-in, not the way to The Hinterlands.
 # The crossing to a chest on the other continent came with pull 4408 and has tests of its own.
+# Run again after #4975: before it the seed's cast login was a family to the campaign queue, which could take
+# the quest aim and the job, so an earlier verdict of this decree does not judge the fix.
 decree: v1
 id: sticky-situation-quest-77-opens-supply-crates
 proves:

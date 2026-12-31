@@ -19,6 +19,7 @@ cheat and no command.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -34,6 +35,9 @@ CYCLE_SECONDS = 10.0
 
 # The module walks both clickers the last yards to the stone from this far.
 AT_STONE_YARDS = 35.0
+# The portal opens at the summoner, and the second click is measured from it by
+# the usual reach of an object, about this far.
+SIDE_BY_SIDE_YARDS = 5.0
 # A seat nearer than this to the stone walks to the door by itself, and a second
 # summon would only pull it back from the door to the stone.
 NEAR_YARDS = 400.0
@@ -54,6 +58,12 @@ WALK_REST_SECONDS = 1800.0
 # briefly (>60s so no seat is asked twice in one minute) instead of burning
 # nearby seats for 30 minutes on a transient flight path or far-walk cap (#2571).
 WALK_REFUSAL_REST_SECONDS = 120.0
+# A walk that ended on the road but brought the seat this much nearer the stone
+# takes no turn away (#2571): the seat goes on, and nobody farther off is sent.
+WALK_NEARER_YARDS = 100.0
+# Such a seat keeps its turn this long after the walk while it cannot go on at
+# once, as in a fight.
+TURN_KEPT_SECONDS = 300.0
 # While a raid order is under way, a seat rests less between two walks to the
 # stone and is asked at most MAX_REGATHER_WALKS times per order (#2571).
 REGATHER_REST_SECONDS = 300.0
@@ -73,6 +83,9 @@ FAMILY_STONE_MAX_YARDS = 200.0
 # (spirerun.with_reach), and one of them needs up to 20 minutes for its walk.
 PAIR_WAIT_SECONDS = 3600.0
 PAIR_WAITS = {raidrun.UPPER_SPIRE: 2400.0}
+# A pass comes about once a minute, and a refusal before the first step was a
+# minute lost (#2571): after one, so many more are asked than are missing.
+SPARE_WALKERS = 2
 # One seat is asked for again after this long.
 ASK_AGAIN_SECONDS = 60.0
 # So many stand at the stone before the leader is summoned, while others can still
@@ -81,8 +94,16 @@ ASK_AGAIN_SECONDS = 60.0
 STANDING_FOR_HEAD = 6
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
+# A clicker the module found no step for (off_ground) counts as not at the stone
+# until it stands this far from that spot. It is sent there once more by a fresh
+# walk; refused again it makes room for the next seat, and after this many
+# refusals it clicks no more in the order (#2571).
+OFF_SPOT_YARDS = 5.0
+GROUND_WALKS = 1
+MAX_GROUND_FAULTS = 4
 # These refusals end by themselves, so they are asked again more often: the raid
-# has not taken the seat in yet, or the seat is on its way somewhere.
+# has not taken the seat in yet, the seat is on its way somewhere, or a clicker
+# was not where it had to be.
 PASSING = (
     "not in the same party",
     "in combat",
@@ -90,6 +111,8 @@ PASSING = (
     "being teleported",
     "already casting",
     "summon pending",
+    "meeting stone within reach of",
+    "the second clicker did not reach the summoner",
 )
 MAX_WAITS = 10
 # A summon ends within the module's own ceiling for one row.
@@ -138,6 +161,7 @@ class Seat:
     head: bool = False
     family: bool = False
     group: int = 0  # the guid that leads its group, 0 for none
+    flying: bool = False  # on a flight path: the module refuses it every walk
 
 
 @dataclass(frozen=True)
@@ -148,6 +172,13 @@ class Walk:
     open: bool
     busy: bool = False
     retryable_refusal: bool = False
+    nearer: float = 0.0  # the yards it brought the seat nearer the stone
+    ended: float = 0.0  # seconds since its row last changed
+
+    @property
+    def came_nearer(self) -> bool:
+        """It ended on the road and still brought the seat a good way on."""
+        return not self.open and self.nearer >= WALK_NEARER_YARDS
 
     @property
     def no_try(self) -> bool:
@@ -166,6 +197,16 @@ class Ask:
     @property
     def spent(self) -> bool:
         return self.tries >= MAX_TRIES or self.waits >= MAX_WAITS
+
+
+@dataclass(frozen=True)
+class Fault:
+    """The spot where the module last found no step for a clicker."""
+
+    count: int
+    map_id: int
+    x: float
+    y: float
 
 
 @dataclass(frozen=True)
@@ -210,19 +251,63 @@ def is_stone_walk(command) -> bool:
     return str(command or "").startswith("walk-to-spawn gameobject:")
 
 
-def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
-    """The seats that can click the stone now, the nearest first. The leader is
+def off_ground(step: Summon, detail) -> str:
+    """The clicker a refused summon names: the module found no safe step for it.
+    "" when the refusal is about anything else."""
+    said = str(detail or "")
+    if "does not hold" not in said:
+        return ""
+    if "the ground between the second clicker and" in said:
+        return step.helper
+    return step.clicker if "the ground between the summoner and" in said else ""
+
+
+def note_fault(faults: dict, name: str, seats) -> None:
+    """Remember in `faults` (name -> Fault) where `name` stands now."""
+    for seat in seats:
+        if seat.name == name and seat.map_id is not None:
+            count = faults[name].count + 1 if name in faults else 1
+            faults[name] = Fault(count, int(seat.map_id), seat.x, seat.y)
+
+
+def off_stone(seats, faults: dict | None) -> frozenset:
+    """Who may stand in reach of the stone and still not click: it has not left
+    the spot of its last fault, or it had MAX_GROUND_FAULTS of them."""
+    out = set()
+    for seat in seats:
+        fault = (faults or {}).get(seat.name)
+        if fault is None:
+            continue
+        stays = yards(seat, fault) < OFF_SPOT_YARDS
+        if stays or fault.count >= MAX_GROUND_FAULTS:
+            out.add(seat.name)
+    return frozenset(out)
+
+
+def clickers(
+    seats, stone, *, allow_family: bool = False, off: frozenset | set = ()
+) -> tuple:
+    """The seats that can click the stone now, the nearest first. When the first
+    two stand further apart than SIDE_BY_SIDE_YARDS, as on two sides of a large
+    stone, the two nearest to each other come before the rest. The leader is
     summoned and never clicks; non-head family seats may click only when
-    `allow_family` is true (the module carries STONE_STANDER_FACT)."""
+    `allow_family` is true (the module carries STONE_STANDER_FACT). Nor does a
+    seat in `off` (off_stone)."""
     there = [
         s
         for s in seats
         if s.alive
         and not s.head
+        and s.name not in off
         and (allow_family or not s.family)
         and yards(s, stone) <= AT_STONE_YARDS
     ]
-    return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
+    there.sort(key=lambda s: (yards(s, stone), s.name))
+    if len(there) > 2 and yards(there[0], there[1]) > SIDE_BY_SIDE_YARDS:
+        # Of equal pairs the first one stands nearest to the stone.
+        two = min(itertools.combinations(there, 2), key=lambda pair: yards(*pair))
+        there = [*two, *(s for s in there if s not in two)]
+    return tuple(s.name for s in there)
 
 
 def walk_busy(detail) -> bool:
@@ -238,17 +323,32 @@ def walk_refused_retryable(status, result) -> bool:
     """
     if str(status or "").strip().lower() not in ("error", "refused", "unchanged"):
         return False
-    if isinstance(result, dict):
-        body = result
-    elif isinstance(result, (str, bytes, bytearray)) and result:
-        try:
-            parsed = json.loads(result)
-        except (ValueError, TypeError):
-            return False
-        body = parsed if isinstance(parsed, dict) else {}
-    else:
-        return False
+    body = _result_body(result)
     return body.get("outcome") == "refused" and body.get("retryable") is True
+
+
+def walk_nearer(status, result) -> float:
+    """The yards a walk that ended on the road brought its seat nearer the stone."""
+    if str(status or "").strip().lower() not in ("error", "unchanged"):
+        return 0.0
+    body = _result_body(result)
+    if body.get("outcome") == "refused":
+        return 0.0
+    try:
+        won = float(body["start_yards"]) - float(body["yards_now"])
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    return max(0.0, won)
+
+
+def _result_body(result) -> dict:
+    """A row's result as a dict, {} when it cannot be read."""
+    if isinstance(result, (str, bytes, bytearray)) and result:
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return {}
+    return result if isinstance(result, dict) else {}
 
 
 def raid_group(seats) -> int:
@@ -269,15 +369,40 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
         if walk is not None and walk.retryable_refusal
         else WALK_REST_SECONDS
     )
-    rested = walk is None or (not walk.open and walk.age >= rest)
+    rested = walk is None or walk.came_nearer or (not walk.open and walk.age >= rest)
+    return _can_click(seat, stone) and not seat.flying and not seat.in_combat and rested
+
+
+def _can_click(seat: Seat, stone) -> bool:
+    """A free, living seat on the stone's continent."""
     free = not (seat.head or seat.family or seat.busy or seat.group)
+    return free and seat.alive and yards(seat, stone) < math.inf
+
+
+def _keeps_turn(seat: Seat, stone, walks: dict) -> bool:
+    """Whether a seat that came nearer only waits to walk on, as in a fight."""
+    walk = walks.get(seat.name)
     return (
-        free
-        and seat.alive
-        and not seat.in_combat
-        and rested
-        and yards(seat, stone) < math.inf
+        walk is not None
+        and walk.came_nearer
+        and walk.ended < TURN_KEPT_SECONDS
+        and _can_click(seat, stone)
+        and not _may_walk(seat, stone, walks)
     )
+
+
+def gave_up(walk: Walk) -> bool:
+    """Whether a seat's last walk to the stone ended on the road, not in a
+    refusal before its first step, and the seat still rests from it. A walk that
+    brought it a good way nearer takes no rest."""
+    short = not (walk.open or walk.no_try or walk.came_nearer)
+    return short and walk.age < WALK_REST_SECONDS
+
+
+def _refused_lately(seats, walks: dict) -> bool:
+    """Whether one of `seats` was refused its walk within the refusal's rest."""
+    asked = [walks[s.name] for s in seats if s.name in walks]
+    return any(w.retryable_refusal and w.age < WALK_REFUSAL_REST_SECONDS for w in asked)
 
 
 def pair(
@@ -287,7 +412,10 @@ def pair(
 
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
     `waited` is how long the order has waited for the pair, `limit` the longest
-    it does (pair_wait).
+    it does (pair_wait). After a refusal before the first step SPARE_WALKERS
+    more are asked than are missing. A seat whose last walk brought it
+    WALK_NEARER_YARDS nearer goes on without a rest, and its turn is kept for
+    TURN_KEPT_SECONDS while a fight holds it up.
     """
     there = clickers(seats, stone)
     if len(there) >= 2:
@@ -301,10 +429,14 @@ def pair(
         for s in seats
         if s.name not in there
         and s.name in walks
-        and walks[s.name].open
-        and walks[s.name].age < WALK_SECONDS
+        and (
+            (walks[s.name].open and walks[s.name].age < WALK_SECONDS)
+            or _keeps_turn(s, stone, walks)
+        )
     ]
     want = 2 - len(there) - len(coming)
+    if want > 0 and _refused_lately(seats, walks):
+        want += SPARE_WALKERS
     near = sorted(
         (s for s in seats if s.name not in there and _may_walk(s, stone, walks)),
         key=lambda s: (yards(s, stone), s.name),
@@ -353,19 +485,22 @@ def regather(
     tries: dict | None = None,
     *,
     allow_family: bool = False,
+    faults: dict | None = None,
 ) -> Pair:
     """Send seats of the active raid's own group to the stone while under way.
 
     Picks the nearest eligible seats on the stone's continent (within NEAR_YARDS
     or not), at most two standing or walking there at a time, at most
     MAX_REGATHER_WALKS per seat per order, with REGATHER_REST_SECONDS between
-    two walks of one seat.
+    two walks of one seat. A clicker that is off the stone (`faults`) gets
+    GROUND_WALKS fresh walks itself before the next seat is asked.
     """
     raid = raid_group(seats)
     if not raid:
         return Pair(False, why="the raid has not formed yet")
     raid_seats = [s for s in seats if s.group == raid]
-    there = clickers(raid_seats, stone, allow_family=allow_family)
+    off = off_stone(raid_seats, faults)
+    there = clickers(raid_seats, stone, allow_family=allow_family, off=off)
     if len(there) >= 2:
         why = "%s and %s stand at the stone" % there[:2]
         return Pair(True, there[:2], why=why, names=there[:2])
@@ -384,6 +519,7 @@ def regather(
             s
             for s in raid_seats
             if s.name not in there
+            and (s.name not in off or faults[s.name].count <= GROUND_WALKS)
             and _may_regather(s, stone, walks, counts, raid, allow_family=allow_family)
         ),
         key=lambda s: (yards(s, stone), s.name),
@@ -465,15 +601,17 @@ def summon(
     allow_family: bool = False,
     door=None,
     stalled: frozenset | set = (),
+    faults: dict | None = None,
 ) -> Summon | None:
     """The next seat to summon, or None when there is nobody or no pair.
 
     The leader comes as soon as STANDING_FOR_HEAD stand at the stone, since the
     raid ends its approach when the leader stays away; else tanks, healers and
     the rest come before. A seat that could not come is asked again after every
-    other seat had its turn. `asked` is name -> Ask.
+    other seat had its turn. `asked` is name -> Ask, `faults` name -> Fault.
     """
-    pair_now = clickers(seats, stone, allow_family=allow_family)
+    off = off_stone(seats, faults)
+    pair_now = clickers(seats, stone, allow_family=allow_family, off=off)
     if len(pair_now) < 2:
         return None
     raid = {seat.name: seat.group for seat in seats}[pair_now[0]]

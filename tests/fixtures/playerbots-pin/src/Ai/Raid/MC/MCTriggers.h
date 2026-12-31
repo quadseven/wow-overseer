@@ -9,6 +9,8 @@
 
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "RagnarosSpacing.h"
+#include "RagnarosSubmerge.h"
 #include "Trigger.h"
 
 class McLivingBombDebuffTrigger : public Trigger
@@ -29,6 +31,13 @@ class McShazzrahRangedTrigger : public Trigger
 {
 public:
     McShazzrahRangedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc shazzrah ranged") {}
+    bool IsActive() override;
+};
+
+class McGarrAssistTankTrigger : public Trigger
+{
+public:
+    McGarrAssistTankTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc garr is assist tank") {}
     bool IsActive() override;
 };
 
@@ -72,6 +81,56 @@ class McInLavaTrigger : public Trigger
 {
 public:
     McInLavaTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc in lava") {}
+    bool IsActive() override;
+};
+
+// A tank thrown out of Ragnaros' melee range who can close the gap with Charge, Intercept or Feral Charge
+class McRagnarosTankReturnTrigger : public Trigger
+{
+public:
+    McRagnarosTankReturnTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc ragnaros tank return") {}
+    bool IsActive() override;
+};
+
+// A tank in Ragnaros' melee range while his victim is outside it
+class McRagnarosTankTakeOverTrigger : public Trigger
+{
+public:
+    McRagnarosTankTakeOverTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc ragnaros tank take over") {}
+    bool IsActive() override;
+};
+
+// A ranged bot or a healer on a Lava Burst vent, in Ragnaros' melee reach, out of range or crowded by a raider
+class McRagnarosRangedSpacingTrigger : public Trigger
+{
+public:
+    McRagnarosRangedSpacingTrigger(PlayerbotAI* botAI)
+        : Trigger(botAI, "mc ragnaros ranged spacing", MoltenCoreHelpers::RAGNAROS_SPACING_CHECK_MS) {}
+    bool IsActive() override;
+};
+
+// A tank while the Sons of Flame are up
+class McRagnarosSonsPickupTrigger : public Trigger
+{
+public:
+    McRagnarosSonsPickupTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc ragnaros sons pickup") {}
+    bool IsActive() override;
+};
+
+// A healer off the ramp, or a healer or ranged mana user near a Son of Flame, while Ragnaros is submerged
+class McRagnarosSubmergeSpacingTrigger : public Trigger
+{
+public:
+    McRagnarosSubmergeSpacingTrigger(PlayerbotAI* botAI)
+        : Trigger(botAI, "mc ragnaros submerge spacing", MoltenCoreHelpers::RAGNAROS_SUBMERGE_CHECK_MS) {}
+    bool IsActive() override;
+};
+
+// The main tank holding Ragnaros in melee
+class McRagnarosWallSpotTrigger : public Trigger
+{
+public:
+    McRagnarosWallSpotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc ragnaros wall spot") {}
     bool IsActive() override;
 };
 

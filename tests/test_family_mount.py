@@ -332,6 +332,8 @@ class BridgeFamilyMountWiring(unittest.IsolatedAsyncioTestCase):
             _crossings_open=lambda: None,
             _crossings_held=dict,
             _job_mail_commands=lambda *args: {},
+            _fetch_spots=lambda *args: {},
+            FLIGHT_READ_SECONDS=0,
             _job_leveling=lambda *args: None,
             _keep_class_plan=lambda *args: None,
         ):
@@ -371,6 +373,8 @@ class BridgeFamilyMountWiring(unittest.IsolatedAsyncioTestCase):
             _crossings_open=lambda: None,
             _crossings_held=dict,
             _job_mail_commands=lambda *args: {},
+            _fetch_spots=lambda *args: {},
+            FLIGHT_READ_SECONDS=0,
             _job_leveling=lambda *args: None,
             _keep_class_plan=lambda *args: None,
         ):

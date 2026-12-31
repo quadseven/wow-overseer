@@ -228,6 +228,24 @@ class DueTest(unittest.TestCase):
             self.run_due(issues, decrees), [(REPO, 9, "b"), (REPO, 3, "a")]
         )
 
+    def test_a_candidate_build_goes_before_every_older_ticket(self):
+        ws, db = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+        world = f'world: {{image: {{candidate: {{worldserver: "{ws}", dbimport: "{db}"}}}}}}\n'
+        issues = [
+            issue(3, "Proof: decree a", "2026-01-01"),
+            issue(5, "Proof: decree c", "2026-01-02"),
+            issue(9, "Proof: decree b", "2026-01-03"),
+        ]
+        decrees = {
+            "a": decree("a", 3),
+            "c": decree("c", 5) + "world: {image: follow-dev}\n",
+            "b": decree("b", 9) + world,
+        }
+        self.assertEqual(
+            self.run_due(issues, decrees),
+            [(REPO, 9, "b"), (REPO, 3, "a"), (REPO, 5, "c")],
+        )
+
     def test_proof_regex_needs_whole_line(self):
         self.assertEqual(due.proof_decree("see Proof: decree a and more"), "")
         self.assertEqual(due.proof_decree("x\n  Proof: decree a-b\n"), "a-b")
@@ -331,6 +349,21 @@ class SubmitDueTest(unittest.TestCase):
             f"skipped {REPO}#1 alpha: no control image set resolves", self.out
         )
         self.assertNotIn(("alpha", False), self.calls)
+
+    def test_each_decree_is_tried_with_the_default_branchs_anchors(self):
+        seen = []
+
+        def fn(path, opts):
+            beside = pathlib.Path(path).with_name("anchors.yaml")
+            seen.append(beside.read_text(encoding="utf-8") if beside.exists() else None)
+
+        self.run_due(1, fn)
+        self.assertEqual(seen, [None, None])
+        self.assertIn("using this tree's", self.out[0])
+        seen.clear()
+        self.gh.decrees["anchors"] = "anchors: {}\n"
+        self.run_due(1, fn)
+        self.assertEqual(seen, ["anchors: {}\n", "anchors: {}\n"])
 
     def test_failed_submit_is_skipped_too(self):
         done, skipped = self.run_due(1, self.fake_submit(fail_real={"alpha"}))

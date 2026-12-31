@@ -542,6 +542,24 @@ class QueueTest(Base):
         self.assertFalse(self.suspended("999999-c1"))
         self.assertTrue(self.suspended("888888-c1"))
 
+    def test_a_candidate_starts_before_an_older_job_and_stops_no_running_one(self):
+        self.c.objs[("resourcequotas", "wow-ephemeral", "wow-ephemeral")]["status"][
+            "hard"
+        ]["requests.cpu"] = "1500m"
+        self.add("999999-c1", "control", age=500)
+        self.add("888888-c1", "control", age=50)
+        jobs = {j["metadata"]["name"]: j for j in self.c.of("jobs")}
+        jobs["eph-888888-c1"]["metadata"]["labels"]["eph/first"] = "1"
+        self.tick()
+        self.assertFalse(self.suspended("888888-c1"))
+        self.assertTrue(self.suspended("999999-c1"))
+        self.add("777777-c1", "control", age=20)
+        jobs = {j["metadata"]["name"]: j for j in self.c.of("jobs")}
+        jobs["eph-777777-c1"]["metadata"]["labels"]["eph/first"] = "1"
+        self.tick()
+        self.assertFalse(self.suspended("888888-c1"))
+        self.assertTrue(self.suspended("777777-c1"))
+
     def test_small_job_backfills_past_a_waiting_big_one(self):
         self.c.objs[("resourcequotas", "wow-ephemeral", "wow-ephemeral")]["status"][
             "hard"

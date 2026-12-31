@@ -64,6 +64,10 @@ from dataclasses import dataclass
 
 TABLE = "overseer_operator_hold"
 
+# The source of the hold the bridge itself makes for a head's class quest trip
+# (headtrip.KIND, #4431). No row of the table carries it.
+TRIP_SOURCE = "head_class_trip"
+
 # The family value that holds every family.
 EVERY_FAMILY = "*"
 
@@ -168,9 +172,11 @@ def held(holds: dict, family: str, writer: str = ""):
 def line(writer: str, who: str, hold: Hold) -> str:
     """The one line a held writer says."""
     until = "until %s UTC" % hold.expires_at if hold.expires_at else "until cleared"
-    return "%s: %s held by operator: %s (%s; it writes nothing)" % (
+    by = "" if hold.source == TRIP_SOURCE else " by operator"
+    return "%s: %s held%s: %s (%s; it writes nothing)" % (
         writer,
         who,
+        by,
         hold.reason or "no reason given",
         until,
     )

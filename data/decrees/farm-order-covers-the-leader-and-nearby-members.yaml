@@ -13,6 +13,8 @@
 # Each covered member starts with a Mining Pick, and a precondition checks one is held, so a missing
 # pick cannot hide the covered-member path.
 # Fix: wow-overseer pull 2480, judged on a main that also carries pull 3606 (gathering tools).
+# Run again once the seed holds the farming family (docs/EPHEMERAL.md): before it the family's own campaign
+# queue sent it to a town for its next dungeon, so an earlier verdict does not judge the fix.
 decree: v1
 id: farm-order-covers-the-leader-and-nearby-members
 proves:

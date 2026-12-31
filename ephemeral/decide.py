@@ -10,6 +10,7 @@ import re
 from math import comb
 
 from . import batchstore
+from .candidate import HEADLINE
 
 OUTCOMES = (
     "proven", "disproven", "non-discriminating", "pass-uncontrolled",
@@ -189,6 +190,8 @@ def render_comment(rec, decision, res, decree_repo, decree_commit, entry):
     sid = rec["decree_id"]
     lines = [
         marker(sid, rec["decree_sha256"]),
+        *([f"**{HEADLINE}.** This server build was not live; nothing here ticks a box.", ""]
+          if rec.get("candidate") else []),
         f"Ephemeral world result: **{decision['outcome']}** ({decision['reason']}).",
         "",
         f"Criterion: {entry.get('criterion', '')}",

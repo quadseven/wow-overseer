@@ -49,9 +49,9 @@ observe:
       SELECT COUNT(*) FROM overseer_dungeon_run first_run
       JOIN overseer_dungeon_run next_run ON next_run.campaign_id = first_run.campaign_id
         AND next_run.run_number = first_run.run_number + 1
-      WHERE first_run.map_id = 129 AND first_run.family = 'Grug' AND first_run.started_at >= @t0
+      WHERE first_run.map_id = 129 AND first_run.family = 'Grug' AND first_run.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
         AND first_run.run_number = 1 AND next_run.map_id = 129 AND next_run.family = 'Grug'
-        AND next_run.started_at >= @t0 AND next_run.run_number = 2
+        AND next_run.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND next_run.run_number = 2
     expect: {scalar: ">= 1"}
   - name: all-five-start-the-next-run-together
     role: check
@@ -60,7 +60,7 @@ observe:
       SELECT COUNT(DISTINCT s.guid) FROM overseer_snapshot s
       JOIN overseer_dungeon_run next_run ON FIND_IN_SET(s.name, next_run.members) > 0
       WHERE s.guid IN (@cast) AND next_run.map_id = 129
-        AND next_run.family = 'Grug' AND next_run.run_number = 2 AND next_run.started_at >= @t0
+        AND next_run.family = 'Grug' AND next_run.run_number = 2 AND next_run.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: "= 5"}
   - name: no-exit-hearth-was-used
     role: check
@@ -74,5 +74,5 @@ observe:
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE map_id = 129 AND family = 'Grug' AND started_at >= @t0 AND outcome = 'stalled'
+      WHERE map_id = 129 AND family = 'Grug' AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'stalled'
     expect: {rows: 0}

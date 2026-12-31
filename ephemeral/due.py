@@ -15,7 +15,7 @@ import tempfile
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from . import batchstore
+from . import anchors as anchors_mod, batchstore, candidate
 from .miniyaml import YamlError, loads
 
 LABEL_WAITING = "awaiting-live-check"
@@ -43,9 +43,11 @@ def proves_issue(decree, repo, n, default_repo=None):
 
 def fetch_decree_text(gh, repo, decree_id):
     """The decree's text on the default branch, or None when absent or unreadable."""
-    doc = gh.api(
-        f"repos/{repo}/contents/data/decrees/{decree_id}.yaml?ref=main", missing_ok=True
-    )
+    return _fetch_text(gh, repo, f"{decree_id}.yaml")
+
+
+def _fetch_text(gh, repo, name):
+    doc = gh.api(f"repos/{repo}/contents/data/decrees/{name}?ref=main", missing_ok=True)
     if not doc or doc.get("encoding") != "base64":
         return None
     try:
@@ -79,7 +81,11 @@ def _issue_labels(issue):
 
 
 def due(gh, cfg, repos=None):
-    """[(repo, issue number, decree id)] oldest issue first."""
+    """[(repo, issue number, decree id)]: a trial of a candidate build, then oldest issue first.
+
+    A candidate is tried because a roll is near; behind the older tickets its turn
+    would come when the realm already runs that build and submit refuses it.
+    """
     out = []
     if repos is None:
         repos = (
@@ -117,9 +123,11 @@ def due(gh, cfg, repos=None):
             except YamlError:
                 continue
             if proves_issue(decree, repo, it["number"], default_repo=cfg.decree_repo):
-                out.append((it.get("created_at", ""), repo, it["number"], did))
+                world = decree.get("world")
+                later = not (isinstance(world, dict) and candidate.named(world))
+                out.append((later, it.get("created_at", ""), repo, it["number"], did))
     out.sort()
-    return [(repo, number, did) for _, repo, number, did in out]
+    return [(repo, number, did) for _, _, repo, number, did in out]
 
 
 def _undecided_batch(results_dir):
@@ -191,6 +199,13 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print, clock=None):
     if second and not due_list:
         out(f"due: no due ticket carries the {second} label, nothing sent")
         return submitted, skipped
+    try:
+        anchors_text = _fetch_text(gh, cfg.decree_repo, anchors_mod.FILE_NAME)
+    except (*errors, ValueError) as exc:
+        out(f"due: GitHub could not be read, nothing sent: {exc}")
+        return submitted, skipped
+    if anchors_text is None:
+        out("due: anchors.yaml is unreadable on the default branch, using this tree's")
     args = dict(opts, control="auto")
     dry = bool(args.get("dry_run"))
     for repo, n, did in due_list:
@@ -213,6 +228,10 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print, clock=None):
             with tempfile.TemporaryDirectory() as tmp:
                 path = pathlib.Path(tmp) / f"{did}.yaml"
                 path.write_text(text, encoding="utf-8")
+                if anchors_text is not None:
+                    path.with_name(anchors_mod.FILE_NAME).write_text(
+                        anchors_text, encoding="utf-8"
+                    )
                 submit_fn(path, dict(args, dry_run=True))
                 # The dry run took time; a racing submit may have landed meanwhile.
                 if batchstore.has_active_submission(

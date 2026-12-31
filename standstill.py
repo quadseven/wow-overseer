@@ -122,6 +122,27 @@ def walking(anchors, members) -> frozenset:
     return frozenset(out)
 
 
+# Faster than any mount on the ground (14 yards a second) and slower than any
+# flight path (about 30); a port covers more than the upper bound.
+FLIGHT_SPEED = 20.0
+PORT_SPEED = 80.0
+
+
+def flying(before, after, over: float = FLIGHT_SPEED) -> set:
+    """Names that moved at a flight's speed (faster than `over`) between two
+    readings, each name -> (map, x, y, seconds on the realm's clock). A name in one reading only, on
+    another map, or with no time between the two is not named."""
+    out = set()
+    for name, (map_id, x, y, at) in (after or {}).items():
+        old = (before or {}).get(name)
+        if old is None or old[0] != map_id or at <= old[3]:
+            continue
+        speed = math.hypot(x - old[1], y - old[2]) / (at - old[3])
+        if over < speed < PORT_SPEED:
+            out.add(name)
+    return out
+
+
 def _same_spot(anchor: Anchor, here) -> bool:
     map_id, x, y, level = here
     return (

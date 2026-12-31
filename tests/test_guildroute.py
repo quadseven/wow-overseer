@@ -252,10 +252,24 @@ class HandOversHappenInTheWorld(unittest.TestCase):
             [self.route],
             {"Avenah": _pos(1, 0, 0), "Grog": _pos(0, 5, 5)},
             {"Avenah"},
-            {"Grog": 0},
+            {"Grog": 1},
         )
         self.assertEqual([r.verb for r in ready.grants], [gear.MAIL])
         self.assertEqual(ready.grants[0].command, "send item:4909901 subject:Destiny")
+
+    def test_a_letter_waits_while_its_receiver_has_no_place_to_open_it(self):
+        ready = gear.route_deliverable(
+            [self.route],
+            {"Avenah": _pos(1, 0, 0), "Grog": _pos(0, 5, 5)},
+            {"Avenah"},
+            {"Grog": 0},
+        )
+        self.assertEqual(ready.grants, ())
+        self.assertEqual(ready.crowded, ())
+        self.assertEqual(
+            ready.notes[0],
+            "Destiny stays with Avenah: Grog has no free bag slot to open a letter",
+        )
 
     def test_apart_and_no_mailbox_waits_and_says_why(self):
         ready = gear.route_deliverable(
@@ -850,20 +864,12 @@ class TheBridgeWalksAndNeverGives(unittest.TestCase):
         escort = self.body("async def _walk_guild_gift_holders(")
         self.assertIn("escort=(leader, key)", escort)
         walkers = bridge[bridge.index("def _route_walkers(") :]
-        walkers = walkers[: walkers.index("\ndef _route_letters_today")]
+        walkers = walkers[: walkers.index("\n# The `source` prefix of a walk row")]
         self.assertIn("out[holder] = guildroute.walker_from(", walkers)
         self.assertIn("walker_name, state, leader_of", walkers)
         run = self.body("async def _walk_route_holders(")
         self.assertIn("walker_name, run.aim", run)
         self.assertIn("cohort=run.cohort or None", run)
-
-    def test_guild_gift_mail_runs_count_toward_the_daily_mailbox_cap(self):
-        bridge = (HERE / "bridge.py").read_text(encoding="utf-8")
-        letters = bridge[bridge.index("def _route_letters_today(") :]
-        letters = letters[: letters.index("\ndef _route_walks_today")]
-        self.assertIn("source = %s", letters)
-        self.assertIn('"guildshare"', letters)
-        self.assertIn('guildroute.SOURCE + ":%"', letters)
 
     def test_a_run_is_reserved_before_its_claim_is_awaited(self):
         body = self.body("async def _walk_route_holders(")

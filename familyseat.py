@@ -167,6 +167,7 @@ def lendable(
     guard: bool = True,
     holds: dict | None = None,
     crafting=(),
+    next_raids=(),
 ) -> set:
     """The family members who may take a guild run's tank or healer seat now:
     every member of an idle family but its head (the family key is the head's
@@ -187,13 +188,16 @@ def lendable(
 
     A CRAFTER IN AN OPEN CRAFT WINDOW (`crafting`, the bridge's protected
     crafters, #2369) is lent to nobody until the window ends; the rest of
-    its family lends as before."""
+    its family lends as before.
+
+    A FAMILY WHOSE RAID IS NEXT (`next_raids`, raidnext.holding, #2571) lends
+    nobody: the raid would wait for the member to come back."""
     idle = idle_families(roster, inside_names, in_runs)
     busy_campaign = set(campaigns or ()) if guard else set()
     crafting_now = set(crafting or ())
     out = set()
     for family, members in _families(roster).items():
-        if not family or family not in idle:
+        if not family or family not in idle or family in set(next_raids or ()):
             continue
         if operatorhold.held(holds, family, "lending") is not None:
             continue
