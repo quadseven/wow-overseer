@@ -30266,8 +30266,9 @@ class Bridge(discord.Client):
         moving, own = 0, not guildjobs.is_recall_row(row.command)
         walk = await asyncio.to_thread(_own_walk_open, step.holder) if own else {}
         if walk:
-            log.info("guild jobs: no hearth for %s in this pass: walk row %d has it (%s)",
-                     step.holder, walk["id"], walk["command"])
+            # The way out looks every minute: said once for each walk.
+            _log_changed("guild jobs", ["no hearth for %s while walk row %d has it (%s)" % (
+                step.holder, walk["id"], walk["command"])], (step.holder, walk["id"]))
             return False
         for attempt in range(1, guildjobs.RECALL_ATTEMPTS + 1):
             row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)

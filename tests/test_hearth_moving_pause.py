@@ -88,6 +88,13 @@ class AWalkOfOursHasTheMember(unittest.TestCase):
     def test_no_hearth_is_asked_while_it_is_open(self):
         self.assertEqual((False, 0), asked([HOME], walk=self.WALK))
 
+    def test_the_line_is_said_once_for_each_walk(self):
+        with self.assertLogs(bridge.log, "INFO") as said:
+            for row_id in (71, 71, 71, 72):
+                asked([HOME], walk={**self.WALK, "id": row_id})
+        lines = [m for m in said.output if "no hearth for Pebble" in m]
+        self.assertEqual(2, len(lines))
+
     def test_a_stranded_knights_recall_is_asked_all_the_same(self):
         self.assertEqual((True, 1), asked([HOME], "recall", walk=self.WALK))
 
