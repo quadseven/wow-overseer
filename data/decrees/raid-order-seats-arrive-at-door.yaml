@@ -15,6 +15,8 @@
 # inside is not asserted. What is proven by rows: a summon row is applied for a seated raider and no summon was
 # refused, and at the end of the window every seated raider is inside Molten Core or within 40 yards of the outside-world entrance.
 # Fix: wow-overseer pull 902 (summoner waits on call at the stone).
+# Each family stands in a group of its own. Until wow-overseer pull 4967 the seed step gave both groups
+# one number and the world never started, so the batches before that change say nothing about these checks.
 # The door is the raid module's own: on map 0 in Blackrock Mountain, staged at the way-out landing
 # of areatrigger_teleport 2890 (anchor moltencore-raid-staging). No instance is arranged.
 decree: v1

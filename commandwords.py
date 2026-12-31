@@ -293,6 +293,7 @@ _BY_HEAD = {
     "walk-to-trainer": _trainer,
     "use-item-on": _use_on,
     "fly-eye": _needs("quest", "Fly the Eye of Acherus for ", _quest),
+    "talk": _needs("quest", "Hear out the creature of ", _quest),
     "hunt-spawn": _hunt,
     "bg-queue": _bg_queue,
 }

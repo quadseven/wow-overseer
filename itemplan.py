@@ -105,6 +105,7 @@ import guildshare
 import lootpolicy
 import raidsupply
 import raidteams
+import restsupply
 
 log = logging.getLogger("wow-overseer.itemplan")
 
@@ -248,6 +249,7 @@ LIST_AT_VENDOR_QUOTE = "vendor quote"  # an AUCTION decision's `target` with no 
 FAILED_LISTINGS_BEFORE_VENDOR = 2  # listings that came back unsold before a vendor
 DE_VENDOR_CEILING = 50_000  # copper: dearer gear than this is sold, not broken down
 FOOD_STACKS_KEPT = 3  # carried food and drink stacks kept per member
+DRINK_UNITS_HELD = restsupply.STACK  # drink a mana user keeps whatever its bags lack
 GUILD_TAB_MATERIALS = guildbank.TABS[0].tab_id
 GUILD_TAB_GEAR = guildbank.TABS[1].tab_id
 GUILD_TAB_RAID = guildbank.TABS[2].tab_id
@@ -262,6 +264,10 @@ GEM_GUILD_RESERVE = lootpolicy.GEM_GUILD_RESERVE
 ESSENCE_GUILD_RESERVE = lootpolicy.ESSENCE_GUILD_RESERVE
 CLASSIC_ESSENCE_ENTRIES = lootpolicy.CLASSIC_ESSENCE_ENTRIES
 FIRE_PLAN_ENTRIES = lootpolicy.FIRE_PLAN_ENTRIES
+DEMONIC_RUNE = lootpolicy.DEMONIC_RUNE
+DARK_RUNE = lootpolicy.DARK_RUNE
+MANA_RUNES = lootpolicy.MANA_RUNES
+ZERO_MANA_CLASSES = lootpolicy.ZERO_MANA_CLASSES
 guild_reserve_for_entry = lootpolicy.guild_reserve_for_entry
 
 TRADE_OF_SKILL = {v: k for k, v in guildshare.SKILL_LINES.items()}
@@ -404,6 +410,8 @@ class Stack:
     # item_template.startquest and item_template.lockid; None is unread (#3731).
     start_quest: int | None = None
     lock_id: int | None = None
+    # item_template.spellcategory_1: what is eaten or drunk; None is unread.
+    spell_category: int | None = None
     # item_instance.guid, so the guild loot policy can be asked about this very
     # copy (0 when the row carried none).
     guid: int = 0
@@ -837,6 +845,7 @@ def _destroy_allowed(stack: Stack, ctx: Context) -> bool:
         and stack.bind in (BIND_NONE, BIND_EQUIP, BIND_USE, BIND_PICKUP)
         and stack.item_class
         not in (C_QUEST, C_KEY, C_CONTAINER, C_RECIPE, C_GEM, C_TRADE, C_REAGENT)
+        and stack.entry not in MANA_RUNES
         and not stack.name.startswith("Libram of ")
     )
     # The flag is asked only here. A price, a vendor value, or any other
@@ -1387,7 +1396,129 @@ def _rule_class_reagent(w: _World, s: Stack, me: Member):
     ]
 
 
+# Classes with a mana bar (carry one stack of each mana rune for raid night; #3731).
+_MANA_USER_CLASSES = frozenset({PALADIN, HUNTER, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID})
+
+
+def _mana_rune_vendor_safe(w: _World, s: Stack, me: Member) -> bool:
+    """Fail-closed vendor safety gate for mana runes under BAG_FLOOR (#3731)."""
+    if not (s.carried and s.sell > 0 and s.quality <= 2):
+        return False
+    if s.start_quest != 0 or s.quest_needed is True:
+        return False
+    fire, fire_known = _raid_fire(w, s)
+    if not fire_known or fire:
+        return False
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return False
+    if w.ctx.free_slots_read is not None and me.name not in w.ctx.free_slots_read:
+        return False
+    if w.free_now.get(me.name, BAG_FLOOR) >= BAG_FLOOR:
+        return False
+    return (
+        w.ctx.loot_route is None or w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    )
+
+
+def _dark_rune_overflow_options(w: _World, s: Stack, me: Member) -> list:
+    """Tradable Dark Rune routes: family mana user, Raid Supplies tab, personal
+    bank, and vendor only when under BAG_FLOOR with no room anywhere (#3731)."""
+    out = []
+    if not w.ctx.seat_mode:
+        takers = [
+            sib for sib in w.siblings(s.holder) if sib.class_id in _MANA_USER_CLASSES
+        ]
+        if takers:
+            taker = max(takers, key=lambda m: (w.free_now.get(m.name, 0), m.name))
+            out.append(
+                _opt(
+                    GIVE,
+                    RAID_NIGHT,
+                    "raid mana rune for family mana user %s" % taker.name,
+                    "R6",
+                    target=taker.name,
+                )
+            )
+    out.append(
+        _opt(
+            GUILD_BANK,
+            RAID_NIGHT,
+            "raid mana rune for the Raid Supplies tab",
+            "R6",
+            target="Raid Supplies",
+            tab=GUILD_TAB_RAID,
+        )
+    )
+    out.append(
+        _opt(
+            BANK_PERSONAL,
+            RAID_NIGHT,
+            "raid mana rune, tab full",
+            "R6",
+        )
+    )
+    if _mana_rune_vendor_safe(w, s, me) and _holder_under_floor_with_full_banks(w, me):
+        out.append(
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "raid mana rune: under bag floor with no room anywhere",
+                "R6",
+            )
+        )
+    return out
+
+
+def _rule_mana_rune(w: _World, s: Stack, me: Member):
+    """Dark Rune and Demonic Rune routing (#3731): mana users carry one stack
+    of each; Warriors/Rogues/DKs may sell bound Demonic Rune under BAG_FLOOR;
+    tradable Dark Rune goes to a caster/Raid Supplies/bank and sells under
+    BAG_FLOOR only when no room exists anywhere."""
+    if s.entry not in MANA_RUNES:
+        return None
+    out = []
+    if me.class_id in _MANA_USER_CLASSES:
+        out.append(
+            _opt(
+                KEEP_CARRY,
+                RAID_NIGHT,
+                "raid mana rune for healer or mana user",
+                "R6",
+                cap_group=("manarune", s.holder, s.entry, 1),
+                carry_forced=True,
+            )
+        )
+    if s.entry == DARK_RUNE and s.tradable:
+        return out + _dark_rune_overflow_options(w, s, me)
+    if (
+        s.entry == DEMONIC_RUNE
+        and me.class_id in ZERO_MANA_CLASSES
+        and _mana_rune_vendor_safe(w, s, me)
+    ):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "bound Demonic Rune on zero-mana class under bag floor",
+                "R6",
+            )
+        ]
+    out.append(
+        _opt(
+            BANK_PERSONAL,
+            RAID_NIGHT,
+            "soulbound raid mana rune: banked",
+            "R6",
+        )
+    )
+    return out
+
+
 def _rule_raid(w: _World, s: Stack, me: Member):
+    mana_rune = _rule_mana_rune(w, s, me)
+    if mana_rune is not None:
+        return mana_rune
     kind = raid_entries().get(s.entry)
     fire, fire_known = _raid_fire(w, s)
     if not fire_known and s.gear:
@@ -1493,6 +1624,30 @@ def _rule_spell_made(w: _World, s: Stack, me: Member):
     return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
 
 
+def _held_drink(w: _World, s: Stack, me: Member) -> bool:
+    """Whether this is one of the stacks that make up the DRINK_UNITS_HELD a
+    mana user keeps to rest between pulls: the best drink its level may use
+    first, then the biggest stack."""
+
+    def drink(o: Stack) -> bool:
+        return (
+            o.holder == s.holder
+            and o.carried
+            and _food(o)
+            and o.spell_category == restsupply.DRINK_CATEGORY
+            and o.req_level <= me.level
+        )
+
+    if me.class_id not in restsupply.MANA_CLASS_IDS or not drink(s):
+        return False
+
+    def rank(o: Stack) -> tuple:
+        return (-o.req_level, -o.count, o.entry, o.index)
+
+    ahead = sum(o.count for o in w.stacks if drink(o) and rank(o) < rank(s))
+    return ahead < DRINK_UNITS_HELD
+
+
 def _rule_consumable(w: _World, s: Stack, me: Member):
     if s.item_class != C_CONSUMABLE:
         return None
@@ -1506,6 +1661,9 @@ def _rule_consumable(w: _World, s: Stack, me: Member):
                 carry_forced=True,
             )
         ]
+    if _held_drink(w, s, me):
+        why = "drink for the rest between pulls"
+        return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
     if _food(s):
         out = [
             _opt(
@@ -2325,23 +2483,48 @@ def _seat_lockbox_options(w: _World, s: Stack, me: Member) -> list:
     ]
 
 
+def _family_lockbox_options(w: _World, s: Stack, me: Member) -> list:
+    """Head-family lockbox routing: rogue keeps own, sibling rogue gets GIVE,
+    or a family with no rogue sells under BAG_FLOOR (#3731)."""
+    if me.class_id == ROGUE:
+        return [
+            _opt(
+                KEEP_CARRY,
+                SURPLUS,
+                "family rogue opens its own lockbox",
+                "R7",
+                carry_forced=True,
+            )
+        ]
+    for m in w.members.values():
+        if m.class_id == ROGUE and m.family == me.family and m.name != s.holder:
+            return [
+                _opt(
+                    GIVE,
+                    SURPLUS,
+                    "%s is the family rogue" % m.name,
+                    "R7",
+                    target=m.name,
+                )
+            ]
+    if _seat_lockbox_vendor_allowed(w, s, me):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "no rogue in family; lockbox under bag floor",
+                "R11",
+            )
+        ]
+    return []
+
+
 def _rule_misc(w: _World, s: Stack, me: Member):
     if w.ctx.seat_mode and _is_lockbox(s):
         return _seat_lockbox_options(w, s, me)
     out = []
     if _is_lockbox(s):
-        for m in w.members.values():
-            if m.class_id == ROGUE and m.family == me.family and m.name != s.holder:
-                out.append(
-                    _opt(
-                        GIVE,
-                        SURPLUS,
-                        "%s is the family rogue" % m.name,
-                        "R7",
-                        target=m.name,
-                    )
-                )
-                break
+        out += _family_lockbox_options(w, s, me)
     out += _market_options(w, s, "R11")
     out += _vendor_options(s, "R11", "vendor goods, nobody needs it")
     if not out:

@@ -63,6 +63,7 @@ class Compiler:
         self.plan = SeedPlan()
         self.positions = {}  # guid -> (map, zone, x, y, z, o)
         self.instances = {}  # alias -> (id, map)
+        self._group_guid = None
         self._item_guid = None
         self._freed = {}
         self._granted = {}
@@ -172,13 +173,15 @@ class Compiler:
             if kind == "instance":
                 self._instance(spec, by_entry)
         for kind, spec in arrange:
-            if kind == "group":
-                self._group(spec, by_entry)
-            elif kind == "creature":
+            if kind == "creature":
                 self._creature_dead(spec)
             elif kind == "raid_seats":
                 self._raid_seats(spec, by_entry)
         self._cast_rows(cast, by_entry)
+        # After the cast: a group's kind depends on where its members stand.
+        for kind, spec in arrange:
+            if kind == "group":
+                self._group(spec, by_entry)
         self._roster_logins(cast, by_entry)
         return self.plan
 
@@ -200,6 +203,11 @@ class Compiler:
                     self.plan.statements.append(self.b.roster_login(m.name))
                     self.plan.notes.append(
                         f"{m.name} is not on the roster: added as a family of one so it logs in"
+                    )
+                    self.plan.statements.append(self.b.login_hold(m.name))
+                    self.plan.notes.append(
+                        f"{m.name} is held from the family passes (campaign queue, council, "
+                        "activity, level route): live it is in no family"
                     )
                 elif not enabled:
                     raise SeedError(
@@ -334,15 +342,27 @@ class Compiler:
             )
         if len(members) > _MAX_RAID:
             raise SeedError("a group holds at most 40")
-        gid = self.r.max_group_guid() + 1
+        # The plan is applied only once it is whole, so the database names the
+        # same highest number for every group: read it once and count on.
+        if self._group_guid is None:
+            self._group_guid = self.r.max_group_guid()
+        self._group_guid += 1
+        gid = self._group_guid
         guids = [m.guid for m in members]
+        # The core sends a character who logs in inside a raid without a raid
+        # group back out, so a small group there is written as a raid too.
+        in_raid = any(
+            self.positions[guid][0] in gamedata.RAID_MAPS
+            for guid in guids
+            if guid in self.positions
+        )
         s = self.plan.statements
         s.append(self.b.delete("group_member", {"memberGuid": guids}))
         s.append(
             self.b.insert(
                 "groups",
                 {"guid": gid, "leaderGuid": leader[0].guid, "lootMethod": 3, "looterGuid": 0, "lootThreshold": 2,
-                 **{f"icon{n}": 0 for n in range(1, 9)}, "groupType": 2 if len(members) > 5 else 0,
+                 **{f"icon{n}": 0 for n in range(1, 9)}, "groupType": 2 if in_raid or len(members) > 5 else 0,
                  "difficulty": 0, "raidDifficulty": 0, "masterLooterGuid": 0},
             )
         )  # fmt: skip
@@ -367,7 +387,7 @@ class Compiler:
             for entry, resolved in zip(self.decree["cast"], by_entry, strict=True)
         }
         seats = [
-            (member.name, seat["role"])
+            (member.name, seat)
             for seat in spec["seats"]
             for member in members[seat["who"]]
         ]
@@ -378,12 +398,12 @@ class Compiler:
         table = "overseer_raid_seat"
         scope = {"family": spec["family"], "keyword": spec["keyword"]}
         self.plan.statements.append(self.b.delete(table, scope))
-        for index, (name, role) in enumerate(seats):
-            self.plan.statements.append(
-                self.b.insert(
-                    table, {**scope, "name": name, "subgroup": index // 5, "role": role}
-                )
-            )
+        for index, (name, seat) in enumerate(seats):
+            row = {**scope, "name": name, "subgroup": index // 5, "role": seat["role"]}
+            # The module marks the lineup's off tanks from this word.
+            if "duty" in seat:
+                row["duty"] = seat["duty"]
+            self.plan.statements.append(self.b.insert(table, row))
 
     def _creature_dead(self, spec):
         if spec["in"] not in self.instances:
@@ -421,6 +441,8 @@ class Compiler:
         return 0
 
     def _member(self, m, s, at, corpse, home):
+        if at is not None:
+            self.positions[m.guid] = at
         cols = self._character_columns(m, s, at)
         if cols:
             self.plan.statements.append(

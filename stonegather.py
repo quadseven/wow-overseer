@@ -19,6 +19,7 @@ cheat and no command.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -34,6 +35,9 @@ CYCLE_SECONDS = 10.0
 
 # The module walks both clickers the last yards to the stone from this far.
 AT_STONE_YARDS = 35.0
+# The portal opens at the summoner, and the second click is measured from it by
+# the usual reach of an object, about this far.
+SIDE_BY_SIDE_YARDS = 5.0
 # A seat nearer than this to the stone walks to the door by itself, and a second
 # summon would only pull it back from the door to the stone.
 NEAR_YARDS = 400.0
@@ -73,6 +77,9 @@ FAMILY_STONE_MAX_YARDS = 200.0
 # (spirerun.with_reach), and one of them needs up to 20 minutes for its walk.
 PAIR_WAIT_SECONDS = 3600.0
 PAIR_WAITS = {raidrun.UPPER_SPIRE: 2400.0}
+# A pass comes about once a minute, and a refusal before the first step was a
+# minute lost (#2571): after one, so many more are asked than are missing.
+SPARE_WALKERS = 2
 # One seat is asked for again after this long.
 ASK_AGAIN_SECONDS = 60.0
 # So many stand at the stone before the leader is summoned, while others can still
@@ -138,6 +145,7 @@ class Seat:
     head: bool = False
     family: bool = False
     group: int = 0  # the guid that leads its group, 0 for none
+    flying: bool = False  # on a flight path: the module refuses it every walk
 
 
 @dataclass(frozen=True)
@@ -211,7 +219,9 @@ def is_stone_walk(command) -> bool:
 
 
 def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
-    """The seats that can click the stone now, the nearest first. The leader is
+    """The seats that can click the stone now, the nearest first. When the first
+    two stand further apart than SIDE_BY_SIDE_YARDS, as on two sides of a large
+    stone, the two nearest to each other come before the rest. The leader is
     summoned and never clicks; non-head family seats may click only when
     `allow_family` is true (the module carries STONE_STANDER_FACT)."""
     there = [
@@ -222,7 +232,12 @@ def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
         and (allow_family or not s.family)
         and yards(s, stone) <= AT_STONE_YARDS
     ]
-    return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
+    there.sort(key=lambda s: (yards(s, stone), s.name))
+    if len(there) > 2 and yards(there[0], there[1]) > SIDE_BY_SIDE_YARDS:
+        # Of equal pairs the first one stands nearest to the stone.
+        two = min(itertools.combinations(there, 2), key=lambda pair: yards(*pair))
+        there = [*two, *(s for s in there if s not in two)]
+    return tuple(s.name for s in there)
 
 
 def walk_busy(detail) -> bool:
@@ -274,10 +289,23 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
     return (
         free
         and seat.alive
+        and not seat.flying
         and not seat.in_combat
         and rested
         and yards(seat, stone) < math.inf
     )
+
+
+def gave_up(walk: Walk) -> bool:
+    """Whether a seat's last walk to the stone ended on the road, not in a
+    refusal before its first step, and the seat still rests from it."""
+    return not (walk.open or walk.no_try) and walk.age < WALK_REST_SECONDS
+
+
+def _refused_lately(seats, walks: dict) -> bool:
+    """Whether one of `seats` was refused its walk within the refusal's rest."""
+    asked = [walks[s.name] for s in seats if s.name in walks]
+    return any(w.retryable_refusal and w.age < WALK_REFUSAL_REST_SECONDS for w in asked)
 
 
 def pair(
@@ -287,7 +315,8 @@ def pair(
 
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
     `waited` is how long the order has waited for the pair, `limit` the longest
-    it does (pair_wait).
+    it does (pair_wait). After a refusal before the first step SPARE_WALKERS
+    more are asked than are missing.
     """
     there = clickers(seats, stone)
     if len(there) >= 2:
@@ -305,6 +334,8 @@ def pair(
         and walks[s.name].age < WALK_SECONDS
     ]
     want = 2 - len(there) - len(coming)
+    if want > 0 and _refused_lately(seats, walks):
+        want += SPARE_WALKERS
     near = sorted(
         (s for s in seats if s.name not in there and _may_walk(s, stone, walks)),
         key=lambda s: (yards(s, stone), s.name),

@@ -49,6 +49,10 @@ BRIDGE_DEPLOYMENT = (
 BRIDGE_CONTAINER = "overseer"
 # What fills {{BRIDGE_IMAGE}} on a bridge-off run, where the container is then removed.
 BRIDGE_OFF_IMAGE = "bridge-off.invalid/not-run@sha256:" + "0" * 64
+# How the refusals start that only a changed file mends; `submit --due` ends as
+# failed on them.
+LINT_REFUSAL = "decree does not lint: "
+UNREADABLE_REFUSAL = "decree or anchors unreadable: "
 CM_LIMIT_BYTES = 900 * 1024
 _TOKEN = re.compile(r"\{\{([A-Z_]+)\}\}")
 _DURATION = re.compile(r"^(\d+)([smh])$")
@@ -310,19 +314,18 @@ def _load_decree(decree_path, args):
     raw = pathlib.Path(decree_path).read_bytes()
     try:
         decree = loads(raw.decode("utf-8"))
-        anchors_doc = loads(
-            pathlib.Path(args.get("anchors") or anchors_mod.DEFAULT_PATH).read_text(
-                encoding="utf-8"
-            )
-        )
+        anchors_text = pathlib.Path(
+            args.get("anchors") or anchors_mod.path_for(decree_path)
+        ).read_text(encoding="utf-8")
+        anchors_doc = loads(anchors_text)
     except (OSError, YamlError, UnicodeDecodeError) as exc:
-        raise SubmitError(f"decree or anchors unreadable: {exc}") from exc
+        raise SubmitError(f"{UNREADABLE_REFUSAL}{exc}") from exc
     anchors = anchors_mod.Anchors((anchors_doc or {}).get("anchors") or {})
     found = lint.lint_document(decree, anchors, dbschema.Schema.load())
     errors = [f for f in found if f.level == "error"]
     if errors:
-        raise SubmitError("decree does not lint: " + "; ".join(map(str, errors)))
-    return raw, decree
+        raise SubmitError(LINT_REFUSAL + "; ".join(map(str, errors)))
+    return raw, decree, anchors_text
 
 
 def default_image_env(cfg, kube):
@@ -569,7 +572,7 @@ def submit(
     arm_arg = args.get("arm", "both")
     if arm_arg not in ("control", "treatment", "both"):
         raise SubmitError("--arm must be control, treatment or both")
-    raw, decree = _load_decree(decree_path, args)
+    raw, decree, anchors_text = _load_decree(decree_path, args)
     sha = hashlib.sha256(raw).hexdigest()
     world = decree["world"]
     if world["image"] != "follow-dev":
@@ -689,7 +692,7 @@ def submit(
         return record
     for job, rid, arm, realm in pending:
         _create_run(
-            kube, job, rid, arm, realm, batch, decree_id, raw,
+            kube, job, rid, arm, realm, batch, decree_id, raw, anchors_text,
             control_files if arm == "control" else files, sha,
         )  # fmt: skip
         out(f"queued {rid} ({arm}) on {node}")
@@ -762,7 +765,7 @@ def _config_for(world, base_files, bridge_on=False, cast_names=()):
             "cast logged in by the headless roster: " + ", ".join(added)
             + " (the live realm keeps them online as guild random bots; a proving"
             " world has none, so the seed adds any of them that is off the roster"
-            " as a family of one with the job rest)"
+            " as a family of one with the job rest, held from the family passes)"
         )  # fmt: skip
     return files, deltas, set(changes)
 
@@ -876,8 +879,10 @@ def _check_job(job, rid, claim, namespace):
         )
 
 
-def _create_run(kube, job, rid, arm, realm, batch, decree_id, raw, files, sha):
-    data = {"decree.yaml": raw.decode("utf-8")}
+def _create_run(
+    kube, job, rid, arm, realm, batch, decree_id, raw, anchors_text, files, sha
+):  # fmt: skip
+    data = {"decree.yaml": raw.decode("utf-8"), anchors_mod.FILE_NAME: anchors_text}
     data.update(
         {confmerge.FILES[g]: t for g, t in files.items() if g in confmerge.FILES}
     )

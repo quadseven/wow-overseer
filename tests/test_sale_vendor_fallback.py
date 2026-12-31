@@ -24,6 +24,7 @@ import situation
 
 OTHER_SIDE = guildjobs.VENDOR_OTHER_SIDE_REFUSAL
 SPAWN_OTHER_SIDE = "the way to the spawn crosses the other side's ground"
+STALL = "stopped getting nearer the vendor"
 LETS_GO = {"Jawless": frozenset({101, 102}), "Flintt": frozenset({201, 202})}
 
 # FactionTemplate EnemyGroup masks from situation.py:
@@ -366,6 +367,81 @@ class SaleVendorFallback(unittest.TestCase):
             step2 = guildjobs._sell_step(m, None, 20000.0, served_after)
             self.assertEqual(step2.walk.kind, "buy")
             self.assertIn("walk-to-vendor any", step2.walk.command)
+
+
+def _stalled(action: str, spawn: int, age: int = 30, row_id: int = 10, **facts):
+    """A `walk-to-vendor any` that stopped on its way to vendor `spawn`."""
+    row = {
+        "id": row_id,
+        "target_name": "Jawless",
+        "command": "walk-to-vendor any max:20000",
+        "source": guildjobs.source_for(action + "-walk", "Jawless"),
+        "status": "unchanged",
+        "age": age,
+        "vendor_spawn": spawn,
+        "result": '{"outcome":"stalled","reason":"%s"}' % STALL,
+    }
+    return guildjobs.recent_from_rows([dict(row, **facts)])[0]
+
+
+class AnotherVendorAfterAStall(unittest.TestCase):
+    """A walk that stopped short of a vendor (a cliff, a floor above) goes to
+    another one next, not to the same one again (#3731)."""
+
+    VENDORS = (
+        _spot(222, 20.0, 0.0),
+        _spot(333, 500.0, 0.0),
+        _spot(111, 100.0, 0.0, enemy_group=ENEMY_HORDE),
+    )
+    SEAT = guildjobs.SEAT_SELL_ACTION
+
+    def walk(self, *recent, vendors=VENDORS):
+        m = _member(vendors=vendors, plan_sales=(_carried(101),))
+        with guildjobs.sale_policy(LETS_GO):
+            step = guildjobs._seat_sell_step(m, None, 20000.0, recent)
+        return m, step
+
+    def test_the_next_walk_names_the_nearest_other_vendor(self):
+        for action in (self.SEAT, "sell", guildjobs.ROOM_ACTION):
+            with self.subTest(stalled_in=action):
+                _, step = self.walk(_stalled(action, 222))
+                self.assertIn("walk-to-spawn creature:333", step.walk.command)
+
+    def test_its_vendors_are_read(self):
+        m = _member()
+        self.assertTrue(guildjobs.needs_vendor_fallback(m, (_stalled(self.SEAT, 222),)))
+        self.assertFalse(guildjobs.needs_vendor_fallback(m, ()))
+
+    def test_a_row_of_stalls_does_not_hold_the_other_vendor(self):
+        rows = [_stalled(self.SEAT, 222, 30 + 40 * n, 50 - n) for n in range(5)]
+        m, step = self.walk(*rows)
+        self.assertIsNone(guildjobs.bridge_hold(m, step, rows))
+
+    def test_the_pause_after_a_stall_stays(self):
+        recent = (_stalled(self.SEAT, 222, age=2),)
+        self.assertTrue(guildjobs._sale_cooling(_member(), self.SEAT, recent))
+
+    def test_with_no_other_vendor_it_asks_as_before_and_burns_no_hearth(self):
+        _, step = self.walk(_stalled(self.SEAT, 222), vendors=self.VENDORS[:1])
+        self.assertEqual(step.walk.command, "walk-to-vendor any max:20000")
+
+    def test_after_a_sale_or_six_hours_any_vendor_will_do(self):
+        sold = guildjobs.Recent("Jawless", self.SEAT, 5, status="applied", row_id=99)
+        old = _stalled(self.SEAT, 222, age=361)
+        for recent in ((sold, _stalled(self.SEAT, 222)), (old,)):
+            with self.subTest(recent=recent):
+                _, step = self.walk(*recent)
+                self.assertIn("walk-to-vendor any", step.walk.command)
+
+    def test_another_ending_or_an_unread_vendor_changes_nothing(self):
+        fight = {"result": '{"reason":"entered combat on the way to the vendor"}'}
+        for row in (
+            _stalled(self.SEAT, 222, **fight),
+            _stalled(self.SEAT, 222, vendor_spawn=None),
+        ):
+            with self.subTest(row=row):
+                _, step = self.walk(row)
+                self.assertIn("walk-to-vendor any", step.walk.command)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ keeps `_GUILD_RUN_MEMBERS_SQL` as a name for it.
 
 import campaignplan
 import raidroles
+import restsupply
 import standin
 
 MEMBERS_SQL = (
@@ -50,6 +51,16 @@ MEMBERS_SQL = (
     # Its Lockpicking, for a locked gate's seat (guildrun.LOCKS, #2056).
     "(SELECT MAX(lp.value) FROM character_skills lp WHERE lp.guid = s.guid "
     "AND lp.skill = " + str(int(standin.LOCKPICKING)) + ") AS lockpicking, "
+    # The drink in its backpack and worn bags, for the healer's seat
+    # (guildrun.short_of_drink, #2422): the units bridge._JOB_SUPPLIES_SQL counts.
+    "(SELECT COALESCE(SUM(ii.count), 0) FROM character_inventory ci "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE ci.guid = s.guid AND it.class = 0 AND it.subclass = 5 "
+    "AND it.spellcategory_1 = " + str(int(restsupply.DRINK_CATEGORY)) + " "
+    "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) OR ci.bag IN ("
+    "SELECT b.item FROM character_inventory b WHERE b.guid = s.guid AND b.bag = 0 "
+    "AND b.slot BETWEEN 19 AND 22))) AS drinks, "
     # IN THE WORLD IS A FRESH SNAPSHOT, NOT characters.online. The flag reads
     # 0 for random bots that are in the world (8 guild members flipped to 0 at
     # once on the dev realm while their snapshots kept updating), and the

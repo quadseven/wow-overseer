@@ -42,7 +42,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      learnaim.py reagentplan.py recipebook.py recipemanual.py \
      craftpleas.py materials.py \
      gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
-     armory.py wealth.py questlog.py modelviewer.py \
+     armory.py wayout.py wealth.py questlog.py modelviewer.py \
      relay.py digest.py \
      achievements.py recap.py agenda.py eye.py decree.py talkorder.py priorities.py operatorhold.py meter.py zone_danger.py \
      dungeonplan.py dungeonpath.py raidgoals.py raidcraft.py raidprep.py raidlineup.py mcencounters.py raidgear.py raidfloor.py raidroles.py raidteams.py tankaudit.py teamsync.py attunestep.py flightseat.py raidready.py roadtoragnaros.py raidrun.py spirerun.py raidsupply.py readcache.py readtimeout.py passwatch.py \
@@ -64,7 +64,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      vendor_stall.py \
      campaignqueue.py dungeonpace.py dungeonstall.py errandgate.py standin.py speakgate.py \
      campaignhandoff.py campaignplan.py dungeonladder.py director.py levelroute.py \
-     preraid.py preraidcatalog.py fireplan.py recipehunt.py flasktrip.py craftpug.py raidferry.py raidmuster.py seatlift.py stonegather.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
+     preraid.py preraidcatalog.py fireplan.py recipehunt.py flasktrip.py craftpug.py raidferry.py raidmuster.py raidnext.py seatlift.py stonegather.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
      runtimeline.py runreport.py runstory.py places.py commandwords.py orderrecord.py \
      vclient.py guildgear.py gearfetch.py gearrouting.py guildreach.py gearroutingexec.py gearroutingread.py gearroomwait.py \
      situation.py standstill.py deathhold.py deathavoid.py deathloop.py mcorder.py restsupply.py classreagents.py vision.py llmmode.py llmpool.py jev_movement.py jev_family_intent.py jev_outcomes.py leadcmd.py strategybook.py rebind.py \

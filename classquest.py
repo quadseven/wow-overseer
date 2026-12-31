@@ -283,6 +283,13 @@ USE_SPELL = "use-spell-on"
 FLY_EYE = "fly-eye"
 # The build fact of a module that carries the order (overseer_build.fly_eye).
 FLY_EYE_FACT, FLY_EYE_CAPABILITY = "fly_eye", "quest"
+# A spoken quest step (mod-overseer `talk`, #4431): the member opens the
+# creature's own dialogue and picks each offered line. No objective row says so
+# (SpecialFlags 2), so each is written down: quest -> (creature entry, the menu
+# whose option credits the quest). The druid's Great Bear Spirit (5929 Alliance,
+# 5930 Horde) is heard out in Moonglade. The module walks the menus to the last.
+TALK = "talk"
+SPOKEN = {5929: (11956, 3884), 5930: (11956, 3884)}
 # A known spell cast on the member's main-hand weapon beside a spell focus (the
 # mod-overseer verb `cast-spell-on-mainhand spell:<id>`, the packet a client
 # sends from the runeforging window).
@@ -444,9 +451,10 @@ def giving_objects(items) -> frozenset:
 
 
 def scripted_entries() -> frozenset:
-    """The creature entries whose spawns mark scripted ground, for the spawn
-    read (SPAWNS_SQL)."""
-    return frozenset(e for e, _g in (*SCRIPTED_KILLS.values(), *SCRIPTED_FOCI.values()))
+    """The creature entries whose spawns mark scripted ground, and those a quest
+    has the member speak to (SPOKEN), for the spawn read (SPAWNS_SQL)."""
+    scripted = (*SCRIPTED_KILLS.values(), *SCRIPTED_FOCI.values(), *SPOKEN.values())
+    return frozenset(e for e, _other in scripted)
 
 
 # A member this near its target (yards) is already beside it: the use row is
@@ -1036,7 +1044,9 @@ class Use:
     `summons` are the objective creatures the gameobjects of `targets` summon
     (THE TARGET IS SUMMONED), and `elite` is True when every one of them is
     elite (a group's fight). FLY_EYE is started at a gameobject of `targets`;
-    its `summons` are the markers it sees and `quest` the quest its row names."""
+    its `summons` are the markers it sees and `quest` the quest its row names.
+    TALK is a creature of `targets` heard out for `quest` (SPOKEN), and `ender`
+    takes the quest in the same visit."""
 
     verb: str
     item: int = 0
@@ -1053,6 +1063,8 @@ class Use:
     # module carries the order (Book.without_eye).
     quest: int = 0
     carried: bool = True
+    # TALK: the spawn that takes the quest once it is heard.
+    ender: Spawn | None = None
 
 
 @dataclass(frozen=True)
@@ -1643,6 +1655,11 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
     cast = _mainhand_cast(_int(r.get("id")), aims)
     if cast is not None:
         out.append(cast)
+    qid = _int(r.get("id"))
+    if qid in SPOKEN:
+        creature = SPOKEN[qid][0]
+        spots = tuple(creature_spawns.get(creature, ()))
+        out.append(Use(TALK, targets=(creature,), spots=spots, quest=qid))
     return tuple(out)
 
 
@@ -1698,6 +1715,8 @@ def _quest(
     uses = tuple(
         replace(use, spots=enders)
         if use.verb == USE_HERE and use.item in ENDPOINT_USE_ITEMS
+        else replace(use, ender=next(iter(enders), None))
+        if use.verb == TALK
         else use
         for use in _uses(r, items, provided + inside, droppers, aims)
     )
@@ -3255,6 +3274,8 @@ def _use_move(member, quest: Quest, use: Use, why: str, tried) -> Move:
         what = "casts spell %d on its weapon beside" % use.spell
     elif use.verb == FLY_EYE:
         what = "flies the Eye of Acherus from"
+    elif use.verb == TALK:
+        what = "speaks with"
     else:
         what = "uses item %d on" % use.item if use.verb == USE_ITEM else "uses"
     said = "%s %s %s for %s" % (member.name, what, spot.name or "its target", why)
@@ -3269,6 +3290,10 @@ def use_command(use: Use, spot: Spawn) -> str:
         return "%s spell:%d" % (CAST_MAINHAND, int(use.spell))
     if use.verb == FLY_EYE:
         return "%s quest:%d" % (FLY_EYE, int(use.quest))
+    if use.verb == TALK:
+        creature, menu = SPOKEN[int(use.quest)]
+        words = (TALK, creature, menu, int(use.quest))
+        return "%s creature:%d menu:%d option:0 quest:%d" % words
     if use.verb == USE_ITEM:
         return "%s creature:%d item:%d" % (USE_ITEM, int(spot.entry), int(use.item))
     return "%s %d" % (USE_OBJECT, int(spot.entry))

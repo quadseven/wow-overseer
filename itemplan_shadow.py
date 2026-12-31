@@ -349,6 +349,7 @@ def build_stacks(
                 spell_id=_int(t.get("spell_id"), 0),
                 start_quest=t.get("start_quest"),
                 lock_id=t.get("lock_id"),
+                spell_category=t.get("spell_category"),
                 quest_needed=(bool(row["quest_item"]) if "quest_item" in row else None),
             )
         )

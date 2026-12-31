@@ -630,8 +630,6 @@ def _singles(wearer, worn, carried, book) -> list:
     for group in sorted(set(SINGLE.values())):
         on = worn_in.get(group, [])
         old_row = on[0] if on else None
-        key = _KEY.get(_int((old_row or {}).get("inventory_type")), "")
-        old = value(old_row, wearer, key, book)
         best = None
         for row in carried_in.get(group, ()):
             if refusal(row, wearer):
@@ -639,7 +637,11 @@ def _singles(wearer, worn, carried, book) -> list:
             v = value(row, wearer, _KEY.get(_int(row.get("inventory_type")), ""), book)
             if best is None or _rank(v, row) > _rank(best[0], best[1]):
                 best = (v, row)
-        if best is not None and beats(best[0], old):
+        if best is None:
+            continue
+        key = _KEY.get(_int((old_row or {}).get("inventory_type")), "")
+        old = value(old_row, wearer, key, book)
+        if beats(best[0], old):
             out.append(
                 _equip(
                     best[1],
@@ -662,14 +664,16 @@ def _total(values) -> tuple:
 
 def _pair_pool(group, wearer, on, carried, book) -> list:
     """(value, row, worn) for the pieces worn in `group` and those that could
-    be, best first."""
-    pool = [(value(r, wearer, "", book), r, True) for r in on]
-    pool += [
+    be, best first; empty when nothing carried could be."""
+    pool = [
         (value(row, wearer, "", book), row, False)
         for row in carried
         if PAIRS.get(_int(row.get("inventory_type"))) == group
         and not refusal(row, wearer)
     ]
+    if not pool:
+        return []
+    pool = [(value(r, wearer, "", book), r, True) for r in on] + pool
     pool.sort(key=lambda t: _rank(t[0], t[1]), reverse=True)
     return pool
 
@@ -693,7 +697,10 @@ def _pairs(wearer, worn, carried, book) -> list:
     out = []
     for group in sorted(set(PAIRS.values())):
         on = [r for r in worn if WORN_GROUP.get(_int(r.get("equipment_slot"))) == group]
-        chosen = _best_two(_pair_pool(group, wearer, on, carried, book))
+        pool = _pair_pool(group, wearer, on, carried, book)
+        if not pool:
+            continue
+        chosen = _best_two(pool)
         old = _total(value(r, wearer, "", book) for r in on)
         new = _total(v for v, _row, _worn in chosen)
         if not beats(new, old):
@@ -757,6 +764,8 @@ class _HandPool:
     mains: list
     offs: list
     two_worn: bool
+    # Whether a carried piece is among them.
+    offered: bool
 
 
 def _hand_pool(wearer, main, off, carried) -> _HandPool:
@@ -773,11 +782,14 @@ def _hand_pool(wearer, main, off, carried) -> _HandPool:
         if _inv(r) in (SHIELD, OFF_HAND_WEAPON, HELD, ONE_HAND)
         and not refusal(r, wearer, off_hand=True)
     ]
+    offered = bool(twos or mains or offs)
     if main is not None:
         (twos if two_worn else mains).append(main)
     if off is not None:
         offs.append(off)
-    return _HandPool(twos=twos, mains=mains, offs=offs, two_worn=two_worn)
+    return _HandPool(
+        twos=twos, mains=mains, offs=offs, two_worn=two_worn, offered=offered
+    )
 
 
 def _same_piece(m, o) -> bool:
@@ -825,8 +837,10 @@ def _set_rank(entry) -> tuple:
 def _hands(wearer, worn, carried, book) -> list:
     main = _worn_in(worn, MAIN_HAND_SLOT)
     off = _worn_in(worn, OFF_HAND_SLOT)
-    old = _set_value(main, off, wearer, book)
     pool = _hand_pool(wearer, main, off, [r for r in carried if _inv(r) in HAND_TYPES])
+    if not pool.offered:
+        return []
+    old = _set_value(main, off, wearer, book)
     sets = _hand_sets(wearer, pool, book)
     if not sets:
         return []
@@ -872,6 +886,11 @@ def choose(wearer: Wearer, worn, carried, book=None) -> tuple:
     `gearscore.stats_from_row` reads and the usability columns `refusal`
     reads. Weapon rows come first within a member (the main hand before the
     off hand), so the core is asked in an order it can carry out.
+
+    Only a carried piece is ever picked, so a slot no usable carried piece
+    fits is left before anything worn there is valued. `wanted_by` asks this
+    for one piece and every guild member, and used to value each member's
+    whole outfit for it.
     """
     worn = list(worn or ())
     carried = [r for r in carried or () if _int(r.get("inventory_type"))]
@@ -1073,15 +1092,18 @@ def _split_gear(gear_rows, wearers, keep_names) -> tuple:
     return worn, carried
 
 
-def wanted_by(row: dict, wearer_rows, worn_rows, book=None) -> tuple:
-    """The members whose own judge (`choose`) would put `row` on over what
-    they wear now, in name order (#2389).
+class Kept:
+    """What `wanted_by` found out over ONE read of the members and what they
+    wear. Its owner makes a new one with each read, so a change of gear is
+    seen as soon as the read shows it, and never answers over another read."""
 
-    `wearer_rows` are member rows for `wearer_from_row`; `worn_rows` are the
-    members' gear rows (`holder`, `equipment_slot`), of which only the worn
-    ones count. `row` is judged as the only piece each member carries, so the
-    answer is "an upgrade over what is worn", not "the best piece anywhere".
-    """
+    def __init__(self):
+        self.members: tuple | None = None
+        self.answers = gearscore.BoundedMemo(gearscore.MEMO_LIMIT)
+
+
+def _members(wearer_rows, worn_rows) -> tuple:
+    """({name: Wearer}, {name: worn rows}) of one read."""
     wearers = _wearers(
         wearer_rows, [str(r.get("name") or "") for r in wearer_rows or ()], ()
     )
@@ -1089,6 +1111,32 @@ def wanted_by(row: dict, wearer_rows, worn_rows, book=None) -> tuple:
     for gear_row in worn_rows or ():
         if _is_worn(gear_row):
             worn.setdefault(str(gear_row.get("holder") or ""), []).append(gear_row)
+    return wearers, worn
+
+
+def wanted_by(
+    row: dict, wearer_rows, worn_rows, book=None, kept: Kept | None = None
+) -> tuple:
+    """The members whose own judge (`choose`) would put `row` on over what
+    they wear now, in name order (#2389).
+
+    `wearer_rows` are member rows for `wearer_from_row`; `worn_rows` are the
+    members' gear rows (`holder`, `equipment_slot`), of which only the worn
+    ones count. `row` is judged as the only piece each member carries, so the
+    answer is "an upgrade over what is worn", not "the best piece anywhere".
+
+    `kept` belongs to exactly these member and worn rows and this book: the
+    same piece asked again over the same read is answered from it.
+    """
+    if kept is None:
+        return _wanted_by(row, _members(wearer_rows, worn_rows), book)
+    if kept.members is None:
+        kept.members = _members(wearer_rows, worn_rows)
+    return kept.answers.get(_row_key(row), lambda: _wanted_by(row, kept.members, book))
+
+
+def _wanted_by(row: dict, members: tuple, book) -> tuple:
+    wearers, worn = members
     guid = _int(row.get("item_guid"))
     out = []
     for name in sorted(wearers):

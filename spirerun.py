@@ -394,6 +394,39 @@ def _fill_role(placed: list, pool: list, seat: str, wanted: int) -> str:
     return ""
 
 
+# WHO CANNOT LEAVE THE PLACE IT STANDS IN (#2571). The order needs all ten at the
+# door, and one stuck member ended every try. The stranded rule fires a member's
+# own stone about every ten minutes while it does not close on its leader; four
+# refused in two hours with none that landed is a member nothing moves.
+STUCK_REFUSALS = 4
+STUCK_SQL = (
+    "SELECT target_name AS name, SUM(status = 'unchanged') AS refused, "
+    "SUM(status = 'applied') AS landed FROM overseer_command "
+    "WHERE kind = 'hearth' AND created_at > NOW() - INTERVAL 2 HOUR "
+    "AND target_name IN ({holes}) GROUP BY target_name"
+)
+
+
+def stuck(rows: list) -> frozenset:
+    """The names of STUCK_SQL's rows that nothing moves."""
+    return frozenset(
+        str(r["name"])
+        for r in rows
+        if int(r.get("refused") or 0) >= STUCK_REFUSALS
+        and not int(r.get("landed") or 0)
+    )
+
+
+def without_stuck(members: list, family: list, head: str, names) -> tuple:
+    """(members, family) without `names`, for one order's ten. The head stays:
+    the raid forms on its group."""
+    out = set(names) - {head}
+    return (
+        [m for m in members if m.get("name") not in out],
+        [n for n in family if n not in out],
+    )
+
+
 def lineup(members: list, family: list, extras: list | tuple = ()) -> Lineup:
     """Ten seats from `members` (a guild), the family (and any named `extras`)
     guaranteed, or why not."""

@@ -274,8 +274,13 @@ Lessons from the runs so far:
   `Overseer.HeadlessRoster` in both arms, and the seed gives one who has no
   roster row a family-of-one row (`Builder.roster_login` in `ephemeral/sqlgen.py`:
   family set to its own name, not a lead, job `rest`). The module then logs it in
-  as a headless bot, and a fidelity delta names it. That row makes the character
-  a roster member for the run, so `quest_aim` and the `roster` act reach it. A
+  as a headless bot, and a fidelity delta names it. The seed also gives it an
+  operator hold (`Builder.login_hold`, `operatorhold.py`) in both arms: the
+  bridge reads the row as a family, and its campaign queue took the character's
+  quest aim and job for a dungeon. The hold covers the queue, the council, the
+  activity choice and the level route, not the farm, craft, bag or town passes.
+  That row makes the character a roster member for the run, so `quest_aim` and
+  the `roster` act reach it. A
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
@@ -401,6 +406,10 @@ the default branch) with `--control auto`, one batch each. Each is tried as a dr
 run first; a decree whose dry run or submit fails is skipped with the reason
 printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
 slot. With `--dry-run` it only checks them and creates nothing.
+The default branch's `anchors.yaml` is read with them and travels into each run
+beside the decree, so an image older than an anchor still knows it. When a decree
+was skipped because it does not lint, or because it or `anchors.yaml` does not
+parse, the command ends with exit code 1 after the others were sent.
 `eph report` accepts a single issue proof in the configured decree repository,
 using either the proof list or the legacy issue number and box. It posts the
 named decree's batch result, including each run's UTC
@@ -464,7 +473,10 @@ in `cast` overrides the same character inside a `family:` entry.
 
 An `arrange` entry `raid_seats` replaces the snapshot's lineup for one `family`
 and raid `keyword` in the disposable world. Its `seats` list names existing
-cast entries with `who` and `role` (`tank`, `healer` or `dps`). Each expanded
+cast entries with `who` and `role` (`tank`, `healer` or `dps`), and optionally
+`duty`, a word of `overseer_raid_spec` that fits the role (`main tank`,
+`off tank`, `healer`, `melee`, `ranged`, `caster`). The module marks the off
+tanks of a raid from it; without it no off tank is marked. Each expanded
 member gets one seat. Groups get up to five seats in order, with a limit of 40
 across the raid. The fixture supplies the lineup before the world loads. Use an
 ordinary `roster` act to start the order. The core evaluates actual character
@@ -958,6 +970,10 @@ still refuses roster writes.
 
 Use a list under `arrange.group.members` to group distinct cast entries with
 different starting positions or homebinds. A single selector continues to work.
+A group of more than five is written as a raid group, and so is a smaller one with
+a member who stands on a raid map: the core lets only a raid group into a raid.
+What counts is where the decree places the living member or the ghost: a group whose
+member lies dead inside a raid with the ghost outside stays a party.
 
 ## Rehearsal world: a raid night (#2574)
 

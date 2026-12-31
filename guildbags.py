@@ -81,6 +81,29 @@ def equip_eligible(member: guildjobs.Member, recent=()) -> bool:
     )
 
 
+def without_a_bag(member: guildjobs.Member) -> bool:
+    """A raid seat short of space that wears no bag at all: only its backpack."""
+    return bool(
+        member.role == guildjobs.RAIDER
+        and member.bag_slots is not None
+        and int(member.bag_slots) <= guildjobs.BACKPACK_SLOTS
+        and eligible(member)
+    )
+
+
+def reads(members, offset, limit):
+    """(the names to read this pass, the offset for the next pass): the raid
+    seats without_a_bag first, then guildjobs.rotate_reads over the rest
+    (#3731). Such a seat is full after sixteen stacks, and in turn with every
+    member of both guilds it waited for hours. They take at most half the reads,
+    so the rotation never stops."""
+    first = [m.name for m in members if without_a_bag(m)][: limit // 2]
+    rest, offset = guildjobs.rotate_reads(
+        [m.name for m in members if m.name not in first], offset, limit - len(first)
+    )
+    return first + rest, offset
+
+
 def choose_offers(member: guildjobs.Member, offers) -> tuple:
     """The offers the purchase picks from: the best bag a quarter allows.
 

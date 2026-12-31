@@ -156,6 +156,14 @@ def by_the_potion_leave(m):
     return guildjobs.potion_leave_step(guildjobs.replace(m, potion_leave=True))
 
 
+def by_the_way_out(m):
+    # At the cap, twice dead in a day where it stands, its home in an open zone.
+    capped = dataclasses.replace(m, level=guildjobs.guildlevel.LEVEL_CAP)
+    deaths = {int(capped.zone_id): 2}
+    with mock.patch.object(guildjobs, "_home_zone", return_value=1637):
+        return guildjobs.way_out(capped, (), deaths, (), None, 1500.0)
+
+
 RUNGS = {
     "death_loop_hearth": by_the_death_loop,
     "hearth_step": by_the_failed_gear_walk,
@@ -167,6 +175,7 @@ RUNGS = {
     "_cross_step": by_the_dead_class_crossing,
     "blackrock_idle_step": by_blackrock_idle,
     "potion_leave_step": by_the_potion_leave,
+    "way_out": by_the_way_out,
 }
 
 

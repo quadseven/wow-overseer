@@ -1881,6 +1881,41 @@ class WriteRetryTest(unittest.TestCase):
         self.assertEqual(full["run_id"], "run-9")
 
 
+class AnchorsBesideTheDecreeTest(unittest.TestCase):
+    def test_the_judge_knows_an_anchor_that_came_with_the_decree(self):
+        shipped = ROOT / "data" / "decrees"
+        old = "captured: brm-meeting-stone"
+        text = (shipped / "raid-order-seats-arrive-at-door.yaml").read_text("utf-8")
+        self.assertIn(old, text)
+        anchors = (shipped / "anchors.yaml").read_text("utf-8")
+        wrote = []
+
+        class Store:
+            def write(self, cm):
+                wrote.append(json.loads(cm["data"]["result.json"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "decree.yaml"
+            path.write_text(text.replace(old, "captured: new-stone"), "utf-8")
+            for beside in (
+                anchors,
+                anchors.replace("brm-meeting-stone:", "new-stone:"),
+            ):
+                path.with_name("anchors.yaml").write_text(beside, "utf-8")
+                judge.run(
+                    str(path),
+                    RunEntryTest.ENV,
+                    connect=lambda **kw: ScriptedConn(),
+                    store=Store(),
+                    log_path=str(pathlib.Path(tmp) / "world.log"),
+                    out=lambda line: None,
+                    clock=Clock(),
+                )
+        unknown, known = (" ".join(r["reasons"]) for r in wrote)
+        self.assertIn("'new-stone' is not in anchors.yaml", unknown)
+        self.assertNotIn("new-stone", known)
+
+
 class InClusterTest(unittest.TestCase):
     def test_the_api_server_address_comes_from_the_pod_environment(self):
         with tempfile.TemporaryDirectory() as tmp:
