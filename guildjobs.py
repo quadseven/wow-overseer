@@ -8068,10 +8068,19 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
         started, allowance = _allowance(
             step, state.counters, inputs.per_guild, inputs.loops
         )
-    started[member.guild] = started.get(member.guild, 0) + 1
+    step = _spend_turn(member, step, started)
     state.busy.add(member.name)
     state.steps.append(step)
     _count_focus(state.tally, member, step, inputs.fields)
+
+
+def _spend_turn(member, step, started):
+    """The step as it starts, its turn counted in `started`. One that waits for
+    a landing walks later: it takes no turn from a seat on the ground."""
+    if member.flying and _waits_for_landing(step):
+        return replace(step, lands_first=True)
+    started[member.guild] = started.get(member.guild, 0) + 1
+    return step
 
 
 def _step_instead(member, refused, started, allowance, spent, inputs, state):
@@ -16708,6 +16717,17 @@ def _leaves_the_spot(step) -> bool:
     return step is not None and (bool(_step_walks(step)) or _rides_across(step))
 
 
+def _waits_for_landing(step) -> bool:
+    """Whether a member on a flight path starts this step and walks once it lands:
+    a raid seat's planned sale (#3731).
+
+    A member left to itself takes one long flight after another, and is on the
+    ground for a few minutes between two. A pass that comes every few minutes
+    found the same full seats in the air each time, and they sold nothing for
+    hours."""
+    return step.action == SEAT_SELL_ACTION and step.walk is not None
+
+
 def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     if not m.online:
         return "%s is offline" % m.name
@@ -16716,7 +16736,7 @@ def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     # stranded knight fights almost without a pause.
     if m.in_combat and not (_is_recall(step) or _is_loop_hearth(step)):
         return "%s is in combat" % m.name
-    if m.flying and _leaves_the_spot(step):
+    if m.flying and _leaves_the_spot(step) and not _waits_for_landing(step):
         return "%s is on a flight path" % m.name
     if m.name in busy:
         return "%s is already on another guild walk" % m.name
