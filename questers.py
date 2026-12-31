@@ -210,6 +210,9 @@ import classic
 import bag_pressure
 import classquest
 import questworld
+import raidroles
+import raidteams
+import restsupply
 import guildcorps
 import guildjobs
 import guildlevel
@@ -4334,6 +4337,60 @@ def _seller(member, carried, worn) -> guildjobs.Member:
         worn=worn,
         reserved=frozenset(),
     )
+
+
+def may_buy_drink(member) -> bool:
+    """Whether a drink could be bought for this quester now: one whose part in
+    its party is the healer's (raidteams.QUESTERS), in the world, alive, out of
+    combat and placed, with a free bag slot and a purse that was read."""
+    return bool(
+        member.name in healer_names()
+        and member.online
+        and member.alive
+        and not member.in_combat
+        and member.placed
+        and member.free_slots
+        and member.money
+    )
+
+
+def healer_names() -> frozenset:
+    """The questers who heal their party."""
+    return frozenset(
+        q.name
+        for party in raidteams.QUESTERS.values()
+        for q in party
+        if q.role == raidroles.SEAT_HEALER
+    )
+
+
+def drink_step(member, rations, offer, recent, cap):
+    """(the guildcorps.Step that sends a healer with no drink to a vendor, or
+    None; why not).
+
+    The guild jobs pass buys the guild members' food and drink and drives no
+    quester, and the questers' pass bought none, so a quester who heals the
+    guild's dungeon groups went into every one of them dry. The step is the
+    members' own (guildjobs.supply_step, with its cooldown). `rations` is (food
+    units, drink units), None when unread.
+
+    IT SELLS NOTHING. The members' step makes room by their sale, which knows
+    nothing of the items a quester keeps for its quests, so the buyer is shown
+    with no stacks and full bags wait for the questers' own sale (sell_step)."""
+    if rations is None or int(rations[1]) > 0 or not may_buy_drink(member):
+        return None, ""
+    buyer = replace(
+        _seller(member, (), None),
+        map_id=member.map_id,
+        x=member.x,
+        y=member.y,
+        money=int(member.money),
+        food=int(rations[0]),
+        drink=int(rations[1]),
+    )
+    if not offer or guildjobs._cooling(buyer, restsupply.ACTION, recent):
+        return None, ""
+    return guildjobs.supply_step(buyer, offer, cap)
 
 
 def selling_lately(name, recent) -> bool:
