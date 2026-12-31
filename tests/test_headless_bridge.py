@@ -180,6 +180,7 @@ def _start_harness():
         "_restore_bag_holds": lambda: None,
         "_restore_floor_whys": lambda: None,
         "_restore_vendor_counts": lambda: None,
+        "_TOWN_ERRAND_RELEASED": types.SimpleNamespace(restore=lambda: None),
     }
     for store in set(re.findall(r"_ensure_\w+_(?:store|index)", src)):
         ns[store] = lambda store=store: ensured.append(store)

@@ -12,6 +12,7 @@ import types
 import unittest
 from unittest import mock
 
+import boundgear
 import equipscore
 from _stub_modules import PYMYSQL, fresh_import
 from test_drive_verdict import ARCHAEDIC, BOOK, NAGLERING, SEAL
@@ -91,12 +92,40 @@ class TheHolderIsJudgedByTheDrive(unittest.TestCase):
             self.wanted(SEAL, ["Grug"], wearers=[dict(GRUG, name="Zug")]), ("Grug",)
         )
 
-    def test_a_holder_the_drive_does_not_dress_is_kept(self):
-        """The drive dresses the enabled roster alone. The equip pass dresses
-        every other guild member by the guild's judge, whose word stands."""
+    def test_a_member_off_the_roster_is_judged_by_the_drive_too(self):
+        """The equip pass asks the drive before it dresses any guild member, so
+        a piece the drive declines is worn by nobody there either (#3731)."""
+        old = dict(SEAL, item_level=1)
         for wearer in (dict(GRUG, roster=False), MEMBER):
             with self.subTest(roster=wearer.get("roster")):
-                self.assertEqual(self.wanted(SEAL, ["Grug"], [wearer]), ("Grug",))
+                self.assertEqual(self.wanted(old, ["Grug"], [wearer]), ())
+                self.assertEqual(self.wanted(old, ["Grug", "Zug"], [wearer]), ("Zug",))
+                fire = dict(old, fire_res=10)
+                self.assertEqual(self.wanted(fire, ["Grug"], [wearer]), ("Grug",))
+
+    def test_off_the_roster_a_piece_newer_than_the_worn_one_stays_and_is_named(self):
+        new = dict(SEAL, item_level=90, item_guid=91, name="Newer Band")
+        settled = mock.patch.object(
+            self.bridge.equipscore,
+            "drive_verdict",
+            return_value=(equipscore.DRIVE_KEEP, ""),
+        )
+        with settled, self.assertLogs(self.bridge.log, "INFO") as said:
+            self.assertEqual(self.wanted(new, ["Grug"], [MEMBER]), ("Grug",))
+        self.assertIn("Grug keeps Newer Band", "".join(said.output))
+        with settled:
+            self.assertEqual(self.wanted(new, ["Grug"]), ())
+
+    def test_off_the_roster_the_drive_alone_names_nobody(self):
+        self.assertEqual(self.wanted(BETTER, [], [MEMBER]), ())
+
+    def test_newer_is_measured_against_the_oldest_piece_it_could_replace(self):
+        worn = [dict(ARCHAEDIC, item_level=50), dict(NAGLERING, item_level=60)]
+        for level, newer in ((49, False), (50, False), (51, True), (None, True)):
+            with self.subTest(level):
+                piece = dict(SEAL, item_level=level)
+                self.assertEqual(boundgear.newer_than_worn(piece, worn), newer)
+        self.assertTrue(boundgear.newer_than_worn(SEAL, []))
 
     def test_the_guild_read_marks_the_enabled_roster(self):
         rows = [dict(MEMBER), dict(MEMBER, name="Zug")]

@@ -270,6 +270,16 @@ BY_KEY = {hub.key: hub for hub in HUBS}
 ZONES = tuple(sorted({hub.zone_id for hub in HUBS + STARTING_LAND_HUBS}))
 
 
+def skip_memo(aside: dict, offset: float) -> list:
+    """{quest put aside: until when} as the memo store keeps it, `offset` being
+    wall minus monotonic time."""
+    return [[quest, until + offset] for quest, until in aside.items()]
+
+
+def skip_from_memo(value, offset: float) -> dict:
+    return {int(quest): float(until) - offset for quest, until in value}
+
+
 def hubs_for(team: str) -> tuple:
     return tuple(h for h in HUBS if h.team == team)
 

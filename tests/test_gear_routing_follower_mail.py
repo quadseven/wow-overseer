@@ -294,7 +294,9 @@ class FollowerLeaderWalkTests(unittest.TestCase):
             "_gear_routing_once",
             env={
                 "asyncio": types.SimpleNamespace(to_thread=_to_thread),
-                "time": types.SimpleNamespace(time=lambda: 1000.0),
+                "time": types.SimpleNamespace(
+                    monotonic=lambda: 1000.0, time=lambda: 1000.0
+                ),
                 "log": types.SimpleNamespace(info=lambda *a, **k: None),
                 "_log_capped": lambda *a, **k: None,
                 "_roster_names": lambda: ["LeaderB", "FollowerB"],
@@ -313,6 +315,7 @@ class FollowerLeaderWalkTests(unittest.TestCase):
                     queued=lambda _s: frozenset(),
                     World=lambda **k: types.SimpleNamespace(**k),
                     execute=lambda *a, **k: types.SimpleNamespace(steps=()),
+                    fetchable=lambda _r, _p: [],
                     decision_lines=lambda _r: (),
                     DECISIONS=(),
                     summary=lambda _r: "ok",
@@ -375,7 +378,6 @@ class FollowerLeaderWalkTests(unittest.TestCase):
                 ),
                 "GUILD_ROUTE_MAILBOX_CHECKS": 20,
                 "_route_walkers": _fake_route_walkers,
-                "_route_letters_today": lambda: 0,
                 "_route_walks_today": lambda: 0,
                 "_log_capped": lambda *a, **k: None,
             },

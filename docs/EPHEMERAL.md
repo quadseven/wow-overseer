@@ -274,8 +274,13 @@ Lessons from the runs so far:
   `Overseer.HeadlessRoster` in both arms, and the seed gives one who has no
   roster row a family-of-one row (`Builder.roster_login` in `ephemeral/sqlgen.py`:
   family set to its own name, not a lead, job `rest`). The module then logs it in
-  as a headless bot, and a fidelity delta names it. That row makes the character
-  a roster member for the run, so `quest_aim` and the `roster` act reach it. A
+  as a headless bot, and a fidelity delta names it. The seed also gives it an
+  operator hold (`Builder.login_hold`, `operatorhold.py`) in both arms: the
+  bridge reads the row as a family, and its campaign queue took the character's
+  quest aim and job for a dungeon. The hold covers the queue, the council, the
+  activity choice and the level route, not the farm, craft, bag or town passes.
+  That row makes the character a roster member for the run, so `quest_aim` and
+  the `roster` act reach it. A
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
@@ -320,6 +325,7 @@ SQL are checked against a snapshot of the game databases
     proves: [{repo: owner/name, issue: <n or TODO>, criterion: "<live-check box text>"}]
     # Legacy format: proves: <issue number> and box: "<checkbox text or stable prefix>"
     fix: {repo: owner/name, commit: <sha or TODO>}
+    needs: {repo: owner/name, commit: <full sha>, why: "<one line>"}   # optional, see the no-control rule
     world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}
     runs: {control: 3, treatment: 3}
     duration: 20m
@@ -401,6 +407,10 @@ the default branch) with `--control auto`, one batch each. Each is tried as a dr
 run first; a decree whose dry run or submit fails is skipped with the reason
 printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
 slot. With `--dry-run` it only checks them and creates nothing.
+The default branch's `anchors.yaml` is read with them and travels into each run
+beside the decree, so an image older than an anchor still knows it. When a decree
+was skipped because it does not lint, or because it or `anchors.yaml` does not
+parse, the command ends with exit code 1 after the others were sent.
 `eph report` accepts a single issue proof in the configured decree repository,
 using either the proof list or the legacy issue number and box. It posts the
 named decree's batch result, including each run's UTC
@@ -464,7 +474,10 @@ in `cast` overrides the same character inside a `family:` entry.
 
 An `arrange` entry `raid_seats` replaces the snapshot's lineup for one `family`
 and raid `keyword` in the disposable world. Its `seats` list names existing
-cast entries with `who` and `role` (`tank`, `healer` or `dps`). Each expanded
+cast entries with `who` and `role` (`tank`, `healer` or `dps`), and optionally
+`duty`, a word of `overseer_raid_spec` that fits the role (`main tank`,
+`off tank`, `healer`, `melee`, `ranged`, `caster`). The module marks the off
+tanks of a raid from it; without it no off tank is marked. Each expanded
 member gets one seat. Groups get up to five seats in order, with a limit of 40
 across the raid. The fixture supplies the lineup before the world loads. Use an
 ordinary `roster` act to start the order. The core evaluates actual character
@@ -591,9 +604,30 @@ so no row from an earlier run can satisfy it). The observation reads
 alias, or are unqualified when it is the only table. A run with no core encounter
 evidence is INVALID.
 
-Use a typed `encounter` end precondition for the supported bosses in Blackrock
-Depths, Molten Core and Razorfen Downs. Its alias must identify the decree's only arranged
-instance, on the boss's map and bound to a member of the cast. The judge reads
+A trial about a saved character fights nobody: its instance is only a lock. Write
+`lock: true` on the arranged instance, `bind` it, and read it with a `lock` start
+precondition. The judge then asks for that lock in place of the boss credit:
+
+```yaml
+arrange:
+  - instance: {map: "Molten Core", as: mc, bind: Og, lock: true}
+observe:
+  - {name: og-is-saved-to-the-arranged-copy, role: precondition, when: start, lock: mc}
+```
+
+The judge writes that query itself. It holds only when every member the entry
+binds has a permanent save to that very instance on that map. It asks nothing
+about the rest of the cast; a trial that needs them unsaved says so itself. Such a trial arranges no unlocked instance, and no condition of it may
+speak of a fight (a boss, a clear, a kill, an encounter or its credit). Lint
+refuses it otherwise, and so does the judge. The list of words does not know
+every boss by name, so the reader of the pull request looks for one.
+
+In the dungeons and raids of the old world that table stays empty, so a decree that
+reads it there can never pass. Lint refuses it. A check that compares to a time from
+it is worse: it never matches, and `rows: 0` holds whatever happened.
+
+Use a typed `encounter` end precondition instead. Its alias must identify the decree's
+only arranged instance of the boss's map, bound to a member of the cast. The judge reads
 the same instance save before any act and again at the end. A missing or malformed
 save or a selected encounter that is already DONE before the first act makes
 the run INVALID. The precondition holds when a selected encounter reaches DONE
@@ -607,11 +641,20 @@ in that instance.
   Ragnaros's death.
 - `encounter: {instance: mc, boss: "Any Molten Core boss"}` accepts any of the ten
   Molten Core encounters on an instance where all ten began incomplete.
-- `encounter: {instance: rfd, boss: "Any Razorfen Downs boss"}` reads the
-  instance's `completedEncounters` mask instead of its save, because the Razorfen
-  Downs instance script keeps no boss states. The core sets one bit of that mask
-  per DungeonEncounter.dbc credit, and which bit is which boss is not known here,
-  so any bit counts. The mask must start at zero.
+- `encounter: {instance: brd, boss: "Any Blackrock Depths boss"}`, and the same for
+  Blackfathom Deeps, Blackrock Spire, Deadmines, Maraudon, Razorfen Downs, Scarlet
+  Monastery, Stratholme and Uldaman, reads the instance's `completedEncounters`
+  mask instead of its save. The core sets one bit of that mask per
+  DungeonEncounter.dbc credit, and which bit is which boss is not known here, so
+  any bit counts. The mask must start at zero.
+
+For one named boss outside that list, add a precondition on `creature_respawn`
+joined to `acore_world.creature` for the arranged instance: the core writes that row
+when the creature dies. It is no exact clock: `respawnTime - spawntimesecs` is the
+death plus the time the corpse may lie there, up to 300 seconds for an elite. In a
+comparison take the side that cannot help the trial, or read the module's own `boss`
+row in `overseer_dungeon_run_event`, which stands to the second.
+It stands beside the typed `encounter`, which the judge still asks for.
 
 The judge finds the API server from the pod's `KUBERNETES_SERVICE_HOST` and
 `KUBERNETES_SERVICE_PORT`; without them it prints an INVALID verdict and exits 2,
@@ -908,6 +951,18 @@ also stops the decree from coming due again. An entry whose fix state could not
 be checked still refuses, because one unreadable comparison does not show that
 the fix predates every set.
 
+A trial can need more of an image than the fix: a scene that no image could play
+before some later commit. Its control would then fail, or stay INVALID, for want of
+the scene and not of the fix, and a control that fails for the wrong reason is a false
+proof. `needs` names that later commit, in the fix's own repository, and `why` says what
+an older image cannot do. An image that holds `needs.commit` holds everything before it,
+the fix included, so no control can exist and the no-control rule above applies. Submit
+checks both halves: it refuses when `needs.commit` does not hold the fix (a control may
+exist then), when that cannot be read, and when the treatment image does not hold
+`needs.commit`. The evidence on the issue says "control arm: none, because" and the reason.
+A raid ordered from outside is such a scene: before mod-overseer #1545 a raid formed only
+when a game client was attached to its leader, and a proving world attaches none.
+
 A history entry can carry a `dist_inventory` from its exact worldserver image. It
 records the entry's complete `worldserver` digest reference, `platform: linux/amd64`,
 and `groups`, a mapping from override-group names to the configuration keys in
@@ -958,6 +1013,10 @@ still refuses roster writes.
 
 Use a list under `arrange.group.members` to group distinct cast entries with
 different starting positions or homebinds. A single selector continues to work.
+A group of more than five is written as a raid group, and so is a smaller one with
+a member who stands on a raid map: the core lets only a raid group into a raid.
+What counts is where the decree places the living member or the ghost: a group whose
+member lies dead inside a raid with the ghost outside stays a party.
 
 ## Rehearsal world: a raid night (#2574)
 

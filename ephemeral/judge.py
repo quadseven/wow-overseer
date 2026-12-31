@@ -41,14 +41,14 @@ from .sqlgen import SeedError
 PASS, FAIL, INVALID = "PASS", "FAIL", "INVALID"
 POLL_SECONDS = 10
 CREDIT_DB, CREDIT_TABLE = "acore_characters", "log_encounter"
-_MASK_BOSSES = frozenset(
-    boss
-    for boss, (map_name, _) in gamedata.INSTANCE_ENCOUNTERS.items()
-    if map_name in gamedata.ENCOUNTER_MASK_MAPS
-)
 _DATA_SAVE_SQL = "SELECT data FROM instance WHERE id = @instance_id AND map = @map_id"
 _MASK_SAVE_SQL = (
     "SELECT completedEncounters FROM instance WHERE id = @instance_id AND map = @map_id"
+)
+_LOCK_SQL = (
+    "SELECT ci.guid FROM character_instance ci JOIN instance i ON i.id = ci.instance "
+    "WHERE ci.guid IN (@cast) AND ci.instance = @instance_id AND ci.permanent = 1 "
+    "AND i.map = @map_id"
 )
 QUERY_TIMEOUT_SECONDS = 30
 # The world's port opens before the family has logged in (measured: one to two
@@ -285,7 +285,7 @@ def _run_bound_problems(bare, maps, alias=None, sole=True):
 def _encounter_done(rows, boss):
     """Read the selected encounter slots from the pinned core's instance save."""
     map_name, slots = gamedata.INSTANCE_ENCOUNTERS[boss]
-    if map_name in gamedata.ENCOUNTER_MASK_MAPS:
+    if boss in gamedata.ENCOUNTER_MASK_BOSSES:
         return _encounter_mask_done(rows, map_name)
     if len(rows) != 1 or len(rows[0]) != 1 or not isinstance(rows[0][0], str):
         raise JudgeError(f"expected one {map_name} instance save")
@@ -502,13 +502,15 @@ class Judge:
                     )
                 sql = render_sql(
                     _MASK_SAVE_SQL
-                    if o["encounter"]["boss"] in _MASK_BOSSES
+                    if o["encounter"]["boss"] in gamedata.ENCOUNTER_MASK_BOSSES
                     else _DATA_SAVE_SQL,
                     {
                         "instance_id": instance_id,
                         "map_id": map_id,
                     },
                 )
+            elif "lock" in o:
+                sql = self._render_lock(name, o, variables)
             else:
                 continue
             problems = dbschema.check_select(sql, self.schema)
@@ -516,6 +518,40 @@ class Judge:
                 raise JudgeError(f"observation {name}: " + "; ".join(problems))
             rendered[name] = sql
         return rendered
+
+    def _bound_guids(self, observation):
+        """The guids of the cast members the observed lock is bound to."""
+        found = lint.lock_instance(self.decree, observation)
+        if found is None:
+            return set()
+        members = self.handoff.get("members") or []
+        return {int(m["guid"]) for m in members if m.get("who") == found[2]}
+
+    def _render_lock(self, name, observation, variables):
+        found = lint.lock_instance(self.decree, observation)
+        guids = self._bound_guids(observation)
+        if not guids:
+            raise JudgeError(f"observation {name}: needs a cast-bound lock")
+        alias, map_id, _ = found
+        instance_id = variables.get(alias)
+        if type(instance_id) is not int or instance_id <= 0:
+            raise JudgeError(
+                f"observation {name}: needs a positive instance ID for the lock {alias}"
+            )
+        return render_sql(
+            _LOCK_SQL,
+            {
+                "cast": ", ".join(map(str, sorted(guids))),
+                "instance_id": instance_id,
+                "map_id": map_id,
+            },
+        )
+
+    def _lock_holds(self, observation, rows):
+        """Held only when exactly the bound members hold this very lock."""
+        want = self._bound_guids(observation)
+        have = {int(row[0]) for row in rows}
+        return have == want, f"saved={len(have & want)}/{len(want)}"
 
     def _window(self, steps, duration, started):
         """The measured window: fire due acts, sample continuous observations."""
@@ -601,6 +637,8 @@ class Judge:
         ]
         if not instances:
             return []
+        if any("lock" in instance for instance in instances):
+            return self._lock_reasons()
         maps = {
             gamedata.INSTANCE_MAPS[instance["map"]]
             for instance in instances
@@ -634,6 +672,16 @@ class Judge:
                 "run-scoped log_encounter precondition must hold"
             )
         ]
+
+    def _lock_reasons(self):
+        """A trial about a lock owes the lock where another owes a boss.
+
+        Every arranged instance is a lock, its own start precondition held, and
+        no condition speaks of a fight. A lock that did not hold is reported by
+        its own precondition.
+        """
+        problems = lint.lock_problems(self.decree)
+        return [f"no lock evidence: {'; '.join(problems)}"] if problems else []
 
     def _credit_shape_problems(self, obs, maps, rendered):
         """Why this observation could hold without a credit earned in this run."""
@@ -843,16 +891,19 @@ class Judge:
         rec["when"] = o["when"]
         rec["sql"] = self.rendered[name]
         encounter = o.get("encounter")
-        rec["expect"] = (
-            {"encounter": f"{encounter['boss']} DONE"} if encounter else o["expect"]
-        )
+        lock = "lock" in o
+        if encounter:
+            rec["expect"] = {"encounter": f"{encounter['boss']} DONE"}
+        else:
+            rec["expect"] = {"lock": o["lock"]} if lock else o["expect"]
         try:
             rows = self.world.select(rec["sql"])
-            held, observed = (
-                _encounter_done(rows, encounter["boss"])
-                if encounter
-                else expectation_holds(o["expect"], rows)
-            )
+            if encounter:
+                held, observed = _encounter_done(rows, encounter["boss"])
+            elif lock:
+                held, observed = self._lock_holds(o, rows)
+            else:
+                held, observed = expectation_holds(o["expect"], rows)
             rec["status"] = "held" if held else "violated"
             rec["observed"] = observed
             rec["sample"] = _sample(rows)
@@ -1144,6 +1195,7 @@ def run(
         result = _invalid("", env, "", f"decree unreadable: {exc}")
     else:
         sha = hashlib.sha256(raw).hexdigest()
+        anchors_path = anchors_path or anchors_mod.path_for(decree_path)
         result = _judge(
             raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path
         )

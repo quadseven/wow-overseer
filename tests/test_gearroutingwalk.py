@@ -70,6 +70,32 @@ class LettersGoToAnyGuildMember(unittest.TestCase):
         self.assertEqual(result.steps[0].status, gx.WAITING)
 
 
+class ALetterWaitsForRoom(unittest.TestCase):
+    """A parcel its receiver has no place to open is no gain (#3731)."""
+
+    def result(self, **kw):
+        rec = Rec()
+        w = world(postable=frozenset({"Bigmon"}), **kw)
+        return gx.execute(gr.Report(routes=(route(),)), w, rec), rec, w
+
+    def test_the_pass_posts_nothing_to_full_bags_and_says_so(self):
+        result, rec, _w = self.result(at_mailbox=("Cowpoke",), free_slots={"Bigmon": 0})
+        self.assertEqual([], rec.rows)
+        self.assertEqual(gx.WAITING, result.steps[0].status)
+        self.assertIn(
+            "Bigmon has no free bag slot to open a letter", result.steps[0].why
+        )
+        self.assertEqual("", result.steps[0].blocked)
+
+    def test_nobody_is_walked_to_a_box_for_full_bags(self):
+        result, _rec, w = self.result(free_slots={"Bigmon": 0})
+        self.assertEqual([], gx.fetchable(result, w.postable, w.free_slots))
+
+    def test_one_free_place_is_enough(self):
+        result, _rec, w = self.result(free_slots={"Bigmon": 1})
+        self.assertEqual(1, len(gx.fetchable(result, w.postable, w.free_slots)))
+
+
 class WhatIsWorthWalking(unittest.TestCase):
     def waiting(self, routes, w):
         result = gx.execute(gr.Report(routes=tuple(routes)), w, Rec())

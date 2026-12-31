@@ -1,0 +1,210 @@
+"""A raid seat sells once after a guild run before the next one seats it (#3731).
+
+A run fills the bags an earlier sale emptied, and the next run took the seat
+before it reached a vendor, though its plan already named what to sell. A due
+seat (guildjobs.sale_due) fresh out of a run (guildrun.unsold_since_run) is held
+out of the next one until it has sold, for a bounded time after the run's end.
+"""
+
+import asyncio
+import unittest
+from datetime import datetime, timedelta
+from unittest import mock
+
+import guildjobs
+import guildrun
+from test_attune_before_guild_run import social_pass
+from test_guild_seat_bags import SEAT, carried, seat
+from test_guildsocial_bridge import _Self, bridge, facts, row
+
+END = datetime(2030, 1, 1, 12, 0, 0)
+
+
+def run(members="Brug:tank:warrior:60,Zappy:dps:mage:60", ended=END, **over):
+    base = dict(
+        members=members,
+        outcome="cleared",
+        bosses_done=3,
+        seconds_inside=2400,
+        deaths=0,
+        ended_at=ended,
+    )
+    base.update(over)
+    return base
+
+
+def sales(n):
+    return tuple(carried(i, sell_price=40) for i in range(1, n + 1))
+
+
+class WhoIsDueASale(unittest.TestCase):
+    def test_a_seat_short_of_room_with_three_stacks_to_sell_is_due(self):
+        m = seat(free_slots=7, plan_sales=sales(3))
+        self.assertEqual(guildjobs.sale_due([m]), {SEAT})
+
+    def test_a_seat_with_room_is_not_due(self):
+        m = seat(free_slots=8, plan_sales=sales(9))
+        self.assertEqual(guildjobs.sale_due([m]), frozenset())
+
+    def test_a_full_seat_with_too_little_to_sell_is_not_due(self):
+        """No vendor could help it, so no run waits for it."""
+        m = seat(free_slots=0, plan_sales=sales(2))
+        self.assertEqual(guildjobs.sale_due([m]), frozenset())
+
+    def test_unread_bags_and_a_member_who_is_no_seat_are_not_due(self):
+        unread = seat(free_slots=None, plan_sales=sales(5))
+        other = seat(free_slots=0, plan_sales=sales(5), role="member")
+        self.assertEqual(guildjobs.sale_due([unread, other]), frozenset())
+
+
+class WhoCameOutOfARunUnsold(unittest.TestCase):
+    def test_everyone_of_a_run_that_went_in(self):
+        self.assertEqual(guildrun.unsold_since_run([run()], {}), {"Brug", "Zappy"})
+
+    def test_one_sale_after_the_run_frees_the_seat(self):
+        sold = {"Zappy": END + timedelta(minutes=5)}
+        self.assertEqual(guildrun.unsold_since_run([run()], sold), {"Brug"})
+
+    def test_a_sale_before_the_run_ended_does_not_count(self):
+        sold = {"Zappy": END - timedelta(minutes=1)}
+        self.assertIn("Zappy", guildrun.unsold_since_run([run()], sold))
+
+    def test_the_last_run_decides_in_any_order_of_the_rows(self):
+        later = run("Zappy:dps:mage:60", END + timedelta(minutes=20))
+        sold = {"Zappy": END + timedelta(minutes=5)}
+        for rows in ([run(), later], [later, run()]):
+            self.assertIn("Zappy", guildrun.unsold_since_run(rows, sold))
+
+    def test_a_run_that_never_went_in_filled_no_bag(self):
+        rows = [
+            run(outcome="refused"),
+            run(outcome="abandoned", bosses_done=0, seconds_inside=20),
+        ]
+        self.assertEqual(guildrun.unsold_since_run(rows, {}), frozenset())
+
+
+class TheBridgeRead(unittest.TestCase):
+    def test_the_read_is_bounded_and_a_destroy_is_no_sale(self):
+        cur = mock.Mock()
+        cur.fetchall.side_effect = [
+            [run()],
+            [{"name": "Zappy", "sold": END + timedelta(minutes=1)}],
+        ]
+        self.assertEqual(bridge._unsold_since_run(cur), {"Brug"})
+        (runs, run_args), (sold, sold_args) = [
+            c.args for c in cur.execute.call_args_list
+        ]
+        self.assertIn("ended_at > NOW() - INTERVAL %s SECOND", runs)
+        self.assertEqual(run_args, (guildrun.SALE_HOLD_SECONDS,))
+        self.assertIn("status = 'delivered'", sold)
+        self.assertIn("NOT LIKE 'destroy%%'", sold)
+        self.assertEqual(sold_args, (guildrun.SALE_HOLD_SECONDS,))
+        self.assertEqual(guildrun.SALE_HOLD_SECONDS, 45 * 60)
+
+    def test_no_run_ended_reads_no_sales(self):
+        cur = mock.Mock()
+        cur.fetchall.return_value = []
+        self.assertEqual(bridge._unsold_since_run(cur), frozenset())
+        self.assertEqual(cur.execute.call_count, 1)
+
+
+def pass_with(due, fresh, rows=None):
+    this = _Self()
+    this._sale_due_by = {("one",): frozenset(), ("two",): frozenset(due)}
+    given = facts()
+    given["unsold_since_run"] = frozenset(fresh)
+    if rows is not None:
+        given["rows"] = rows
+    with (
+        mock.patch(__name__ + ".facts", lambda: given),
+        mock.patch("test_attune_before_guild_run.facts", lambda: given),
+    ):
+        return social_pass(this)
+
+
+class TheNextRunWaitsForTheSale(unittest.TestCase):
+    def setUp(self):
+        approved = mock.patch.object(
+            bridge.raidteams, "seat_names", lambda guild="": {"Zappy", "Due"}
+        )
+        approved.start()
+        self.addCleanup(approved.stop)
+
+    def test_a_guildie_outside_the_raid_s_forty_is_never_held(self):
+        """It is who takes the place of a seat that sells."""
+        with mock.patch.object(
+            bridge.raidteams, "seat_names", lambda guild="": {"Due"}
+        ):
+            self.assertIsNotNone(pass_with({"Zappy"}, {"Zappy"}).form)
+
+    def test_a_due_seat_fresh_from_a_run_is_not_seated(self):
+        social = pass_with({"Zappy"}, {"Zappy"})
+        self.assertIsNone(social.form)
+        self.assertEqual(social.withdraw, (3,))
+
+    def test_once_it_sold_or_its_time_is_over_it_is_seated(self):
+        self.assertIsNotNone(pass_with({"Zappy"}, ()).form)
+
+    def test_a_seat_with_nothing_to_sell_is_seated(self):
+        self.assertIsNotNone(pass_with((), {"Zappy"}).form)
+
+    def test_a_levelling_seat_never_holds_back_the_run(self):
+        rows = [
+            dict(r, target_tree="Fury") if r["name"] == "Zappy" else r
+            for r in facts()["rows"]
+        ]
+        self.assertIsNotNone(pass_with({"Zappy"}, {"Zappy"}, rows).form)
+
+    def test_held_it_is_free_to_the_guild_jobs_and_a_run_under_way_keeps_it(self):
+        why = guildrun.SELLS_FIRST
+        held, lent, needs = bridge._hold_bag_room(
+            {"A": "on a guild job", "B": "in a guild run"},
+            {"A"},
+            {"A": 1},
+            {"A", "B"},
+            why,
+        )
+        self.assertEqual(held, {"A": why, "B": "in a guild run"})
+        self.assertEqual((lent, needs), (set(), {}))
+
+    def test_the_old_picker_skips_it_too(self):
+        this = _Self()
+        this._class_owed_by = {}
+        this._class_board = None
+        this._sale_due_by = {(): frozenset({"Due"})}
+        seen = []
+        given = facts()
+        given.update(
+            rows=[row("Due", 60, 1), row("Other", 60, 8)],
+            bag_room={},
+            unsold_since_run=frozenset({"Due", "Other"}),
+        )
+
+        def pools(members, doors):
+            seen.extend(m.name for m in members)
+            return []
+
+        with (
+            mock.patch.multiple(
+                bridge,
+                _guild_run_gate=lambda: {"uptime": 99999, "latest": []},
+                _guild_runs_in_flight=lambda: 0,
+                _fetch_guild_run_facts=lambda bounds: given,
+            ),
+            mock.patch.object(guildrun, "pools", pools),
+        ):
+            asyncio.run(bridge.Bridge._guild_run_once(this))
+        self.assertEqual(seen, ["Other"])
+
+
+class TheJobsPassNamesTheDueSeats(unittest.TestCase):
+    def test_each_cohort_keeps_its_own_list(self):
+        """The pass runs once per cohort; one must not wipe the other's."""
+        text = open(bridge.__file__, encoding="utf-8").read()
+        self.assertIn(
+            "self._sale_due_by[_cohort_key(cohort)] = guildjobs.sale_due(members)", text
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

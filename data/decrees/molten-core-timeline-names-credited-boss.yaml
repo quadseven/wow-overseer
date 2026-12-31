@@ -1,81 +1,314 @@
 # The raid timeline names each Molten Core boss it credits (mod-overseer issue 1459). Before the fix a boss
 # row carried only a count ("1 encounter done, 4 of 10 in all"); after it the module also writes one row per
 # newly DONE boss slot, "<boss> done" (RaidTimelineEvents in overseer_decisions.cpp), and keeps the count row.
-# The cast starts at the outside Molten Core staging point and must enter the newly bound, empty instance
-# through the real raid door. The lineup is explicitly seeded for Grug's moltencore order from cast members.
+#
+# The cast is the raid plan of Zug's guild (overseer_raid_spec, read 2026-12-31): forty seats of level 60 with
+# the class, talents and gear they have in the template, 8 tanks, 11 healers and 21 others. Ten seats could
+# not be expected to kill a boss, and no run of the earlier text got inside (wow-overseer issue 4163). They
+# start at the landing inside the raid door, in one raid group and in one empty copy: a raid lets in raid
+# groups only, and a seat with no copy of its own joins its group leader's, so tying the leader is enough.
+# With the head inside, the raid run goes from the order to HOLD and CLEAR by its own rules. The door is not
+# part of this trial; molten-core-ten-seats-cross-the-door has it.
+#
+# A bot leaves its group as it logs in when its master is not in that group, and here nobody has a master: the
+# first run lost all forty from the raid within a minute, before a pull. KeepAltsInGroup keeps a group with one
+# member off the random bot accounts, which Zug is. It is set for both arms. The seats carry the duty the raid
+# plan gives them, so the off tanks are marked as on the realm.
+#
+# The result also keeps what the first fight looks like: the raid's phase, boss and wipe rows with their times,
+# the first deaths on the raid map in order, and who killed how many. A result keeps the first 20 rows of each.
+# The two death observations bound the run as well: past 200 deaths, more than five for each seat, the raid was
+# dying in a loop and the run says nothing about a boss row. No check asks for a kill order or for a time.
+#
 # Scope: only the boss half of the live box is asserted. A wipe ("wipe on <boss>") cannot be arranged on
 # purpose, so the criterion below is narrower than the box and matches no checkbox; a pass posts evidence
 # and ticks nothing. The kept count row is checked too, so a fix that dropped it would fail.
+# A run in which no boss dies is INVALID by the credit precondition, never a pass.
+# The bridge is off, so no other pass moves a seat. The seed logs the seats in through the roster, so each
+# guild seat counts as a roster member here; a rule for guild seats only is not shown by this trial.
 # Fix: mod-overseer pull 1463 (squash commit below).
 decree: v1
 id: molten-core-timeline-names-credited-boss
 proves:
   - {repo: quadseven/mod-overseer, issue: 1459, criterion: "a credited Molten Core boss writes a boss row that names it (for example 'Lucifron done') beside the kept count row (the wipe row is not asserted here)"}
 fix: {repo: quadseven/mod-overseer, commit: "e801a127fca59ceffca24a125cd103205ad3dcd7"}
-world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {Playerbots.KeepAltsInGroup: 1}}
 runs: {control: 3, treatment: 3}
 duration: 2h
 cast:
-  - who: family:grug
-    set: {alive: true, at: {captured: moltencore-raid-staging}}
+  - who: Zug
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
     ceiling: "nothing granted but position"
-  - who: family:zug
-    set: {alive: true, at: {captured: moltencore-raid-staging}}
+  - who: Oz
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Uzza
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Zork
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Zrog
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Bigmon
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Bigzug
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Blingz
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Bonesy
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Bongo
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Chillmon
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Coiffure
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Cooltusk
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Coom
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Cowpoke
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Dairymoo
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Dazzlebow
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Deadbeat
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Divalicious
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Dreadlox
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Elbowbone
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Elfabulous
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Everymon
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Eyeliner
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Eyesocket
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Fancyhair
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Femur
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Fleshless
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Frostymon
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Funkymon
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Ghoulish
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Gnarlytusk
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Grassfed
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Groovymon
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Grumpzug
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Hairspray
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Halfdead
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Highlights
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Hoofhearted
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
+    ceiling: "nothing granted but position"
+  - who: Hungrygrunt
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-landing}}
     ceiling: "nothing granted but position"
 arrange:
-  - instance: {map: "Molten Core", as: mc, bind: family:grug}
-  - group: {members: [family:grug, family:zug], leader: Grug}
-  - raid_seats: {family: Grug, keyword: moltencore, seats: [{who: family:grug, role: dps}, {who: family:zug, role: dps}]}
+  - instance: {map: "Molten Core", as: mc, bind: Zug}
+  - group:
+      leader: Zug
+      members:
+        - Zug
+        - Oz
+        - Uzza
+        - Zork
+        - Zrog
+        - Bigmon
+        - Bigzug
+        - Blingz
+        - Bonesy
+        - Bongo
+        - Chillmon
+        - Coiffure
+        - Cooltusk
+        - Coom
+        - Cowpoke
+        - Dairymoo
+        - Dazzlebow
+        - Deadbeat
+        - Divalicious
+        - Dreadlox
+        - Elbowbone
+        - Elfabulous
+        - Everymon
+        - Eyeliner
+        - Eyesocket
+        - Fancyhair
+        - Femur
+        - Fleshless
+        - Frostymon
+        - Funkymon
+        - Ghoulish
+        - Gnarlytusk
+        - Grassfed
+        - Groovymon
+        - Grumpzug
+        - Hairspray
+        - Halfdead
+        - Highlights
+        - Hoofhearted
+        - Hungrygrunt
+  - raid_seats:
+      family: Zug
+      keyword: moltencore
+      seats:
+        - {who: Zug, role: tank, duty: main tank}
+        - {who: Oz, role: dps, duty: caster}
+        - {who: Uzza, role: healer, duty: healer}
+        - {who: Zork, role: dps, duty: melee}
+        - {who: Zrog, role: dps, duty: melee}
+        - {who: Bigmon, role: healer, duty: healer}
+        - {who: Bigzug, role: tank, duty: off tank}
+        - {who: Blingz, role: healer, duty: healer}
+        - {who: Bonesy, role: dps, duty: caster}
+        - {who: Bongo, role: dps, duty: caster}
+        - {who: Chillmon, role: tank, duty: off tank}
+        - {who: Coiffure, role: healer, duty: healer}
+        - {who: Cooltusk, role: dps, duty: melee}
+        - {who: Coom, role: dps, duty: melee}
+        - {who: Cowpoke, role: dps, duty: ranged}
+        - {who: Dairymoo, role: healer, duty: healer}
+        - {who: Dazzlebow, role: dps, duty: ranged}
+        - {who: Deadbeat, role: dps, duty: melee}
+        - {who: Divalicious, role: healer, duty: healer}
+        - {who: Dreadlox, role: tank, duty: off tank}
+        - {who: Elbowbone, role: dps, duty: melee}
+        - {who: Elfabulous, role: dps, duty: melee}
+        - {who: Everymon, role: dps, duty: melee}
+        - {who: Eyeliner, role: healer, duty: healer}
+        - {who: Eyesocket, role: tank, duty: off tank}
+        - {who: Fancyhair, role: dps, duty: melee}
+        - {who: Femur, role: healer, duty: healer}
+        - {who: Fleshless, role: tank, duty: off tank}
+        - {who: Frostymon, role: dps, duty: caster}
+        - {who: Funkymon, role: dps, duty: ranged}
+        - {who: Ghoulish, role: tank, duty: off tank}
+        - {who: Gnarlytusk, role: dps, duty: caster}
+        - {who: Grassfed, role: healer, duty: healer}
+        - {who: Groovymon, role: healer, duty: healer}
+        - {who: Grumpzug, role: dps, duty: caster}
+        - {who: Hairspray, role: tank, duty: off tank}
+        - {who: Halfdead, role: dps, duty: caster}
+        - {who: Highlights, role: dps, duty: caster}
+        - {who: Hoofhearted, role: healer, duty: healer}
+        - {who: Hungrygrunt, role: dps, duty: caster}
 act:
   - at: 0s
-    roster: {who: family:grug, job: "raid:moltencore"}
+    roster: {who: Zug, job: "raid:moltencore"}
 observe:
   - name: cast-is-online
     role: precondition
     when: start
     online: cast
-  - name: cast-starts-at-the-outside-entrance
+  - name: the-whole-cast-stands-inside-molten-core
     role: precondition
     when: start
     sql: |
-      SELECT COUNT(*) FROM characters c
-      JOIN acore_world.areatrigger_teleport a ON a.ID = 2890
-      WHERE c.guid IN (@cast) AND c.map = a.target_map
-        AND POW(c.position_x - a.target_position_x, 2)
-          + POW(c.position_y - a.target_position_y, 2)
-          + POW(c.position_z - a.target_position_z, 2) <= 1600
-    expect: {scalar: ">= 5"}
+      SELECT COUNT(*) FROM characters WHERE guid IN (@cast) AND online = 1 AND map = 409
+    expect: {scalar: "= 40"}
   - name: seats-were-written-for-the-ordered-family-and-cast
     role: precondition
     when: start
     sql: |
       SELECT COUNT(*) FROM overseer_raid_seat
-      WHERE family = 'Grug' AND keyword = 'moltencore'
+      WHERE family = 'Zug' AND keyword = 'moltencore'
         AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
-    expect: {scalar: ">= 5"}
+    expect: {scalar: "= 40"}
   - name: the-raid-job-reached-the-head
     role: precondition
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_command
-      WHERE target_name = 'Grug' AND source = 'eph-judge' AND kind = 'job'
+      WHERE target_name = 'Zug' AND source = 'eph-judge' AND kind = 'job'
         AND command = 'raid:moltencore' AND created_at >= @t0
         AND status IN ('applied', 'unchanged')
     expect: {scalar: ">= 1"}
+  # The run row on the raid's map is opened when the raid's own CLEAR arms the dungeon brain.
   - name: raid-entered-molten-core
     role: precondition
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run WHERE map_id = 409 AND started_at >= @t0
     expect: {scalar: ">= 1"}
-  - name: the-raid-reached-enter
+  - name: the-raid-ran-its-own-phases-inside
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM overseer_dungeon_run_event
-      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'phase'
-        AND phase = 'ENTER' AND created_at >= @t0
-    expect: {scalar: ">= 1"}
+      SELECT created_at, kind, phase, detail FROM overseer_dungeon_run_event
+      WHERE family = 'Zug' AND portal = 'moltencore' AND created_at >= @t0
+        AND (phase IN ('HOLD', 'CLEAR', 'RECOVER') OR kind IN ('boss', 'wipe'))
+      ORDER BY id
+    expect: {rows: ">= 1"}
+  - name: the-deaths-stay-those-of-a-raid-and-not-of-a-loop
+    role: precondition
+    when: end
+    sql: |
+      SELECT created_at, character_name, killer_type, killer_name, pos_x, pos_y FROM overseer_death
+      WHERE map = 409 AND created_at >= @t0
+      ORDER BY id
+    expect: {rows: "<= 200"}
+  - name: the-raid-is-not-killed-by-more-kinds-than-the-map-holds
+    role: precondition
+    when: end
+    sql: |
+      SELECT killer_name, COUNT(*), MIN(created_at) FROM overseer_death
+      WHERE map = 409 AND created_at >= @t0
+      GROUP BY killer_name
+      ORDER BY COUNT(*) DESC
+    expect: {rows: "<= 60"}
   # A newly completed boss in the bound instance establishes that a credit was owed a row.
   - name: encounter-credited
     role: precondition
@@ -86,7 +319,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run_event
-      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'boss' AND created_at >= @t0
+      WHERE family = 'Zug' AND portal = 'moltencore' AND kind = 'boss' AND created_at >= @t0
         AND detail LIKE '% encounter% done, % of 10 in all'
     expect: {scalar: ">= 1"}
   - name: a-boss-row-names-the-boss
@@ -94,6 +327,6 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run_event
-      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'boss' AND created_at >= @t0
+      WHERE family = 'Zug' AND portal = 'moltencore' AND kind = 'boss' AND created_at >= @t0
         AND detail REGEXP '^(Lucifron|Magmadar|Gehennas|Garr|Shazzrah|Baron Geddon|Golemagg the Incinerator|Sulfuron Harbinger|Majordomo Executus|Ragnaros) done$'
     expect: {scalar: ">= 1"}

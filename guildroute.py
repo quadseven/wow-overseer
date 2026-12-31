@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import classic
 import classquest
@@ -56,6 +56,29 @@ _STATUS_WORDS = {
 # the scorer prices at nothing for it: no ratio exists, and it outranks every
 # one. It sits far above any real percentage and is worded, never added up.
 EMPTY_SLOT_GAIN = 100000
+
+
+def settled(routes, wears) -> tuple:
+    """(routes, notes): each hand-over goes to the first ranked member whose own
+    bot would put the piece on (#3731).
+
+    `wears(name, guid)` answers that. A piece nobody ranked would wear stays
+    with its holder: handed over, it would only fill the receiver's bags."""
+    kept, notes = [], []
+    for route in routes:
+        options = [
+            replace(option, alternates=())
+            for option in (route,) + tuple(route.alternates)
+            if wears(option.taker, option.guid)
+        ]
+        if options:
+            kept.append(replace(options[0], alternates=tuple(options[1:])))
+        else:
+            notes.append(
+                "%s stays with %s: %s would not put it on"
+                % (route.name, route.holder, route.taker)
+            )
+    return tuple(kept), tuple(notes)
 
 
 def gain_words(gain) -> str:
@@ -487,8 +510,9 @@ def runs_today(starts, now, posted=0) -> int:
     """Runs spent from today's budget.
 
     `starts` are the start times this process remembers; `posted` is how many
-    route letters the command log holds for the same day, which survives a
-    restart that the memory does not. The larger of the two is spent.
+    mailbox walk rows the command log holds for the same day, which survives a
+    restart that the memory does not. A family leader's walk leaves no row and
+    is in the memory alone. The larger of the two is spent.
     """
     recent = sum(1 for t in starts or () if float(now) - float(t) < DAY_SECONDS)
     return max(recent, int(posted or 0))

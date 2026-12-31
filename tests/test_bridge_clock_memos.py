@@ -16,11 +16,19 @@ import re
 import types
 import unittest
 
+import asyncio
+import dataclasses
+
+import attunestep
 import bank
+import campaignqueue
 import craft_rhythm
+import guildpost
 import guildroute
 import guildrun
+import hydraxian
 import jev_movement
+import townerrand
 import tradechoice
 import vendor_stall
 
@@ -80,6 +88,15 @@ def _bridge_nodes(*names):
     ]
 
 
+def _bridge_nodes_annotated(name):
+    """The value the module-level `name: type = value` in bridge.py gives."""
+    return next(
+        n.value
+        for n in TREE.body
+        if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", None) == name
+    )
+
+
 class _Log:
     def __init__(self):
         self.lines = []
@@ -106,6 +123,7 @@ def _memo_module(clock, store):
         "tradechoice": tradechoice,
         "craft_rhythm": craft_rhythm,
         "jev_movement": jev_movement,
+        "townerrand": townerrand,
     }
     nodes = _bridge_nodes(
         "_memo_job",
@@ -194,6 +212,45 @@ def _vendor_decision(stall):
         movement_progressed=stall.progressed,
         stalled_seconds=stall.stalled_seconds,
     )
+
+
+class AHubNoWalkReachedStaysReleased(unittest.TestCase):
+    """#4106: the four hours a town errand passes over a hub its walk never
+    reached were kept in memory, so a deploy an hour cut them to one."""
+
+    HUB = {"map_id": 0, "x": -8815.2, "y": 652.9, "z": 94.9, "place": "the auctioneer"}
+
+    def _released(self, memo):
+        # The very statement bridge.py builds it with.
+        node = _bridge_nodes_annotated("_TOWN_ERRAND_RELEASED")
+        ns = dict(vars(memo))
+        return eval(compile(ast.Expression(node), "bridge.py", "eval"), ns)  # noqa: S307 - bridge.py's own source
+
+    def _hours_passed_over(self, deploys):
+        clock, store = Clock(), Store()
+        subject = townerrand.released_key(["Member", "Leader"])
+        kept = self._released(_memo_module(clock, store))
+        kept[subject] = townerrand.remember_released(
+            kept.get(subject), self.HUB, clock.monotonic()
+        )
+        for hour in range(1, 7):
+            clock.tick(3600.0)
+            if deploys:
+                clock.restart(0.0)
+                kept = self._released(_memo_module(clock, store))
+                kept.restore()
+            if not townerrand._was_released(
+                self.HUB, kept.get(subject), clock.monotonic()
+            ):
+                return hour
+        return None
+
+    def test_a_deploy_an_hour_does_not_shorten_it(self):
+        self.assertEqual(4, self._hours_passed_over(deploys=False))
+        self.assertEqual(4, self._hours_passed_over(deploys=True))
+
+    def test_the_bridge_reads_it_back_at_start(self):
+        self.assertIn("asyncio.to_thread(_TOWN_ERRAND_RELEASED.restore)", SOURCE)
 
 
 class AStuckVendorTripKeepsItsTime(unittest.TestCase):
@@ -403,6 +460,12 @@ class Wiring(unittest.TestCase):
             "_still_hold_since",
             "_class_hold_since",
             "_leader_stands",
+            "_attune_since",
+            "_hydraxian_since",
+            "_post_died",
+            "_slot_pauses",
+            "_slot_waits",
+            "_level_skip",
         ):
             self.assertIn(f'"{attribute}"', text)
 
@@ -420,7 +483,14 @@ class Wiring(unittest.TestCase):
                 "attune_hold",
                 "still_hold",
                 "class_hold",
+                "errand_released",
                 "leader_stand",
+                "attune_walk",
+                "hydraxian_walk",
+                "post_died",
+                "slot_pause",
+                "slot_wait",
+                "level_skip",
             },
             set(kinds),
         )
@@ -532,14 +602,14 @@ class TheMailRunCapReadsTheSameDay(unittest.TestCase):
     """`_guild_mail_run_starts` stays in memory (#817): the cap also reads the
     command log, and that read must cover the window the starts are kept for."""
 
-    def test_the_log_reads_and_the_memory_cover_one_day(self):
+    def test_the_log_read_and_the_memory_cover_one_day(self):
         self.assertEqual(24 * 3600, guildroute.DAY_SECONDS)
-        for name in ("_route_letters_today", "_route_walks_today"):
-            node = next(n for n in TREE.body if getattr(n, "name", None) == name)
-            self.assertIn(
-                "created_at > NOW() - INTERVAL 1 DAY",
-                ast.get_source_segment(SOURCE, node),
-            )
+        name = "_route_walks_today"
+        node = next(n for n in TREE.body if getattr(n, "name", None) == name)
+        self.assertIn(
+            "created_at > NOW() - INTERVAL 1 DAY",
+            ast.get_source_segment(SOURCE, node),
+        )
 
     def test_a_restart_spends_the_runs_the_log_holds(self):
         self.assertEqual(3, guildroute.runs_today([], 100.0, posted=3))
@@ -573,3 +643,161 @@ class ToolRequestRestart(unittest.TestCase):
         self.assertFalse(restored["11:2"].closed)
         self.assertEqual(clock.monotonic() - restored["11:2"].seen, 60)
         self.assertEqual(len(store.writes), 1)
+
+
+def _bridge_method(space, name):
+    """One of class Bridge's own methods, compiled into `space`."""
+    bridge = next(
+        n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == "Bridge"
+    )
+    node = next(n for n in bridge.body if getattr(n, "name", "") == name)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"), space)  # noqa: S102 - bridge.py's own method
+    return space[name]
+
+
+def _walk_hold(clock, store):
+    """One bridge process: its two planner holds for a walk, restored."""
+    space = dict(vars(_memo_module(clock, store)))
+    space.update(
+        attunestep=attunestep,
+        campaignqueue=campaignqueue,
+        hydraxian=hydraxian,
+        dataclasses=dataclasses,
+        asyncio=asyncio,
+        _release_trade_errand=lambda leader, aim: True,
+    )
+    space["log"].warning = space["log"].info
+    nodes = _bridge_nodes(
+        "BAG_WAIT_RENEW_SECONDS",
+        "PLANNER_HOLD_MEMO_SECONDS",
+        "_bag_wait_memo",
+        "_bag_wait_from_memo",
+        "_bag_wait_clock",
+    )
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "bridge.py", "exec"), space)  # noqa: S102 - bridge.py's own source
+    module = types.SimpleNamespace(**space)
+    owner = types.SimpleNamespace(_attune_said={}, _hydraxian_spent=set())
+    for attribute in ("_attune_since", "_hydraxian_since"):
+        clocks = _clocks(module, attribute)
+        # As _ensure_stores does: a plain dict has nothing to restore.
+        getattr(clocks, "restore", lambda: None)()
+        setattr(owner, attribute, clocks)
+    for name in ("_attune_hold_spent", "_hydraxian_hold_step", "_hydraxian_clear_hold"):
+        setattr(owner, name, types.MethodType(_bridge_method(space, name), owner))
+    return owner
+
+
+class AWalkThatNeverLandsGivesThePlannerBack(unittest.TestCase):
+    """A family whose walk to a quest giver keeps failing gets its dungeons
+    back after HOLD_LIMIT_SECONDS, also when the bridge starts again every
+    hour. The hold's clock was in memory only, so it never came to the limit.
+    """
+
+    LIMIT = attunestep.HOLD_LIMIT_SECONDS
+
+    def _attuning(self, owner, holds=True, verdict=attunestep.GO):
+        step = attunestep.Step(verdict, "Leader walks", hold_planner=holds)
+        return owner._attune_hold_spent("Family", "Family's family", step)
+
+    def _hydraxian(self, owner):
+        step = hydraxian.Step(hold_planner=True, aim=13278)
+        held = asyncio.run(owner._hydraxian_hold_step("Family", LEADER, step))
+        return not held.hold_planner
+
+    def _hours(self, ask, hours):
+        """`ask` once a minute, the bridge starting again each hour; the answers."""
+        clock = Clock()
+        store = ExpiringStore(clock)
+        answers = []
+        for _hour in range(hours):
+            owner = _walk_hold(clock, store)
+            for _minute in range(59):
+                answers.append(ask(owner))
+                clock.tick(60.0)
+            clock.restart(60.0)
+        return answers
+
+    def test_the_walk_to_lothos_is_given_back_over_hourly_restarts(self):
+        answers = self._hours(self._attuning, 4)
+        self.assertFalse(any(answers[: 59 * 2]))
+        self.assertTrue(all(answers[59 * 2 + 1 :]), answers.count(True))
+
+    def test_a_spent_hold_stays_spent_for_ten_hours_of_restarts(self):
+        self.assertTrue(all(self._hours(self._attuning, 10)[59 * 3 :]))
+
+    def test_the_hydraxian_walk_is_given_back_the_same_way(self):
+        answers = self._hours(self._hydraxian, 10)
+        self.assertFalse(any(answers[: 59 * 2]))
+        self.assertTrue(all(answers[59 * 3 :]))
+
+    def test_the_wait_and_the_walk_keep_their_own_clocks_over_a_restart(self):
+        clock, store = Clock(), Store()
+        owner = _walk_hold(clock, store)
+        self._attuning(owner, verdict=attunestep.WAIT)
+        clock.tick(self.LIMIT - 600)
+        self._attuning(owner)
+        clock.restart(1200.0)
+        owner = _walk_hold(clock, store)
+        self.assertTrue(self._attuning(owner, verdict=attunestep.WAIT))
+        self.assertFalse(self._attuning(owner))
+
+    def test_a_stretch_that_ended_is_not_brought_back(self):
+        clock, store = Clock(), Store()
+        owner = _walk_hold(clock, store)
+        self._attuning(owner)
+        self._attuning(owner, holds=False)
+        clock.restart(self.LIMIT + 600.0)
+        self.assertFalse(self._attuning(_walk_hold(clock, store)))
+
+
+class ADeathOnTheMailRoadIsRememberedOverADeploy(unittest.TestCase):
+    """The hold of a day after a death on the way to the mailbox was kept in
+    memory only, so with a deploy an hour the member set out again at once."""
+
+    def _process(self, clock, store):
+        space = dict(vars(_memo_module(clock, store)))
+        space["guildpost"] = guildpost
+        died = _clocks(types.SimpleNamespace(**space), "_post_died")
+        getattr(died, "restore", lambda: None)()
+        return died
+
+    def _held(self, died, clock, level=60):
+        return guildpost.died_names(died, {"Runner": level}, clock.monotonic())
+
+    def test_the_hold_lasts_its_day_over_hourly_restarts(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (60, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        for hour in range(1, 24):
+            clock.restart(3600.0)
+            died = self._process(clock, store)
+            self.assertEqual({"Runner"}, self._held(died, clock), hour)
+        clock.restart(3600.0)
+        self.assertEqual(frozenset(), self._held(self._process(clock, store), clock))
+
+    def test_a_new_level_still_ends_the_hold_after_a_restart(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (48, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        clock.restart(60.0)
+        died = self._process(clock, store)
+        self.assertEqual({"Runner"}, self._held(died, clock, level=48))
+        self.assertEqual(frozenset(), self._held(died, clock, level=49))
+
+    def test_a_level_that_was_not_read_is_kept_as_unread(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (None, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        clock.restart(60.0)
+        self.assertIsNone(self._process(clock, store)["Runner"][0])
+
+    def test_a_hold_that_ended_is_taken_out_of_the_store(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        died = self._process(clock, store)
+        died["Runner"] = (60, clock.monotonic() + guildpost.DIED_HOLD_SECONDS)
+        died.pop("Runner", None)
+        self.assertEqual({}, store.read("post_died"))

@@ -41,6 +41,7 @@ import os
 from dataclasses import dataclass, field, replace
 
 import auction
+import bag_pressure
 import guildjobs
 import itemplan
 import itemplan_shadow
@@ -234,6 +235,8 @@ def plan_for(
             continue
         into = banked if d.route == itemplan.BANK_PERSONAL else destroyed
         into.setdefault(d.holder, []).append(carried_of(row))
+    if extras.destroy_starter:
+        _release_starters(mine, free_slots, keep_names, sold, banked, destroyed)
     auctions = auction_sales(report.plan, row_of, stacks, extras, names)
     lines = tuple(
         "%s %s: %d free slot(s), the plan sells %d stack(s), banks %d and destroys %d"
@@ -256,6 +259,42 @@ def plan_for(
         auctions,
         {k: frozenset(v) for k, v in free_to_go.items()},
     )
+
+
+def _release_starters(rows, free_slots, keep_names, sold, banked, destroyed) -> None:
+    """Move each grey quest starter of a raid seat under the bag floor to its
+    destroys (#3731).
+
+    The families' heads let these go already (`bag_pressure.destroy_candidates`
+    with `allow_starter`): an unpriced starter of a quest far below its holder's
+    level, that no quest in its log names. No vendor buys one and the seats'
+    banks are full of them, so in a seat's bags it held its place for good. The
+    caller asks only while the running module takes `allow:starter`."""
+    seats = _all_seat_names()
+    short = [
+        r
+        for r in rows
+        if r.get("grey_starter")
+        and str(r.get("holder")) in seats
+        and _int((free_slots or {}).get(str(r.get("holder"))), itemplan.BAG_FLOOR)
+        < itemplan.BAG_FLOOR
+    ]
+    row_of = {_int(r.get("item_guid")): r for r in short}
+    for go in bag_pressure.destroy_candidates(short, keep_names, allow_starter=True):
+        if not go.allow_starter:
+            continue
+        for plan in (sold, banked, destroyed):
+            plan[go.holder] = [
+                c for c in plan.get(go.holder, ()) if c.guid != go.item_guid
+            ]
+        flags = "allow:bound allow:starter" if go.allow_bound else "allow:starter"
+        destroyed[go.holder].append(
+            replace(carried_of(row_of[go.item_guid]), destroy_flags=flags)
+        )
+
+
+def _all_seat_names() -> frozenset:
+    return frozenset().union(*(seat_names(guild) for guild in raidteams.GROUPS))
 
 
 def auction_sales(plan, row_of, stacks, extras, names, environ=None) -> dict:
@@ -608,6 +647,16 @@ def _spots_for(members, planned, spots_for):
         {int(m.map_id) for m in members if m.name in planned and m.map_id is not None}
     )
     return spots_for(maps) if maps else ()
+
+
+def sale_plans(members, read, now, memo, environ=None):
+    """(name -> the stacks the plan sells, log lines) for the members
+    `bank_plans` serves, from the same plan and memo; nothing is read while the
+    vendor route is off (#1813)."""
+    if not itemplan_vendor.enabled(environ):
+        return {}, ()
+    plan, fresh = _planned(list(members), read, now, memo)
+    return dict(plan.sales), fresh.lines
 
 
 def bank_plans(members, read, bankers_for, cap, now, memo, environ=None):

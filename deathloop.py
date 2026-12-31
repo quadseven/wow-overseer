@@ -468,6 +468,22 @@ def _is_idle_cap_open_death(d: _Death, level_now=None) -> bool:
     return d.job == "" and d.travel_target == "" and not d.grouped
 
 
+def deadly_homes(rows, levels, home_zones, excluded=()) -> dict:
+    """name -> the zone its hearthstone is bound in, for a level-60 member that
+    zone killed alone and jobless as often as shuts any other zone (#3844).
+
+    idle_shut_zones never shuts the zone of a member's own inn (Guard 3), so its
+    own wandering may go on there; the stone bound there is still a bad one."""
+    out = {}
+    for name, deaths in _deaths_of(rows).items():
+        home = _int((home_zones or {}).get(name))
+        if home <= 0 or name in excluded:
+            continue
+        if home in _personal_idle_zones(deaths, (levels or {}).get(name)):
+            out[name] = home
+    return out
+
+
 def guild_deadly_zones(rows, *, guild_zones=None) -> dict:
     """zone -> (deaths_per_member, newest_age) for open-world zones where at
     least GUILD_ZONE_MIN_MEMBERS distinct level-60 members died alone and

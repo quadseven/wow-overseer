@@ -75,6 +75,7 @@ import places
 import raidroles
 import raidsupply
 import raidlineup
+import restsupply
 
 # --- the switch and the limits ---------------------------------------------
 
@@ -419,6 +420,8 @@ class Member:
     # Its Lockpicking skill (633), 0 when it has none or it was not read. A
     # locked gate opens for a rogue at the lock's skill (LOCKS).
     lockpicking: int = 0
+    # The units of drink in its bags; None when unread.
+    drinks: int | None = None
 
     @property
     def played_tree(self) -> str:
@@ -511,6 +514,7 @@ def member_from_row(row: dict) -> Member | None:
         has_tank_kit=_optional(row, "has_tank_kit", bool),
         keys=keys_of(row.get("door_keys")),
         lockpicking=int(row.get("lockpicking") or 0),
+        drinks=_optional(row, "drinks", int),
     )
 
 
@@ -890,6 +894,34 @@ def bag_room_holds(
         if now - start < wait:
             held.add(name)
     return frozenset(held), clock
+
+
+# ONE SALE AFTER EVERY RUN (#3731). A run fills the bags, and the next one took
+# the seat before it reached a vendor, though its plan named what to sell. A
+# raid seat the guild jobs pass names as due (guildjobs.sale_due) is held out of
+# the next run until it has sold once since its last run, for at most
+# SALE_HOLD_SECONDS after that run ended. The bound is the run's own end, so it
+# needs no clock, outlives a restart, and starts again only with a new run.
+SELLS_FIRST = "sells once after its last run"
+SALE_HOLD_SECONDS = 45 * 60
+
+
+def unsold_since_run(runs, sold: dict) -> frozenset:
+    """The members of `runs` (ended within SALE_HOLD_SECONDS) with no sale since
+    their last one ended.
+
+    `sold` is name -> when its latest sale was done, on the clock of
+    `ended_at`. A run that never went in, or was left at once (rests_members),
+    filled no bag and counts for nobody."""
+    ended: dict = {}
+    for row in runs or ():
+        at = row.get("ended_at")
+        if at is None or not rests_members(row):
+            continue
+        for member in _member_list(row["members"]):
+            name = member["name"]
+            ended[name] = max(at, ended.get(name, at))
+    return frozenset(n for n, at in ended.items() if n not in sold or sold[n] < at)
 
 
 # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152). The guild jobs pass walks a
@@ -1944,6 +1976,15 @@ def _seat_rank(member: Member, seat: str) -> int:
     return 0 if fit == "spec" else 1 if fit == "class" else 9
 
 
+def short_of_drink(member: Member) -> bool:
+    """Whether a healer carries less than one stack of drink. An unread count is
+    no lack.
+
+    A healer without drink sits out its mana between pulls and the group waits
+    for it, or it enters the next pull empty (#2422)."""
+    return member.drinks is not None and int(member.drinks) < restsupply.STACK
+
+
 def _healers_first_choice(healers: list) -> list:
     """The healers a group may take: a Restoration shaman only when nobody else
     in the window can heal.
@@ -1968,7 +2009,9 @@ def compositions(window: list) -> list:
     The best tank by fit, the best healer by fit, and three damage dealers
     from the rest; then the same with the next tank, and with the next
     healer, so each alternative changes one seat. A shaman heals only when
-    nobody else can (_healers_first_choice). A window that cannot seat a
+    nobody else can (_healers_first_choice). Of two healers of one level, one
+    with drink goes first (short_of_drink); the level stays ahead of it, for
+    the first group's levels choose the doors. A window that cannot seat a
     tank and a healer who fit at least by class gives nothing.
     """
     tanks = sorted(
@@ -1977,7 +2020,7 @@ def compositions(window: list) -> list:
     )
     healers = sorted(
         (m for m in window if m.plays(HEALER) and covered(m)),
-        key=lambda m: (_seat_rank(m, HEALER), -m.level, m.name),
+        key=lambda m: (_seat_rank(m, HEALER), -m.level, short_of_drink(m), m.name),
     )
     healers = _healers_first_choice(healers)
     out = []

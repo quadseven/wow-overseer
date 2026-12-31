@@ -46,17 +46,11 @@ observe:
   - name: uldaman-encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 70 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: uld, boss: "Any Uldaman boss"}
   - name: maraudon-encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 349 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: mara, boss: "Any Maraudon boss"}
   - name: uldaman-party-walks-out-through-trigger-288
     role: check
     log:

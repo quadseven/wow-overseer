@@ -3,12 +3,15 @@
 The orders, families and members are invented.
 """
 
+import time
 import unittest
 from unittest import mock
 
 import familyseat
+import guildjobs
 import guildrun
 import raidnext
+import stonegather
 from test_familyseat import GRUG_IDLE, ZUG_RUNNING, roster
 from test_guildsocial_bridge import bridge
 
@@ -79,6 +82,18 @@ class WhoItKeeps(unittest.TestCase):
         self.assertEqual(raidnext.seats({"Oak": "ubrs"}, rows), {"Yew"})
         self.assertEqual(raidnext.seats({}, rows), frozenset())
 
+    def test_the_ten_it_picked_stand_for_the_old_ones(self):
+        rows, held = [sat("Yew"), sat("Fig", family="Fir")], {"Oak": "ubrs"}
+        picked = {"Oak": ("ubrs", {"Rowan", "Sorb"}), "Fir": ("ubrs", {"Box"})}
+        self.assertEqual(raidnext.seats(held, rows, picked), {"Rowan", "Sorb"})
+        self.assertIn("Rowan, Sorb", raidnext.lines(held, rows, picked)[0])
+
+    def test_a_ten_picked_for_another_raid_does_not_count(self):
+        for picked in ({"Oak": ("moltencore", {"Rowan"})}, {"Oak": ("ubrs", ())}):
+            with self.subTest(picked=picked):
+                got = raidnext.seats({"Oak": "ubrs"}, [sat("Yew")], picked)
+                self.assertEqual(got, {"Yew"})
+
     def test_no_member_of_the_family_is_lent(self):
         self.assertEqual(familyseat.lendable(OAKS, set()), {"Ash", "Elm"})
         self.assertEqual(familyseat.lendable(OAKS, set(), next_raids={"Oak"}), set())
@@ -126,6 +141,11 @@ class Cursor:
 
 
 class TheBridge(unittest.TestCase):
+    def setUp(self):
+        said = mock.patch.dict(bridge._SAID, clear=True)
+        said.start()
+        self.addCleanup(said.stop)
+
     def facts(self, *orders, fails=None):
         cur = Cursor(orders, fails)
         with (
@@ -150,6 +170,33 @@ class TheBridge(unittest.TestCase):
         self.assertNotIn("Yew", facts["busy"])
         self.assertEqual(facts["lendable"], {"Ash", "Elm"})
 
+    def picks(self, waits="", age=0.0):
+        """One pass of Oak's waiting order that picks Rowan and Sorb."""
+        seats = [("Oak", "ubrs", n, 0, "dps", "melee") for n in ("Rowan", "Sorb")]
+        then = time.monotonic() - age
+        with (
+            mock.patch.object(bridge, "_raid_muster_wait", return_value=""),
+            mock.patch.object(bridge, "_raid_stone_wait", return_value=waits),
+            mock.patch.object(bridge.time, "monotonic", return_value=then),
+        ):
+            bridge._raid_gather_wait(Cursor(), "ubrs", "Oak", ["Oak"], seats)
+
+    def test_the_ten_a_waiting_order_picks_join_no_new_run(self):
+        self.addCleanup(bridge._RAID_PICKED.clear)
+        self.picks("waits for two at the stone")
+        facts = self.facts(order(id=102))
+        self.assertLessEqual({"Rowan", "Sorb"}, facts["busy"])
+        self.assertNotIn("Yew", facts["busy"])
+
+    def test_an_old_pick_and_one_of_a_started_order_are_forgotten(self):
+        self.addCleanup(bridge._RAID_PICKED.clear)
+        for facts_of_the_pick in (("waits", 900.0), ("",)):
+            with self.subTest(facts_of_the_pick):
+                self.picks(*facts_of_the_pick)
+                facts = self.facts(order(id=103))
+                self.assertNotIn("Rowan", facts["busy"])
+                self.assertIn("Yew", facts["busy"])
+
     def test_a_parked_order_holds_nobody(self):
         facts = self.facts(order(id=7, keyword="moltencore"))
         self.assertNotIn("Bay", facts["busy"])
@@ -160,6 +207,64 @@ class TheBridge(unittest.TestCase):
         with self.assertLogs(bridge.log, "WARNING"):
             facts = self.facts(fails=fails)
         self.assertEqual(facts["lendable"], {"Ash", "Elm"})
+
+
+class ThePickDoesNotWander(unittest.TestCase):
+    """The five beside the family stay from pass to pass."""
+
+    STONE = guildjobs.Spot("gameobject", 700, 0, 0.0, 0.0, "Meeting Stone")
+
+    def ten(self, places, walks=None):
+        """Who sits, with the family Oak and what the last pass picked."""
+        cur = mock.Mock()
+        cur.fetchall.return_value = places
+        rows = [{"name": p["name"]} for p in places]
+        with (
+            mock.patch.object(bridge, "_raid_stone", return_value=self.STONE),
+            mock.patch.object(bridge, "_errand_names", return_value=set()),
+            mock.patch.object(bridge, "_raid_flying", return_value=frozenset()),
+            mock.patch.object(bridge, "_raid_stone_walks", return_value=walks or {}),
+        ):
+            got = bridge._with_raid_reach(cur, "ubrs", "Oak", rows)
+        return [m["name"] for m in sorted(got, key=lambda m: m["reach"])]
+
+    def setUp(self):
+        self.addCleanup(bridge._RAID_PICKED.clear)
+        now = time.monotonic()
+        bridge._RAID_PICKED["Oak"] = ("ubrs", frozenset({"Rowan", "Sorb"}), now)
+
+    def at(self, name, x, map_id=0, group=0):
+        return dict(name=name, map_id=map_id, x=x, y=0.0, group_leader=group)
+
+    def test_a_picked_seat_goes_before_a_nearer_one(self):
+        places = [self.at("Box", 10.0), self.at("Rowan", 900.0)]
+        self.assertEqual(self.ten(places), ["Rowan", "Box"])
+
+    def test_one_in_a_group_or_over_the_sea_gives_its_place_up(self):
+        for gone in (self.at("Rowan", 5.0, group=7), self.at("Rowan", 5.0, map_id=1)):
+            with self.subTest(gone=gone):
+                self.assertEqual(self.ten([self.at("Box", 10.0), gone])[0], "Box")
+
+    def test_one_whose_walk_failed_on_the_road_goes_behind_the_free(self):
+        places = [self.at("Rowan", 5.0), self.at("Box", 90.0), self.at("Sorb", 50.0)]
+        walk = stonegather.Walk
+        for ended, first in (
+            (walk(300.0, False), "Sorb"),
+            (walk(300.0, False, retryable_refusal=True), "Rowan"),
+            (walk(1801.0, False), "Rowan"),
+            (walk(300.0, True), "Rowan"),
+        ):
+            with self.subTest(ended=ended):
+                order_of_seats = self.ten(places, {"Rowan": ended})
+                self.assertEqual(order_of_seats[0], first)
+        failed = self.ten(places, {"Rowan": walk(300.0, False)})
+        self.assertEqual(failed, ["Sorb", "Box", "Rowan"])
+
+    def test_a_pick_for_another_raid_keeps_no_seat(self):
+        now = time.monotonic()
+        bridge._RAID_PICKED["Oak"] = ("moltencore", frozenset({"Rowan"}), now)
+        places = [self.at("Box", 10.0), self.at("Rowan", 900.0)]
+        self.assertEqual(self.ten(places), ["Box", "Rowan"])
 
 
 if __name__ == "__main__":

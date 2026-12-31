@@ -88,7 +88,8 @@ APPLIES TO
 
 REBASED 2026-10-19 onto mod-playerbots @ 40884e9c135c1daf27ffd894a6047502a5701130
 (quadseven/mod-playerbots branch rebase-2026-10-19: upstream master d750b4b3
-plus the two fork-only fall-damage commits).
+plus the two fork-only fall-damage commits). It applies unchanged to
+013ecfd1f5d8003ca7105667fe9eae65096cc9f8, which adds the Garr and Ragnaros commits.
 
 Upstream #2638 ("Fix/infinite gathering loop") and #2807 (alternative
 gameobject locks) rewrote IsLootPossible: the skill checks now live in a

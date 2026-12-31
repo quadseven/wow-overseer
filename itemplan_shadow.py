@@ -206,6 +206,9 @@ class Extras:
     # Standing reagent plans (reagentplan.Plan). Entries they still need are
     # not listed (#2611). Empty when the craft pass has not written any.
     craft_plans: tuple = ()
+    # True while the running module takes `allow:starter` on a destroy row, so a
+    # raid seat may let its grey quest starters go (seatbags.plan_for, #3731).
+    destroy_starter: bool = False
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
