@@ -134,7 +134,6 @@ class StartsInsideTest(unittest.TestCase):
     # guild that stands outside the door.
     OPENS_ON_THE_ORDER = frozenset(
         {
-            "molten-core-forty-on-a-candidate-build",
             "molten-core-timeline-names-credited-boss",
             "raid-durability-before-each-boss",
             "saved-lockout-refuses-guild-run",
