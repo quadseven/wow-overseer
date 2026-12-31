@@ -1,11 +1,11 @@
 """The planned restart announcement: the site's entry, the bridge's one line.
 
 #2366 box 3, site half. The acceptance pinned here is the lead's six points
-(board, 2026-12-31T13:38:19Z): the entry takes the same caller check as the
-site's other machine entries; the text is built from a fixed reason list and
-the two times only, never the caller's free words; times carry a zone, until
-is after from, and the window is bounded; a window is said once across a
-repeat send and a bridge restart; a window already over is never announced.
+(board, 2026-12-31T13:38:19Z), the lead's rate limit (board, 13:49:09Z: ten
+minutes between new windows, six stored in 24 hours, a repeat a quiet yes)
+and the reviewer's four mends (board, 13:49:44Z: the real channel alone, one
+message across a failed mark, rows kept 24 hours from their own storing, and
+the entry's openness said plainly in its docstring).
 
 Expected values are hand-worked from the ticket's own window example
 (2026-12-31, a 14:20-14:35 UTC bridge ship), not from the code under test.
@@ -39,6 +39,7 @@ FROM_TS = 1798726800
 UNTIL_TS = 1798727700
 LATE_FROM_TS = 1798761000
 LATE_UNTIL_TS = 1798762200
+DAY = 24 * 3600
 
 BODY = {
     "reason": "bridge ship",
@@ -55,6 +56,13 @@ LATE_LINE = (
     "from 2026-12-31 23:50 to 2027-01-01 00:10 UTC (20 minutes). "
     "It comes back on its own."
 )
+
+
+def _iso(ts):
+    """ISO 8601 UTC for a unix second, by the stdlib (not the code under test)."""
+    import datetime
+
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat()
 
 
 class Parse(unittest.TestCase):
@@ -173,13 +181,6 @@ class Parse(unittest.TestCase):
                 self.assertTrue(why)
 
 
-def _iso(ts):
-    """ISO 8601 UTC for a unix second, by the stdlib (not the code under test)."""
-    import datetime
-
-    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat()
-
-
 class Line(unittest.TestCase):
     def test_the_worked_example_line(self):
         self.assertEqual(restartnotice.line(NOTICE), LINE)
@@ -236,21 +237,71 @@ class Once(unittest.TestCase):
         self.assertEqual(marked["from"], FROM_TS)
         self.assertEqual(marked["until"], UNTIL_TS)
 
-    def test_the_row_lives_an_hour_past_the_window(self):
-        self.assertEqual(
-            restartnotice.expires(NOTICE), UNTIL_TS + restartnotice.KEEP_AFTER_SECONDS
-        )
+
+class Expires(unittest.TestCase):
+    def test_a_row_lives_24_hours_from_its_storing(self):
+        # Mend 3: stored + 24h is later than until + 1h for any window the
+        # entry takes, so the limit can be read from the rows themselves.
+        self.assertEqual(restartnotice.expires(NOTICE, NOW), NOW + DAY)
+
+    def test_the_later_of_the_two_wins(self):
+        far = {"reason": "maintenance", "from": NOW, "until": NOW + 100000}
+        self.assertEqual(restartnotice.expires(far, NOW), NOW + 100000 + 3600)
+
+
+class Limit(unittest.TestCase):
+    """The lead's limit: ten minutes between new windows, six in 24 hours,
+    a repeat of a stored window a quiet yes. `stored` is {subject: since}."""
+
+    def six(self):
+        return {"w%d" % i: NOW - 3600 - i for i in range(6)}
+
+    def test_a_new_window_after_a_quiet_hour_is_taken(self):
+        stored = {"last": NOW - 3600}
+        self.assertEqual(restartnotice.limit_refusal(stored, "new", NOW), "")
+
+    def test_a_seventh_within_24_hours_is_refused(self):
+        # Mend 3: the six windows are long over, but their rows are still
+        # stored, so the count can still be read from them.
+        self.assertTrue(restartnotice.limit_refusal(self.six(), "new", NOW))
+
+    def test_a_new_window_within_ten_minutes_is_refused(self):
+        stored = {"last": NOW - 599}
+        self.assertTrue(restartnotice.limit_refusal(stored, "new", NOW))
+
+    def test_ten_minutes_exactly_is_taken(self):
+        stored = {"last": NOW - 600}
+        self.assertEqual(restartnotice.limit_refusal(stored, "new", NOW), "")
+
+    def test_rows_older_than_a_day_do_not_count(self):
+        stored = {"w%d" % i: NOW - DAY - 60 - i for i in range(6)}
+        self.assertEqual(restartnotice.limit_refusal(stored, "new", NOW), "")
+
+    def test_the_same_window_again_is_a_quiet_yes_even_at_the_limit(self):
+        stored = self.six()
+        stored["same"] = NOW - 60
+        self.assertEqual(restartnotice.limit_refusal(stored, "same", NOW), "")
+
+    def test_no_rows_is_taken(self):
+        self.assertEqual(restartnotice.limit_refusal({}, "new", NOW), "")
 
 
 class FakeCursor:
-    def __init__(self, log, fail=False):
+    def __init__(self, log, rows, fail=False):
         self.log = log
+        self.rows = rows
         self.fail = fail
+        self._selected = []
 
     def execute(self, sql, params=()):
         if self.fail:
             raise PYMYSQL.err.MySQLError("world unreachable")
         self.log.append((sql, params))
+        if sql.lstrip().upper().startswith("SELECT"):
+            self._selected = self.rows
+
+    def fetchall(self):
+        return self._selected
 
     def __enter__(self):
         return self
@@ -260,12 +311,13 @@ class FakeCursor:
 
 
 class FakeConn:
-    def __init__(self, log, fail=False):
+    def __init__(self, log, rows=None, fail=False):
         self.log = log
+        self.rows = rows or []
         self.fail = fail
 
     def cursor(self):
-        return FakeCursor(self.log, self.fail)
+        return FakeCursor(self.log, self.rows, self.fail)
 
     def __enter__(self):
         return self
@@ -292,14 +344,17 @@ class FakeHandler(map_server.Handler):
 class Route(unittest.TestCase):
     def setUp(self):
         self.log = []
-        patcher = mock.patch.object(map_server, "_connect", lambda: FakeConn(self.log))
+        self.rows = []
+        patcher = mock.patch.object(
+            map_server, "_connect", lambda: FakeConn(self.log, self.rows)
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def post(self, body=None, ctype="application/json", fail=False):
         if fail:
             with mock.patch.object(
-                map_server, "_connect", lambda: FakeConn(self.log, fail=True)
+                map_server, "_connect", lambda: FakeConn(self.log, self.rows, fail=True)
             ):
                 h = FakeHandler(body, ctype)
                 h.do_POST()
@@ -307,6 +362,9 @@ class Route(unittest.TestCase):
         h = FakeHandler(body, ctype)
         h.do_POST()
         return h.sent[-1]
+
+    def inserts(self):
+        return [(sql, p) for sql, p in self.log if "INSERT" in sql]
 
     def test_it_is_a_post_route_and_not_an_operator_route(self):
         self.assertIs(
@@ -318,20 +376,19 @@ class Route(unittest.TestCase):
     def test_the_worked_example_is_stored_once(self):
         code, _, body = self.post(BODY)
         self.assertEqual(code, 200)
-        self.assertEqual(len(self.log), 1)
-        sql, params = self.log[0]
+        self.assertEqual(len(self.inserts()), 1)
+        sql, params = self.inserts()[0]
         self.assertIn("INSERT IGNORE", sql)
         kind, subject, value, since, expires = params
         self.assertEqual(kind, restartnotice.KIND)
         self.assertEqual(subject, restartnotice.subject(NOTICE))
         self.assertEqual(json.loads(value), restartnotice.value(NOTICE))
-        self.assertEqual(expires, UNTIL_TS + restartnotice.KEEP_AFTER_SECONDS)
         self.assertAlmostEqual(since, time.time(), delta=5)
+        self.assertAlmostEqual(expires, since + DAY, delta=5)
         self.assertEqual(json.loads(body)["line"], LINE)
 
     def test_a_simple_content_type_is_refused_and_stores_nothing(self):
-        # Point 1: the same caller check as the site's other machine entries
-        # (_read_json_body takes application/json only).
+        # The body-form check (_read_json_body takes application/json only).
         code, _, _ = self.post(BODY, ctype="text/plain")
         self.assertEqual(code, 415)
         self.assertEqual(self.log, [])
@@ -354,6 +411,33 @@ class Route(unittest.TestCase):
     def test_a_world_unreachable_is_a_503(self):
         code, _, _ = self.post(BODY, fail=True)
         self.assertEqual(code, 503)
+
+    def test_a_new_window_within_ten_minutes_is_a_429(self):
+        # The lead's limit: a window stored less than ten minutes ago holds
+        # a new one back, with a reason and nothing stored.
+        self.rows = [{"subject": "last", "since": time.time() - 60}]
+        code, _, raw = self.post(BODY)
+        self.assertEqual(code, 429)
+        self.assertTrue(json.loads(raw)["error"])
+        self.assertEqual(self.inserts(), [])
+
+    def test_a_seventh_window_in_a_day_is_a_429(self):
+        now = time.time()
+        self.rows = [{"subject": "w%d" % i, "since": now - 3600 - i} for i in range(6)]
+        code, _, raw = self.post(BODY)
+        self.assertEqual(code, 429)
+        self.assertTrue(json.loads(raw)["error"])
+        self.assertEqual(self.inserts(), [])
+
+    def test_the_same_window_again_is_a_quiet_200_at_the_limit(self):
+        now = time.time()
+        subject = restartnotice.subject(NOTICE)
+        self.rows = [{"subject": "w%d" % i, "since": now - 3600 - i} for i in range(6)]
+        self.rows.append({"subject": subject, "since": now - 60})
+        code, _, _ = self.post(BODY)
+        self.assertEqual(code, 200)
+        # INSERT IGNORE runs and keeps the stored row's posted flag.
+        self.assertEqual(len(self.inserts()), 1)
 
 
 class FakeChannel:
@@ -380,6 +464,8 @@ def _pass_once():
     ns = {
         "restartnotice": restartnotice,
         "asyncio": asyncio,
+        "pymysql": PYMYSQL,
+        "OVERSEER_CHANNEL_ID": "123",
         "log": logging.getLogger("test_restart_notice"),
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"), ns)  # noqa: S102 - bridge.py's own source
@@ -387,65 +473,103 @@ def _pass_once():
 
 
 class BridgePass(unittest.TestCase):
-    def run_once(self, memo, channel, now=NOW):
-        said_upserts = []
-        ns_self = types.SimpleNamespace(_rhythm_channel=lambda: channel)
-        once = _pass_once()
+    def setUp(self):
+        self.upserts = []
+        self.fail_marks = 0
+        self.channel = FakeChannel()
+        self.me = types.SimpleNamespace(get_channel=lambda cid: self.channel)
+        self.once = _pass_once()
+
+    def memo(self, value=None, since=NOW):
+        value = restartnotice.value(NOTICE) if value is None else value
+        return {restartnotice.subject(NOTICE): (value, since)}
+
+    def run_once(self, memo, now=NOW, channel=None):
+        if channel is not None:
+            self.channel = channel
+            self.me.get_channel = lambda cid: self.channel
+
+        def upsert(*args, **kwargs):
+            if self.fail_marks > 0:
+                self.fail_marks -= 1
+                raise PYMYSQL.err.MySQLError("write failed")
+            self.upserts.append((args, kwargs))
+
         with mock.patch.dict(
-            once.__globals__,
+            self.once.__globals__,
             {
                 "_memo_read": lambda kind: memo,
-                "_memo_upsert": lambda *args: said_upserts.append(args),
+                "_memo_upsert": upsert,
                 "time": types.SimpleNamespace(time=lambda: now),
             },
         ):
-            asyncio.run(once(ns_self))
-        return said_upserts
+            asyncio.run(self.once(self.me))
 
     def test_an_unposted_window_is_said_once_and_marked(self):
-        subject = restartnotice.subject(NOTICE)
-        memo = {subject: (restartnotice.value(NOTICE), NOW)}
-        channel = FakeChannel()
-        upserts = self.run_once(memo, channel)
-        self.assertEqual(channel.said, [LINE])
-        self.assertEqual(len(upserts), 1)
-        kind, got_subject, value, since, expires = upserts[0]
+        self.run_once(self.memo())
+        self.assertEqual(self.channel.said, [LINE])
+        self.assertEqual(len(self.upserts), 1)
+        args, kwargs = self.upserts[0]
+        kind, subject, value, since, expires = args
         self.assertEqual(kind, restartnotice.KIND)
-        self.assertEqual(got_subject, subject)
+        self.assertEqual(subject, restartnotice.subject(NOTICE))
         self.assertTrue(value["posted"])
-        self.assertEqual(expires, UNTIL_TS + restartnotice.KEEP_AFTER_SECONDS)
+        # Mend 3: the row keeps its own storing time, lives 24 hours from it.
+        self.assertEqual(since, NOW)
+        self.assertEqual(expires, NOW + DAY)
+        self.assertTrue(kwargs.get("strict"))
 
     def test_a_posted_window_is_not_said_again(self):
-        subject = restartnotice.subject(NOTICE)
         value = restartnotice.posted(restartnotice.value(NOTICE))
-        channel = FakeChannel()
-        upserts = self.run_once({subject: (value, NOW)}, channel)
-        self.assertEqual(channel.said, [])
-        self.assertEqual(upserts, [])
+        self.run_once(self.memo(value))
+        self.assertEqual(self.channel.said, [])
+        self.assertEqual(self.upserts, [])
 
     def test_a_window_already_over_is_marked_without_a_word(self):
-        subject = restartnotice.subject(NOTICE)
-        memo = {subject: (restartnotice.value(NOTICE), NOW)}
-        channel = FakeChannel()
-        upserts = self.run_once(memo, channel, now=UNTIL_TS)
-        self.assertEqual(channel.said, [])
-        self.assertEqual(len(upserts), 1)
-        self.assertTrue(upserts[0][2]["posted"])
+        self.run_once(self.memo(), now=UNTIL_TS)
+        self.assertEqual(self.channel.said, [])
+        self.assertEqual(len(self.upserts), 1)
+        self.assertTrue(self.upserts[0][0][2]["posted"])
+        self.assertEqual(self.upserts[0][0][3], NOW)
 
-    def test_a_failed_send_leaves_the_row_unposted(self):
-        subject = restartnotice.subject(NOTICE)
-        memo = {subject: (restartnotice.value(NOTICE), NOW)}
-        channel = FakeChannel(fail=True)
-        upserts = self.run_once(memo, channel)
-        self.assertEqual(channel.said, [])
-        self.assertEqual(upserts, [])
+    def test_a_failed_send_leaves_the_row_unposted_and_tries_again(self):
+        memo = self.memo()
+        self.run_once(memo, channel=FakeChannel(fail=True))
+        self.assertEqual(self.upserts, [])
+        good = FakeChannel()
+        self.run_once(memo, channel=good)
+        self.assertEqual(good.said, [LINE])
+        self.assertEqual(len(self.upserts), 1)
 
     def test_a_malformed_row_is_marked_without_a_word(self):
-        channel = FakeChannel()
-        upserts = self.run_once({"junk|1|2": ({"posted": False}, NOW)}, channel)
-        self.assertEqual(channel.said, [])
-        self.assertEqual(len(upserts), 1)
-        self.assertTrue(upserts[0][2]["posted"])
+        self.run_once({"junk|1|2": ({"posted": False}, NOW)})
+        self.assertEqual(self.channel.said, [])
+        self.assertEqual(len(self.upserts), 1)
+        self.assertTrue(self.upserts[0][0][2]["posted"])
+
+    def test_no_channel_leaves_the_row_unposted_until_it_returns(self):
+        # Mend 1: the log fallback is not a channel; the row waits unsaid
+        # and unmarked, and is said once the real channel is there again.
+        memo = self.memo()
+        self.me.get_channel = lambda cid: None
+        self.run_once(memo)
+        self.assertEqual(self.channel.said, [])
+        self.assertEqual(self.upserts, [])
+        self.me.get_channel = lambda cid: self.channel
+        self.run_once(memo)
+        self.assertEqual(self.channel.said, [LINE])
+        self.assertEqual(len(self.upserts), 1)
+
+    def test_a_failed_mark_never_says_the_window_twice(self):
+        # Mend 2: the mark write fails twice; one message goes out, and the
+        # mark is tried again on every pass until it lands.
+        memo = self.memo()
+        self.fail_marks = 2
+        self.run_once(memo)
+        self.run_once(memo)
+        self.run_once(memo)
+        self.assertEqual(self.channel.said, [LINE])
+        self.assertEqual(len(self.upserts), 1)
 
 
 if __name__ == "__main__":

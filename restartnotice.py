@@ -6,17 +6,22 @@ is down is the deployment repository's own half; this module is the site
 half, and who calls the entry is the roll automation's business:
 
 - the site's POST /api/restart-notice takes {reason, from, until}, validates
-  it (`parse`) and stores ONE memo row per window (`INSERT_SQL`, INSERT
-  IGNORE: the same window sent twice keeps its posted flag);
+  it (`parse`), holds a new window back under a rate limit (`limit_refusal`)
+  and stores ONE memo row per window (`INSERT_SQL`, INSERT IGNORE: the same
+  window sent twice keeps its posted flag and is a quiet yes);
 - the bridge's pass reads the rows (`actions`), says each unposted window
-  once (`line`) and marks it posted (`posted`). A bridge restart in between
-  reads the posted flag and says nothing again; a window already over is
-  marked without a word.
+  once in the REAL overseer channel (`line`) and marks it posted (`posted`),
+  keeping the row's own storing time. A bridge restart in between reads the
+  posted flag and says nothing again; a window already over is marked
+  without a word. With no real channel the row waits unsaid; a window said
+  in this process is never said twice even if the mark write keeps failing.
 
 The announcement's words are built from the reason, from and until only:
 the caller picks a reason from REASONS and never writes the text. Times are
 ISO 8601 with a zone; the window starts no more than MAX_AHEAD_SECONDS
-ahead and lasts no more than MAX_WINDOW_SECONDS.
+ahead and lasts no more than MAX_WINDOW_SECONDS. A row lives at least
+DAY_SECONDS from its storing (`expires`), so the rate limit can be read
+from the rows themselves even after the windows are over.
 
 Pure: dicts and strings in, strings out. No database, no clock, no Discord.
 """
@@ -33,9 +38,15 @@ REASONS = ("bridge ship", "worldserver roll", "maintenance")
 MAX_AHEAD_SECONDS = 6 * 3600
 # A planned window lasts no more than this many seconds.
 MAX_WINDOW_SECONDS = 6 * 3600
-# The row stays this long past the window, so a late bridge read still sees
-# the posted flag and an over window is marked rather than said.
+# The row stays at least this long past the window's end...
 KEEP_AFTER_SECONDS = 3600
+# ...and at least this long from its storing, so the rate limit below can
+# be read from the rows themselves even once the windows are over.
+DAY_SECONDS = 24 * 3600
+# A new window waits this long after the last one was stored.
+MIN_GAP_SECONDS = 10 * 60
+# At most this many windows are stored in DAY_SECONDS.
+MAX_PER_DAY = 6
 # The bridge pass's clock: short, so the word is out before the window.
 CYCLE_SECONDS = 30
 
@@ -44,6 +55,11 @@ CYCLE_SECONDS = 30
 INSERT_SQL = (
     "INSERT IGNORE INTO overseer_bridge_memo (kind, subject, value, since, expires) "
     "VALUES (%s, %s, %s, %s, %s)"
+)
+# The unexpired rows of the kind, for the rate limit: subject and storing
+# time only, so a malformed value cannot break the count.
+READ_SQL = (
+    "SELECT subject, since FROM overseer_bridge_memo WHERE kind = %s AND expires > %s"
 )
 
 
@@ -120,9 +136,33 @@ def posted(value) -> dict:
     return dict(value, posted=True)
 
 
-def expires(notice) -> float:
-    """When the row may go: an hour past the window's end."""
-    return notice["until"] + KEEP_AFTER_SECONDS
+def expires(notice, stored) -> float:
+    """When the row may go: the later of an hour past the window's end and
+    DAY_SECONDS from its storing. The storing time is the row's own `since`,
+    kept unchanged when the bridge marks it posted, so the rate limit can
+    still be read from the rows once the windows are over."""
+    return max(notice["until"] + KEEP_AFTER_SECONDS, stored + DAY_SECONDS)
+
+
+def limit_refusal(stored, subject, now) -> str:
+    """Why a NEW window may not be stored now, or "" to store it.
+
+    `stored` is {subject: since} of the kind's unexpired rows. A window
+    already stored (the same subject) is a quiet yes even at the limit:
+    INSERT IGNORE keeps its posted flag. A new window waits MIN_GAP_SECONDS
+    after the last storing and at most MAX_PER_DAY are stored in DAY_SECONDS;
+    both are read from the rows, which live DAY_SECONDS from their storing.
+    """
+    if subject in stored:
+        return ""
+    recent = [since for since in stored.values() if since > now - DAY_SECONDS]
+    if len(recent) >= MAX_PER_DAY:
+        return "at most %d restart windows in 24 hours; try later" % MAX_PER_DAY
+    if recent and now - max(recent) < MIN_GAP_SECONDS:
+        return "a restart window was stored less than %d minutes ago; try later" % (
+            MIN_GAP_SECONDS // 60
+        )
+    return ""
 
 
 def line(notice) -> str:

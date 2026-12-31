@@ -4794,7 +4794,8 @@ def _ensure_memo_store() -> None:
         log.exception("bridge memo: the persistent memo store is unavailable")
 
 
-def _memo_upsert(kind: str, subject: str, value, since: float, expires: float) -> None:
+def _memo_upsert(kind: str, subject: str, value, since: float, expires: float,
+                 *, strict: bool = False) -> None:
     try:
         with _connect() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM overseer_bridge_memo WHERE expires <= %s", (time.time(),))
@@ -4803,6 +4804,8 @@ def _memo_upsert(kind: str, subject: str, value, since: float, expires: float) -
                         "value=VALUES(value), since=VALUES(since), expires=VALUES(expires)",
                         (kind, subject, json.dumps(value), since, expires))
     except pymysql.err.MySQLError:
+        if strict:
+            raise
         log.exception("bridge memo: could not write %s memo for %s", kind, subject)
 
 
@@ -27627,31 +27630,58 @@ class Bridge(discord.Client):
             await asyncio.sleep(restartnotice.CYCLE_SECONDS)
 
     async def _restart_notice_once(self) -> None:
-        """Say each unposted restart window once, then mark it posted.
+        """Say each unposted restart window once in the real overseer channel,
+        then mark it posted, keeping the row's own storing time.
 
-        A send that fails leaves the row unposted, so the next cycle tries
-        again; a window already over is marked without a word. The posted
+        The real channel alone: `_rhythm_channel`'s log fallback always
+        "succeeds", which would mark a window posted that no channel heard.
+        With no real channel the row waits unsaid and unmarked, one warning
+        names it, and a later cycle with the channel says it. A send that
+        fails leaves the row unposted for the next cycle. A mark that fails
+        is tried again next cycle, but the window is never said twice in this
+        process: the subjects said live in a set, pruned to the rows still
+        stored. A window already over is marked without a word. The posted
         flag lives in the memo, so a bridge restart in between says nothing
         twice.
         """
         rows = await asyncio.to_thread(_memo_read, restartnotice.KIND)
+        said = getattr(self, "_restart_said", None)
+        if said is None:
+            said = self._restart_said = set()
+        warned = getattr(self, "_restart_warned", None)
+        if warned is None:
+            warned = self._restart_warned = set()
+        said &= set(rows)
+        warned &= set(rows)
+        channel = self.get_channel(int(OVERSEER_CHANNEL_ID)) if OVERSEER_CHANNEL_ID else None
         now = time.time()
         for subject, notice, say in restartnotice.actions(rows, now):
-            value = rows[subject][0]
-            if notice is None:
-                log.warning("restart notice: a malformed row is set posted: %s", subject)
-            elif say:
+            value, since = rows[subject]
+            if notice is not None and say and subject not in said:
+                if channel is None:
+                    if subject not in warned:
+                        warned.add(subject)
+                        log.warning("restart notice: no overseer channel; %s waits unsaid",
+                                    subject)
+                    continue
                 try:
-                    await self._rhythm_channel().send(restartnotice.line(notice))
+                    await channel.send(restartnotice.line(notice))
                 except Exception:
                     log.exception("restart notice: %s was not said; retrying next cycle",
                                   subject)
                     continue
+                said.add(subject)
+            elif notice is None:
+                log.warning("restart notice: a malformed row is set posted: %s", subject)
             marked = dict(value, posted=True) if isinstance(value, dict) else {"posted": True}
-            expires = (restartnotice.expires(notice) if notice is not None
-                       else now + restartnotice.KEEP_AFTER_SECONDS)
-            await asyncio.to_thread(_memo_upsert, restartnotice.KIND, subject,
-                                    marked, now, expires)
+            expires = (restartnotice.expires(notice, since) if notice is not None
+                       else since + restartnotice.DAY_SECONDS)
+            try:
+                await asyncio.to_thread(_memo_upsert, restartnotice.KIND, subject,
+                                        marked, since, expires, strict=True)
+            except pymysql.err.MySQLError:
+                log.exception("restart notice: %s is said but not marked; retrying the mark",
+                              subject)
 
     async def _fix_proof_loop(self) -> None:
         """Whether each merged fix changed the realm (fixpass.py, #4453)."""
