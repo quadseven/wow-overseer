@@ -9,6 +9,7 @@ so its step starts in the air and asks for the walk once it has landed.
 """
 
 import asyncio
+import time
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -304,6 +305,42 @@ class TheWaitForTheLanding(unittest.TestCase):
                     asyncio.run(b._run_job_step(step, CAP))
                 b._wait_landing.assert_awaited_once_with(step.holder)
                 self.assertEqual(asked.call_count, int(landed))
+
+    def test_refused_in_the_air_after_it_the_step_waits_for_the_landing_again(self):
+        """A stop between two flights reads as a landing; the next one is waited
+        for, not asked into every thirty seconds."""
+        for step, waits, sleeps in (
+            (replace(walk_step(), lands_first=True), 3, 0),
+            (walk_step(), 0, 2),
+        ):
+            with self.subTest(lands_first=step.lands_first):
+                b = runner()
+                b._retry_held = mock.AsyncMock(return_value=False)
+                b._wait_landing = mock.AsyncMock(return_value=True)
+                air = mock.Mock(state="refused", said="character is on a flight path")
+                over = mock.Mock(state="failed", said="stopped getting nearer")
+                b._follow_guild_walk = mock.AsyncMock(
+                    side_effect=[(air, 1), (air, 2), (over, 3)]
+                )
+                slept = mock.AsyncMock()
+                with (
+                    mock.patch.object(bridge, "_insert_job_walk", return_value=1),
+                    mock.patch.object(bridge, "_memo_delete"),
+                    mock.patch.object(bridge.asyncio, "sleep", slept),
+                ):
+                    asyncio.run(b._run_job_step(step, CAP))
+                self.assertEqual(b._wait_landing.await_count, waits)
+                self.assertEqual(slept.await_count, sleeps)
+
+    def test_the_waits_of_one_step_share_one_bound(self):
+        this = mock.Mock(_job_steps={"A": 0.0})
+        with (
+            mock.patch.object(bridge, "_fetch_spots", return_value={}) as read,
+            mock.patch.object(bridge.asyncio, "sleep", mock.AsyncMock()),
+        ):
+            over = bridge.Bridge._wait_landing(this, "A", time.monotonic() - 1)
+            self.assertFalse(asyncio.run(over))
+        self.assertEqual(read.call_count, 1)
 
 
 if __name__ == "__main__":

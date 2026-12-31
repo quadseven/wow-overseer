@@ -30289,12 +30289,26 @@ class Bridge(discord.Client):
                 rest, (float(member.x), float(member.y)), member.level, band),
         )
 
-    async def _wait_landing(self, name: str) -> bool:
+    async def _wait_out_flight(self, step, row_id: int, ask: int, until: float) -> bool:
+        """Wait before a walk refused in the air is asked again; False when it is
+        not. A step that lands first waits for its landing once more, by `until`:
+        a stop between two flights reads as one. Any other waits a fixed time."""
+        if step.lands_first:
+            log.info("guild jobs: %s is in the air again (walk row %d); waiting for "
+                     "its landing (%d/%d)", step.holder, row_id, ask, IN_FLIGHT_REASKS)
+            return await self._wait_landing(step.holder, until)
+        log.info("guild jobs: %s is in flight (walk row %d); waiting %.0fs "
+                 "for landing before re-asking (%d/%d)",
+                 step.holder, row_id, IN_FLIGHT_WAIT_SECONDS, ask, IN_FLIGHT_REASKS)
+        await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+        return True
+
+    async def _wait_landing(self, name: str, until: float | None = None) -> bool:
         """Wait until `name` is off its flight path (LANDED_READINGS); False
-        when it still flies after LANDING_WAIT_SECONDS or its position is no
-        longer read. A failed read ends the wait: the realm refuses a walk in
+        when it still flies after LANDING_WAIT_SECONDS (or at `until`, on the
+        monotonic clock) or its position is no longer read. A failed read ends the wait: the realm refuses a walk in
         flight, and the step asks again (IN_FLIGHT_REASKS)."""
-        deadline = time.monotonic() + LANDING_WAIT_SECONDS
+        deadline = time.monotonic() + LANDING_WAIT_SECONDS if until is None else until
         try:
             before = await asyncio.to_thread(_fetch_spots, [name])
             slow = 0
@@ -30357,6 +30371,7 @@ class Bridge(discord.Client):
                     log.info("guild jobs: %s waits on its profession errand: %s",
                              step.holder, refusal)
                     return
+            land_by = time.monotonic() + LANDING_WAIT_SECONDS
             if step.lands_first and not walk_id and (
                 not await self._wait_landing(step.holder)
             ):
@@ -30390,13 +30405,9 @@ class Bridge(discord.Client):
                         flight_reasks < IN_FLIGHT_REASKS
                     ):
                         flight_reasks += 1
-                        log.info(
-                            "guild jobs: %s is in flight (walk row %d); waiting %.0fs "
-                            "for landing before re-asking (%d/%d)",
-                            step.holder, walk_id, IN_FLIGHT_WAIT_SECONDS,
-                            flight_reasks, IN_FLIGHT_REASKS,
-                        )
-                        await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
+                        if not await self._wait_out_flight(
+                                step, walk_id, flight_reasks, land_by):
+                            return
                         if getattr(self, "_job_steps", None) is not None:
                             self._job_steps[step.holder] = time.monotonic()
                         walk_id = 0
