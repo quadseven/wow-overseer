@@ -38061,7 +38061,12 @@ class Bridge(discord.Client):
                           "the %d last read", writer,
                           len(getattr(self, "_operator_holds", {}) or {}))
         # A head's class quest trip holds its family the same way (#4431). The
-        # operator's own row wins.
+        # operator's own row wins. READ HERE AS WELL AS IN THE GUILD JOBS PASS: that
+        # pass comes minutes after a restart, and a queue pass before it took the
+        # family for free and hearthed the head home from its trip.
+        read_trips = globals().get("_head_trips")
+        if read_trips is not None:
+            await asyncio.to_thread(read_trips)
         trips = globals().get("_trip_operator_holds")
         holds = {**(trips(time.time()) if trips is not None else {}),
                  **(getattr(self, "_operator_holds", {}) or {})}
@@ -44698,6 +44703,7 @@ def _fetch_guild_social_facts(bounds) -> dict:
                 if not (exc.args and exc.args[0] in (1054, 1146)):
                     raise
                 lend_held = {}
+            _head_trips()  # not read yet right after a restart
             lend_held = familyseat.lend_holds(
                 {**_trip_operator_holds(time.time()), **lend_held})
             # A crafter in its craft window is lent to no guild run (#2369),
@@ -55217,19 +55223,24 @@ def _family_class_state(facts) -> tuple:
 # rows went through. Replaced as a whole, never changed in place: the queue pass
 # reads it from the event loop.
 _HEAD_TRIPS: tuple | None = None
+_HEAD_TRIPS_READ = threading.Lock()
 
 
 def _head_trips() -> tuple:
     """The trips of the last day, read from their memo rows once a process. A read
     that fails is tried again, and until one goes through no trip starts."""
     global _HEAD_TRIPS
-    if _HEAD_TRIPS is None:
-        try:
-            _HEAD_TRIPS = tuple(headtrip.from_memos(
-                _memo_read(headtrip.KIND, strict=True)))
-        except (pymysql.err.MySQLError, ValueError, TypeError, KeyError):
-            log.exception("head class trip: the trips could not be read; none starts")
-            return ()
+    # One reader at a time: a second read under way would put its older rows over a
+    # trip that was kept meanwhile.
+    with _HEAD_TRIPS_READ:
+        if _HEAD_TRIPS is None:
+            try:
+                _HEAD_TRIPS = tuple(headtrip.from_memos(
+                    _memo_read(headtrip.KIND, strict=True)))
+            except (pymysql.err.MySQLError, ValueError, TypeError, KeyError):
+                log.exception("head class trip: the trips could not be read; none "
+                              "starts")
+                return ()
     return _HEAD_TRIPS
 
 
@@ -55307,9 +55318,12 @@ def _held_for_trip(family: str) -> str:
 
 def _on_head_trip(names) -> bool:
     """Whether one of `names` leads its family on a class quest trip now, or would if
-    the family stays off a town errand. Blocking."""
-    if any(t.name in names
-           for t in headtrip.live(_HEAD_TRIPS or (), time.time()).values()):
+    the family stays off a town errand. While the trips cannot be read, a head that
+    makes trips may be on one. Blocking."""
+    trips = _head_trips()
+    if _HEAD_TRIPS is None:
+        return any(name in headtrip.WHO for name in names)
+    if any(t.name in names for t in headtrip.live(trips, time.time()).values()):
         return True
     return any(d.ready and d.name in names and bool(_held_for_trip(family))
                for family, d in list(_HEAD_TRIP_DUE.items()))

@@ -203,7 +203,7 @@ class Trips(unittest.TestCase):
 
 
 class TheFamilyWaits(unittest.TestCase):
-    def held(self, trips, rows=(), writer="queue"):
+    def held(self, trips, rows=(), writer="queue", memos=lambda *a, **k: {}):
         owner = types.SimpleNamespace(
             _operator_holds={}, _operator_hold_notice=operatorhold.Notice()
         )
@@ -211,6 +211,7 @@ class TheFamilyWaits(unittest.TestCase):
             mock.patch.object(bridge, "_HEAD_TRIPS", trips),
             mock.patch.object(bridge.time, "time", return_value=NOW),
             mock.patch.object(bridge, "_fetch_operator_holds", lambda: list(rows)),
+            mock.patch.object(bridge, "_memo_read", memos),
         ):
             cls = next(
                 c
@@ -245,6 +246,29 @@ class TheFamilyWaits(unittest.TestCase):
             ):
                 self.assertEqual(bridge._heads_on_trip(), heads)
 
+    def test_a_restart_holds_the_family_from_the_first_ask(self):
+        trip = headtrip.Trip("Zug", "Zug", NOW - 60)
+
+        def memos(kind, strict=False):
+            self.assertEqual((kind, strict), (headtrip.KIND, True))
+            return {trip.subject: (trip.value(), trip.began)}
+
+        for writer in operatorhold.DEFAULT_SCOPE:
+            with self.subTest(writer):
+                self.assertEqual(self.held(None, writer=writer, memos=memos), {"Zug"})
+
+    def test_an_unread_store_holds_nobody_and_is_asked_again(self):
+        asked = []
+
+        def fails(*_args, **_kwargs):
+            asked.append(1)
+            raise bridge.pymysql.err.OperationalError(2013, "lost")
+
+        with self.assertLogs(bridge.log, "ERROR"):
+            self.assertEqual(self.held(None, memos=fails), set())
+            self.assertEqual(self.held(None, memos=fails), set())
+        self.assertEqual(len(asked), 2)
+
     def test_the_operators_own_row_wins_and_the_line_names_the_trip(self):
         trip = headtrip.Trip("Zug", "Zug", NOW - 60)
         with mock.patch.object(bridge, "_HEAD_TRIPS", (trip,)):
@@ -255,7 +279,7 @@ class TheFamilyWaits(unittest.TestCase):
 
 
 class TheErrandWaits(unittest.TestCase):
-    def start(self, trips):
+    def start(self, trips, memos=lambda *a, **k: {}):
         cls = next(
             c
             for c in vars(bridge).values()
@@ -266,6 +290,7 @@ class TheErrandWaits(unittest.TestCase):
             mock.patch.object(bridge, "_HEAD_TRIPS", trips),
             mock.patch.object(bridge.time, "time", return_value=NOW),
             mock.patch.object(bridge, "_fetch_gearup_facts", read),
+            mock.patch.object(bridge, "_memo_read", memos),
         ):
             return asyncio.run(
                 cls._town_errand_start(
@@ -279,6 +304,17 @@ class TheErrandWaits(unittest.TestCase):
         for trips in (None, (dataclasses.replace(trip, ended=NOW),)):
             with self.assertRaises(LookupError):
                 self.start(trips)
+
+    def test_a_fresh_process_reads_the_trip_before_an_errand_starts(self):
+        trip = headtrip.Trip("Zug", "Zug", NOW - 60)
+        kept = {trip.subject: (trip.value(), trip.began)}
+        self.assertEqual(self.start(None, lambda *a, **k: kept), "state")
+
+        def fails(*_args, **_kwargs):
+            raise bridge.pymysql.err.OperationalError(2013, "lost")
+
+        with self.assertLogs(bridge.log, "ERROR"):
+            self.assertEqual(self.start(None, fails), "state")
 
 
 def queue_pass(move):
