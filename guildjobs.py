@@ -1308,6 +1308,12 @@ PASSING_MOONGLADE_REASONS = frozenset(
 )
 
 
+# A level walk refused because the member was busy or dead judged neither the road nor
+# the hub: the planner asks again on the short clock (_step_row_wait), and the
+# shared retry gate does not count it (retry_passing, #3844).
+PASSING_LEVEL_REASONS = PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
+
+
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
     step whose first row is `source`: this pass's hearth asks again on the
@@ -1316,6 +1322,8 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
+    if action_of(source) == guildlevel.ACTION:
+        return PASSING_LEVEL_REASONS
     if action_of(source) == classquest.MOONGLADE_ACTION:
         return PASSING_MOONGLADE_REASONS
     if action_of(source) in CROSS_ACTIONS:
@@ -1521,7 +1529,7 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
         r.action == guildlevel.ACTION
         and r.status == "error"
         and r.retryable
-        and (r.refusal or r.reason) in PASSING_TRAIN_REASONS | {DEAD_HEARTH_REFUSAL}
+        and (r.refusal or r.reason) in PASSING_LEVEL_REASONS
     ):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     if r.action == "collect" and not r.walk and _refused_for_room(r):
@@ -16513,6 +16521,33 @@ def hearth_asks_again(command) -> bool:
     knight's recall, and the hearth of a guild member (a death loop's way out
     among them), which a fight stops as often (#2152)."""
     return str(command or "").strip() in ("recall", "use")
+
+
+# A MEMBER WHOSE FEET DO NOT STOP HAS NO GAP TO WAIT FOR (#3844): after this many
+# "moving" in a row the asking ends, and the next pass asks again.
+MOVING_IN_A_ROW = 3
+
+
+# A HEARTH REFUSED AS MOVING IS ON ITS WAY (#3844). The worldserver holds the member
+# for it, and the hold casts the stone itself some ten seconds later. No row says so:
+# the next ask met "already casting", which was that cast, or a stone on cooldown
+# reported as "moving", and the step let go of a member that was home, with the walk
+# on still unwritten. So after such an answer the step waits this long, the hold, the
+# cast and the landing, and reads where the member stands before it asks again. Such
+# a member landed 27 to 30 seconds after its row; the snapshot follows a little later.
+HOLD_CASTS_SECONDS = 40.0
+
+
+def hold_casts(moving: int, detail) -> bool:
+    """Whether the worldserver's hold is about to cast the refused hearth, or
+    does: "moving", or "already casting" after a "moving" of the same step."""
+    said = str(detail or "")
+    return "is moving" in said or (moving > 0 and "already casting" in said)
+
+
+def moving_run(count: int, detail) -> int:
+    """`count` with this answer: one more "moving" in a row, or none."""
+    return count + 1 if "is moving" in str(detail or "") else 0
 
 
 def is_recall_row(command) -> bool:
