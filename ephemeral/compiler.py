@@ -373,7 +373,7 @@ class Compiler:
             for entry, resolved in zip(self.decree["cast"], by_entry, strict=True)
         }
         seats = [
-            (member.name, seat["role"])
+            (member.name, seat)
             for seat in spec["seats"]
             for member in members[seat["who"]]
         ]
@@ -384,12 +384,12 @@ class Compiler:
         table = "overseer_raid_seat"
         scope = {"family": spec["family"], "keyword": spec["keyword"]}
         self.plan.statements.append(self.b.delete(table, scope))
-        for index, (name, role) in enumerate(seats):
-            self.plan.statements.append(
-                self.b.insert(
-                    table, {**scope, "name": name, "subgroup": index // 5, "role": role}
-                )
-            )
+        for index, (name, seat) in enumerate(seats):
+            row = {**scope, "name": name, "subgroup": index // 5, "role": seat["role"]}
+            # The module marks the lineup's off tanks from this word.
+            if "duty" in seat:
+                row["duty"] = seat["duty"]
+            self.plan.statements.append(self.b.insert(table, row))
 
     def _creature_dead(self, spec):
         if spec["in"] not in self.instances:

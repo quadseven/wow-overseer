@@ -797,6 +797,14 @@ def _arrange(lint, doc, whos):
     return aliases
 
 
+# The duties of overseer_raid_spec, by the role a seat of the lineup carries.
+_SEAT_DUTIES = {
+    "tank": ("main tank", "off tank"),
+    "healer": ("healer",),
+    "dps": ("melee", "ranged", "caster"),
+}
+
+
 def _arrange_raid_seats(lint, path, v, whos):
     fields = ("family", "keyword", "seats")
     if not lint.keys(path, v, fields, fields):
@@ -820,7 +828,7 @@ def _arrange_raid_seats(lint, path, v, whos):
     seen = set()
     for i, seat in enumerate(seats):
         seat_path = f"{path}.seats[{i}]"
-        if lint.keys(seat_path, seat, ("who", "role"), ("who", "role")):
+        if lint.keys(seat_path, seat, ("who", "role", "duty"), ("who", "role")):
             who = seat["who"]
             if isinstance(who, str) and who in whos:
                 lint.ensure(
@@ -838,6 +846,14 @@ def _arrange_raid_seats(lint, path, v, whos):
                 "schema",
                 "must be tank, healer or dps",
             )
+            if "duty" in seat:
+                lint.ensure(
+                    seat["duty"] in _SEAT_DUTIES.get(str(seat["role"]), ()),
+                    f"{seat_path}.duty",
+                    "schema",
+                    "must be a duty of the seat's role: main tank or off tank, "
+                    "healer, or melee, ranged or caster",
+                )
 
 
 def _arrange_instance(lint, path, v, whos, aliases):
