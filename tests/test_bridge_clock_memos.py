@@ -596,14 +596,14 @@ class TheMailRunCapReadsTheSameDay(unittest.TestCase):
     """`_guild_mail_run_starts` stays in memory (#817): the cap also reads the
     command log, and that read must cover the window the starts are kept for."""
 
-    def test_the_log_reads_and_the_memory_cover_one_day(self):
+    def test_the_log_read_and_the_memory_cover_one_day(self):
         self.assertEqual(24 * 3600, guildroute.DAY_SECONDS)
-        for name in ("_route_letters_today", "_route_walks_today"):
-            node = next(n for n in TREE.body if getattr(n, "name", None) == name)
-            self.assertIn(
-                "created_at > NOW() - INTERVAL 1 DAY",
-                ast.get_source_segment(SOURCE, node),
-            )
+        name = "_route_walks_today"
+        node = next(n for n in TREE.body if getattr(n, "name", None) == name)
+        self.assertIn(
+            "created_at > NOW() - INTERVAL 1 DAY",
+            ast.get_source_segment(SOURCE, node),
+        )
 
     def test_a_restart_spends_the_runs_the_log_holds(self):
         self.assertEqual(3, guildroute.runs_today([], 100.0, posted=3))

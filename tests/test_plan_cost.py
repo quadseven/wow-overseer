@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import armory
+import boundgear
 import equipscore
 import gearscore
 import itemplan
@@ -277,6 +278,7 @@ def _load(facts, gear_rows):
         "threading": threading,
         "logging": logging,
         "bag_pressure": __import__("bag_pressure"),
+        "boundgear": boundgear,
         "equipscore": equipscore,
         "lootpolicy": lootpolicy,
         "itemplan": itemplan,
@@ -496,7 +498,9 @@ class RareReadCache(unittest.TestCase):
             self.assertEqual(("Haggo",), ns["_rare_wanted_by"]("Brakk", row))
             self.assertIsNone(ns["_rare_wanted_by"]("Haggo", row))
         self.assertEqual(2, ns["_guild_wearers"].call_count)
-        judge.assert_called_once_with(row, wearers, [], BOOK)
+        judge.assert_called_once_with(
+            row, wearers, [], BOOK, settled=not boundgear.special(row, BOOK)
+        )
 
 
 class FailedSharedReadsKeepItems(unittest.TestCase):

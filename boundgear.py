@@ -78,6 +78,15 @@ def _kind_hold(fire: int, itemset: int, row: dict, book) -> str:
     return _suffix_hold(row, book)
 
 
+def special(row: dict, book=None) -> bool:
+    """Fire gear, a set piece, or a piece whose facts say neither yes nor no: it
+    is kept for more than the spec it is scored by."""
+    fire, itemset = _int(row.get("fire_res")), _int(row.get("itemset"))
+    if fire is None or itemset is None:
+        return True
+    return bool(_kind_hold(fire, itemset, row, book))
+
+
 def other_specs(wearer) -> tuple:
     """The holder as each other spec of its class."""
     prefix = gearscore.class_prefix(guildrun.raidroles_class_name(wearer.class_id))

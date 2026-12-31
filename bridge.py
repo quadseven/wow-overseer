@@ -20594,6 +20594,13 @@ class Bridge(discord.Client):
         # candidate, and where it acts, its pick leads the route.
         decided = await self._jev_guild(
             decided, gear_rows, equipped, family_names, roster)
+        # THE RECEIVER'S BOT HAS THE LAST WORD (#3731): what it would not put on
+        # would lie in its bags. Asked after the ranking, whose item levels do
+        # not know what the bot scores.
+        wears = await asyncio.to_thread(_route_wearers, decided.grants)
+        grants, unworn = guildroute.settled(decided.grants, wears)
+        decided = dataclasses.replace(
+            decided, grants=grants, notes=tuple(decided.notes) + unworn)
         _log_capped("guild route", decided.notes)
         # EVERY WHITE WEAPON AT 50 AND UP NAMES WHY IT STAYS (#2372), one
         # line each, uncapped: the cap above hid them behind a hundred notes.
@@ -21007,10 +21014,9 @@ class Bridge(discord.Client):
             _route_walkers, holders, family_names, row_walks, escort,
             busy_leaders=busy_leaders, via_leader=via_leader,
         )
-        posted = max(
-            await asyncio.to_thread(_route_letters_today),
-            await asyncio.to_thread(_route_walks_today),
-        )
+        # WALKS ONLY. A letter is written at a box its holder stood at anyway,
+        # and the shared cloth and herbs alone are more letters than walks.
+        posted = await asyncio.to_thread(_route_walks_today)
         plan = guildroute.plan_mail_runs(
             waiting, walkers, self._guild_mail_runs,
             guildroute.runs_today(self._guild_mail_run_starts, now, posted),
@@ -49641,8 +49647,12 @@ def _rare_wanted_by(holder: str, row: dict):
                 kept = {"kept": read.get("kept")}
                 if read.get("worn") is not worn:
                     kept = {}
+                # A guildmate whose own bot has settled not to wear the piece is
+                # no reason to keep it (#3731), but for the kinds kept for more
+                # than one spec's score.
                 result = equipscore.wanted_by(
-                    piece[0], wearers, worn, book, **kept)
+                    piece[0], wearers, worn, book,
+                    settled=not boundgear.special(piece[0], book), **kept)
                 # A roster member's equips are the gear drive's (#2381). A
                 # piece the drive would put on waits for it, whatever the
                 # judge above says: sold, the member never wears it. A piece
@@ -52570,24 +52580,6 @@ def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
             row_walkers=row_walkers,
         )
     return out
-
-
-def _route_letters_today() -> int:
-    """Route letters the command log holds for the last 24 hours (#185)."""
-    with _connect() as conn, conn.cursor() as cur:
-        try:
-            cur.execute(
-                "SELECT COUNT(*) AS n FROM overseer_command "
-                "WHERE (source LIKE %s OR source = %s) AND kind = %s "
-                "AND created_at > NOW() - INTERVAL 1 DAY",
-                (guildroute.SOURCE + ":%", "guildshare", guildroute.MAIL),
-            )
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] in (1054, 1146):
-                return 0
-            raise
-        row = cur.fetchone()
-        return int((row or {}).get("n") or 0)
 
 
 # The `source` prefix of a walk row (#185): its own, so the route letters'
@@ -55755,6 +55747,32 @@ def _read_gear_routing(names: list) -> tuple:
     routing report's read, shared with the site (gearroutingread.py)."""
     with realmread.Session(_connect) as rd:
         return gearroutingread.read(rd, names)
+
+
+def _route_wearers(routes):
+    """wears(name, guid) for the pieces and members `routes` name: would that
+    member's bot put the piece on? No for whatever could not be read."""
+    takers = sorted({o.taker for r in routes for o in (r, *r.alternates)})
+    holders = {r.holder for r in routes}
+    people = {}
+    for row in _fetch_wearers(takers):
+        wearer = equipscore.wearer_from_row(row)
+        if wearer is not None:
+            people[wearer.name] = wearer
+    worn, pieces = {}, {}
+    for row in _fetch_scored_gear(sorted(holders | set(takers))):
+        if row.get("equipment_slot") is None:
+            pieces[int(row["item_guid"])] = row
+        else:
+            worn.setdefault(str(row.get("holder") or ""), []).append(row)
+    book = _jev_item_book()
+
+    def wears(name, guid) -> bool:
+        row, wearer = pieces.get(int(guid)), people.get(name)
+        return row is not None and wearer is not None and equipscore.bot_wears(
+            row, wearer, worn.get(name, ()), book)
+
+    return wears
 
 
 def _recent_route_keys(minutes: int) -> set:
