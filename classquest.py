@@ -286,10 +286,18 @@ FLY_EYE_FACT, FLY_EYE_CAPABILITY = "fly_eye", "quest"
 # A spoken quest step (mod-overseer `talk`, #4431): the member opens the
 # creature's own dialogue and picks each offered line. No objective row says so
 # (SpecialFlags 2), so each is written down: quest -> (creature entry, the menu
-# whose option credits the quest). The druid's Great Bear Spirit (5929 Alliance,
-# 5930 Horde) is heard out in Moonglade. The module walks the menus to the last.
+# whose option credits the quest, that option). The druid's Great Bear Spirit
+# (5929 Alliance, 5930 Horde) is heard out in Moonglade. The module walks the
+# menus to the last. Body and Heart (6001, 6002): the dust the quest hands over
+# brings Lunaclaw to the Moonkin Stone, and its spirit (12144), which has no spawn
+# row, rises where it falls and stays two minutes. Each side has its own option.
 TALK = "talk"
-SPOKEN = {5929: (11956, 3884), 5930: (11956, 3884)}
+SPOKEN = {
+    5929: (11956, 3884, 0),
+    5930: (11956, 3884, 0),
+    6001: (12144, 3862, 0),
+    6002: (12144, 3862, 1),
+}
 # A known spell cast on the member's main-hand weapon beside a spell focus (the
 # mod-overseer verb `cast-spell-on-mainhand spell:<id>`, the packet a client
 # sends from the runeforging window).
@@ -329,6 +337,10 @@ FOCUS_ITEMS = {
     6626: 203,
     6913: 83,
     6999: 103,
+    # THE DRUID'S BODY AND HEART: Cenarion Moondust (Alliance) and Lunardust
+    # (Horde) bring Lunaclaw to a Moonkin Stone (177525).
+    15208: 943,
+    15710: 943,
     # THE SHAMAN'S CALL OF WATER (2026-10-10). 1535, 1536 and 1534 hand over an
     # Empty Waterskin whose spell fills it only beside a water spell focus
     # (Spell.dbc RequiresSpellFocus): 7766 Brown (9586) at the Quilboar Watering
@@ -454,7 +466,7 @@ def scripted_entries() -> frozenset:
     """The creature entries whose spawns mark scripted ground, and those a quest
     has the member speak to (SPOKEN), for the spawn read (SPAWNS_SQL)."""
     scripted = (*SCRIPTED_KILLS.values(), *SCRIPTED_FOCI.values(), *SPOKEN.values())
-    return frozenset(e for e, _other in scripted)
+    return frozenset(e for e, *_other in scripted)
 
 
 # A member this near its target (yards) is already beside it: the use row is
@@ -1046,7 +1058,8 @@ class Use:
     elite (a group's fight). FLY_EYE is started at a gameobject of `targets`;
     its `summons` are the markers it sees and `quest` the quest its row names.
     TALK is a creature of `targets` heard out for `quest` (SPOKEN), and `ender`
-    takes the quest in the same visit."""
+    takes the quest in the same visit. USE_HERE with a `quest` brings the creature
+    that is then heard out for it."""
 
     verb: str
     item: int = 0
@@ -1657,6 +1670,11 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
         out.append(cast)
     qid = _int(r.get("id"))
     if qid in SPOKEN:
+        called = next((i for i, u in enumerate(out) if u.verb == USE_HERE), None)
+        if called is not None:
+            # The use brings what is spoken to: the talk follows it (#4431).
+            out[called] = replace(out[called], quest=qid)
+            return tuple(out)
         creature = SPOKEN[qid][0]
         spots = tuple(creature_spawns.get(creature, ()))
         out.append(Use(TALK, targets=(creature,), spots=spots, quest=qid))
@@ -3282,6 +3300,13 @@ def _use_move(member, quest: Quest, use: Use, why: str, tried) -> Move:
     return Move(USE, quest.id, quest.klass, spot, said, "", why, use=use)
 
 
+def talk_command(quest) -> str:
+    """The row that hears out the creature `quest` has the member speak to."""
+    creature, menu, option = SPOKEN[int(quest)]
+    words = (TALK, creature, menu, option, int(quest))
+    return "%s creature:%d menu:%d option:%d quest:%d" % words
+
+
 def use_command(use: Use, spot: Spawn) -> str:
     """The kind='quest' command row that does this use at `spot`."""
     if use.verb == USE_HERE:
@@ -3291,9 +3316,7 @@ def use_command(use: Use, spot: Spawn) -> str:
     if use.verb == FLY_EYE:
         return "%s quest:%d" % (FLY_EYE, int(use.quest))
     if use.verb == TALK:
-        creature, menu = SPOKEN[int(use.quest)]
-        words = (TALK, creature, menu, int(use.quest))
-        return "%s creature:%d menu:%d option:0 quest:%d" % words
+        return talk_command(use.quest)
     if use.verb == USE_ITEM:
         return "%s creature:%d item:%d" % (USE_ITEM, int(spot.entry), int(use.item))
     return "%s %d" % (USE_OBJECT, int(spot.entry))

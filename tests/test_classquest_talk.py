@@ -270,6 +270,29 @@ class TheAsk(unittest.TestCase):
             self.ask(answer)
         self.assertFalse(self.given_up())
 
+    def test_a_walk_up_to_the_spirit_is_asked_again_and_counts_as_no_failure(self):
+        near = {"status": "error", "detail": classuse.WALKS_UP}
+
+        async def sleep(_seconds):
+            return None
+
+        def insert(holder, row):
+            self.asked.append(row.command)
+            return len(self.asked)
+
+        with (
+            mock.patch.object(bridge.asyncio, "sleep", sleep),
+            mock.patch.object(bridge, "_insert_corps_row", insert),
+        ):
+            for answers, asks in (([near, self.HEARD], 2), ([near] * 3, 3)):
+                self.asked.clear()
+                self.answers = list(answers)
+                row = self.step.rows[0]
+                asyncio.run(self.loop._run_step_row(self.step, row, 20000.0))
+                self.assertEqual(self.asked, [COMMAND] * asks)
+        self.assertEqual(self.loop._class_use_streaks._by, {})
+        self.assertEqual(len(self.rest), 2)
+
     def test_a_row_the_module_cannot_know_stops_it_at_once(self):
         with self.assertLogs("wow-overseer", "WARNING"):
             self.ask({"status": "error", "detail": classuse.OLD_QUEST_PARSER})
