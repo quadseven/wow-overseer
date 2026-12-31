@@ -50411,14 +50411,15 @@ def _guild_card_stock(holder: str, cache) -> "cardsale.Stock | None":
 
 
 def _is_seat_card_sell(holder: str, row: dict) -> bool:
-    """Raid-seat Darkmoon card vendor exit judge for `lootpolicy.decide`
-    (#3731): a seat outside overseer_roster, under BAG_FLOOR, and a card its
-    guild has to spare (`cardsale.spare`)."""
-    if holder not in _ALL_SEAT_NAMES:
-        return False
+    """Raider's Darkmoon card vendor exit judge for `lootpolicy.decide`
+    (#3731): a family's head group, or a seat outside overseer_roster, under
+    BAG_FLOOR, and a card its guild has to spare (`cardsale.spare`)."""
     cache = _plan_cache()
-    if holder in _cached_enabled_roster_names(cache):
-        return False
+    if holder not in _ALL_HEAD_NAMES:
+        if holder not in _ALL_SEAT_NAMES:
+            return False
+        if holder in _cached_enabled_roster_names(cache):
+            return False
     if not _seat_under_bag_floor(holder, cache, "seat card"):
         return False
     return cardsale.spare(str(row.get("name") or ""), _guild_card_stock(holder, cache))
