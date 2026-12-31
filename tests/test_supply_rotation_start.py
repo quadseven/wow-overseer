@@ -15,7 +15,7 @@ from unittest import mock
 import guildjobs
 from test_activity_interlude_rest import bridge
 
-LIMIT = bridge.GUILD_SUPPLY_READS_PER_PASS
+LIMIT = bridge.GUILD_FOOD_READS_PER_PASS
 CYCLE = 900
 PASSES_A_START = 4
 

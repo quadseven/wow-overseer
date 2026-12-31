@@ -4014,9 +4014,10 @@ def rotation_start(now, limit, cycle_seconds) -> int:
 
 
 def supply_healers(members) -> tuple:
-    """(raid seats, others): the names of the healers among `members`. A group
-    waits for its healer's mana before every pull, so their food vendor reads
-    go first (test_supply_healers_first)."""
+    """(raid seats, others, raid seats that drink): the names of the healers
+    among `members`, then of the approved seats a raid waits for just as long. A
+    group waits for its healer's mana before every pull, so their food vendor
+    reads go first (test_supply_healers_first)."""
     healers = [
         m
         for m in members
@@ -4025,6 +4026,7 @@ def supply_healers(members) -> tuple:
     return (
         tuple(m.name for m in healers if m.role == RAIDER),
         tuple(m.name for m in healers if m.role != RAIDER),
+        tuple(m.name for m in members if restsupply.raid_drinker(m)),
     )
 
 
@@ -9828,31 +9830,33 @@ def _bag_first(member, recovery, recent, far):
     return recovery.step
 
 
-def _healer_drink_first(m, recent, cap, kept, supply, book, crafters, master):
-    """The drink of a healer that carries none, ahead of its bag loop, or None.
+def _drink_first(m, recent, cap, kept, supply, book, crafters, master):
+    """The drink of a healer that carries none, or of a raid seat that is short
+    of it (restsupply.low_drink, #2571), ahead of its bag loop, or None.
 
     The bag loop stands ahead of the food rung, so a healer that always had
     something to sell sold at every turn and went into its group dry, and a
     group waits for its healer's mana before every pull. With no slot free the
     bags still come first, and after a try the supply cooldown gives the bag
     loop its turn."""
-    if (
-        m.free_slots is None
-        or int(m.free_slots) <= 0
-        or m.drink is None
-        or int(m.drink) > 0
-        or not raidroles.fits_seat(m.class_id, m.tree, raidroles.SEAT_HEALER)
-    ):
+    if m.free_slots is None or int(m.free_slots) <= 0 or m.drink is None:
+        return None
+    if restsupply.raid_drinker(m):
+        short = int(m.drink) < restsupply.low_drink(m)
+    else:
+        healer = raidroles.fits_seat(m.class_id, m.tree, raidroles.SEAT_HEALER)
+        short = healer and int(m.drink) <= 0
+    if not short:
         return None
     return _supply_first(m, supply, recent, cap, kept, book, crafters, master)[0]
 
 
 def _capacity_first(m, bag, kept, recent, cap, far, rations):
-    """A due bag step, else a dry healer's drink (`rations`: what
-    _healer_drink_first reads), else a raid seat's bag loop (#2609)."""
+    """A due bag step, else the drink of a dry healer or a raid seat short of it (`rations`: what
+    _drink_first reads), else a raid seat's bag loop (#2609)."""
     return (
         _bag_first(m, bag, recent, far)
-        or _healer_drink_first(m, recent, cap, kept, *rations)
+        or _drink_first(m, recent, cap, kept, *rations)
         or seat_loop_first(m, kept, recent, cap)
     )
 

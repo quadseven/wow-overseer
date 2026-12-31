@@ -29405,9 +29405,9 @@ class Bridge(discord.Client):
     async def _job_supply_offers(self, members, recent, loops=None) -> dict:
         """name -> the food and drink sold in reach, for members short of them
         (restsupply.wanted): online, alive, out of combat, placed and off the
-        supply cooldown, at most GUILD_SUPPLY_READS_PER_PASS of them in turn,
-        the members in a death loop (`loops`) first, then the healers
-        (guildjobs.supply_reads)."""
+        supply cooldown, at most GUILD_FOOD_READS_PER_PASS of them in turn,
+        the members in a death loop (`loops`) first, then the healers and the
+        raid seats that drink (guildjobs.supply_reads)."""
         wanted = [m for m in members
                   if m.online and m.alive and not m.in_combat
                   and m.map_id is not None and m.x is not None and m.y is not None
@@ -29415,8 +29415,8 @@ class Bridge(discord.Client):
                   and not guildjobs._cooling(m, restsupply.ACTION, recent)]
         chosen, self._supply_read_offset = guildjobs.supply_reads(
             [m.name for m in wanted], set(loops or ()), getattr(
-                self, "_supply_read_offset", _reads_start(GUILD_SUPPLY_READS_PER_PASS)),
-            GUILD_SUPPLY_READS_PER_PASS, healers=guildjobs.supply_healers(wanted))
+                self, "_supply_read_offset", _reads_start(GUILD_FOOD_READS_PER_PASS)),
+            GUILD_FOOD_READS_PER_PASS, healers=guildjobs.supply_healers(wanted))
         by_name = {m.name: m for m in members}
         offers = {}
         for name in chosen:
@@ -56669,9 +56669,13 @@ _SUPPLY_VENDOR_SQL = (
     "HAVING yards <= %s ORDER BY yards, vendor"
 )
 
-# The supply step's vendor reads per pass, as the gear step's: one stock query
-# around one member each.
+# The class reagent and bag steps' vendor reads per pass: one stock query around
+# one member each.
 GUILD_SUPPLY_READS_PER_PASS = 12
+# The food and drink step's, as many as the gear step's. A member without its
+# read buys nothing, also at the counter where it sells, so half of them go to
+# the healers and the raid seats that drink (#2571).
+GUILD_FOOD_READS_PER_PASS = 24
 
 # The guild weapon step's weapon master reads per pass (guildjobs.weapon_step,
 # #793): one spawn query on one member's map each.
