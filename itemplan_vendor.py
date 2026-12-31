@@ -169,13 +169,15 @@ def _held_reason(decision, stack, row) -> str:
     """Why this SELL_VENDOR decision must not be carried out; '' when it may.
 
     From item class data (the stack's class and subclass, the row's class
-    when the stack lacks one, `disposition.TOOL_TRADES`), never from names.
+    when the stack lacks one, `disposition.TOOL_TRADES`), never from names. A
+    bag is sold only when its row says that no raid seat of its holder's guild
+    would wear it (`guildbags.unwanted`, #3731).
     """
     item_class = getattr(stack, "item_class", None)
     if item_class is None:
         item_class = row.get("item_class")
     subclass = getattr(stack, "subclass", None)
-    if _int(item_class, -1) == itemplan.C_CONTAINER:
+    if _int(item_class, -1) == itemplan.C_CONTAINER and not row.get("unwanted_bag"):
         return HELD_BAG
     if decision.entry in disposition.TOOL_TRADES or (
         _int(item_class, -1) == itemplan.C_WEAPON

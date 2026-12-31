@@ -47724,10 +47724,28 @@ def _read_seat_quests(names):
         givers={q: tuple(v) for q, v in givers.items()})
 
 
+def _mark_unwanted_bags(rows) -> None:
+    """Mark each carried bag that no raid seat of its holder's guild would wear
+    (guildbags.unwanted, #3731); only a marked one is sold. All seats of the
+    guild are read for it, and only when one of them carries a bag
+    in `rows`."""
+    bags = [r for r in rows if r.get("item_class") == itemplan.C_CONTAINER]
+    for guild in raidteams.GROUPS:
+        seats = sorted(seatbags.seats_now(guild))
+        if not set(seats) & {r["holder"] for r in bags}:
+            continue
+        spare = guildbags.unwanted(
+            seats, bag_upgrade.members_from_rows(_fetch_bag_state(seats), seats))
+        for row in bags:
+            if row["holder"] in seats and int(row["item_guid"]) in spare:
+                row["unwanted_bag"] = True
+
+
 def _read_seat_bags(names):
     """seatbags.relieve's read for the named seats, None when it failed."""
     try:
         rows = _fetch_vendor_items(names)
+        _mark_unwanted_bags(rows)
         free_slots = _fetch_free_slots(names)
         gear_rows = _fetch_surplus_gear(names)
         worn_rows = _fetch_family_equipped(names)
