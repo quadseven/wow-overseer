@@ -29652,7 +29652,7 @@ class Bridge(discord.Client):
                 _fetch_class_reagent_vendors,
                 by_name[name],
                 want_entries,
-                guildjobs.GUILD_GEAR_VENDOR_YARDS,
+                guildjobs.reagent_vendor_yards(by_name[name]),
             )
             offers[name] = classreagents.Offer(rows=tuple(rows), sold=sold)
         return offers
