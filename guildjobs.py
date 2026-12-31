@@ -141,6 +141,7 @@ import guildroute
 import guildrun
 import guildtrades
 import guineapig
+import headtrip
 import hearthcast
 import hunterpet
 import keep
@@ -880,6 +881,9 @@ class Member:
     reagent_entries: frozenset = frozenset()
     # The bridge read this family in individual mode between runs.
     individual_class_walk: bool = False
+    # A family head on its class quest trip (headtrip.py): it makes the class step
+    # of any raid seat, not only the one between two runs.
+    class_trip: bool = False
     # Completed quest -> personal bank stacks missing from the bags (#4400).
     quest_withdrawals: dict = field(default_factory=dict)
     quest_banker: classquest.Spawn | None = None
@@ -7618,10 +7622,17 @@ def _plan_ordered_member(member, inputs, state):
             loop=_offer_for(inputs.loops, member.name),
             avoid_zones=_member_value(inputs.avoided, member.name, ()),
             boats=state.boats,
+            hunts=_trip_hunts(member, inputs),
         )
         return
     if member.role in (MAINTENANCE, SUMMONER, RAIDER):
         _plan_roster_member(member, inputs, state)
+
+
+def _trip_hunts(member, inputs):
+    """The hunts' clock for a head on its class quest trip (headtrip.py); between
+    two runs no family member hunts, so any other has none."""
+    return inputs.hunts if member.class_trip else None
 
 
 def _plan_unassigned_escape(member, inputs, state) -> bool:
@@ -8347,6 +8358,7 @@ def _plan_family_class_member(
     avoid_zones=(),
     *,
     boats,
+    hunts=None,
 ) -> None:
     """Plan an idle family member's class step in the shared fair order.
 
@@ -8381,7 +8393,7 @@ def _plan_family_class_member(
         classes,
         recent,
         cap,
-        None,
+        hunts,
         now,
         far,
         kept,
@@ -8403,14 +8415,18 @@ def _plan_family_class_member(
         log_riding_hold(m, family_riding_hold(m, recent))
         mount()
         return
-    gap_hold = familyclass.holds(m, step.move, recent)
+    gap_hold = "" if m.class_trip else familyclass.holds(m, step.move, recent)
     log_riding_hold(m, ("class_step_first", "gap_hold")[bool(gap_hold)])
     if gap_hold:
         class_holds[m.name] = _class_hold_reason(m.name, gap_hold)
         _release_slots(m.name, far, None)
         mount()
         return
-    unsafe = familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+    unsafe = (
+        ""
+        if m.class_trip
+        else familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+    )
     if boats.slots.rations(step):
         why = _queue_class_boat(m, step, recent, boats, busy, unsafe)
         if why:
@@ -14557,7 +14573,7 @@ def class_step(
             step, doing, why = bh
             return step, doing, _join(note, why)
         return None, "", note
-    if m.role == FAMILY:
+    if m.role == FAMILY and not m.class_trip:
         # A roster family member takes only a class step it can make in the gap
         # between two runs (familyclass.py, #2336).
         held = familyclass.holds(m, move, recent)
@@ -14587,6 +14603,19 @@ def class_step(
         # orders beside the rows (steps.py, shadow mode).
         step = replace(step, move=move)
     return step, doing, note
+
+
+def class_move_need(m, book, recent, now=0.0) -> str:
+    """What the next class quest move of `m` asks for (headtrip.py): NONE, a STEP on
+    the ground it stands on, or to SAIL to another continent. A move behind an orb
+    or a wall is no trip. UNREAD for a member whose place is not read: an unread
+    pass ends no trip."""
+    if book is None or m.map_id is None or m.x is None or m.y is None:
+        return headtrip.UNREAD
+    move, _blocked = _class_move(with_recent_takes(m, recent), book, recent, None, now)
+    if move is None or move.kind in (classquest.ISLE_ORB, classquest.BLOCKED):
+        return headtrip.NONE
+    return headtrip.SAIL if move.kind == classquest.CROSS else headtrip.STEP
 
 
 def class_move_spot(m, book, recent, now=0.0):

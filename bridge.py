@@ -106,6 +106,7 @@ import raidnext
 import flasktrip
 import classtrain
 import healerrespec
+import headtrip
 import taughtspells
 import classparty
 import classhunt
@@ -29234,6 +29235,16 @@ class Bridge(discord.Client):
         # THE ROSTER FAMILY'S CLASS STEP, BETWEEN RUNS (#2336), PLUS RIDING MOUNTS (#2642).
         family_state = await asyncio.to_thread(_family_class_state, facts)
         family_members, family_class_holds = family_state
+        # A HEAD'S OWN CLASS QUEST TRIP (headtrip.py, #4431): its family starts
+        # no run while it lasts (_operator_held).
+        try:
+            family_members = await asyncio.to_thread(
+                _head_class_trips, facts, family_members, family_class_holds)
+        except Exception:
+            # A trip is one member's work and never costs the guild its pass; the
+            # family's hold lapses by itself (headtrip.live).
+            log.exception("head class trip: the trips could not be judged; the "
+                          "heads take their between-run step alone this pass")
         # A mount for a member with riding and none (#779, #2642).
         mounts = await asyncio.to_thread(
             _fetch_mount_facts, list(members) + list(family_members))
@@ -32554,6 +32565,12 @@ class Bridge(discord.Client):
 
     async def _town_errand_start(self, state, names, leader, in_run, now, label):
         """Start the errand if `townerrand.should_start` gives a reason."""
+        # A head on its class quest trip (headtrip.py) keeps its family off
+        # `town run`: the module refuses the head's crossing under it.
+        # Looked up: the adapter tests load this method in isolation.
+        on_trip = globals().get("_on_head_trip")
+        if on_trip is not None and on_trip(names):
+            return state
         facts = await asyncio.to_thread(_fetch_gearup_facts, names)
         mail_gear = await asyncio.to_thread(_mail_gear_holders, names)
         stalled = _queue_stall_floor(names)
@@ -37949,7 +37966,11 @@ class Bridge(discord.Client):
             log.exception("operator hold: the holds could not be read; %s keeps "
                           "the %d last read", writer,
                           len(getattr(self, "_operator_holds", {}) or {}))
-        holds = getattr(self, "_operator_holds", {}) or {}
+        # A head's class quest trip holds its family the same way (#4431). The
+        # operator's own row wins.
+        trips = globals().get("_trip_operator_holds")
+        holds = {**(trips(time.time()) if trips is not None else {}),
+                 **(getattr(self, "_operator_holds", {}) or {})}
         if not holds:
             return set()
         now = time.monotonic()
@@ -44809,7 +44830,8 @@ def _fetch_guild_social_facts(bounds) -> dict:
                 if not (exc.args and exc.args[0] in (1054, 1146)):
                     raise
                 lend_held = {}
-            lend_held = familyseat.lend_holds(lend_held)
+            lend_held = familyseat.lend_holds(
+                {**_trip_operator_holds(time.time()), **lend_held})
             # A crafter in its craft window is lent to no guild run (#2369),
             # read here without advancing the window. Looked up: isolated
             # tests load this pass without it.
@@ -55287,6 +55309,208 @@ def _family_class_state(facts) -> tuple:
     # A member on a town errand is busy though the claims table does not say so
     # (#2338): its bag-room walks and aims are the errand's.
     return familyclass.errand_free(candidates, errand), holds
+
+
+# The trips of the last day (headtrip.Trip), or None until a read of their memo
+# rows went through. Replaced as a whole, never changed in place: the queue pass
+# reads it from the event loop.
+_HEAD_TRIPS: tuple | None = None
+
+
+def _head_trips() -> tuple:
+    """The trips of the last day, read from their memo rows once a process. A read
+    that fails is tried again, and until one goes through no trip starts."""
+    global _HEAD_TRIPS
+    if _HEAD_TRIPS is None:
+        try:
+            _HEAD_TRIPS = tuple(headtrip.from_memos(
+                _memo_read(headtrip.KIND, strict=True)))
+        except (pymysql.err.MySQLError, ValueError, TypeError, KeyError):
+            log.exception("head class trip: the trips could not be read; none starts")
+            return ()
+    return _HEAD_TRIPS
+
+
+def _keep_head_trip(trip) -> None:
+    """Put `trip` in the place of its row, in the process and in the memo store."""
+    global _HEAD_TRIPS
+    _HEAD_TRIPS = (*(t for t in _HEAD_TRIPS or () if t.subject != trip.subject), trip)
+    _memo_upsert(headtrip.KIND, trip.subject, trip.value(), trip.began, trip.expires)
+
+
+def _trip_operator_holds(now: float) -> dict:
+    """family -> the operatorhold.Hold of its head's trip under way, so every
+    writer that stands down for the operator stands down for the trip."""
+    return {
+        family.lower(): operatorhold.Hold(
+            family, "%s is on its class quest trip" % trip.name, headtrip.KIND,
+            time.strftime("%H:%M", time.gmtime(
+                trip.began + headtrip.WALL_MINUTES * 60)))
+        for family, trip in headtrip.live(_HEAD_TRIPS or (), now).items()
+    }
+
+
+def _on_head_trip(names) -> bool:
+    """Whether one of `names` leads its family on a class quest trip now."""
+    return any(t.name in names
+               for t in headtrip.live(_HEAD_TRIPS or (), time.time()).values())
+
+
+# The seats of a raid at work: its family is on the raid's job, so its seats are
+# sent to the stone or the door. A raid order that only waits is not one.
+_RAID_AT_WORK_SQL = (
+    "SELECT DISTINCT s.name AS name FROM overseer_raid_seat s "
+    "JOIN overseer_dungeon_queue q "
+    "ON q.keyword COLLATE utf8mb4_unicode_ci = s.keyword "
+    "AND q.family COLLATE utf8mb4_unicode_ci = s.family "
+    "JOIN overseer_roster r "
+    "ON r.family COLLATE utf8mb4_unicode_ci = s.family AND r.job LIKE 'raid:%' "
+    "WHERE q.status = 'active'"
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class _TripFacts:
+    """What the trips are judged by: member -> family, member -> job, family ->
+    minutes since its last run, and the families with a raid at work or with a
+    person's order waiting."""
+
+    family_of: dict
+    job_of: dict
+    idle: dict
+    raids: frozenset
+    persons: frozenset
+
+
+def _head_trip_facts() -> _TripFacts:
+    roster = _fetch_queue_roster()
+    family_of = {str(r["name"]): str(r.get("family") or "") for r in roster}
+    job_of = {str(r["name"]): str(r.get("job") or "").strip().lower() for r in roster}
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(headtrip.LAST_RUN_SQL)
+        last = {str(r["leader_name"]): float(r["idle"]) for r in cur.fetchall()
+                if r.get("idle") is not None}
+        cur.execute(_RAID_AT_WORK_SQL)
+        seated = {str(r["name"]) for r in cur.fetchall()}
+        cur.execute("SELECT family, source FROM overseer_dungeon_queue "
+                    "WHERE status IN ('queued', 'active')")
+        persons = {str(r["family"]) for r in cur.fetchall()
+                   if campaignqueue.ends_trade_turn(r.get("source"))}
+    seated |= _mustering_raid_seats()
+    seated |= {n for n, job in job_of.items() if jobs.is_raid_job(job)}
+    return _TripFacts(
+        family_of, job_of,
+        # A family with no run in the table has been idle for ever.
+        {f: last.get(f, math.inf) for f in family_of.values() if f},
+        frozenset(family_of[n] for n in seated if family_of.get(n)),
+        frozenset(persons))
+
+
+def _head_class_trips(facts, idle_members, holds) -> list:
+    """`idle_members` with class_trip set for each head that may step on its trip.
+    Moves the trips under way on, starts the ones headtrip allows. Blocking."""
+    trips, now, on = _head_trips(), time.time(), headtrip.enabled()
+    if _HEAD_TRIPS is None or not (on or headtrip.live(trips, now)):
+        return idle_members
+    book, recent = facts.get("class_book"), facts.get("recent") or ()
+    if book is None:
+        return idle_members
+    try:
+        read = _head_trip_facts()
+    except pymysql.err.MySQLError:
+        log.exception("head class trip: the families could not be read; the trips "
+                      "stay as they are")
+        return idle_members
+    every = {m.name: m for m in facts.get("family_members") or ()}
+    # `_run_holds` alone names a family with a live run or a member inside.
+    running = {read.family_of.get(n) for n, why in holds.items()
+               if "run" in why or "instance" in why}
+    need = {n: _class_move_need(m, book, recent) for n, m in every.items()
+            if n in headtrip.WHO}
+    for trip in trips:
+        if trip.ended or trip.name not in need:
+            continue
+        where = {n: m.map_id for n, m in every.items()
+                 if read.family_of.get(n) == trip.family}
+        _move_head_trip(trip, now, where, every[trip.name], on=on,
+                        raid=trip.family in read.raids,
+                        person=trip.family in read.persons,
+                        need=need[trip.name], in_run=trip.family in running)
+    if on:
+        _start_head_trips(idle_members, read, need, now)
+    ready = {t.name for t in headtrip.live(_HEAD_TRIPS, now).values()
+             if not t.back and _family_on_quest(t, read)}
+    return [dataclasses.replace(m, class_trip=True) if m.name in ready else m
+            for m in idle_members]
+
+
+def _move_head_trip(trip, now, where, member, *, need, **facts) -> None:
+    """One pass of a trip under way: what is seen, its turn for home, its end."""
+    at, lines = headtrip.seen(trip, now, where, need)
+    after, stone = headtrip.judge(
+        at, now, need=need, minutes=headtrip.work_minutes(), **facts)
+    if after == trip:
+        return
+    # Kept before the order, so a failed write sends no second stone a pass.
+    _keep_head_trip(after)
+    for line in lines:
+        log.info("%s", line)
+    if after.back and not at.back and not after.ended:
+        log.info("%s", headtrip.back_line(after))
+    if stone:
+        _insert_hearth(trip.name, headtrip.KIND)
+    if after.ended:
+        log.info("%s", headtrip.end_line(after, member.quests_done))
+
+
+def _family_on_quest(trip, read) -> bool:
+    """Whether no member of the trip's family has a dungeon job or `town run`, for
+    which the module refuses the head's crossing. Sends those members to `quest`,
+    as the errand does at its end; the head steps when a later pass reads it back."""
+    held = [n for n, family in sorted(read.family_of.items())
+            if family == trip.family
+            and (read.job_of.get(n) == jobs.TOWN_RUN
+                 or jobs.is_dungeon_job(read.job_of.get(n)))]
+    for name in held:
+        _insert_job(name, jobs.DEFAULT, headtrip.KIND)
+    if held:
+        log.info("head class trip: %s waits until %s are on %s", trip.name,
+                 ", ".join(held), jobs.DEFAULT)
+    return not held
+
+
+def _class_move_need(m, book, recent) -> str:
+    """guildjobs.class_move_need, or UNREAD when this member's could not be judged:
+    it then starts no trip, and one under way goes on to its bound."""
+    try:
+        return guildjobs.class_move_need(m, book, recent)
+    except Exception:
+        # The plan makes the same move and reports the member's error as its own.
+        log.warning("head class trip: %s's class quest step could not be judged",
+                    m.name, exc_info=True)
+        return headtrip.UNREAD
+
+
+def _start_head_trips(members, read, need, now) -> None:
+    """Start what headtrip.start allows among the idle family `members`."""
+    seats = {s.name: s.seat for guild in raidteams.GROUPS
+             for s in raidteams.seats(guild)}
+    heads = [
+        headtrip.Head(
+            m.name, read.family_of[m.name], int(m.level), m.free_slots,
+            m.name in seats, seats.get(m.name) == raidroles.SEAT_TANK, need[m.name],
+            read.idle.get(read.family_of[m.name]), bool(m.follows), m.map_id)
+        for m in members if m.name in need and read.family_of.get(m.name)
+    ]
+    begun, refused = headtrip.start(
+        heads, _HEAD_TRIPS, now, {m.name: m.quests_done for m in members},
+        read.raids, read.persons)
+    for trip in begun:
+        _keep_head_trip(trip)
+        log.info("%s", headtrip.start_line(trip))
+    said = ["%s %s" % (n, why) for n, why in sorted(refused.items()) if need.get(n)]
+    _log_changed("head class trip", [
+        "no trip: %s" % "; ".join(said)] if said else [])
 
 
 def _family_danger(members, book, recent) -> dict:
