@@ -150,6 +150,17 @@ class SellBeforeLeaving(unittest.TestCase):
         )
         self.assertLess(jm.ASK_SECONDS, 600.0)
 
+    def test_two_passes_at_once_sell_once_and_keep_the_errand(self):
+        async def both():
+            facts = await self.facts("k", [LEADER, OTHER], LEADER)
+            ask = self.bridge._sells_before_leaving
+            return await asyncio.gather(
+                *(ask("k", facts, [LEADER, OTHER], self.now) for _ in range(2))
+            )
+
+        self.assertEqual([True, True], asyncio.run(both()))
+        self.assertEqual(["sale"], self.did)
+
     def test_a_later_visit_sells_again(self):
         self.movement()
         self.movement(after=jm.ASK_SECONDS)

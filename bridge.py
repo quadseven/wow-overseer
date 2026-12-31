@@ -38684,6 +38684,11 @@ class Bridge(discord.Client):
             town = await asyncio.to_thread(_fetch_town, leader)
             if not await asyncio.to_thread(_leader_at_sell_counter, leader, town):
                 return False
+            # No await between this look and the mark, so two passes that ask
+            # at once sell once; the second keeps the errand for that sale.
+            if (now - _SOLD_BEFORE_LEAVING.get(leader, -1e9)
+                    < SOLD_BEFORE_LEAVING_SECONDS):
+                return True
             _SOLD_BEFORE_LEAVING[leader] = now
             log.info("movement: %s stands at a vendor with full bags; the sale "
                      "pass runs now and the errand stands until the next ask",
