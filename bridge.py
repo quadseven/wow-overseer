@@ -29196,11 +29196,14 @@ class Bridge(discord.Client):
         self._job_avoided = _merged_death_avoided(facts)
         fields = await self._job_fields(members, focus, busy) if spawn_walks else {}
         campaign_door = ""
+        # Until the raid orders are read, no potion leave starts.
+        leave_stops = (True, frozenset())
         if spawn_walks:
             # An unread queue only costs the on-call stand: the pass keeps
             # today's spread of doors rather than falling for every guild.
             try:
                 campaign_door = await asyncio.to_thread(_guild_campaign_door, cohort)
+                leave_stops = await asyncio.to_thread(_potion_leave_stops, cohort)
             except pymysql.err.MySQLError:
                 log.exception("guild jobs: the campaign door could not be read; "
                               "no summoner goes on call this pass")
@@ -29372,7 +29375,8 @@ class Bridge(discord.Client):
             blackrock_idle=blackrock_idle,
             grouped=crater_grouped,
             in_run=crater_in_run,
-            raid_active_guilds=raid_active_guilds, musters=musters)
+            raid_active_guilds=raid_active_guilds, musters=musters,
+            potion_leaves=facts.get("potion_leaves"), leave_stops=leave_stops)
         log.info("guild jobs: the plan took %.2f s on the event loop for %d "
                  "member(s)%s", time.perf_counter() - plan_started, len(members),
                  _family_label(cohort))
@@ -45603,6 +45607,12 @@ def _raid_ferry_class_away(owner, cur, members) -> set:
             cold_members.append(row)
     if cold_members:
         away.update(_raid_ferry_class_cold_fallback(owner, cur, cold_members))
+    # A seat on its potion leave is no rider either until the leave ends (#2425).
+    away.update(
+        name
+        for name, age in (_potion_leaves(cur) or {}).items()
+        if age < guildjobs.POTION_LEAVE_MINUTES
+    )
 
     recent = _raid_ferry_class_crossings(cur)
     if not recent:
@@ -54624,6 +54634,21 @@ def _job_read(cur, what: str, sql: str, params=()) -> list:
     return [dict(row) for row in cur.fetchall()]
 
 
+def _potion_leaves(cur):
+    """name -> minutes since the seat's potion leave hearth that did not fail,
+    over all time (a seat has one leave), or None when it could not be read."""
+    try:
+        cur.execute(
+            "SELECT target_name, TIMESTAMPDIFF(MINUTE, MAX(created_at), NOW()) AS age "
+            "FROM overseer_command WHERE source LIKE %s "
+            "AND status NOT IN ('error', 'unchanged') GROUP BY target_name",
+            (guildjobs.source_for(guildjobs.POTION_LEAVE_ACTION, "%"),))
+        return {str(r["target_name"]): int(r["age"]) for r in cur.fetchall()}
+    except pymysql.err.MySQLError:
+        log.exception("guild jobs: the potion leaves could not be read; none starts")
+        return None
+
+
 def _far_walks_open(cur):
     """The far walk rows still open, None when the read found no row (a schema
     without the table)."""
@@ -55059,6 +55084,7 @@ def _fetch_job_facts(family_names: list) -> dict:
         supplies = _job_supplies(cur, everyone)
         recent_rows = _job_read(cur, "recent rows", _JOB_RECENT_SQL,
                                 (guildjobs.SOURCE + ":%",))
+        potion_leaves = _potion_leaves(cur)
         stranded_rows = _job_read(cur, "no-trainer refusals", _JOB_NO_TRAINER_SQL,
                                   (guildjobs.SOURCE + ":train:%",
                                    guildjobs.SOURCE + ":" + guildjobs.RIDING_ACTION + ":%",
@@ -55099,6 +55125,7 @@ def _fetch_job_facts(family_names: list) -> dict:
     facts["class_book"] = book
     facts["spell_reagents"] = spell_reagents
     facts["quest_asks"] = guildjobs.quest_asks_from_rows(quest_ask_rows)
+    facts["potion_leaves"] = potion_leaves
     # One judgement of the day's deaths (deathloop.judge): the loops with the
     # slow rule (#2152), the risks (#2591) and the bounded avoided zones, which
     # guildjobs.plan takes as loops=, risks= and avoided= (#2663).
@@ -55759,6 +55786,35 @@ def _guild_campaign_door(cohort=None) -> str:
         return job[len(jobs.RAID_PREFIX):].strip().lower()
     queue = campaignqueue.pending_by_family(_fetch_queue_rows()).get(family, ())
     return str(queue[0].get("keyword") or "").strip().lower() if queue else ""
+
+
+def _potion_leave_stops(cohort=None) -> tuple:
+    """(whether no raid seat of the family starts a potion leave, the names that
+    start none), by the family's raid orders (#2425).
+
+    A Molten Core order that musters, runs or is the next one queued stops every
+    seat. An Upper Spire order that runs or is next stops the ten it seats. The
+    ten are named when it starts, so a queued one stops the ten seated last, and
+    those its waiting order picked or sent to the stone (_raid_picked)."""
+    head = cohort.leader if cohort is not None else _head_now()
+    family = getattr(cohort, "key", None) or _cohort_of(head) or ""
+    rows = campaignqueue.pending_by_family(_fetch_queue_rows()).get(family, ())
+    active = [r for r in rows if r.get("status") == campaignqueue.ACTIVE]
+    queued = [r for r in rows if r.get("status") != campaignqueue.ACTIVE]
+    due = {str(r.get("keyword") or "").strip().lower() for r in active + queued[:1]}
+    if raidrun.MOLTEN_CORE in due or _RAID_MUSTER_HELD.get(family):
+        return True, frozenset()
+    if raidrun.UPPER_SPIRE not in due:
+        return False, frozenset()
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT name FROM overseer_raid_seat WHERE family = %s AND keyword = %s",
+            (family, raidrun.UPPER_SPIRE))
+        seated = {str(r["name"]) for r in cur.fetchall()}
+    chosen_for, picked = _raid_picked().get(family, ("", frozenset()))
+    if chosen_for == raidrun.UPPER_SPIRE:
+        seated |= picked
+    return False, frozenset(seated | set(_RAID_STONE_HELD.get(family, ())))
 
 
 def _job_leveling(facts):
