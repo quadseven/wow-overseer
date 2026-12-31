@@ -680,6 +680,10 @@ class Carried:
     # the holder has not been rewarded (bag_pressure.QUEST_NEEDED_SQL). A row
     # that does not say is kept: only an explicit False lets the stack go.
     quest_needed: bool = True
+    # What a destroy row must say beside the stack, as bag_pressure.
+    # destroy_command writes it: "allow:starter" for a grey quest starter,
+    # "allow:bound" with it for a bound piece. '' for every other stack.
+    destroy_flags: str = ""
 
     @property
     def material(self) -> str:
@@ -6476,12 +6480,23 @@ def _seat_destroy_step(m, kept, recent=()):
             m.name,
             len(stacks),
             SEAT_DESTROY_WHY,
-            ", ".join("%s x%d" % (c.name or c.entry, int(c.count)) for c in stacks),
+            ", ".join(
+                "%s x%d%s"
+                % (
+                    c.name or c.entry,
+                    int(c.count),
+                    " (starts a quest far below its level)" if c.destroy_flags else "",
+                )
+                for c in stacks
+            ),
         ),
         rows=tuple(
             guildcorps.Row(
                 "sell",
-                "destroy guid:%d count:%d" % (int(c.guid), int(c.count)),
+                (
+                    "destroy guid:%d count:%d %s"
+                    % (int(c.guid), int(c.count), c.destroy_flags)
+                ).rstrip(),
                 "",
                 source_for(SEAT_DESTROY_ACTION, m.name),
             )
