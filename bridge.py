@@ -4964,6 +4964,11 @@ def _read_moving(members, walking) -> list:
 
 # Between the two readings that tell a flight by its speed.
 FLIGHT_READ_SECONDS = 6.0
+# The realm writes every position at once, about every five seconds and now and
+# then later. While they stand, a pass reads them again this often, and goes on
+# without them after FLIGHT_WAIT_SECONDS in all.
+FLIGHT_REREAD_SECONDS = 2.0
+FLIGHT_WAIT_SECONDS = 20.0
 
 
 def _fetch_spots(names) -> dict:
@@ -4984,14 +4989,35 @@ def _fetch_spots(names) -> dict:
         }
 
 
+async def _next_spots(names, before) -> dict:
+    """Each name's first reading newer than its one in `before`. One wait for all
+    of them, of at most FLIGHT_WAIT_SECONDS: a name without one is left out."""
+    after: dict = {}
+    waited, wait = 0.0, FLIGHT_READ_SECONDS
+    while True:
+        await asyncio.sleep(wait)
+        waited += wait
+        for name, spot in (await asyncio.to_thread(_fetch_spots, names)).items():
+            if name in before and spot[3] > before[name][3]:
+                after.setdefault(name, spot)
+        still = len(before) - len(after)
+        if not still:
+            return after
+        wait = min(FLIGHT_REREAD_SECONDS, FLIGHT_WAIT_SECONDS - waited)
+        if wait <= 0:
+            log.info("guild jobs: %d of %d position(s) did not move on in %.0f s; "
+                     "a flight among them is not seen this pass",
+                     still, len(before), waited)
+            return after
+
+
 async def _read_flying(members) -> list:
     """The members with `flying` set for those on a flight path (#3731), from
     two readings. A failed read marks nobody: the module still refuses."""
     names = [str(m.name) for m in members if m.online]
     try:
         before = await asyncio.to_thread(_fetch_spots, names)
-        await asyncio.sleep(FLIGHT_READ_SECONDS)
-        after = await asyncio.to_thread(_fetch_spots, names)
+        after = await _next_spots(names, before)
     except pymysql.err.MySQLError:
         log.exception("guild jobs: who is on a flight path could not be read")
         return list(members)
@@ -29404,9 +29430,8 @@ class Bridge(discord.Client):
         assigned = {step.holder for step in plan.steps}
         for member in members:
             if member.online and member.alive and member.name not in assigned:
-                reason = (plan.class_holds.get(member.name) or plan.lines.get(member.name)
-                          or "no eligible guild job in this planner pass")
-                log.info("guild jobs: %s held: %s", member.name, reason)
+                log.info("guild jobs: %s held: %s", member.name,
+                         guildjobs.held_reason(plan, member.name))
         # One line per member that did not walk for gear this pass: never silent.
         for line in plan.gear_holds:
             log.info("guild gear: %s", line)

@@ -1007,6 +1007,9 @@ class JobsPlan:
     bag_waits: tuple = ()
     # name -> plain reason an owed class quest was not offered this pass.
     class_holds: dict = field(default_factory=dict)
+    # name -> why the step chosen for it was refused this pass. A member given
+    # another step in its place is here too.
+    refused: dict = field(default_factory=dict)
     # guild -> {"focus", "members", "craft", "farm", "gathering"} (GUILD_FOCUS)
     focus: dict = field(default_factory=dict)
     # classquest.Help: class quests a guildmate could help with (classask.py).
@@ -1054,6 +1057,21 @@ class JobsPlan:
     # name -> the (skill, skill) each approved raid seat should hold
     # (guildtrades.py), whether or not it holds them yet.
     assigned: dict = field(default_factory=dict)
+
+
+def held_reason(plan, name) -> str:
+    """Why `name` got no step this pass: its class quest's hold or its plan line,
+    then what refused the step that line names. plan.notes says the refusal too,
+    but only its first few notes are logged."""
+    said = (
+        plan.class_holds.get(name)
+        or plan.lines.get(name)
+        or "no eligible guild job in this planner pass"
+    )
+    refusal = plan.refused.get(name)
+    if not refusal or _class_hold_reason(name, refusal) in said:
+        return said
+    return "%s; not started: %s" % (said, refusal)
 
 
 def _yards(ax, ay, bx, by) -> float:
@@ -7960,6 +7978,7 @@ def _finish_plan(inputs, state):
         bag_holds=tuple(bag_holds),
         bag_waits=_bag_waits(state),
         class_holds=state.class_holds,
+        refused=dict(state.refused),
         focus=state.tally,
         helps=tuple(state.helps),
         owed=owed,
