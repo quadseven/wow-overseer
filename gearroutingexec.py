@@ -422,37 +422,48 @@ class Waiting:
     alternates: tuple = ()
 
 
-def fetchable(result: Result, postable) -> list:
+def fetchable(result: Result, postable, room=None) -> list:
     """The routes that wait only for their holder to reach a mailbox, empty or
     dead-slot routes first, then best gain first, and report order within a tie.
     The guild bank cannot walk; a stale, kept, queued or otherwise walled route
-    is not here."""
+    is not here, nor, with `room` (name -> free bag slots) given, one whose
+    wearer is read as full: it could not open the letter."""
     out = []
     postable = set(postable or ())
+    room = dict(room or {})
     for step in result.steps:
         r = step.route
         if step.status != WAITING or r.holder == gearrouting.BANK_HOLDER:
             continue
         if r.wearer not in postable or not step.why.endswith(APART_NO_MAILBOX):
             continue
+        if room.get(r.wearer, 1) <= 0:
+            continue
         out.append(Waiting(r.holder, r.wearer, r.item, int(r.guid), _percent(r.gain)))
     out.sort(key=lambda w: -w.gain)
     return out
 
 
-def letters_at_box(waiting, holder, carried, seen, limit) -> list:
+def letters_at_box(waiting, holder, carried, seen, limit, room=None) -> list:
     """The letters `holder` posts now that it stands at a mailbox (#3731).
 
     `waiting` are `fetchable`'s routes, whose order is kept. `carried` is
     (holder, item guid) as it is at the box: a piece worn, sold or handed on
     since the pass is not posted. `seen` is the writer's retry window, so a
-    piece with a trade or a letter under way gets no second row. At most
-    `limit` letters a visit."""
+    piece with a trade or a letter under way gets no second row. `room`
+    is name -> free bag slots: a receiver gets no more letters than it has
+    places to open them, and one that was not read is posted to. At most `limit`
+    letters a visit."""
     under_way = queued(seen)
+    room = dict(room or {})
     out = []
     for w in waiting or ():
         key = (w.holder, int(w.guid))
         if w.holder == holder and key in carried and key not in under_way:
+            if w.taker in room:
+                room[w.taker] -= 1
+                if room[w.taker] < 0:
+                    continue
             out.append(
                 guildroute.MailRun(
                     w.holder, w.taker, w.name, int(w.guid), int(w.gain), "", "", 0.0

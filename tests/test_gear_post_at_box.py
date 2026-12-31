@@ -49,8 +49,23 @@ def waiting(holder="Ugg", taker="Mokk", guid=501, item="Fez", gain=40):
 
 
 class WhichLettersABoxTakes(unittest.TestCase):
-    def letters(self, routes, carried, seen=(), limit=10):
-        return gx.letters_at_box(routes, "Ugg", carried, seen, limit)
+    def letters(self, routes, carried, seen=(), limit=10, room=None):
+        return gx.letters_at_box(routes, "Ugg", carried, seen, limit, room)
+
+    def test_a_letter_waits_for_a_free_place_of_its_receiver(self):
+        routes = [waiting(guid=1), waiting(guid=2, taker="Drog")]
+        got = self.letters(
+            routes, {("Ugg", 1), ("Ugg", 2)}, room={"Mokk": 0, "Drog": 3}
+        )
+        self.assertEqual(["Drog"], [x.taker for x in got])
+
+    def test_a_visit_posts_no_more_to_one_receiver_than_it_can_open(self):
+        routes = [waiting(guid=n) for n in (1, 2, 3)]
+        got = self.letters(routes, {("Ugg", n) for n in (1, 2, 3)}, room={"Mokk": 2})
+        self.assertEqual([1, 2], [x.guid for x in got])
+
+    def test_a_receiver_whose_bags_were_not_read_is_posted_to(self):
+        self.assertEqual(1, len(self.letters([waiting()], {("Ugg", 501)}, room={})))
 
     def test_only_the_holder_at_the_box_posts(self):
         got = self.letters(
@@ -98,12 +113,14 @@ class TheWalkThatArrivesPosts(unittest.TestCase):
             bridge.time.monotonic() - age,
             tuple([waiting()] if routes is None else routes),
         )
+        room = patches.pop("room", {"Mokk": 4})
         gear = patches.pop("gear", lambda names: [{"holder": "Ugg", "item_guid": 501}])
         with (
             mock.patch.object(bridge, "_command_answer", lambda _row: row),
             mock.patch.object(bridge, "_recent_route_keys", lambda _minutes: set()),
             mock.patch.object(bridge, "_fetch_scored_gear", gear),
             mock.patch.object(bridge, "_insert_route", insert),
+            mock.patch.object(bridge, "_fetch_free_slots", lambda _names: room),
             mock.patch.object(bridge.asyncio, "sleep", no_sleep),
         ):
             answer = asyncio.run(me._await_mail_walk("Ugg", 7, 600.0, goal))
@@ -115,6 +132,9 @@ class TheWalkThatArrivesPosts(unittest.TestCase):
         self.assertEqual(
             [("mail", "Ugg", "Mokk", "send item:501 subject:Fez")], written
         )
+
+    def test_a_full_receivers_piece_stays_with_the_holder_at_the_box(self):
+        self.assertEqual([], self.walk(ARRIVED, room={"Mokk": 0})[1])
 
     def test_a_walk_that_did_not_arrive_posts_nothing(self):
         self.assertEqual([], self.walk(REFUSED)[1])

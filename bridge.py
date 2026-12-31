@@ -20894,7 +20894,8 @@ class Bridge(discord.Client):
         the holder stands at the box, by the next routing pass or by the walk's
         own follow task. No travel aim is written here.
         """
-        waiting = gearroutingexec.fetchable(result, world.postable)
+        waiting = gearroutingexec.fetchable(
+            result, world.postable, world.free_slots)
         if not waiting:
             return
         busy = self._claims.guild_busy(self, exclude=("hand-over run",))
@@ -21234,9 +21235,11 @@ class Bridge(discord.Client):
         try:
             rows = await asyncio.to_thread(_fetch_scored_gear, [holder])
             seen = await asyncio.to_thread(_recent_route_keys, GIVE_RETRY_MINUTES)
+            room = await asyncio.to_thread(
+                _fetch_free_slots, sorted({w.taker for w in waiting}))
             for letter in gearroutingexec.letters_at_box(
                     waiting, holder, gearroutingexec.carried(rows), seen,
-                    GEAR_ROUTING_PER_PASS):
+                    GEAR_ROUTING_PER_PASS, room):
                 if await asyncio.to_thread(_insert_route, letter):
                     log.info("gear routing: %s stands at a mailbox and posts %s "
                              "(item %d) to %s", holder, letter.item,
