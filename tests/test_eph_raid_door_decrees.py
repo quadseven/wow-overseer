@@ -65,87 +65,99 @@ class RaidDoorDecreesSeed(unittest.TestCase):
 
 
 class MoltenCoreTimelineDecree(unittest.TestCase):
-    def test_timeline_fixture_seeds_outside_with_ordered_cast_seats(self):
-        anchors = anchors_mod.Anchors.load()
-        doc = loads(
-            (DECREES / "molten-core-timeline-names-credited-boss.yaml").read_text(
-                encoding="utf-8"
-            )
+    """The whole lineup starts inside the raid, in one copy (#4163)."""
+
+    def setUp(self):
+        name = "molten-core-timeline-names-credited-boss.yaml"
+        self.doc = loads((DECREES / name).read_text(encoding="utf-8"))
+        self.cast = [entry["who"] for entry in self.doc["cast"]]
+        self.arrange = {k: v for step in self.doc["arrange"] for k, v in step.items()}
+
+    def seed(self):
+        world = World()
+        world.chars = {name: guid for guid, name in enumerate(self.cast, 1)}
+        world.fam = {"zug": [(world.chars["Zug"], "Zug", True)]}
+        plan = compile_seed(self.doc, world, SCHEMA, anchors_mod.Anchors.load())
+        return [statement.sql for statement in plan.statements]
+
+    def test_every_member_of_the_cast_has_one_seat_and_a_place_in_the_group(self):
+        seats = self.arrange["raid_seats"]["seats"]
+        self.assertEqual(len(set(self.cast)), 40)
+        self.assertEqual(sorted(seat["who"] for seat in seats), sorted(self.cast))
+        self.assertEqual(sorted(self.arrange["group"]["members"]), sorted(self.cast))
+        roles = [seat["role"] for seat in seats]
+        self.assertEqual(
+            {role: roles.count(role) for role in set(roles)},
+            {"tank": 8, "healer": 11, "dps": 21},
         )
 
+    def test_the_leader_heads_the_order_and_holds_the_copy(self):
+        # A seat with no copy of its own joins its group leader's.
+        self.assertEqual(self.arrange["group"]["leader"], "Zug")
+        self.assertEqual(self.arrange["instance"]["bind"], "Zug")
+        self.assertEqual(self.arrange["raid_seats"]["family"], "Zug")
         self.assertEqual(
-            [entry["set"]["at"] for entry in doc["cast"]],
-            [{"captured": "moltencore-raid-staging"}] * 2,
+            self.doc["act"],
+            [{"at": "0s", "roster": {"who": "Zug", "job": "raid:moltencore"}}],
         )
-        self.assertEqual(
-            doc["arrange"],
-            [
-                {"instance": {"map": "Molten Core", "as": "mc", "bind": "family:grug"}},
-                {"group": {"members": ["family:grug", "family:zug"], "leader": "Grug"}},
-                {
-                    "raid_seats": {
-                        "family": "Grug",
-                        "keyword": "moltencore",
-                        "seats": [
-                            {"who": "family:grug", "role": "dps"},
-                            {"who": "family:zug", "role": "dps"},
-                        ],
-                    }
-                },
-            ],
-        )
-        plan = compile_seed(doc, World(), SCHEMA, anchors)
-        sql = [statement.sql for statement in plan.statements]
-        character_updates = [
-            statement
-            for statement in sql
-            if statement.startswith("UPDATE `acore_characters`.`characters`")
+
+    def test_the_seed_puts_all_of_them_inside_as_one_raid_group(self):
+        sql = self.seed()
+        moved = [
+            s for s in sql if s.startswith("UPDATE `acore_characters`.`characters`")
         ]
-        self.assertEqual(len(character_updates), 4)
-        self.assertTrue(
-            all("`map` = 409" not in statement for statement in character_updates)
-        )
-        seats = [statement for statement in sql if "`overseer_raid_seat`" in statement]
-        self.assertTrue(any(statement.startswith("DELETE") for statement in seats))
-        inserts = [statement for statement in seats if statement.startswith("INSERT")]
-        self.assertEqual(len(inserts), 4)
-        self.assertTrue(
-            all("'Grug', 'moltencore'" in statement for statement in inserts)
-        )
-
-    def test_timeline_fixture_requires_real_entry_and_preserves_boss_proof(self):
-        doc = loads(
-            (DECREES / "molten-core-timeline-names-credited-boss.yaml").read_text(
-                encoding="utf-8"
-            )
-        )
-        observations = {
-            observation["name"]: observation for observation in doc["observe"]
-        }
-
-        self.assertEqual(observations["cast-is-online"]["online"], "cast")
-        seats = observations["seats-were-written-for-the-ordered-family-and-cast"]
-        self.assertIn("family = 'Grug'", seats["sql"])
-        self.assertIn("keyword = 'moltencore'", seats["sql"])
-        self.assertIn("guid IN (@cast)", seats["sql"])
-        job = observations["the-raid-job-reached-the-head"]
-        self.assertEqual((job["role"], job["when"]), ("precondition", "end"))
-        self.assertIn("source = 'eph-judge'", job["sql"])
-        self.assertIn("status IN ('applied', 'unchanged')", job["sql"])
-        self.assertIn("phase = 'ENTER'", observations["the-raid-reached-enter"]["sql"])
-        self.assertIn(
-            "started_at >= @t0", observations["raid-entered-molten-core"]["sql"]
-        )
+        self.assertEqual(len(moved), 40)
+        self.assertTrue(all("`map` = 409" in s for s in moved))
+        groups = [s for s in sql if "INSERT INTO `acore_characters`.`groups`" in s]
+        self.assertEqual(len(groups), 1)
+        columns, values = groups[0].split(" VALUES ")
+        names = [c.strip(" `") for c in columns[columns.index("(") + 1 :].split(",")]
+        kind = values.strip("(); ").split(",")[names.index("groupType")]
         self.assertEqual(
-            observations["encounter-credited"]["encounter"],
+            kind.strip(), "2", "a party of five is refused at a raid's door"
+        )
+        for table, count in (("group_member", 40), ("character_instance", 1)):
+            rows = [s for s in sql if f"INTO `acore_characters`.`{table}`" in s]
+            self.assertEqual(len(rows), count, table)
+
+    def test_nothing_but_the_place_is_given(self):
+        for entry in self.doc["cast"]:
+            self.assertEqual(
+                entry["set"],
+                {
+                    "alive": True,
+                    "health_pct": 100,
+                    "at": {"captured": "moltencore-raid-landing"},
+                },
+            )
+        self.assertEqual(self.doc["world"]["config"], {})
+
+    def test_the_raid_must_run_inside_and_a_boss_must_be_credited(self):
+        seen = {o["name"]: o for o in self.doc["observe"]}
+        self.assertEqual(seen["cast-is-online"]["online"], "cast")
+        inside = seen["the-whole-cast-stands-inside-molten-core"]
+        self.assertEqual(
+            (inside["role"], inside["when"], inside["expect"]),
+            ("precondition", "start", {"scalar": "= 40"}),
+        )
+        self.assertIn("started_at >= @t0", seen["raid-entered-molten-core"]["sql"])
+        self.assertEqual(
+            seen["encounter-credited"]["encounter"],
             {"instance": "mc", "boss": "Any Molten Core boss"},
         )
-        self.assertEqual(
-            {"the-count-row-is-kept", "a-boss-row-names-the-boss"}
-            & observations.keys(),
-            {"the-count-row-is-kept", "a-boss-row-names-the-boss"},
+        checks = {o["name"] for o in self.doc["observe"] if o["role"] == "check"}
+        self.assertEqual(checks, {"the-count-row-is-kept", "a-boss-row-names-the-boss"})
+        for observation in self.doc["observe"]:
+            self.assertNotIn("'Grug'", observation.get("sql", ""))
+
+    def test_the_result_keeps_who_died_first(self):
+        deaths = next(
+            o["sql"]
+            for o in self.doc["observe"]
+            if o["name"] == "the-deaths-stay-those-of-a-raid-and-not-of-a-loop"
         )
-        self.assertEqual(doc["world"]["config"], {})
+        for word in ("character_name", "killer_name", "created_at", "ORDER BY id"):
+            self.assertIn(word, deaths)
 
 
 class TheRankUpDecreeNamesATrainer(unittest.TestCase):

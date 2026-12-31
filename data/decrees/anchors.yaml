@@ -43,6 +43,14 @@ anchors:
     z: 180.912
     o: 3.83972
     provenance: {source: acore_world.areatrigger_teleport, ref: "2890 (Molten Core exit landing)", observed: "2026-11-27", note: "the raid module's staging point, outside the entry trigger"}
+  moltencore-raid-landing:
+    map: 409
+    zone: 0
+    x: 1091.89
+    y: -466.985
+    z: -105.084
+    o: 3.14159
+    provenance: {source: acore_world.areatrigger_teleport, ref: "3529 (The Molten Core Window(Lava) Entrance)", observed: "2026-12-31", note: "where the raid door sets a raider down inside Molten Core; the nearest creature spawn is about 80 yards away"}
   # Copied from game-written rows on 2026-11-15; provenance on each entry.
   theramore-pier-guard:
     map: 1
