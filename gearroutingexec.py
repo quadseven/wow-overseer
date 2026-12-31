@@ -440,6 +440,27 @@ def fetchable(result: Result, postable) -> list:
     return out
 
 
+def letters_at_box(waiting, holder, carried, seen, limit) -> list:
+    """The letters `holder` posts now that it stands at a mailbox (#3731).
+
+    `waiting` are `fetchable`'s routes, whose order is kept. `carried` is
+    (holder, item guid) as it is at the box: a piece worn, sold or handed on
+    since the pass is not posted. `seen` is the writer's retry window, so a
+    piece with a trade or a letter under way gets no second row. At most
+    `limit` letters a visit."""
+    under_way = queued(seen)
+    out = []
+    for w in waiting or ():
+        key = (w.holder, int(w.guid))
+        if w.holder == holder and key in carried and key not in under_way:
+            out.append(
+                guildroute.MailRun(
+                    w.holder, w.taker, w.name, int(w.guid), int(w.gain), "", "", 0.0
+                )
+            )
+    return out[: max(int(limit), 0)]
+
+
 def walkable(waiting, busy=(), held=()) -> tuple:
     """(routes, notes): at most one route per holder, none whose holder another
     pass has on a walk or whose family an operator hold stands down."""
