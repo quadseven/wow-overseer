@@ -827,6 +827,16 @@ class Sale:
         return list_command(self.candidate.item_guid, self.bid, self.buyout, self.hours)
 
 
+def vendor_quote(sell_price: int, count: int = 1) -> tuple:
+    """The documented vendor-value listing (#2611).
+
+    buyout = SellPrice * 4 * count, bid = max(1, buyout * 80 // 100), 12 hours.
+    """
+    buyout = int(sell_price) * 4 * max(1, int(count))
+    bid = max(1, buyout * 80 // 100)
+    return bid, buyout, 12
+
+
 def plan_sales(rows, *, max_items: int = 10, hours: int = 12) -> tuple:
     """List safe surplus BoEs, refusing rares and claimed upgrades.
 
@@ -865,7 +875,8 @@ def plan_sales(rows, *, max_items: int = 10, hours: int = 12) -> tuple:
             or item.market_price <= 0
         ):
             continue
-        buyout = max(item.market_price, item.sell_price * 4, 1) * item.count
+        floor = vendor_quote(item.sell_price, item.count)[1]
+        buyout = max(item.market_price * item.count, floor, item.count)
         bid = max(1, buyout * 80 // 100)
         out.append(Sale(item, bid, buyout, hours))
     return tuple(

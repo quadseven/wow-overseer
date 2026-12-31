@@ -415,6 +415,9 @@ class Stack:
     # item_instance.guid, so the guild loot policy can be asked about this very
     # copy (0 when the row carried none).
     guid: int = 0
+    # item_template.Flags and duration. 0 when the read did not carry them (#2611).
+    item_flags: int = 0
+    duration: int = 0
 
     @property
     def key(self) -> tuple:
@@ -444,6 +447,11 @@ class Stack:
             BIND_EQUIP,
             BIND_USE,
         )
+
+    @property
+    def auction_blocked(self) -> bool:
+        """Conjured (Flags bit 1) or timed stacks are not listed (#2611)."""
+        return (int(self.item_flags) & 2) != 0 or int(self.duration) != 0
 
 
 @dataclass(frozen=True)
@@ -969,7 +977,7 @@ def _listing_options(w: _World, s: Stack, rule: str, why: str, goal: str) -> lis
     """List a real carried item, then use its vendor after two failures (or
     immediately when the auction house is closed, for priced common/uncommon
     non-Darkmoon items; #2605)."""
-    if not s.tradable:
+    if not s.tradable or s.auction_blocked:
         return []
     if w.ctx.house_closed:
         if (
@@ -1881,7 +1889,7 @@ def _surplus_material(w: _World, s: Stack, me: Member) -> list:
 
 
 def _market_options(w: _World, s: Stack, rule: str) -> list:
-    if w.ctx.house_closed:
+    if w.ctx.house_closed or s.auction_blocked:
         return []
     quote = w.ctx.market.get(s.entry)
     if not quote or s.sell <= 0 or not s.tradable:

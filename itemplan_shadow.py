@@ -203,6 +203,9 @@ class Extras:
     guild_entry_totals: Mapping[tuple, int] | None = None
     # True when planning raid seats (`seatbags.plan_for`).
     seat_mode: bool = False
+    # Standing reagent plans (reagentplan.Plan). Entries they still need are
+    # not listed (#2611). Empty when the craft pass has not written any.
+    craft_plans: tuple = ()
     unread: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -351,6 +354,8 @@ def build_stacks(
                 lock_id=t.get("lock_id"),
                 spell_category=t.get("spell_category"),
                 quest_needed=(bool(row["quest_item"]) if "quest_item" in row else None),
+                item_flags=_int(row.get("item_flags", t.get("item_flags", 0))),
+                duration=_int(row.get("duration", t.get("duration", 0))),
             )
         )
     return out

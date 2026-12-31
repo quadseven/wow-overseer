@@ -63,6 +63,7 @@ ITEM_TEMPLATE_SQL = (
     "it.nature_res AS nature_res, it.frost_res AS frost_res, "
     "it.shadow_res AS shadow_res, it.arcane_res AS arcane_res, "
     "it.RandomProperty AS RandomProperty, it.RandomSuffix AS RandomSuffix, "
+    "it.Flags AS item_flags, it.duration AS duration, "
     "("
     + " OR ".join("it.spellid_%d > 0" % n for n in range(1, 6))
     + ") AS has_effect, "
@@ -209,7 +210,7 @@ def _parse_item_template(row) -> tuple[int, dict] | None:
         item["resistance_only"] = True
     # The core's own breakdown facts (#1978). Optional: a row without them
     # is still read, and the plan falls back to its convention.
-    for field in _DISENCHANT_FIELDS:
+    for field in _DISENCHANT_FIELDS + ("item_flags", "duration"):
         value = _int(row.get(field)) if hasattr(row, "get") else None
         if value is not None:
             item[field] = value

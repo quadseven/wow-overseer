@@ -116,6 +116,18 @@ class Plan:
         return not self.judged or self.casts > 0
 
 
+def needed_entries(plans) -> frozenset:
+    """Item entries a crafter's plan still needs for a cast (#2611).
+
+    Short reagents and thin reagents both. A listing leaves them in the bags.
+    """
+    out = set()
+    for plan in plans or ():
+        for row in tuple(plan.shorts) + tuple(plan.thin):
+            out.add(int(row.reagent.entry))
+    return frozenset(out)
+
+
 def reagents(spell: int) -> tuple:
     """Every reagent `spell` eats per cast, gathered half first."""
     spell = int(spell or 0)
