@@ -245,6 +245,34 @@ class CrossingWaitsForLanding(unittest.TestCase):
         self.assertEqual(written, [NAME, NAME])
         self.assertIn(NAME, b._boats_used())
 
+    def rows_asked(self, detail, on_trip):
+        b, step = runner(), cross_step()
+        answers = [
+            {"status": "error", "detail": detail},
+            {"status": "applied", "detail": "arrived"},
+        ]
+        b._claim_boat = mock.AsyncMock(return_value=True)
+        b._boat_row_written = mock.AsyncMock()
+        b._await_corps_answer = mock.AsyncMock(side_effect=answers)
+        insert = mock.Mock(side_effect=[1, 2])
+        with (
+            mock.patch.object(bridge, "_insert_job_walk", insert),
+            mock.patch.object(bridge.asyncio, "sleep", mock.AsyncMock()),
+            mock.patch.object(bridge, "_trip_travellers", lambda: on_trip),
+        ):
+            asyncio.run(b._class_cross_row(step, step.rows[0], CAP))
+        return insert.call_count
+
+    def test_a_busy_head_on_its_trip_asks_again_and_no_other_member(self):
+        for detail in (
+            "the character is on a walk or held by another job",
+            "the character is in combat",
+        ):
+            self.assertEqual(self.rows_asked(detail, {NAME}), 2)
+            self.assertEqual(self.rows_asked(detail, set()), 1)
+        for detail in ("the character is dead", "the character is in an instance"):
+            self.assertEqual(self.rows_asked(detail, {NAME}), 1)
+
     def test_crossing_refused_in_flight_stops_if_no_boat_slot_on_reclaim(self):
         b = runner()
         step = cross_step()

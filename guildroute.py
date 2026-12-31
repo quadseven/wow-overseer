@@ -265,6 +265,14 @@ def far_slots_free(open_rows, at_once=FAR_WALKS_AT_ONCE):
 WALK_IN_FLIGHT_REASON = "character is on a flight path"
 CROSS_IN_FLIGHT_REASON = "the character is in flight"
 CROSS_ALREADY_THERE_REASON = "the character is already on that map"
+# What the module says to a crossing of a character that is busy for a moment. A
+# head on its class quest trip asks again inside its step (bridge._class_cross_row).
+CROSS_BUSY_REASONS = frozenset(
+    {
+        "the character is on a walk or held by another job",
+        "the character is in combat",
+    }
+)
 IN_FLIGHT_REASONS = frozenset({WALK_IN_FLIGHT_REASON, CROSS_IN_FLIGHT_REASON})
 
 
