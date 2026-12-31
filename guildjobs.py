@@ -3931,10 +3931,28 @@ def rotation_start(now, limit, cycle_seconds) -> int:
     return int(now // cycle_seconds) * limit
 
 
-def supply_reads(names, looped, offset, limit):
+def supply_healers(members) -> tuple:
+    """(raid seats, others): the names of the healers among `members`. A group
+    waits for its healer's mana before every pull, so their food vendor reads
+    go first (test_supply_healers_first)."""
+    healers = [
+        m
+        for m in members
+        if raidroles.fits_seat(m.class_id, m.tree, raidroles.SEAT_HEALER)
+    ]
+    return (
+        tuple(m.name for m in healers if m.role == RAIDER),
+        tuple(m.name for m in healers if m.role != RAIDER),
+    )
+
+
+def supply_reads(names, looped, offset, limit, healers=()):
     """(the food vendor reads this pass, the offset for the next pass): the
     members in a death loop (`looped`) first, then rotate_reads over the rest
     for the reads left. More loopers than reads rotate among themselves.
+    `healers` (supply_healers) come between the two, group by group, for at
+    most half the reads; they take turns, since one with no vendor in reach
+    would hold its read for good.
 
     A member in a death loop with no food dies again before the rotation (12
     reads a pass over about 120 hungry members) comes back to it, and a read
@@ -3944,8 +3962,14 @@ def supply_reads(names, looped, offset, limit):
     first = [n for n in names if n in looped]
     if len(first) >= limit:
         return rotate_reads(first, offset, limit)
+    room = min(limit // 2, limit - len(first))
+    for group in healers:
+        waiting = [n for n in names if n in group and n not in first]
+        chosen, _ = rotate_reads(waiting, offset, room)
+        first += chosen
+        room -= len(chosen)
     rest, offset = rotate_reads(
-        [n for n in names if n not in looped], offset, limit - len(first)
+        [n for n in names if n not in first], offset, limit - len(first)
     )
     return first + rest, offset
 

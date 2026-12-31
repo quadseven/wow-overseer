@@ -29037,16 +29037,17 @@ class Bridge(discord.Client):
         """name -> the food and drink sold in reach, for members short of them
         (restsupply.wanted): online, alive, out of combat, placed and off the
         supply cooldown, at most GUILD_SUPPLY_READS_PER_PASS of them in turn,
-        the members in a death loop (`loops`) first (guildjobs.supply_reads)."""
-        wanted = [m.name for m in members
+        the members in a death loop (`loops`) first, then the healers
+        (guildjobs.supply_reads)."""
+        wanted = [m for m in members
                   if m.online and m.alive and not m.in_combat
                   and m.map_id is not None and m.x is not None and m.y is not None
                   and restsupply.wanted(m)
                   and not guildjobs._cooling(m, restsupply.ACTION, recent)]
         chosen, self._supply_read_offset = guildjobs.supply_reads(
-            wanted, set(loops or ()), getattr(
+            [m.name for m in wanted], set(loops or ()), getattr(
                 self, "_supply_read_offset", _reads_start(GUILD_SUPPLY_READS_PER_PASS)),
-            GUILD_SUPPLY_READS_PER_PASS)
+            GUILD_SUPPLY_READS_PER_PASS, healers=guildjobs.supply_healers(wanted))
         by_name = {m.name: m for m in members}
         offers = {}
         for name in chosen:
