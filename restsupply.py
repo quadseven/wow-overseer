@@ -34,6 +34,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import raidroles
+import raidteams
+
 # The step's action word, in the command log's source (guildjobs.source_for).
 ACTION = "supply"
 
@@ -50,6 +53,14 @@ MANA_CLASS_IDS = frozenset({2, 3, 5, 7, 8, 9, 11})
 
 # A member carrying fewer units than this of a kind wants that kind.
 LOW_UNITS = 5
+# A raid seat at the raid's level that drinks wants its water before it is dry
+# (#2571): a raid stands still until its slowest drinker is full again, and one
+# boss takes most of a stack from a healer. A healer is short under two stacks,
+# every other seat that drinks under one.
+RAID_LEVEL = 60
+RAID_LOW_DRINK = 20
+RAID_HEALER_LOW_DRINK = 40
+RAID_SEATS = frozenset(raidteams.seat_names())
 # Never a trip for fewer than this many units of a kind, and never more than a
 # stack (one bag slot).
 MIN_UNITS = 5
@@ -110,6 +121,26 @@ def drink_target(class_id) -> int:
     return stacks * STACK
 
 
+def raid_drinker(member) -> bool:
+    """Whether the member holds an approved raid seat, has the raid's level and
+    is of a class that drinks."""
+    return (
+        member.name in RAID_SEATS
+        and _int(member.level) >= RAID_LEVEL
+        and _int(member.class_id) in MANA_CLASS_IDS
+    )
+
+
+def low_drink(member) -> int:
+    """The units of drink under which the member wants more."""
+    if not raid_drinker(member):
+        return LOW_UNITS
+    tree = getattr(member, "tree", "")
+    if raidroles.fits_seat(member.class_id, tree, raidroles.SEAT_HEALER):
+        return RAID_HEALER_LOW_DRINK
+    return RAID_LOW_DRINK
+
+
 def wanted(member) -> tuple:
     """The categories this member is short of, drink first for a class that
     drinks; () while its bags are unread."""
@@ -117,7 +148,7 @@ def wanted(member) -> tuple:
     drink = getattr(member, "drink", None)
     out = []
     if _int(member.class_id) in MANA_CLASS_IDS and drink is not None:
-        if int(drink) < LOW_UNITS:
+        if int(drink) < low_drink(member):
             out.append(DRINK_CATEGORY)
     if food is not None and int(food) < LOW_UNITS:
         out.append(FOOD_CATEGORY)
@@ -148,12 +179,16 @@ def budget(member, junk) -> int:
 
 
 def targets(member, kinds) -> dict:
-    """The stacks of each wanted kind a trip aims for."""
+    """The stacks of each wanted kind a trip aims for. A raid seat that still
+    carries a few drinks buys only the stacks it lacks, at least one."""
     drink = (
         CASTER_DRINK_STACKS
         if _int(member.class_id) in CASTER_CLASS_IDS
         else DRINK_STACKS
     )
+    have = _int(getattr(member, "drink", None))
+    if raid_drinker(member) and have >= LOW_UNITS:
+        drink = max(1, drink - -(-have // STACK))
     aims = {DRINK_CATEGORY: drink, FOOD_CATEGORY: FOOD_STACKS}
     return {k: aims[k] for k in kinds}
 
