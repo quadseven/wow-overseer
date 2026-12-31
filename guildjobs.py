@@ -10415,6 +10415,117 @@ def _stone_takes_it_off(m, avoided, deaths, onward) -> bool:
     return int(killed.get(home, 0)) < int(killed.get(here, 0))
 
 
+def _bound_where_it_dies(m) -> bool:
+    """Its hearthstone is bound in the zone it stands in."""
+    return _zone_number(_home_zone(m)) == _zone_number(m.zone_id) != 0
+
+
+def _beside_a_flight_master(m, world) -> bool:
+    """Whether a flight master that deals with its side stands beside `m`."""
+    race = int(getattr(m, "race", 0) or 0)
+    return any(
+        situation.deals_with(enemy, race)
+        and guildlevel.there(m.map_id, m.x, m.y, master)
+        for master, enemy in _flights(world)
+    )
+
+
+def _hub_off(m, avoided, recent, world):
+    """The guildlevel.Choice `m` walks to off its own inn's zone, or None: a hub
+    on its map outside the shut zones, not one whose way was refused or killed it
+    (_capped_hub_choice). Beside a flight master a hub whose flight point it
+    knows comes first: the module offers a far walk that flight. Where no hub
+    fits the cap, the shelter of a member with no other way out (_shelter): the
+    nearest hub it has outgrown."""
+    if world is None or m.name in getattr(world, "roster", ()):
+        return None
+    bands = world.bands.get(guildlevel.side_of(m.race), {})
+    return _capped_hub_choice(
+        m,
+        None,
+        world,
+        bands,
+        guildlevel.member_opens(world, m.race, m.level, m.rewarded),
+        _home_zone(m),
+        avoided,
+        recent,
+        flies=_beside_a_flight_master(m, world),
+    ) or _shelter(m, world, bands, None, avoided, recent)
+
+
+def _level_walk_waits(m, recent) -> bool:
+    """A level walk of `m` runs or cools. A hub that refused the way cost no
+    step (death_loop_resume), but holds the next ask WAY_OUT_GAP_MINUTES."""
+    if any(
+        r.name == m.name
+        and r.action == guildlevel.ACTION
+        and int(r.age_minutes) < WAY_OUT_GAP_MINUTES
+        for r in recent or ()
+    ):
+        return True
+    rows = [r for r in recent or () if not _way_refused(r)]
+    return _cooling(m, guildlevel.ACTION, rows)
+
+
+def _walk_off(m, avoided, recent, world, cap):
+    """The walk to a hub of another zone without the hearthstone, or None (#3844).
+
+    For a member that died on ground its own stone is bound in, where the stone
+    is spent or lands it where it stands. The first look hearthed such a member to
+    its inn, the hub it was to walk on to refused the way, and nothing asked for
+    the next one."""
+    if not _bound_where_it_dies(m) or _level_walk_waits(m, recent):
+        return None
+    choice = _hub_off(m, avoided, recent, world)
+    if choice is None:
+        return None
+    master = choice.master
+    spot = Spot(
+        kind="creature",
+        spawn=master.spawn,
+        map_id=master.map_id,
+        x=master.x,
+        y=master.y,
+        name=master.name or choice.place,
+    )
+    place = choice.place or master.name
+    return guildcorps.Step(
+        m.name,
+        guildlevel.ACTION,
+        int(master.spawn),
+        "%s walks off %s, where it just died and its hearthstone is bound, to the "
+        "flight master at %s" % (m.name, _stand_place(m), place),
+        rows=(
+            guildcorps.Row(
+                "job",
+                spot.command + _cap_word(guildcorps.NEAR if cap is None else cap),
+                "",
+                source_for(guildlevel.ACTION, m.name),
+            ),
+        ),
+        goal=place,
+    )
+
+
+def no_way_out(m, avoided, deaths, recent, world) -> str:
+    """Why a member that keeps dying where its own stone is bound gets no step,
+    or "": every hub is shut to it, refused its way or killed it on it."""
+    here = _zone_number(m.zone_id)
+    lone = int((deaths or {}).get(here, 0))
+    if lone < deathloop.IDLE_CAP_MIN_DEATHS or world is None:
+        return ""
+    if not (m.online and m.alive and _in_the_open(m)) or m.grouped:
+        return ""
+    if m.name in getattr(world, "roster", ()) or not _bound_where_it_dies(m):
+        return ""
+    if _hub_off(m, _avoid_ids(avoided) | {here}, recent, world) is not None:
+        return ""
+    return (
+        "%s keeps dying in %s, where its hearthstone is bound (%d lone deaths in a "
+        "day), and no hub is left to walk to" % (m.name, _stand_place(m), lone)
+    )
+
+
 def way_out(m, avoided, deaths, recent, world, cap):
     """The hearth of a capped member off a zone shut to it, or None.
 
@@ -10425,7 +10536,9 @@ def way_out(m, avoided, deaths, recent, world, cap):
     THE ZONE OF ITS OWN INN IS NEVER ON THAT LIST (deathloop.idle_shut_zones,
     Guard 3), and members keep dying in such a zone too. So the ground it stands
     on also counts with the deaths that shut any other zone,
-    IDLE_CAP_MIN_DEATHS of its own."""
+    IDLE_CAP_MIN_DEATHS of its own.
+
+    WHERE THE STONE IS NO WAY OFF, THE WALK ALONE IS (_walk_off)."""
     if int(m.level or 0) < guildlevel.LEVEL_CAP or m.grouped or m.in_combat:
         return None
     if not (m.online and m.alive and _in_the_open(m)):
@@ -10434,7 +10547,7 @@ def way_out(m, avoided, deaths, recent, world, cap):
     avoided = _avoid_ids(avoided)
     if int((deaths or {}).get(here, 0)) >= deathloop.IDLE_CAP_MIN_DEATHS:
         avoided.add(here)
-    if not _stands_in_avoided(m, avoided) or _loop_hearth_cooled(m, recent):
+    if not _stands_in_avoided(m, avoided):
         return None
     if any(
         r.name == m.name
@@ -10444,8 +10557,12 @@ def way_out(m, avoided, deaths, recent, world, cap):
     ):
         return None
     onward = death_loop_onward(m, None, world, recent, cap, avoided_zones=avoided)
-    if not _stone_takes_it_off(m, avoided, deaths, onward):
-        return None
+    if (
+        _loop_hearth_cooled(m, recent)
+        or hearth_lands_where_it_stands(m)
+        or not _stone_takes_it_off(m, avoided, deaths, onward)
+    ):
+        return _walk_off(m, avoided, recent, world, cap)
     said = "%s hearths out of %s, where it just died: %d lone deaths there in a day" % (
         m.name,
         _stand_place(m),
@@ -10617,13 +10734,16 @@ def _no_walk_to(choice, closed) -> bool:
     )
 
 
-def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
+def _capped_hub_choice(
+    m, loop, world, bands, opens, home_zone, avoided_zones, recent, flies=False
+):
     """A capped member's side's fitting hubs on the map of its home, that
     ground first, outside the loop's zone and the avoided zones, not
     roamer-blocked and not one whose way has killed it (deadly_hub_note) or was
     refused (refused_marks), taxi node first; or None. An easier hub, with
     open quests when they are read, comes first, then any whose band fits the
-    cap: the walk is a way out, not a quest errand.
+    cap: the walk is a way out, not a quest errand. With `flies` a hub whose
+    flight point it knows comes before every other of the same round.
     Both paths build the same walk row: this returns a Choice the existing tail
     below turns into a `walk-to-spawn` row, which reaches no other map."""
     team = guildlevel.side_of(m.race)
@@ -10655,7 +10775,10 @@ def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, r
             and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, f.hub.zone_id, roamers)
         ]
         home = [f for f in fitting if guildlevel._ground(team, f.hub) == ground]
-        for fit in home + [f for f in fitting if f not in home]:
+        ranked = home + [f for f in fitting if f not in home]
+        if flies:
+            ranked.sort(key=lambda f: f.hub.node not in nodes)
+        for fit in ranked:
             choice = fit.choice()
             if _no_walk_to(choice, closed):
                 continue

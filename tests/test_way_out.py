@@ -9,6 +9,7 @@ again and again in one zone with no hearth asked for in between.
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 from _stub_modules import PYMYSQL, stub_modules
 
@@ -59,6 +60,105 @@ def bound(inn, zone, **over):
 
 def hearth_row(age, status="error", reason="character is moving"):
     return guildjobs.Recent(NAME, "hearth", age, status, reason=reason)
+
+
+def at_its_inn(**over):
+    at = {"x": CENARION_INN[0], "y": CENARION_INN[1]}
+    return bound(CENARION_INN, SILITHUS, **{**at, **over})
+
+
+def walk_row(key, age, reason, status="error"):
+    return guildjobs.Recent(
+        NAME, guildlevel.ACTION, age, status, reason=reason, refusal=reason, spawn=key
+    )
+
+
+OTHER_SIDE = "the way to the spawn crosses the other side's ground"
+
+
+class TheWalkAlone(unittest.TestCase):
+    """The stone is spent, or lands the member where it stands (#3844)."""
+
+    def test_a_spent_stone_bound_here_leaves_the_walk(self):
+        step = ask(
+            bound(CENARION_INN, SILITHUS), recent=(hearth_row(20, "applied", ""),)
+        )
+        self.assertEqual(guildlevel.ACTION, step.action)
+        self.assertTrue(step.rows[0].command.startswith("walk-to-spawn creature:"))
+
+    def test_not_inside_the_ten_minutes(self):
+        self.assertIsNone(ask(at_its_inn(), recent=(hearth_row(9, "applied", ""),)))
+        self.assertIsNone(ask(at_its_inn(), recent=(walk_row(1, 9, OTHER_SIDE),)))
+
+    def test_a_hub_that_refused_is_passed_over(self):
+        first = ask(at_its_inn())
+        nxt = ask(at_its_inn(), recent=(walk_row(first.key, 11, OTHER_SIDE),))
+        self.assertIsNotNone(nxt)
+        self.assertNotEqual(first.key, nxt.key)
+
+    def test_a_walk_that_started_is_not_doubled(self):
+        self.assertIsNone(ask(at_its_inn(), recent=(walk_row(1, 12, "", "verifying"),)))
+
+    def test_a_spent_stone_bound_elsewhere_gets_no_walk(self):
+        spent = (hearth_row(20, "applied", ""),)
+        self.assertIsNone(ask(pebble(home_zone=ELWYNN), recent=spent))
+
+    def test_where_no_hub_fits_it_walks_to_the_nearest_outgrown_one(self):
+        # From the Plaguelands' own inn no other hub of its map fits the cap.
+        hub = next(h for h in guildlevel.levelroute.HUBS if h.key == "plaguelands-a")
+        where = {"map_id": hub.point[0], "zone_id": EPL, "x": hub.point[1] + 5.0}
+        home = {"home_map": hub.point[0], "home_x": hub.point[1] + 5.0}
+        m = pebble(**where, **home, y=hub.point[2], home_y=hub.point[2], home_zone=EPL)
+        step = ask(m, avoided=(), deaths={EPL: 2})
+        keys = {h.spawn: k for k, h in leveling().masters.items()}
+        zone = next(
+            h.zone_id for h in guildlevel.levelroute.HUBS if h.key == keys[step.key]
+        )
+        band = leveling().bands["alliance"][zone]
+        self.assertNotEqual(EPL, zone)
+        self.assertLess(band[1], guildlevel.LEVEL_CAP)
+
+    def test_a_known_flight_point_comes_first_beside_a_flight_master(self):
+        fit = guildlevel._Fit
+        w = leveling()
+        by_key = {h.key: h for h in guildlevel.levelroute.HUBS}
+        near, known = by_key["winterspring-a"], by_key["tanaris-a"]
+        fits = [
+            fit((i,), h, w.bands["alliance"][h.zone_id], w.masters[h.key], None)
+            for i, h in enumerate((near, known))
+        ]
+        m = at_its_inn(taxi_nodes=frozenset({known.node}))
+        for beside, wanted in ((False, near), (True, known)):
+            with (
+                self.subTest(beside=beside),
+                mock.patch.object(guildlevel, "_fitting", return_value=list(fits)),
+                mock.patch.object(
+                    guildjobs, "_beside_a_flight_master", return_value=beside
+                ),
+            ):
+                self.assertEqual(w.masters[wanted.key].spawn, ask(m).key)
+
+    def test_the_line_is_said_only_when_no_hub_is_left(self):
+        def why(recent):
+            return guildjobs.no_way_out(
+                at_its_inn(), (SILITHUS,), {SILITHUS: 4}, recent, leveling()
+            )
+
+        self.assertEqual("", why(()))
+        shut = tuple(walk_row(s, 11, OTHER_SIDE) for s in reachable())
+        self.assertIn("no hub is left", why(shut))
+        self.assertIsNone(ask(at_its_inn(), recent=shut))
+
+
+def reachable():
+    """Every hub's flight master the walk may go to, one refusal at a time."""
+    found = []
+    while True:
+        rows = tuple(walk_row(s, 11, OTHER_SIDE) for s in found)
+        step = ask(at_its_inn(), recent=rows)
+        if step is None:
+            return found
+        found.append(step.key)
 
 
 class TheStepOut(unittest.TestCase):
@@ -140,9 +240,9 @@ class TheStoneBoundOnShutGround(unittest.TestCase):
         got = ask(bound(CENARION_INN, SILITHUS), avoided=(), deaths={SILITHUS: 1})
         self.assertIsNone(got)
 
-    def test_standing_at_its_inn_it_does_not_hearth(self):
-        at = {"x": CENARION_INN[0], "y": CENARION_INN[1]}
-        self.assertIsNone(ask(bound(CENARION_INN, SILITHUS, **at)))
+    def test_standing_at_its_inn_it_walks_and_does_not_hearth(self):
+        step = ask(at_its_inn())
+        self.assertEqual(["job"], [r.kind for r in step.rows])
 
     def test_an_open_home_is_used_as_before(self):
         self.assertEqual("hearth", ask(pebble(home_zone=ELWYNN)).action)

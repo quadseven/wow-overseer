@@ -28743,6 +28743,7 @@ class Bridge(discord.Client):
         }
         if not known:
             return 0
+        self.__dict__.setdefault("_way_out_lost", set())
         seen, avoided = await asyncio.to_thread(_fetch_way_out)
         asks = {}
         for name, one in seen.items():
@@ -28752,10 +28753,13 @@ class Bridge(discord.Client):
             live = wayout.refreshed(member, one, alive=guildrun.alive_or_unread(one.row))
             asks[name] = (live, avoided.get(name, ()), one.deaths, leveling, cap)
         # Asked once without the rows, so a quiet minute costs one read.
-        asks = {
+        ready = {
             n: a for n, a in asks.items()
             if guildjobs.way_out(a[0], a[1], a[2], (), a[3], a[4]) is not None
         }
+        for name in sorted(set(asks) - set(ready)):
+            self._way_out_name_lost(name, asks[name], ())
+        asks = ready
         if not asks:
             return 0
         recent = await asyncio.to_thread(_fetch_way_out_recent, sorted(asks))
@@ -28768,10 +28772,23 @@ class Bridge(discord.Client):
             if step is not None:
                 started += self._start_guild_job_steps(
                     types.SimpleNamespace(steps=(step,)), time.monotonic(), cap, True)
+                self._way_out_lost.discard(name)
+            else:
+                self._way_out_name_lost(name, asks[name], recent)
         if started:
             log.info("way out: %d of %d member(s) that just died on shut ground "
-                     "hearth out", started, len(seen))
+                     "hearth or walk out", started, len(seen))
         return started
+
+    def _way_out_name_lost(self, name, ask, recent) -> None:
+        """Say once who has no way out left (guildjobs.no_way_out), and again only
+        after it was given a step in between."""
+        lost = self.__dict__.setdefault("_way_out_lost", set())
+        live, zones, deaths, leveling, _cap = ask
+        why = guildjobs.no_way_out(live, zones, deaths, recent, leveling)
+        if why and name not in lost:
+            lost.add(name)
+            log.warning("way out: %s", why)
 
     async def _way_out_loop(self) -> None:
         """The look between the guild job passes, once a minute (wayout.py)."""
