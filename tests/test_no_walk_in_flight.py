@@ -117,10 +117,91 @@ class TheReading(unittest.TestCase):
         self.assertEqual(got, {"A": True, "B": False})
         slept.assert_awaited_once_with(bridge.FLIGHT_READ_SECONDS)
 
+    def test_it_waits_for_the_next_reading_and_no_longer(self):
+        # The realm writes every position at once, now and then later than usual.
+        old = {"A": spot(0, 100), "B": spot(0, 100)}
+        new = {"A": spot(15 * FLIGHT, 115), "B": spot(0, 115)}
+        got, slept = self.read(old, old, old, new)
+        self.assertEqual(got, {"A": True, "B": False})
+        self.assertEqual(
+            [call.args[0] for call in slept.await_args_list],
+            [bridge.FLIGHT_READ_SECONDS] + [bridge.FLIGHT_REREAD_SECONDS] * 2,
+        )
+
+    def test_a_member_is_judged_by_its_first_newer_reading(self):
+        # A lands while B's row still stands: A was in the air when it was read.
+        got, _ = self.read(
+            {"A": spot(0, 100), "B": spot(0, 100)},
+            {"A": spot(6 * FLIGHT, 106), "B": spot(0, 100)},
+            {"A": spot(6 * FLIGHT, 126), "B": spot(0, 108)},
+        )
+        self.assertEqual(got, {"A": True, "B": False})
+
+    def test_the_wait_ends_after_twenty_seconds_for_the_whole_pass(self):
+        old = {"A": spot(0, 100), "B": spot(0, 100)}
+        with self.assertLogs(bridge.log, level="INFO") as said:
+            got, slept = self.read(*[old] * 30)
+        self.assertEqual(got, {"A": False, "B": False})
+        # Twenty seconds is the bound the ticket sets.
+        self.assertEqual(sum(call.args[0] for call in slept.await_args_list), 20)
+        self.assertIn("2 of 2 position(s) did not move on in 20 s", said.output[0])
+
     def test_a_failed_read_marks_nobody_and_is_logged(self):
         with self.assertLogs(bridge.log, level="ERROR"):
             got, _ = self.read(bridge.pymysql.err.OperationalError(2013, "lost"))
         self.assertEqual(got, {"A": False, "B": False})
+
+
+class TheHeldLine(unittest.TestCase):
+    """The line of a member left without a step says what refused its step."""
+
+    def line(self, member):
+        return guildjobs.held_reason(plan([member]), member.name)
+
+    def seller(self, **over):
+        return seat(plan_sales=(carried(1, sell_price=40),), **over)
+
+    def test_the_refusal_stands_beside_the_wish(self):
+        wish = "Aa walks to a vendor to sell 3 stack(s)"
+        for why in ("Aa is on a flight path", "Aa waits: 20 steps per pass"):
+            with self.subTest(why=why):
+                result = guildjobs.JobsPlan(lines={"Aa": wish}, refused={"Aa": why})
+                self.assertEqual(
+                    guildjobs.held_reason(result, "Aa"),
+                    "%s; not started: %s" % (wish, why),
+                )
+
+    def test_the_plan_carries_what_it_refused(self):
+        m = self.seller(flying=True)
+        self.assertEqual(plan([m]).refused, {m.name: "%s is on a flight path" % m.name})
+        self.assertTrue(
+            self.line(m).endswith("; not started: %s is on a flight path" % m.name)
+        )
+
+    def test_a_refusal_the_class_hold_already_says_is_not_said_twice(self):
+        for hold in ("Aa is in combat", "class quest: is in combat"):
+            with self.subTest(hold=hold):
+                result = guildjobs.JobsPlan(
+                    class_holds={"Aa": hold}, refused={"Aa": "Aa is in combat"}
+                )
+                self.assertEqual(guildjobs.held_reason(result, "Aa"), hold)
+
+    def test_a_member_that_was_refused_nothing_reads_as_before(self):
+        result = guildjobs.JobsPlan(lines={"Aa": "Aa rests"})
+        self.assertEqual(guildjobs.held_reason(result, "Aa"), "Aa rests")
+        self.assertEqual(
+            guildjobs.held_reason(result, "Bb"),
+            "no eligible guild job in this planner pass",
+        )
+
+    def test_the_bridge_logs_that_reason(self):
+        m = self.seller(flying=True)
+        writer = mock.Mock(spec=["_log_stranded_knights"])
+        with self.assertLogs(bridge.log, level="INFO") as said:
+            bridge.Bridge._log_guild_job_plan(writer, [m], plan([m]))
+        held = [line for line in said.output if "%s held: " % m.name in line]
+        self.assertEqual(len(held), 1)
+        self.assertIn("; not started: %s is on a flight path" % m.name, held[0])
 
 
 if __name__ == "__main__":

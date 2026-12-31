@@ -16,10 +16,16 @@ import re
 import types
 import unittest
 
+import asyncio
+import dataclasses
+
+import attunestep
 import bank
+import campaignqueue
 import craft_rhythm
 import guildroute
 import guildrun
+import hydraxian
 import jev_movement
 import townerrand
 import tradechoice
@@ -453,6 +459,8 @@ class Wiring(unittest.TestCase):
             "_still_hold_since",
             "_class_hold_since",
             "_leader_stands",
+            "_attune_since",
+            "_hydraxian_since",
         ):
             self.assertIn(f'"{attribute}"', text)
 
@@ -472,6 +480,8 @@ class Wiring(unittest.TestCase):
                 "class_hold",
                 "errand_released",
                 "leader_stand",
+                "attune_walk",
+                "hydraxian_walk",
             },
             set(kinds),
         )
@@ -624,3 +634,108 @@ class ToolRequestRestart(unittest.TestCase):
         self.assertFalse(restored["11:2"].closed)
         self.assertEqual(clock.monotonic() - restored["11:2"].seen, 60)
         self.assertEqual(len(store.writes), 1)
+
+
+def _bridge_method(space, name):
+    """One of class Bridge's own methods, compiled into `space`."""
+    bridge = next(
+        n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == "Bridge"
+    )
+    node = next(n for n in bridge.body if getattr(n, "name", "") == name)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"), space)  # noqa: S102 - bridge.py's own method
+    return space[name]
+
+
+def _walk_hold(clock, store):
+    """One bridge process: its two planner holds for a walk, restored."""
+    space = dict(vars(_memo_module(clock, store)))
+    space.update(
+        attunestep=attunestep,
+        campaignqueue=campaignqueue,
+        hydraxian=hydraxian,
+        dataclasses=dataclasses,
+        asyncio=asyncio,
+        _release_trade_errand=lambda leader, aim: True,
+    )
+    space["log"].warning = space["log"].info
+    nodes = _bridge_nodes(
+        "BAG_WAIT_RENEW_SECONDS",
+        "PLANNER_HOLD_MEMO_SECONDS",
+        "_bag_wait_memo",
+        "_bag_wait_from_memo",
+        "_bag_wait_clock",
+    )
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "bridge.py", "exec"), space)  # noqa: S102 - bridge.py's own source
+    module = types.SimpleNamespace(**space)
+    owner = types.SimpleNamespace(_attune_said={}, _hydraxian_spent=set())
+    for attribute in ("_attune_since", "_hydraxian_since"):
+        clocks = _clocks(module, attribute)
+        # As _ensure_stores does: a plain dict has nothing to restore.
+        getattr(clocks, "restore", lambda: None)()
+        setattr(owner, attribute, clocks)
+    for name in ("_attune_hold_spent", "_hydraxian_hold_step", "_hydraxian_clear_hold"):
+        setattr(owner, name, types.MethodType(_bridge_method(space, name), owner))
+    return owner
+
+
+class AWalkThatNeverLandsGivesThePlannerBack(unittest.TestCase):
+    """A family whose walk to a quest giver keeps failing gets its dungeons
+    back after HOLD_LIMIT_SECONDS, also when the bridge starts again every
+    hour. The hold's clock was in memory only, so it never came to the limit.
+    """
+
+    LIMIT = attunestep.HOLD_LIMIT_SECONDS
+
+    def _attuning(self, owner, holds=True, verdict=attunestep.GO):
+        step = attunestep.Step(verdict, "Leader walks", hold_planner=holds)
+        return owner._attune_hold_spent("Family", "Family's family", step)
+
+    def _hydraxian(self, owner):
+        step = hydraxian.Step(hold_planner=True, aim=13278)
+        held = asyncio.run(owner._hydraxian_hold_step("Family", LEADER, step))
+        return not held.hold_planner
+
+    def _hours(self, ask, hours):
+        """`ask` once a minute, the bridge starting again each hour; the answers."""
+        clock = Clock()
+        store = ExpiringStore(clock)
+        answers = []
+        for _hour in range(hours):
+            owner = _walk_hold(clock, store)
+            for _minute in range(59):
+                answers.append(ask(owner))
+                clock.tick(60.0)
+            clock.restart(60.0)
+        return answers
+
+    def test_the_walk_to_lothos_is_given_back_over_hourly_restarts(self):
+        answers = self._hours(self._attuning, 4)
+        self.assertFalse(any(answers[: 59 * 2]))
+        self.assertTrue(all(answers[59 * 2 + 1 :]), answers.count(True))
+
+    def test_a_spent_hold_stays_spent_for_ten_hours_of_restarts(self):
+        self.assertTrue(all(self._hours(self._attuning, 10)[59 * 3 :]))
+
+    def test_the_hydraxian_walk_is_given_back_the_same_way(self):
+        answers = self._hours(self._hydraxian, 10)
+        self.assertFalse(any(answers[: 59 * 2]))
+        self.assertTrue(all(answers[59 * 3 :]))
+
+    def test_the_wait_and_the_walk_keep_their_own_clocks_over_a_restart(self):
+        clock, store = Clock(), Store()
+        owner = _walk_hold(clock, store)
+        self._attuning(owner, verdict=attunestep.WAIT)
+        clock.tick(self.LIMIT - 600)
+        self._attuning(owner)
+        clock.restart(1200.0)
+        owner = _walk_hold(clock, store)
+        self.assertTrue(self._attuning(owner, verdict=attunestep.WAIT))
+        self.assertFalse(self._attuning(owner))
+
+    def test_a_stretch_that_ended_is_not_brought_back(self):
+        clock, store = Clock(), Store()
+        owner = _walk_hold(clock, store)
+        self._attuning(owner)
+        self._attuning(owner, holds=False)
+        clock.restart(self.LIMIT + 600.0)
+        self.assertFalse(self._attuning(_walk_hold(clock, store)))

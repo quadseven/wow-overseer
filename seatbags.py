@@ -605,6 +605,16 @@ def _spots_for(members, planned, spots_for):
     return spots_for(maps) if maps else ()
 
 
+def sale_plans(members, read, now, memo, environ=None):
+    """(name -> the stacks the plan sells, log lines) for the members
+    `bank_plans` serves, from the same plan and memo; nothing is read while the
+    vendor route is off (#1813)."""
+    if not itemplan_vendor.enabled(environ):
+        return {}, ()
+    plan, fresh = _planned(list(members), read, now, memo)
+    return dict(plan.sales), fresh.lines
+
+
 def bank_plans(members, read, bankers_for, cap, now, memo, environ=None):
     """(name -> (the stacks the plan banks, the nearest banker or None), log
     lines) for members a caller has already judged short of room (#3995).

@@ -42,7 +42,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      learnaim.py reagentplan.py recipebook.py recipemanual.py \
      craftpleas.py materials.py \
      gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
-     armory.py wealth.py questlog.py modelviewer.py \
+     armory.py wayout.py wealth.py questlog.py modelviewer.py \
      relay.py digest.py \
      achievements.py recap.py agenda.py eye.py decree.py talkorder.py priorities.py operatorhold.py meter.py zone_danger.py \
      dungeonplan.py dungeonpath.py raidgoals.py raidcraft.py raidprep.py raidlineup.py mcencounters.py raidgear.py raidfloor.py raidroles.py raidteams.py tankaudit.py teamsync.py attunestep.py flightseat.py raidready.py roadtoragnaros.py raidrun.py spirerun.py raidsupply.py readcache.py readtimeout.py passwatch.py \

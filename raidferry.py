@@ -55,6 +55,7 @@ import guildroute
 import jobs
 import racespells
 import raidroles
+import retrygate
 
 SOURCE = "raidferry"
 ENV_SWITCH = "RAID_PORTAL_FERRY"
@@ -156,6 +157,10 @@ PASSING = (
 # A far walk that came less than this nearer in all its time stands where no
 # road leads out, a ledge or a mountain top.
 STRANDED_YARDS = 50.0
+# A seat that died this often within the hour, alone and in the zone it stands
+# in, while the ferry could not fetch it, uses its own hearthstone (dies_waiting).
+DYING_DEATHS = 2
+DYING_GAP_MINUTES = 10
 # What a member must carry for the worldserver to offer its far walk a flight.
 FLY_COMMAND = "nc +new rpg"
 # The walk goes out after this long, also when that order has no answer yet.
@@ -410,6 +415,35 @@ def stranded(answer) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     return start > SHORT_WALK_YARDS and start - now < STRANDED_YARDS
+
+
+def waits_alive(words) -> bool:
+    """Whether a walk was refused to a member that stands alive where it is: the
+    worldserver holds it (after a spirit healer it does so for minutes), or has
+    no far walk free. Of a dead or fighting member it says so instead."""
+    said = str(words or "")
+    return guildroute.HELD_WORDS in said or guildroute.refused_far_full(said)
+
+
+def dies_waiting(zone, home_zone, deaths, hearths) -> bool:
+    """Whether a member the ferry cannot fetch keeps dying where it stands, and
+    its hearthstone leads off that ground (#3844).
+
+    `deaths` is zone -> its lone deaths there in the last hour, `hearths` the
+    (minutes ago, status) of its hearth rows in that hour: none that was not
+    refused, and none at all in the last DYING_GAP_MINUTES."""
+    try:
+        here, home = int(zone or 0), int(home_zone or 0)
+    except (TypeError, ValueError):
+        return False
+    if not here or not home or here == home:
+        return False
+    if int((deaths or {}).get(here, 0)) < DYING_DEATHS:
+        return False
+    return all(
+        status in retrygate.FAILED and int(age) >= DYING_GAP_MINUTES
+        for age, status in hearths or ()
+    )
 
 
 def may_leave(action: Action, arrived) -> bool:
