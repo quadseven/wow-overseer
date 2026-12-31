@@ -146,12 +146,27 @@ class Collector:
         except KubeError as exc:
             self.out(f"raid records not read: {exc}")
             return
+        self._say_room(held)
         for cm in raids:
             name = cm["metadata"]["name"]
             run = name[len(raidrecord.NAME) :]
             text = (cm.get("data") or {}).get(raidrecord.KEY)
             if name.startswith(raidrecord.NAME) and text and run not in held:
                 self._keep_raid(name, run, text)
+
+    def _say_room(self, held):
+        """Say that the map fills up while there is still room for raids.
+
+        The runner may add a record and never take one out, so the oldest leave
+        by a change to the map in git, and that needs a word ahead.
+        """
+        used = sum(len(k.encode()) + len(v.encode()) for k, v in held.items())
+        if used * 4 >= raidrecord.MAP_BYTES * 3:
+            share = used * 100 // raidrecord.MAP_BYTES
+            self.out(
+                f"{raidrecord.ALL} holds {len(held)} raids, {share}% of its room: "
+                "take the oldest out before it is full"
+            )
 
     def _keep_raid(self, name, run, text):
         if len(text.encode()) > raidrecord.MAX_BYTES:

@@ -37,6 +37,15 @@ function boss(raid, row) {
     <span class="tr-meta">${into(raid, row.at)}; ${deaths(row.deaths)} on the way and in the fight</span></li>`;
 }
 
+// The boss the raid wiped at, in its place after the defeated ones.
+function standing(raid) {
+  const end = raid.end;
+  if (!end || end.kind !== "wiped" || !end.boss) return "";
+  return html`<li class="tr-boss" data-end="stood"><i class="ph-fill ph-x-circle" aria-hidden="true"></i>
+    <span class="tr-name">${end.boss}</span><span class="tr-word">not defeated</span>
+    <span class="tr-meta">${into(raid, end.at)}; ${deaths(end.deaths)} in the last fight</span></li>`;
+}
+
 function ending(raid) {
   const end = raid.end;
   if (!end) return html`<p class="tr-end">How it ended was ${missing()}.</p>`;
@@ -68,9 +77,11 @@ function roster(raid) {
 }
 
 function bosses(raid) {
-  if (!raid.bosses) return html`<p class="tr-meta">Which bosses fell was ${missing()}.</p>`;
-  if (!raid.bosses.length) return html`<p class="tr-meta">No boss was defeated.</p>`;
-  return html`<ol class="tr-bosses">${raid.bosses.map((b) => boss(raid, b))}</ol>`;
+  const fell = raid.bosses || [];
+  const stood = standing(raid);
+  const none = raid.bosses ? "No boss was defeated." : html`Which bosses fell was ${missing()}.`;
+  return html`${fell.length ? "" : html`<p class="tr-meta">${none}</p>`}
+    ${fell.length || stood ? html`<ol class="tr-bosses">${fell.map((b) => boss(raid, b))}${stood}</ol>` : ""}`;
 }
 
 function figure(value, label) {
@@ -121,7 +132,7 @@ export default {
     if (!Array.isArray(raids)) {
       return html`<div class="testraids">${head("The test raids could not be read.", "bad")}${state("error", "No answer from the records", html`This does not mean that no raid was run. <button type="button" class="btn btn-ghost" data-action="retry">Retry</button>`)}</div>`;
     }
-    const about = "Rehearsals on a throwaway copy of the realm. Nothing here happened on the live realm.";
+    const about = "Rehearsals on a throwaway copy of the realm. Nothing here happened on the live realm. Times are in your own time zone.";
     return html`<div class="testraids">${head(about)}${notices(read, payload)}
       ${raids.length ? html`<div class="tr-cards">${raids.map(card)}</div>` : state("empty", "No test raid has been recorded yet", "The next one appears here by itself.")}
     </div>`;
