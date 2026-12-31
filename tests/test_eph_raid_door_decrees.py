@@ -120,6 +120,14 @@ class MoltenCoreTimelineDecree(unittest.TestCase):
             rows = [s for s in sql if f"INTO `acore_characters`.`{table}`" in s]
             self.assertEqual(len(rows), count, table)
 
+    def test_timeline_fixture_seeds_the_ordered_cast_seats(self):
+        seats = [s for s in self.seed() if "`overseer_raid_seat`" in s]
+        # The snapshot's own lineup goes first, then one row for each seat.
+        self.assertTrue(seats[0].startswith("DELETE"))
+        inserts = [s for s in seats if s.startswith("INSERT")]
+        self.assertEqual(len(inserts), 40)
+        self.assertTrue(all("'Zug', 'moltencore'" in s for s in inserts))
+
     def test_nothing_but_the_place_is_given(self):
         for entry in self.doc["cast"]:
             self.assertEqual(
@@ -132,23 +140,45 @@ class MoltenCoreTimelineDecree(unittest.TestCase):
             )
         self.assertEqual(self.doc["world"]["config"], {})
 
-    def test_the_raid_must_run_inside_and_a_boss_must_be_credited(self):
-        seen = {o["name"]: o for o in self.doc["observe"]}
-        self.assertEqual(seen["cast-is-online"]["online"], "cast")
-        inside = seen["the-whole-cast-stands-inside-molten-core"]
+    def test_timeline_fixture_requires_real_entry_and_preserves_boss_proof(self):
+        observations = {o["name"]: o for o in self.doc["observe"]}
+
+        self.assertEqual(observations["cast-is-online"]["online"], "cast")
+        inside = observations["the-whole-cast-stands-inside-molten-core"]
         self.assertEqual(
             (inside["role"], inside["when"], inside["expect"]),
             ("precondition", "start", {"scalar": "= 40"}),
         )
-        self.assertIn("started_at >= @t0", seen["raid-entered-molten-core"]["sql"])
+        seats = observations["seats-were-written-for-the-ordered-family-and-cast"]
+        self.assertIn("family = 'Zug'", seats["sql"])
+        self.assertIn("keyword = 'moltencore'", seats["sql"])
+        self.assertIn("guid IN (@cast)", seats["sql"])
+        self.assertEqual(seats["expect"], {"scalar": "= 40"})
+        job = observations["the-raid-job-reached-the-head"]
+        self.assertEqual((job["role"], job["when"]), ("precondition", "end"))
+        self.assertIn("target_name = 'Zug'", job["sql"])
+        self.assertIn("source = 'eph-judge'", job["sql"])
+        self.assertIn("status IN ('applied', 'unchanged')", job["sql"])
+        # The raid starts inside, so it never passes ENTER: its own HOLD, CLEAR
+        # or RECOVER is what shows that the raid run took hold of it there.
+        phases = observations["the-raid-ran-its-own-phases-inside"]
+        self.assertEqual((phases["role"], phases["when"]), ("precondition", "end"))
+        self.assertIn("phase IN ('HOLD', 'CLEAR', 'RECOVER')", phases["sql"])
+        self.assertIn("created_at >= @t0", phases["sql"])
+        self.assertIn(
+            "started_at >= @t0", observations["raid-entered-molten-core"]["sql"]
+        )
         self.assertEqual(
-            seen["encounter-credited"]["encounter"],
+            observations["encounter-credited"]["encounter"],
             {"instance": "mc", "boss": "Any Molten Core boss"},
         )
-        checks = {o["name"] for o in self.doc["observe"] if o["role"] == "check"}
-        self.assertEqual(checks, {"the-count-row-is-kept", "a-boss-row-names-the-boss"})
+        self.assertEqual(
+            {name for name, o in observations.items() if o["role"] == "check"},
+            {"the-count-row-is-kept", "a-boss-row-names-the-boss"},
+        )
         for observation in self.doc["observe"]:
             self.assertNotIn("'Grug'", observation.get("sql", ""))
+        self.assertEqual(self.doc["world"]["config"], {})
 
     def test_the_result_keeps_who_died_first(self):
         deaths = next(
