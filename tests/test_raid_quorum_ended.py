@@ -51,6 +51,14 @@ class QuorumEndedOrderReleasesFamily(unittest.TestCase):
         self.assertEqual(move.released_raid_job, jobs.raid_job(spirerun.KEYWORD))
         self.assertIn("quorum", move.why)
 
+    def test_the_end_names_both_reasons_the_module_has(self):
+        # The module closes its IDLE row with the same words when a raid that went
+        # in has spent its tries at the bosses, and that raid had its quorum.
+        move = spirerun.ending(
+            [_active_order()], cleared=False, age_seconds=6400, quorum_ended=True
+        )
+        self.assertIn("tries", move.why)
+
     def test_spire_ending_does_not_end_without_quorum_ended_before_ceiling(self):
         # A wipe IDLE (not quorum_ended) leaves the order running so the module can re-form.
         move = spirerun.ending(
