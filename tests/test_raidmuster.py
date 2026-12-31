@@ -114,51 +114,84 @@ class Realm:
         self.rows = self._answer(sql, args)
 
     def _answer(self, sql, args):
-        if sql.startswith("INSERT INTO overseer_bridge_memo"):
-            kind, subject, value, since, _expires = args
-            self.memos[kind, subject] = (value, since)
-            return []
-        if sql.startswith("INSERT INTO overseer_command"):
-            self.sent.append((args[0], args[1]))
-            return []
-        if "FROM overseer_bridge_memo WHERE kind" in sql:
-            return [
-                {"subject": subject, "value": value, "since": since}
-                for (kind, subject), (value, since) in self.memos.items()
-                if kind == args[0]
-            ]
-        if "FROM overseer_guild_run" in sql:
-            return [{"members": self.runs}]
-        if "AS home_map" in sql:
-            ends = {"pos_z": 1.0, "home_map": 0, "home_x": -7500.0}
-            return [{**self.seats[args[0]], **ends, "home_y": -1000.0, "home_z": 1.0}]
-        if "character_inventory" in sql:
-            return [{"name": n, "stones": 1} for n in self.stones]
-        if "character_spell_cooldown" in sql:
-            return [
-                {"name": n, "ends_at": 100 + left, "read_at": 100}
-                for n, left in self.cooldowns.items()
-            ]
-        if "character_homebind" in sql:
-            home = {"map_id": 0, "zone_id": 1, "x": -7500.0, "y": -1000.0, "z": 1.0}
-            return [{"name": n, **home} for n in self.seats]
-        if "FROM overseer_snapshot s" in sql:
-            return [
-                {"name": n, "health": at["health"], "has_corpse": at.get("corpse", 0)}
-                for n, at in self.seats.items()
-            ]
-        if "FROM overseer_snapshot" in sql:
-            columns = re.match(r"SELECT (.*?) FROM", sql).group(1).split(", ")
-            return [
-                {c: {"name": n, **at}[c] for c in columns}
-                for n, at in self.seats.items()
-                if n in args and ("in_combat <> 0" not in sql or at["in_combat"])
-            ]
-        if "kind = 'hearth'" in sql and "DISTINCT" in sql:
-            return [{"target_name": n} for n in self.hearthed]
-        if "`lead` FROM overseer_roster" in sql:
-            return [{"name": "Mog", "lead": 1}, {"name": "Tib", "lead": 0}]
+        for words, answer in self.ANSWERS:
+            if words in sql:
+                return answer(self, sql, args)
         return []
+
+    def _keep_memo(self, _sql, args):
+        kind, subject, value, since, _expires = args
+        self.memos[kind, subject] = (value, since)
+        return []
+
+    def _read_memos(self, _sql, args):
+        return [
+            {"subject": subject, "value": value, "since": since}
+            for (kind, subject), (value, since) in self.memos.items()
+            if kind == args[0]
+        ]
+
+    def _send(self, _sql, args):
+        self.sent.append((args[0], args[1]))
+        return []
+
+    def _runs(self, _sql, _args):
+        return [{"members": self.runs}]
+
+    def _hearth_ends(self, _sql, args):
+        ends = {"pos_z": 1.0, "home_map": 0, "home_x": -7500.0}
+        return [{**self.seats[args[0]], **ends, "home_y": -1000.0, "home_z": 1.0}]
+
+    def _carried(self, _sql, _args):
+        return [{"name": n, "stones": 1} for n in self.stones]
+
+    def _cooling(self, _sql, _args):
+        return [
+            {"name": n, "ends_at": 100 + left, "read_at": 100}
+            for n, left in self.cooldowns.items()
+        ]
+
+    def _homes(self, _sql, _args):
+        home = {"map_id": 0, "zone_id": 1, "x": -7500.0, "y": -1000.0, "z": 1.0}
+        return [{"name": n, **home} for n in self.seats]
+
+    def _pulse(self, _sql, _args):
+        return [
+            {"name": n, "health": at["health"], "has_corpse": at.get("corpse", 0)}
+            for n, at in self.seats.items()
+        ]
+
+    def _snapshots(self, sql, args):
+        columns = re.match(r"SELECT (.*?) FROM", sql).group(1).split(", ")
+        seen = {n: {"name": n, **at} for n, at in self.seats.items() if n in args}
+        if "in_combat <> 0" in sql:
+            seen = {n: at for n, at in seen.items() if at["in_combat"]}
+        return [{c: at[c] for c in columns} for at in seen.values()]
+
+    def _used_stones(self, _sql, _args):
+        return [{"target_name": n} for n in self.hearthed]
+
+    def _family(self, _sql, _args):
+        return [{"name": "Mog", "lead": 1}, {"name": "Tib", "lead": 0}]
+
+    # The first words found in a statement answer it.
+    ANSWERS = (
+        ("INSERT INTO overseer_bridge_memo", _keep_memo),
+        ("INSERT INTO overseer_command", _send),
+        ("FROM overseer_bridge_memo WHERE kind", _read_memos),
+        ("FROM overseer_guild_run", _runs),
+        ("AS home_map", _hearth_ends),
+        ("character_inventory", _carried),
+        ("character_spell_cooldown", _cooling),
+        ("character_homebind", _homes),
+        ("FROM overseer_snapshot s", _pulse),
+        ("FROM overseer_snapshot", _snapshots),
+        (
+            "DISTINCT target_name FROM overseer_command WHERE kind = 'hearth'",
+            _used_stones,
+        ),
+        ("`lead` FROM overseer_roster", _family),
+    )
 
     def fetchall(self):
         return self.rows
