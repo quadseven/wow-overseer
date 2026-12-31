@@ -1390,10 +1390,17 @@ SALE_WALK_ACTIONS = frozenset({"sell-walk", SEAT_SELL_ACTION + "-walk", "room-wa
 # another banker, with 293 minutes left. Sale walks join it (#4314) so a
 # fallback walk to a named own-side vendor spawn is not held by the refused
 # `walk-to-vendor any`.
+#
+# A quester's walks too (#2002): a hand-in to a creature of a world event that
+# was not running held the quester from every quest for six hours, again and
+# again. Its planner leaves the refused spawn itself (questers.left_spawns).
+# questers.WALK_ACTION, named here because questers imports this module.
+QUESTER_WALK_ACTION = "quester-walk"
 TARGETED_ACTIONS = frozenset(
     {
         classquest.ACTION,
         classquest.ACTION + "-walk",
+        QUESTER_WALK_ACTION,
         SEAT_BANK_ACTION + "-walk",
         guildlevel.ACTION,
     }
