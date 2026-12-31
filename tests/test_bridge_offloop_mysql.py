@@ -143,6 +143,7 @@ def _run_quester_once_with_delay(
             _crossings_open=lambda: None,
             _crossings_held=dict,
             _fetch_quester_death_facts=run._death_facts,
+            _active_guild_run_names=list,
             _roster_aims=run._roster_aims,
             _record_quest_broken=lambda b: run.recorded.append(b) or True,
             _share_family_quests=lambda *a: run.shared.append(a),

@@ -1,13 +1,13 @@
-"""Two-wipe-wave guild run step-down and 6-hour same-wing bar (#2422).
+"""A guild run that wipes is ended by the realm, and a lost one bars its wing.
 
-A live five-man guild run that suffers two separate wipe waves (each with at
-least three distinct members dying inside the run's map within 120 seconds)
-is stepped down as abandoned, counted solely from DB death timestamps and
-run id so a bridge restart between waves does not forget the first. After
-the step-down, those members do not get the same wing again for 6 hours.
-Raids and head-family campaign runs are outside this rule.
+A pass of the bridge once wrote "ended, abandoned" for a live five-man run
+after two wipes and told the realm nothing (#2422). The group stayed inside and
+often cleared the dungeon, which stood as a failure, and the death step sent
+the tank home by hearthstone because its run looked over. The book follows the
+realm's own end; the 6-hour bar on the same wing is read off that end.
 """
 
+import asyncio
 import datetime
 import json
 import pathlib
@@ -22,7 +22,6 @@ with stub_modules(pymysql=PYMYSQL):
     HERE = pathlib.Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(HERE))
 
-    import deathloop
     import guildrun
     import guildsocial
 
@@ -31,28 +30,7 @@ DM_ZONE = 2557
 DM_MAP = 429
 RUN = 9422
 MEMBERS = ("Alder", "Birch", "Cedar", "Elm", "Fern")
-
-
-def _death(name, *, at=None, age=None, zone=DM_ZONE, map_id=DM_MAP, level=60):
-    row = {
-        "name": name,
-        "zone": zone,
-        "map": map_id,
-        "level": level,
-        "killer": "Mana Remnant",
-    }
-    if at is not None:
-        row["at"] = at
-    if age is not None:
-        row["age"] = age
-    return row
-
-
-def _wave(names, base_at, step=10, **kwargs):
-    return [
-        _death(name, at=base_at + i * step, **kwargs) for i, name in enumerate(names)
-    ]
-
+PARTY = ",".join(f"{n}:dps:mage:60" for n in MEMBERS)
 
 _BRIDGE = None
 
@@ -71,33 +49,52 @@ def _bridge():
     return _BRIDGE
 
 
-class _FakeCursor:
-    def __init__(self, reads):
-        self._reads = list(reads)
-        self.writes = []
-        self.rowcount = 0
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-    def execute(self, sql, params=()):
-        if sql.lstrip().upper().startswith("SELECT"):
-            self._current = self._reads.pop(0) if self._reads else []
-            self.rowcount = len(self._current)
-        else:
-            self.writes.append((sql, params))
-            self.rowcount = 1
-
-    def fetchall(self):
-        return list(self._current)
+def _run_row(status, **result):
+    """An open guild run with what the realm says of it."""
+    return {
+        "id": RUN,
+        "guild": "Oak",
+        "keyword": "dire-maul-north",
+        "members": PARTY,
+        "status": status,
+        "detail": "",
+        "result": json.dumps(dict({"map": DM_MAP, "seconds_inside": 3600}, **result)),
+        "created_at": NOW,
+        "created_age": 3660,
+        "command_age": 10,
+        "last_boss_age": None,
+        "stale": 0,
+        "stuck": 0,
+        "bosses_done": 0,
+        "bosses_total": 6,
+    }
 
 
-class _FakeConn:
-    def __init__(self, cursor):
-        self._cursor = cursor
+def _wipes(count):
+    """`count` wipes of all five, ten minutes apart, the last a minute ago."""
+    return [
+        {
+            "id": wave * 10 + i,
+            "name": name,
+            "zone": DM_ZONE,
+            "map": DM_MAP,
+            "level": 60,
+            "killer": "Gordok Brute",
+            "age": 60 + wave * 600 + i,
+            "at": 1_800_000_000 - 60 - wave * 600 - i,
+        }
+        for wave in range(count)
+        for i, name in enumerate(MEMBERS)
+    ]
+
+
+class _Realm:
+    """Connection and cursor in one: answers by table, keeps the writes."""
+
+    rowcount = 1
+
+    def __init__(self, run, deaths=()):
+        self.run, self.deaths, self.writes, self.rows = run, list(deaths), [], []
 
     def __enter__(self):
         return self
@@ -106,172 +103,107 @@ class _FakeConn:
         return False
 
     def cursor(self):
-        return self._cursor
+        return self
+
+    def execute(self, sql, params=()):
+        self.rows = []
+        if not sql.lstrip().upper().startswith("SELECT"):
+            self.writes.append((sql, tuple(params)))
+        elif "FROM overseer_death" in sql:
+            self.rows = [dict(d) for d in self.deaths]
+        elif "FROM overseer_guild_run r" in sql:
+            self.rows = [dict(self.run)]
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
 
 
-class WipeWaveDetection(unittest.TestCase):
-    def setUp(self):
-        self.run_of = {name: RUN for name in MEMBERS}
+class TheRealmEndsTheRun(unittest.TestCase):
+    def cycle(self, run, deaths=()):
+        """One cycle of the guild run loop over `run`; the writes to its row."""
+        br = _bridge()
+        realm = _Realm(run, deaths)
+        ready = asyncio.Event()
+        ready.set()
+        closed = iter((False, True))
 
-    def test_two_separate_five_member_waves_step_run_down(self):
-        rows = _wave(MEMBERS, 1_800_000_000) + _wave(MEMBERS, 1_800_000_420)
-        out = deathloop.run_wipe_wave_step_downs(rows, self.run_of)
-        self.assertEqual(list(out), [RUN])
-        sd = out[RUN]
-        self.assertEqual(sd.waves, 2)
-        self.assertEqual(sd.deaths, 10)
-        self.assertEqual(sd.members, MEMBERS)
-        self.assertEqual(sd.zone, DM_ZONE)
-        self.assertTrue(sd.reason().startswith("run wipe (run 9422): 2 wipe waves"))
+        async def done(*_args, **_kwargs):
+            return None
 
-    def test_single_five_member_wipe_does_not_step_down(self):
-        rows = _wave(MEMBERS, 1_800_000_000)
-        self.assertEqual(deathloop.run_wipe_wave_step_downs(rows, self.run_of), {})
-
-    def test_single_wave_plus_isolated_deaths_does_not_step_down(self):
-        rows = [
-            _death("Alder", at=1_800_000_000),
-            _death("Alder", at=1_800_000_200),
-            *_wave(MEMBERS, 1_800_000_500),
-            _death("Alder", at=1_800_000_900),
-            _death("Birch", at=1_800_000_920),
-        ]
-        self.assertEqual(deathloop.run_wipe_wave_step_downs(rows, self.run_of), {})
-
-    def test_same_member_dying_three_times_is_not_a_wave(self):
-        rows = [
-            _death("Alder", at=1_800_000_000),
-            _death("Alder", at=1_800_000_030),
-            _death("Alder", at=1_800_000_060),
-            _death("Alder", at=1_800_000_300),
-            _death("Alder", at=1_800_000_330),
-            _death("Alder", at=1_800_000_360),
-        ]
-        self.assertEqual(deathloop.run_wipe_wave_step_downs(rows, self.run_of), {})
-
-    def test_exact_120s_window_and_disjoint_second_wave(self):
-        rows = [
-            _death("Alder", at=1000),
-            _death("Birch", at=1060),
-            _death("Cedar", at=1120),
-            _death("Elm", at=1241),
-            _death("Fern", at=1250),
-            _death("Alder", at=1260),
-        ]
-        out = deathloop.run_wipe_wave_step_downs(rows, self.run_of)
-        self.assertEqual(list(out), [RUN])
-        self.assertEqual(out[RUN].waves, 2)
-
-    def test_deaths_from_different_runs_never_combine(self):
-        run_of = {"Alder": RUN, "Birch": RUN, "Cedar": RUN + 1, "Elm": RUN + 1}
-        rows = _wave(("Alder", "Birch", "Cedar", "Elm"), 1000) + _wave(
-            ("Alder", "Birch", "Cedar", "Elm"), 1400
+        bot = types.SimpleNamespace(
+            wait_until_ready=done,
+            is_closed=lambda: next(closed),
+            _guild_run_recovered=ready,
+            _dark_iron_legacy_pass=done,
+            _run_wipe_escape=done,
+            _guild_run_names=set(),
         )
-        self.assertEqual(deathloop.run_wipe_wave_step_downs(rows, run_of), {})
-
-    def test_falls_back_to_age_when_at_is_absent(self):
-        rows = [
-            _death("Alder", age=600),
-            _death("Birch", age=590),
-            _death("Cedar", age=580),
-            _death("Alder", age=200),
-            _death("Birch", age=190),
-            _death("Cedar", age=180),
-        ]
-        out = deathloop.run_wipe_wave_step_downs(rows, self.run_of)
-        self.assertEqual(list(out), [RUN])
-        self.assertEqual(out[RUN].waves, 2)
-
-
-class BridgeWipeWavePassAndScope(unittest.TestCase):
-    def _run_row(self, keyword="dire-maul-west-north", map_id=DM_MAP, run_id=RUN):
-        members = ",".join(f"{n}:dps:mage:60" for n in MEMBERS)
-        return {
-            "id": run_id,
-            "keyword": keyword,
-            "members": members,
-            "status": "applied",
-            "detail": "",
-            "result": json.dumps(
-                {"phase": "inside", "map": map_id, "seconds_inside": 1800}
-            ),
-            "created_age": 1860,
-            "command_age": 10,
+        quiet = {
+            "_active_guild_run_names": lambda: list(MEMBERS),
+            "_hearth_stranded_guild_members": lambda: 0,
+            "_restore_set_swaps": lambda names: 0,
+            "_log_guild_carry_xp": lambda cur, row: None,
         }
+        with (
+            mock.patch.object(br, "_connect", return_value=realm),
+            mock.patch.multiple(br, **quiet),
+            mock.patch.object(br.guildrun, "enabled", return_value=False),
+            mock.patch.object(br.asyncio, "sleep", done),
+            self.assertNoLogs(br.log, "ERROR"),
+        ):
+            asyncio.run(br.Bridge._guild_run_loop(bot))
+        return [w for w in realm.writes if "UPDATE overseer_guild_run" in w[0]]
 
-    def test_restart_safe_pass_ends_run_on_two_waves_from_db_timestamps(self):
-        br = _bridge()
-        deaths = [
-            {
-                "id": i + 1,
-                "name": name,
-                "zone": DM_ZONE,
-                "map": DM_MAP,
-                "level": 60,
-                "killer": "Mana Remnant",
-                "age": age,
-                "at": 1_800_000_000 - age,
-            }
-            for i, (name, age) in enumerate(
-                [
-                    ("Alder", 700),
-                    ("Birch", 690),
-                    ("Cedar", 680),
-                    ("Alder", 200),
-                    ("Birch", 190),
-                    ("Cedar", 180),
-                ]
-            )
-        ]
-        cur = _FakeCursor([[self._run_row()], deaths])
-        with mock.patch.object(br, "_connect", return_value=_FakeConn(cur)):
-            changed, ended = br._run_wipe_pass()
-        self.assertEqual(changed, 1)
-        self.assertEqual(ended, list(MEMBERS))
-        self.assertEqual(len(cur.writes), 1)
-        sql, params = cur.writes[0]
-        self.assertIn("outcome = 'abandoned'", sql)
-        self.assertTrue(params[0].startswith("run wipe (run 9422): 2 wipe waves"))
-        self.assertEqual(params[1], 6)
-        self.assertEqual(params[3], RUN)
+    def test_a_run_still_inside_after_three_wipes_stays_open(self):
+        run = _run_row("verifying", phase="inside", deaths=15, bosses_done=3)
+        writes = self.cycle(run, _wipes(3))
+        self.assertEqual(len(writes), 1)
+        self.assertIn("state = 'inside'", writes[0][0])
+        self.assertNotIn("'ended'", writes[0][0])
 
-    def test_raids_are_excluded_from_run_wipe_context(self):
-        br = _bridge()
-        raid_row = self._run_row(
-            keyword="upper-blackrock-spire", map_id=229, run_id=9500
+    def test_a_run_cleared_after_three_wipes_counts_as_cleared(self):
+        run = _run_row(
+            "applied", phase="done", outcome="cleared", deaths=15, bosses_done=6
         )
-        ctx = br._run_wipe_context([raid_row])
-        self.assertEqual(ctx["run_of"], {})
-        self.assertEqual(ctx["all_names"], [])
+        writes = self.cycle(run, _wipes(3))
+        self.assertEqual(len(writes), 1)
+        self.assertIn("state = 'ended'", writes[0][0])
+        self.assertEqual(writes[0][1][0], "cleared")
 
 
 class SixHourSameWingBar(unittest.TestCase):
-    def test_wipe_step_down_doors_reads_only_run_wipe_abandons(self):
-        members_str = ",".join(f"{n}:dps:mage:60" for n in MEMBERS)
-        rows = [
-            {
-                "keyword": "dire-maul-west-north",
-                "members": members_str,
-                "outcome": "abandoned",
-                "why": "run wipe (run 9422): 2 wipe waves (5 members, 10 deaths); stepping the run down once",
-            },
-            {
-                "keyword": "dire-maul-north",
-                "members": members_str,
-                "outcome": "cleared",
-                "why": "the finder says the dungeon is finished",
-            },
-            {
-                "keyword": "dire-maul-east-east",
-                "members": members_str,
-                "outcome": "abandoned",
-                "why": "tank and healer were not both alive inside",
-            },
-        ]
-        barred = guildrun.wipe_step_down_doors(rows)
-        self.assertEqual(
-            barred, frozenset((n, "dire-maul-west-north") for n in MEMBERS)
-        )
+    def barred(self, outcome, deaths, why=""):
+        row = {
+            "keyword": "dire-maul-north",
+            "members": PARTY,
+            "outcome": outcome,
+            "why": why,
+            "deaths": deaths,
+        }
+        return guildrun.wipe_step_down_doors([row])
+
+    def test_a_run_lost_at_two_deaths_a_seat_bars_its_five_from_the_wing(self):
+        five = frozenset((n, "dire-maul-north") for n in MEMBERS)
+        for outcome in ("wiped", "abandoned", "timed out", "stalled"):
+            with self.subTest(outcome):
+                self.assertEqual(self.barred(outcome, 10), five)
+                self.assertEqual(self.barred(outcome, 9), frozenset())
+
+    def test_a_cleared_run_bars_nobody_however_many_died(self):
+        self.assertEqual(self.barred("cleared", 35), frozenset())
+
+    def test_a_run_that_never_went_in_bars_nobody(self):
+        self.assertEqual(self.barred("refused", 12), frozenset())
+        self.assertEqual(self.barred("lost", 12), frozenset())
+
+    def test_the_planner_reads_the_deaths_the_bar_needs(self):
+        source = (HERE / "bridge.py").read_text(encoding="utf-8")
+        before = source[: source.index("guildrun.wipe_step_down_doors(recent_ended)")]
+        read = before[before.rindex("SELECT keyword, members") :]
+        self.assertIn("deaths", read[: read.index("FROM")])
 
     def _mate(self, name, class_id, tree, *, keys=()):
         member = guildrun.Member(
@@ -406,117 +338,6 @@ class SixHourSameWingBar(unittest.TestCase):
             wipe_barred_doors=barred,
         )
         self.assertIsNone(out3.form)
-
-
-class LoneMemberWipeStepDown(unittest.TestCase):
-    def setUp(self):
-        self.run_of = {name: RUN for name in MEMBERS}
-
-    def test_four_deaths_by_one_member_with_no_boss_steps_run_down(self):
-        rows = [
-            _death("Fern", age=1800, at=1_800_000_000 - 1800),
-            _death("Fern", age=1300, at=1_800_000_000 - 1300),
-            _death("Fern", age=800, at=1_800_000_000 - 800),
-            _death("Fern", age=300, at=1_800_000_000 - 300),
-        ]
-        out = deathloop.run_lone_member_step_downs(rows, self.run_of)
-        self.assertEqual(list(out), [RUN])
-        sd = out[RUN]
-        self.assertEqual(sd.lone_member, "Fern")
-        self.assertEqual(sd.deaths, 4)
-        self.assertEqual(sd.members, ("Fern",))
-        self.assertEqual(sd.zone, DM_ZONE)
-        self.assertEqual(
-            sd.reason(),
-            "run wipe (run 9422): Fern died 4 times with no boss down since; "
-            "stepping the run down once",
-        )
-
-    def test_three_deaths_by_one_member_does_not_step_down(self):
-        rows = [
-            _death("Fern", age=1200),
-            _death("Fern", age=700),
-            _death("Fern", age=200),
-        ]
-        self.assertEqual(deathloop.run_lone_member_step_downs(rows, self.run_of), {})
-
-    def test_boss_kill_resets_lone_member_death_window(self):
-        # Two deaths before the last boss (age 1000, 900) and three after
-        # (age 500, 300, 100) with last_boss_age=600 -> only 3 since last boss.
-        rows = [
-            _death("Fern", age=1000),
-            _death("Fern", age=900),
-            _death("Fern", age=500),
-            _death("Fern", age=300),
-            _death("Fern", age=100),
-        ]
-        self.assertEqual(
-            deathloop.run_lone_member_step_downs(
-                rows, self.run_of, since_age={RUN: 600}
-            ),
-            {},
-        )
-        # Adding a fourth death after the boss (age 50) crosses the threshold.
-        rows.append(_death("Fern", age=50))
-        out = deathloop.run_lone_member_step_downs(
-            rows, self.run_of, since_age={RUN: 600}
-        )
-        self.assertEqual(list(out), [RUN])
-        self.assertEqual(out[RUN].deaths, 4)
-
-    def test_bridge_pass_steps_down_lone_member_and_bars_all_five_for_six_hours(self):
-        br = _bridge()
-        run_row = {
-            "id": RUN,
-            "keyword": "dire-maul-east-east",
-            "members": ",".join(f"{n}:dps:mage:60" for n in MEMBERS),
-            "status": "applied",
-            "detail": "",
-            "result": json.dumps(
-                {"phase": "inside", "map": DM_MAP, "seconds_inside": 3600}
-            ),
-            "created_age": 3660,
-            "command_age": 10,
-            "last_boss_age": None,
-        }
-        deaths = [
-            {
-                "id": i + 1,
-                "name": "Fern",
-                "zone": DM_ZONE,
-                "map": DM_MAP,
-                "level": 60,
-                "killer": "Phase Lasher",
-                "age": age,
-                "at": 1_800_000_000 - age,
-            }
-            for i, age in enumerate((2400, 1800, 1200, 600))
-        ]
-        cur = _FakeCursor([[run_row], deaths])
-        with mock.patch.object(br, "_connect", return_value=_FakeConn(cur)):
-            changed, ended = br._run_wipe_pass()
-        self.assertEqual(changed, 1)
-        self.assertEqual(ended, list(MEMBERS))
-        self.assertEqual(len(cur.writes), 1)
-        sql, params = cur.writes[0]
-        self.assertIn("outcome = 'abandoned'", sql)
-        self.assertTrue(
-            params[0].startswith(
-                "run wipe (run 9422): Fern died 4 times with no boss down since"
-            )
-        )
-        # Same reason prefix feeds the 6-hour same-wing bar for all five members.
-        barred = guildrun.wipe_step_down_doors(
-            [
-                {
-                    "keyword": "dire-maul-east-east",
-                    "members": run_row["members"],
-                    "outcome": "abandoned",
-                    "why": params[0],
-                }
-            ]
-        )
-        self.assertEqual(barred, frozenset((n, "dire-maul-east-east") for n in MEMBERS))
 
 
 if __name__ == "__main__":
