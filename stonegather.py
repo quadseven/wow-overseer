@@ -19,6 +19,7 @@ cheat and no command.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -34,6 +35,9 @@ CYCLE_SECONDS = 10.0
 
 # The module walks both clickers the last yards to the stone from this far.
 AT_STONE_YARDS = 35.0
+# The portal opens at the summoner, and the second click is measured from it by
+# the usual reach of an object, about this far.
+SIDE_BY_SIDE_YARDS = 5.0
 # A seat nearer than this to the stone walks to the door by itself, and a second
 # summon would only pull it back from the door to the stone.
 NEAR_YARDS = 400.0
@@ -215,7 +219,9 @@ def is_stone_walk(command) -> bool:
 
 
 def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
-    """The seats that can click the stone now, the nearest first. The leader is
+    """The seats that can click the stone now, the nearest first. When the first
+    two stand further apart than SIDE_BY_SIDE_YARDS, as on two sides of a large
+    stone, the two nearest to each other come before the rest. The leader is
     summoned and never clicks; non-head family seats may click only when
     `allow_family` is true (the module carries STONE_STANDER_FACT)."""
     there = [
@@ -226,7 +232,12 @@ def clickers(seats, stone, *, allow_family: bool = False) -> tuple:
         and (allow_family or not s.family)
         and yards(s, stone) <= AT_STONE_YARDS
     ]
-    return tuple(s.name for s in sorted(there, key=lambda s: (yards(s, stone), s.name)))
+    there.sort(key=lambda s: (yards(s, stone), s.name))
+    if len(there) > 2 and yards(there[0], there[1]) > SIDE_BY_SIDE_YARDS:
+        # Of equal pairs the first one stands nearest to the stone.
+        two = min(itertools.combinations(there, 2), key=lambda pair: yards(*pair))
+        there = [*two, *(s for s in there if s not in two)]
+    return tuple(s.name for s in there)
 
 
 def walk_busy(detail) -> bool:

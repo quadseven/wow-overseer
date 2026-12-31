@@ -1162,6 +1162,24 @@ class CompileTest(unittest.TestCase):
         self.assertIn(expected + "1, 0, 0, 0)", members[0])
         self.assertIn(expected + "2, 0, 0, 0)", members[1])
 
+    def test_two_groups_get_two_numbers(self):
+        # #762: the database holds group 7. Both groups were planned as 8, so
+        # the second insert broke the primary key and the world never started.
+        d = doc()
+        d["cast"] = [{"who": "Grug", "set": {}}, {"who": "Ugga", "set": {}}]
+        d["arrange"] = [
+            {"group": {"leader": "Grug", "members": ["Grug"]}},
+            {"group": {"leader": "Ugga", "members": ["Ugga"]}},
+        ]
+        plan = compile_(d)
+        for table in ("groups", "group_member"):
+            rows = [
+                s.sql for s in plan.statements if s.table == table and s.op == "insert"
+            ]
+            self.assertEqual(len(rows), 2)
+            self.assertIn("VALUES (8, 1, ", rows[0])
+            self.assertIn("VALUES (9, 2, ", rows[1])
+
     def test_instance_group_and_bind(self):
         d = doc()
         d["cast"] = [
