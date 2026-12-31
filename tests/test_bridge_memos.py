@@ -180,6 +180,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("owing.restore", text)
         self.assertIn("_restore_bag_holds", text)
         self.assertIn("_restore_floor_whys", text)
+        self.assertIn("_restore_floor_waits", text)
 
     def test_a_missing_column_raises_instead_of_disabling_the_contract(self):
         """#4062: the merged lookup asked characters for `zone_id`, a column

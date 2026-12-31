@@ -5677,8 +5677,75 @@ def _floor_relief_common_gear(names, at_floor, rows, equip_rows, worn, bank_keep
 
 
 # (holder, item guid) -> when the relief first saw the piece on a member at the
-# floor. Process memory: a restart starts the wait again.
+# floor, on the monotonic clock.
 _FLOOR_WAIT_SINCE: dict = {}
+# The clocks above in the memo store, one row a member, so a restart does not
+# start a half-hour wait again: the bridge restarts about once an hour, and
+# two members with 110 such pieces and no free slot sold none of them (#4485).
+# Clocks go back for an hour after they were stored; an unchanged set of
+# pieces is stored again only after ten minutes.
+FLOOR_WAIT_MEMO = "bag_floor_wait"
+FLOOR_WAIT_MEMO_SECONDS = 3600.0
+FLOOR_WAIT_RENEW_SECONDS = 600.0
+# holder -> (item guids, wall time) as last sent to the store or read from it.
+_FLOOR_WAIT_STORED: dict[str, tuple] = {}
+
+
+def _store_floor_waits(names) -> None:
+    """Send the clocks of these members to the store when their pieces changed,
+    or after FLOOR_WAIT_RENEW_SECONDS of unchanged ones. A member with none
+    left loses its row, once. The rows are written on the memo writer's
+    thread."""
+    wall, now = time.time(), time.monotonic()
+    clocks: dict = {}
+    for (holder, guid), since in list(_FLOOR_WAIT_SINCE.items()):
+        if holder in names:
+            clocks.setdefault(holder, {})[str(guid)] = wall - (now - since)
+    for name in map(str, names):
+        mine = clocks.get(name)
+        guids, at = _FLOOR_WAIT_STORED.get(name, (None, 0.0))
+        if not mine:
+            if guids is not None:
+                _FLOOR_WAIT_STORED.pop(name, None)
+                _MEMO_WRITER.submit(_memo_job, _memo_delete, FLOOR_WAIT_MEMO, name)
+            continue
+        if guids == set(mine) and wall - at < FLOOR_WAIT_RENEW_SECONDS:
+            continue
+        _FLOOR_WAIT_STORED[name] = (set(mine), wall)
+        _MEMO_WRITER.submit(_memo_job, _memo_upsert, FLOOR_WAIT_MEMO, name,
+                            mine, wall, wall + FLOOR_WAIT_MEMO_SECONDS)
+
+
+def _restore_floor_waits() -> None:
+    """The clocks the store still holds: `_memo_read` leaves out a row past its
+    `expires`, and answers {} for a store it cannot read. Blocking.
+
+    The time the bridge was away counts, as it does for a bag hold: a restart
+    does not empty a bag, and the next pass drops the clock of a piece that
+    left. on_ready runs this again on a reconnect; a clock this process
+    already has stays."""
+    wall, now = time.time(), time.monotonic()
+    restored = {}
+    for name, (value, at) in _memo_read(FLOOR_WAIT_MEMO).items():
+        if name in _FLOOR_WAIT_STORED:
+            continue
+        try:
+            if not value or any(type(t) not in (int, float) for t in value.values()):
+                raise ValueError("no clocks")
+            clocks = {int(guid): float(since) for guid, since in value.items()}
+        except (AttributeError, TypeError, ValueError):
+            log.error("bridge memo: the %s memo for %s holds no clocks; the row "
+                      "is deleted", FLOOR_WAIT_MEMO, name)
+            _memo_delete(FLOOR_WAIT_MEMO, name)
+            continue
+        for guid, since in clocks.items():
+            _FLOOR_WAIT_SINCE.setdefault(
+                (name, guid), now - max(0.0, wall - since))
+        _FLOOR_WAIT_STORED[name] = ({str(guid) for guid in clocks}, at)
+        restored[name] = len(clocks)
+    if restored:
+        log.info("bridge memo: restored how long pieces have waited at the bag "
+                 "floor for %d member(s): %s", len(restored), restored)
 
 
 def _floor_waited(names, at_floor, gear_rows) -> dict:
@@ -5688,13 +5755,18 @@ def _floor_waited(names, at_floor, gear_rows) -> dict:
     GUILDMATE_UPGRADE_WAIT_SECONDS, at zero free slots as well as at one to
     three. A full bag does not open that sale. Nothing told the policy how
     long the piece had waited. A member that leaves the floor, or a piece that
-    leaves its bags, loses its clock."""
+    leaves its bags, loses its clock; a bridge restart takes none."""
     now = time.monotonic()
     carried = {(str(r["holder"]), int(r["item_guid"])) for r in gear_rows
                if str(r["holder"]) in at_floor}
     for key in [k for k in _FLOOR_WAIT_SINCE if k[0] in names and k not in carried]:
         del _FLOOR_WAIT_SINCE[key]
-    return {key[1]: now - _FLOOR_WAIT_SINCE.setdefault(key, now) for key in carried}
+    waited = {key[1]: now - _FLOOR_WAIT_SINCE.setdefault(key, now) for key in carried}
+    # Looked up: the relief tests load this function in isolation.
+    store = globals().get("_store_floor_waits")
+    if store is not None:
+        store(names)
+    return waited
 
 
 def _carried_floor_sales(sales, at_floor, bank_keeps) -> tuple:
@@ -14616,6 +14688,7 @@ class Bridge(discord.Client):
             await asyncio.to_thread(owing.restore)
         await asyncio.to_thread(_restore_bag_holds)
         await asyncio.to_thread(_restore_floor_whys)
+        await asyncio.to_thread(_restore_floor_waits)
         await asyncio.to_thread(_restore_vendor_counts)
         await asyncio.to_thread(_TOWN_ERRAND_RELEASED.restore)
         # The stall and borrow clocks a deploy must not restart (#817).

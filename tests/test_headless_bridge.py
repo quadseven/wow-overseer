@@ -179,6 +179,7 @@ def _start_harness():
         "_guild_run_last_formed_at": lambda: None,
         "_restore_bag_holds": lambda: None,
         "_restore_floor_whys": lambda: None,
+        "_restore_floor_waits": lambda: None,
         "_restore_vendor_counts": lambda: None,
         "_TOWN_ERRAND_RELEASED": types.SimpleNamespace(restore=lambda: None),
     }
