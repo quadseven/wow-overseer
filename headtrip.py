@@ -18,6 +18,9 @@ walks and a crossing included, and the family's queue waits for it.
           job or `town run` (InAFamilyCampaign), so the family goes on `quest`
           first and the head steps when that is read back. Its followers come after
           it by themselves, by stone or by boat (mod-overseer#274).
+  held    the head's own job is HOLD_JOB for the trip, so nothing walks it to another
+          zone between two steps. Every pass gives back a job still held by our order
+          with no trip under way.
   home    a head on another continent than it started from uses its hearthstone,
           and its followers theirs.
   bound   work_minutes() from the head's landing, WALL_MINUTES from the start: a slow
@@ -48,6 +51,11 @@ import campaignplan
 ENV_SWITCH = "HEAD_CLASS_TRIPS"
 KIND = "head_class_trip"
 KIND_HELD = "head_class_trip_held"
+# What holds a head between two steps of its trip, and the source of that order. For
+# `farm` mod-overseer stops its quest drive and the core's roaming (FamilyHoldsInTown)
+# and still takes the crossing it refuses to `town run`; `craft` may walk to a bench.
+HOLD_JOB = "farm"
+HOLD_SOURCE = "head_class_trip_hold"
 WHO = ("Zug",)
 LEVEL = 60
 FREE_SLOTS = 3

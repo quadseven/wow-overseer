@@ -41,13 +41,15 @@ def realm(
     source="overseer:spire",
     seated=(),
     clocks=None,
+    orders=(),
 ):
     """The bridge with its reads replaced; yields what it wrote: the memo rows, the
     job orders and the hearthstone orders."""
     rows, clocks = dict(memos or {}), dict(clocks or {})
     kept = {headtrip.KIND: rows, headtrip.KIND_HELD: clocks}
     out = types.SimpleNamespace(rows=rows, clocks=clocks, jobs=[], stones=[])
-    roster = [{"name": n, "family": "Zug", "job": jobs} for n in ("Zug", "Zork")]
+    of = jobs if isinstance(jobs, dict) else dict.fromkeys(("Zug", "Zork"), jobs)
+    roster = [{"name": n, "family": "Zug", "job": job} for n, job in of.items()]
     answers = {
         headtrip.LAST_RUN_SQL: [{"leader_name": "Zug", "idle": 60}],
         bridge._RAID_AT_WORK_SQL: [{"name": n} for n in seated],
@@ -56,6 +58,13 @@ def realm(
     conn = mock.MagicMock()
     cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
     cur.fetchall.side_effect = lambda: answers.get(cur.execute.call_args.args[0], queue)
+
+    def order(name):
+        """The head's newest job orders as (source, minutes ago), newest first."""
+        return [
+            {"source": source, "age": ago * 60}
+            for source, ago in (orders if name == "Zug" else ())
+        ]
 
     def upsert(kind, subject, value, since, _expires):
         assert kind in (headtrip.KIND, headtrip.KIND_HELD)
@@ -72,6 +81,7 @@ def realm(
         mock.patch.object(bridge, "_memo_upsert", upsert),
         mock.patch.object(bridge, "_insert_job", lambda *a: out.jobs.append(a)),
         mock.patch.object(bridge, "_insert_hearth", lambda *a: out.stones.append(a)),
+        mock.patch.object(bridge, "_job_orders", order),
         mock.patch.object(bridge, "_mustering_raid_seats", return_value=muster),
         mock.patch.object(guildjobs, "class_move_need", return_value=need),
         mock.patch.object(bridge.time, "time", return_value=NOW),
@@ -106,7 +116,7 @@ class Trips(unittest.TestCase):
                 run([head(), head("Zork", follows=True)]), {"Zug": True, "Zork": False}
             )
             self.assertEqual(only(out)["home"], 0)
-            self.assertEqual((out.jobs, out.stones), ([], []))
+            self.assertEqual((out.jobs, out.stones), (HELD, []))
 
     def test_a_raid_at_work_and_a_persons_order_start_none(self):
         for over in (
@@ -156,7 +166,7 @@ class Trips(unittest.TestCase):
                 self.assertEqual(len(out.rows), 1)
         with realm(row(1)) as out:
             self.assertEqual(run([head()]), {"Zug": True})
-            self.assertEqual(out.jobs, [])
+            self.assertEqual(out.jobs, HELD)
 
     def test_a_trip_goes_on_after_a_restart(self):
         with realm(row(100, landed=NOW - 89 * 60)) as out:
@@ -224,6 +234,141 @@ class Trips(unittest.TestCase):
                 self.assertEqual(out.rows, memos or {})
 
 
+HOLD = headtrip.HOLD_SOURCE
+HELD = [("Zug", "farm", HOLD)]
+FREED = [("Zug", "quest", headtrip.KIND)]
+
+
+class TheHeadIsNotWalkedAway(unittest.TestCase):
+    """Between two steps of a trip the module's quest drive took the head to another
+    zone. The job `farm` stops that drive and the roaming and leaves the crossing."""
+
+    def test_the_head_alone_is_held_from_the_start_and_still_steps(self):
+        with realm() as out:
+            self.assertEqual(run([head(), head("Zork", follows=True)])["Zug"], True)
+            self.assertEqual(out.jobs, HELD)
+        with realm(row(5), jobs={"Zug": "farm", "Zork": "quest"}, orders=[(HOLD, 4)]):
+            self.assertEqual(run([head()]), {"Zug": True})
+
+    def test_the_order_is_written_once_a_trip(self):
+        for orders, wanted in (
+            ([(HOLD, 1)], []),
+            # Another order came after ours: that one stands.
+            ([("web:overseer", 1), (HOLD, 3)], []),
+            # Ours of an earlier trip.
+            ([(headtrip.KIND, 200), (HOLD, 300)], HELD),
+        ):
+            with self.subTest(orders), realm(row(5), orders=orders) as out:
+                run([head()])
+                self.assertEqual(out.jobs, wanted)
+
+    def test_the_end_gives_the_job_back(self):
+        past = row(headtrip.WALL_MINUTES + 1)
+        farm = {"Zug": "farm", "Zork": "quest"}
+        for name, over in (
+            ("the clock ran out", {"memos": past, "need": headtrip.NONE}),
+            ("the trip's memo is gone", {"memos": {}, "need": headtrip.NONE}),
+            (
+                "the switch is off",
+                {"memos": {}, "environ": {headtrip.ENV_SWITCH: "off"}},
+            ),
+        ):
+            with (
+                self.subTest(name),
+                realm(jobs=farm, orders=[(HOLD, 9)], **over) as out,
+            ):
+                run([head()])
+                self.assertEqual(out.jobs, FREED)
+
+    def test_it_is_given_back_though_nobody_is_idle_and_the_book_is_unread(self):
+        with realm(jobs={"Zug": "farm"}, orders=[(HOLD, 9)]) as out:
+            facts = {"family_members": [head()], "class_book": None, "recent": ()}
+            bridge._head_class_trips(facts, [], {"Zug": "in a run"})
+            self.assertEqual(out.jobs, FREED)
+
+    def test_it_is_given_back_though_the_trips_cannot_be_judged(self):
+        broken = mock.patch.object(
+            bridge, "_head_trip_facts", side_effect=KeyError("x")
+        )
+        past = row(headtrip.WALL_MINUTES + 1)
+        with realm(past, jobs={"Zug": "farm"}, orders=[(HOLD, 9)]) as out, broken:
+            with self.assertRaises(KeyError):
+                run([head()])
+            self.assertEqual(out.jobs, FREED)
+
+    def test_a_walk_or_a_crossing_is_no_order_that_sets_the_job(self):
+        # They carry kind='job' as well, and a trip writes them after its hold.
+        sql, names = bridge._JOB_ORDERS_SQL, bridge._JOB_ORDER_MODES.split(",")
+        self.assertIn("FIND_IN_SET(SUBSTRING_INDEX(command, ':', 1), %s)", sql)
+        # Read through the function: two parameters, both plain text.
+        conn = mock.MagicMock()
+        cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchall.return_value = [{"source": HOLD, "age": 5}]
+        with mock.patch.object(bridge, "_connect", return_value=conn):
+            self.assertEqual(bridge._job_orders("Zug"), [{"source": HOLD, "age": 5}])
+        asked, params = cur.execute.call_args.args
+        self.assertEqual(asked.count("%s"), len(params))
+        self.assertTrue(all(isinstance(p, str) for p in params))
+        for command in ("quest", "farm", "farm:mining", "town run", "raid:ubrs"):
+            self.assertIn(command.split(":")[0], names)
+        for command in (
+            classquest.cross_command(1),
+            "walk-to-spawn creature:1 max:2",
+            "hunt-spawn creature:1",
+        ):
+            self.assertNotIn(command.split(":")[0], names)
+
+    def test_a_job_that_is_not_our_order_is_left_alone(self):
+        for jobs, orders in (
+            ({"Zug": "farm"}, [("web:overseer", 1), (HOLD, 9)]),
+            ({"Zug": "farm"}, []),
+            ({"Zug": "farm:mining"}, [(HOLD, 9)]),
+            ({"Zug": "raid:ubrs"}, [("overseer:queue", 1), (HOLD, 9)]),
+            # Given back a moment ago, not landed yet.
+            ({"Zug": "farm"}, [(headtrip.KIND, 0), (HOLD, 9)]),
+        ):
+            with self.subTest(jobs=jobs, orders=orders):
+                with realm(jobs=jobs, orders=orders, need=headtrip.NONE) as out:
+                    run([head()])
+                    self.assertEqual(out.jobs, [])
+
+    def test_unread_trips_and_unread_orders_change_nothing(self):
+        failed = bridge.pymysql.err.OperationalError()
+        for name in ("_memo_read", "_job_orders"):
+            with self.subTest(name), realm(jobs={"Zug": "farm"}) as out:
+                with (
+                    mock.patch.object(bridge, name, side_effect=failed),
+                    mock.patch.object(bridge.log, "exception"),
+                ):
+                    run([head()])
+                self.assertEqual(out.jobs, [])
+
+    def test_no_pass_of_the_bridge_writes_over_the_hold(self):
+        loop = types.SimpleNamespace(
+            _farm_individual=mock.AsyncMock(), _farm_job_now=mock.AsyncMock()
+        )
+        solo = types.SimpleNamespace(key="Zug/Zork", family="Zug", solo=True)
+        family = types.SimpleNamespace(key="Zug")
+        for cohort in (family, solo, None):
+            with (
+                self.subTest(cohort),
+                realm(row(5)),
+                mock.patch.object(bridge.bonds, "head_of_family", return_value="Zug"),
+                mock.patch.object(bridge, "_cohort_of", return_value="Zug"),
+                mock.patch.object(bridge, "_jobs_of") as jobs_of,
+            ):
+                asyncio.run(bridge.Bridge._farm_once(loop, cohort))
+                asyncio.run(bridge.Bridge._prof_loop_for(loop, "Zug", ["Zug"]))
+                loop._farm_individual.assert_not_awaited()
+                loop._farm_job_now.assert_not_awaited()
+                jobs_of.assert_not_called()
+
+    def test_other_families_and_a_family_without_a_trip_farm_on(self):
+        for memos, key in ((row(5), "Grug"), ({}, "Zug")):
+            with self.subTest(key), realm(memos):
+                self.assertFalse(bridge._family_on_trip(types.SimpleNamespace(key=key)))
+
+
 class TheFamilyWaits(unittest.TestCase):
     def held(self, trips, rows=(), writer="queue", memos=lambda *a, **k: {}):
         owner = types.SimpleNamespace(
@@ -244,10 +389,11 @@ class TheFamilyWaits(unittest.TestCase):
 
     def test_every_drive_of_that_family_alone_stands_down(self):
         trip = headtrip.Trip("Zug", "Zug", NOW - 60)
-        for writer in operatorhold.DEFAULT_SCOPE:
+        for writer in (*operatorhold.DEFAULT_SCOPE, "farm", "craft"):
             with self.subTest(writer):
                 self.assertEqual(self.held((trip,), writer=writer), {"Zug"})
-        self.assertEqual(self.held((trip,), writer="farm"), set())
+        over = headtrip.Trip("Zug", "Zug", NOW - 60, ended=NOW - 1)
+        self.assertEqual(self.held((over,), writer="farm"), set())
 
     def test_the_hold_lapses_though_nobody_ended_the_trip(self):
         self.assertEqual(
