@@ -104,6 +104,7 @@ import recap
 import runreport
 import realm
 import realmread
+import restartnotice
 import restsupply
 import runtimeline
 import stream
@@ -6291,6 +6292,9 @@ _ROSTER_SET_IF_FREE = {
 # held across the plan as well as the writes, so an order is planned against
 # the roster it is about to be applied to.
 _DECREE_LOCK = threading.Lock()
+# The restart-notice entry counts and inserts under one lock, so two
+# calls at once cannot both pass the rate limit (#2366).
+_RESTART_NOTICE_LOCK = threading.Lock()
 
 # 1146 missing table, 1054 missing column, 1265 an ENUM value this realm's
 # schema has never heard of. The same three a degraded schema produces on the
@@ -8152,6 +8156,54 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, "application/json",
                    json.dumps(clientstate.describe(record, now)).encode())
 
+    def _restart_notice_post(self) -> None:
+        """POST /api/restart-notice {"reason", "from", "until"} - a planned
+        restart, announced in the overseer channel before its window (#2366).
+
+        The roll automation calls this before a site-affecting restart. The
+        entry is open to the private network, like the site's other machine
+        entries; it is bounded by fixed words and the rate limit, not by a
+        caller secret. _read_json_body checks the body's form only
+        (application/json, bounded, on a deadline), not who calls. The times
+        are ISO 8601 with a zone and the reason is one of
+        restartnotice.REASONS, so the announcement's words are never the
+        caller's. A new window waits restartnotice.MIN_GAP_SECONDS after the
+        last storing and at most MAX_PER_DAY are stored in a day
+        (limit_refusal, read from the rows under one lock so two calls at
+        once cannot both pass); the same window sent again is a quiet yes.
+        One memo row per window (INSERT IGNORE) keeps its posted flag, and
+        the bridge says it once.
+        """
+        body = self._read_json_body()
+        if body is None:
+            return
+        now = time.time()
+        notice, why = restartnotice.parse(body, now)
+        if notice is None:
+            self._send(400, "application/json", json.dumps({"error": why}).encode())
+            return
+        subject = restartnotice.subject(notice)
+        try:
+            with _RESTART_NOTICE_LOCK, _connect() as conn, conn.cursor() as cur:
+                cur.execute(restartnotice.READ_SQL, (restartnotice.KIND, now))
+                stored = {str(row["subject"]): float(row["since"])
+                          for row in cur.fetchall()}
+                why = restartnotice.limit_refusal(stored, subject, now)
+                if not why:
+                    cur.execute(restartnotice.INSERT_SQL,
+                                (restartnotice.KIND, subject,
+                                 json.dumps(restartnotice.value(notice)),
+                                 now, restartnotice.expires(notice, now)))
+        except pymysql.err.MySQLError:
+            log.exception("restart notice: the window could not be stored")
+            self._send(503, "application/json", b'{"error": "world unreachable"}')
+            return
+        if why:
+            self._send(429, "application/json", json.dumps({"error": why}).encode())
+            return
+        self._send(200, "application/json", json.dumps(
+            {"ok": True, "line": restartnotice.line(notice)}).encode())
+
     @_get_route("party status query failed")
     def _party_status(_query: dict, _ctx) -> tuple[int, dict]:
         """GET /api/party-status - one line the in-game addon can render.
@@ -9049,6 +9101,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/spectate": _spectate_post,
         "/api/frame": _frame_post,
         "/api/streamclient": _clientstate_post,
+        "/api/restart-notice": _restart_notice_post,
         # The cutter routes need the shared CUTTER_TOKEN as a bearer header
         # (_cutter_refused); with it unset they refuse.
         "/api/clips/claim": _clips_claim,
