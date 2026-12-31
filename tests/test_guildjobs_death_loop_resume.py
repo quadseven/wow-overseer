@@ -13,21 +13,22 @@ import dataclasses
 import json
 import unittest
 
+from test_guildlevel_open_quests import (
+    HILLSBRAD,
+    HINTERLANDS,
+    QUESTS,
+    SEARING,
+    fact_rows,
+    master_rows,
+    member,
+)
+
 import classquest
 import deathloop
 import guildjobs
 import guildlevel
 import guildroute
 import levelroute
-from test_guildlevel_open_quests import (
-    HILLSBRAD,
-    QUESTS,
-    SEARING,
-    STRANGLETHORN,
-    fact_rows,
-    master_rows,
-    member,
-)
 
 NAME = "Looper"
 EASTERN_KINGDOMS = 0
@@ -46,7 +47,7 @@ CAP_QUESTS = QUESTS + [
         "races": 0,
         "classes": 0,
     }
-    for i, zone in enumerate([SEARING] * 10 + [STRANGLETHORN] * guildlevel.MIN_OPEN)
+    for i, zone in enumerate([SEARING] * 10 + [HINTERLANDS] * guildlevel.MIN_OPEN)
 ]
 OTHER_SIDE = "the way to the spawn crosses the other side's ground"
 
@@ -243,16 +244,16 @@ class TheCappedMembersWalk(unittest.TestCase):
         self.assertGreater(len(refused), 1)
 
     def test_the_hub_after_a_refusal_needs_no_open_quests(self):
-        # Quests are open in Stranglethorn Vale alone, and its way is refused.
+        # Quests are open in The Hinterlands alone, and its way is refused.
         done = {q["quest"]: {"given": 0} for q in CAP_QUESTS}
         for q in CAP_QUESTS:
-            if q["zone"] == STRANGLETHORN:
+            if q["zone"] == HINTERLANDS:
                 del done[q["quest"]]
         leveling = guildlevel.world(
             CAP_QUESTS, master_rows(), fact_rows=fact_rows(done, CAP_QUESTS)
         )
         first = self.hub(leveling)
-        self.assertEqual(first, leveling.masters["stranglethorn-a"].spawn)
+        self.assertEqual(first, leveling.masters["hinterlands-a"].spawn)
         second = self.hub(leveling, recent=(hearthed(8), self.no_way(first, 3)))
         self.assertIsNotNone(second)
         self.assertNotEqual(second, first)

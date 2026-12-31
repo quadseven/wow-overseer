@@ -138,6 +138,20 @@ class TheWalkAlone(unittest.TestCase):
             ):
                 self.assertEqual(w.masters[wanted.key].spawn, ask(m).key)
 
+    def test_no_walk_names_booty_bay_for_the_alliance(self):
+        gyll = leveling().masters["stranglethorn-a"].spawn
+        hub = next(h for h in guildlevel.levelroute.HUBS if h.key == "duskwood")
+        bands = leveling().bands["alliance"]
+        for level in (38, guildlevel.LEVEL_CAP):
+            args = (level, 1, 0, hub.zone_id, hub.point[1], hub.point[2])
+            got = guildlevel.shelter(*args, bands, leveling().masters)
+            self.assertNotEqual(gyll, got.master.spawn)
+        fits = guildlevel._fitting(
+            "alliance", 38, 0, hub.zone_id, bands, leveling().masters
+        )
+        self.assertTrue(fits)
+        self.assertNotIn(gyll, [f.master.spawn for f in fits])
+
     def test_the_line_is_said_only_when_no_hub_is_left(self):
         def why(recent):
             return guildjobs.no_way_out(

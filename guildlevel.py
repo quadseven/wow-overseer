@@ -918,6 +918,20 @@ def fits(band, level, left=None) -> bool:
     return int(band[1]) >= int(level)
 
 
+# NO FAR WALK REACHES THESE HUBS (#3844). Both sides hold Booty Bay, so the module
+# refuses an Alliance member the way to its flight master there ("the way to the
+# spawn crosses the other side's ground") from anywhere on the map, and the
+# member lost its first ask on it. No level walk, way out or shelter names one; a
+# member that stands there still binds at its inn (_zone_inn).
+NO_WAY_HUBS = frozenset({"stranglethorn-a"})
+
+
+def walkable_hubs(team, map_id, zone_id) -> tuple:
+    """hubs_from without those no far walk reaches (NO_WAY_HUBS)."""
+    hubs = hubs_from(team, map_id, zone_id)
+    return tuple(h for h in hubs if h.key not in NO_WAY_HUBS)
+
+
 def hubs_from(team, map_id, zone_id) -> tuple:
     """The hubs a member of `team` standing at (map, zone) may be sent to:
     levelroute's, and its side's starting-land hub while it stands in the
@@ -1005,7 +1019,7 @@ def shelter(
     ground = ground_of(team, map_id, zone_id)
     avoided = {int(z) for z in avoid or ()}
     found = []
-    for hub in hubs_from(team, map_id, zone_id):
+    for hub in walkable_hubs(team, map_id, zone_id):
         band = (bands or {}).get(hub.zone_id)
         master = (masters or {}).get(hub.key)
         if not hub.friendly or master is None or band is None:
@@ -1063,7 +1077,7 @@ def _fitting(
     fit_level = max(1, level - gearup.STALE_GEAR_GAP) if easier else level
     max_band = fit_level + council.NEAR_ENOUGH if easier else None
     fitting = []
-    for order, hub in enumerate(hubs_from(team, map_id, zone_id)):
+    for order, hub in enumerate(walkable_hubs(team, map_id, zone_id)):
         band = (bands or {}).get(hub.zone_id)
         master = (masters or {}).get(hub.key)
         left = None if opens is None else int(opens.get(hub.zone_id, 0))
