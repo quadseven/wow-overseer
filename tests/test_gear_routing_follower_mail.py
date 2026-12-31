@@ -375,7 +375,6 @@ class FollowerLeaderWalkTests(unittest.TestCase):
                 ),
                 "GUILD_ROUTE_MAILBOX_CHECKS": 20,
                 "_route_walkers": _fake_route_walkers,
-                "_route_letters_today": lambda: 0,
                 "_route_walks_today": lambda: 0,
                 "_log_capped": lambda *a, **k: None,
             },

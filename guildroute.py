@@ -510,8 +510,9 @@ def runs_today(starts, now, posted=0) -> int:
     """Runs spent from today's budget.
 
     `starts` are the start times this process remembers; `posted` is how many
-    route letters the command log holds for the same day, which survives a
-    restart that the memory does not. The larger of the two is spent.
+    mailbox walk rows the command log holds for the same day, which survives a
+    restart that the memory does not. A family leader's walk leaves no row and
+    is in the memory alone. The larger of the two is spent.
     """
     recent = sum(1 for t in starts or () if float(now) - float(t) < DAY_SECONDS)
     return max(recent, int(posted or 0))

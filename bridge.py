@@ -21013,10 +21013,9 @@ class Bridge(discord.Client):
             _route_walkers, holders, family_names, row_walks, escort,
             busy_leaders=busy_leaders, via_leader=via_leader,
         )
-        posted = max(
-            await asyncio.to_thread(_route_letters_today),
-            await asyncio.to_thread(_route_walks_today),
-        )
+        # WALKS ONLY. A letter is written at a box its holder stood at anyway,
+        # and the shared cloth and herbs alone are more letters than walks.
+        posted = await asyncio.to_thread(_route_walks_today)
         plan = guildroute.plan_mail_runs(
             waiting, walkers, self._guild_mail_runs,
             guildroute.runs_today(self._guild_mail_run_starts, now, posted),
@@ -52499,24 +52498,6 @@ def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
             row_walkers=row_walkers,
         )
     return out
-
-
-def _route_letters_today() -> int:
-    """Route letters the command log holds for the last 24 hours (#185)."""
-    with _connect() as conn, conn.cursor() as cur:
-        try:
-            cur.execute(
-                "SELECT COUNT(*) AS n FROM overseer_command "
-                "WHERE (source LIKE %s OR source = %s) AND kind = %s "
-                "AND created_at > NOW() - INTERVAL 1 DAY",
-                (guildroute.SOURCE + ":%", "guildshare", guildroute.MAIL),
-            )
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] in (1054, 1146):
-                return 0
-            raise
-        row = cur.fetchone()
-        return int((row or {}).get("n") or 0)
 
 
 # The `source` prefix of a walk row (#185): its own, so the route letters'
