@@ -21363,7 +21363,8 @@ class Bridge(discord.Client):
     async def _follow_guild_walk(self, label: str, holder: str, row_id: int,
                                  cap: float, insert, goal: str = "a mailbox") -> tuple:
         """(answer, row id) of a guild walk row, written once more if a fight
-        ended it (#633); the row id is the last one written.
+        ended it (#633), and a few times more while it runs out of time on its
+        way (guildroute.WALK_ONWARD_ROWS); the row id is the last one written.
 
         The module pauses a walk for a fight since tracker-37fc74c4,
         so a fight ending one is the rarer case: a fight longer than the walk's
@@ -21383,6 +21384,20 @@ class Bridge(discord.Client):
             if not again:
                 break
             row_id = again
+            answer = await self._await_mail_walk(holder, row_id, cap, goal)
+        for _ in range(guildroute.WALK_ONWARD_ROWS):
+            if not getattr(answer, "closer", False):
+                break
+            again = await asyncio.to_thread(insert)
+            if not again:
+                break
+            log.info("%s: walk row %d for %s ran out of time on its way; walking on "
+                     "(walk row %d)", label, row_id, holder, again)
+            row_id = again
+            # A job step lives GUILD_STEP_SECONDS from its last walk row.
+            steps = getattr(self, "_job_steps", None) or {}
+            if holder in steps:
+                steps[holder] = time.monotonic()
             answer = await self._await_mail_walk(holder, row_id, cap, goal)
         return answer, row_id
 
