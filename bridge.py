@@ -17757,6 +17757,9 @@ class Bridge(discord.Client):
 
     async def _prof_loop_for(self, key: str, names: list) -> None:
         """Read one family, ask profloop.decide, write its job, say why."""
+        # A head on its class quest trip keeps its job, and its family waits (#4431).
+        if key in globals().get("_heads_on_trip", dict)():
+            return
         running = sorted(_standin_running(names))
         on_job = {n: j for n, j in (await asyncio.to_thread(_jobs_of, names)).items()
                   if n in running}
@@ -39378,6 +39381,10 @@ class Bridge(discord.Client):
         `_yield_gather_aim`, and the job is ended through the family's own job
         writer. `cohort` is another roster family (#215).
         """
+        # Its head's job is the trip's hold, no farm order (#4431).
+        on_trip = globals().get("_family_on_trip")
+        if on_trip is not None and await asyncio.to_thread(on_trip, cohort):
+            return
         # INDIVIDUAL MODE (#2498): each member farms for itself.
         if not getattr(cohort, "solo", False) and individual.families():
             if await self._farm_individual(cohort):
@@ -55500,7 +55507,9 @@ def _trip_operator_holds(now: float) -> dict:
         family.lower(): operatorhold.Hold(
             family, "%s is on its class quest trip" % trip.name, headtrip.KIND,
             time.strftime("%H:%M", time.gmtime(
-                trip.began + headtrip.WALL_MINUTES * 60)))
+                trip.began + headtrip.WALL_MINUTES * 60)),
+            # The craft and farm passes too: each would write over the head's job.
+            (operatorhold.ALL_SCOPE,))
         for family, trip in headtrip.live(_HEAD_TRIPS or (), now).items()
     }
 
@@ -55568,6 +55577,18 @@ def _head_goes_first(names, waits=None) -> bool:
                for family, d in list(_HEAD_TRIP_DUE.items()))
 
 
+def _family_on_trip(cohort) -> bool:
+    """Whether the family of `cohort` (None: this bridge's own) has its head on a
+    trip, so no pass writes over the head's job (headtrip.HOLD_JOB). Blocking."""
+    trips = _head_trips()
+    live = headtrip.live(trips, time.time())
+    if _HEAD_TRIPS is not None and not live:
+        return False
+    key = getattr(cohort, "family" if getattr(cohort, "solo", False) else "key", None)
+    key = key or _cohort_of(bonds.head_of_family())
+    return key in (headtrip.WHO if _HEAD_TRIPS is None else live)
+
+
 def _head_trip_first(family, move) -> str:
     """The head whose class quest trip goes before the dungeon `move` starts for
     `family`, or "". Blocking."""
@@ -55627,6 +55648,66 @@ def _head_trip_facts() -> _TripFacts:
 
 
 def _head_class_trips(facts, idle_members, holds) -> list:
+    """_step_head_trips, and then the job of each head as its trip leaves it, however
+    that pass ended. Blocking."""
+    try:
+        return _step_head_trips(facts, idle_members, holds)
+    finally:
+        # After an error in the step as well: a trip ends by its clock, and its head
+        # must not keep the job for as long as that error lasts.
+        if _HEAD_TRIPS is not None:
+            try:
+                _settle_trip_jobs()
+            except pymysql.err.MySQLError:
+                log.exception("head class trip: the heads' jobs could not be "
+                              "settled; the next pass tries again")
+
+
+# WALKS, HUNTS AND CROSSINGS ARE kind='job' ROWS TOO: only a command that names a mode
+# sets the job, or a trip's own crossing would read as another's later order.
+# One text, for FIND_IN_SET: the driver takes no list as a parameter.
+_JOB_ORDER_MODES = ",".join(
+    (*jobs.MODES, jobs.GUILD_CARRY, jobs.RAID_PREFIX.rstrip(":")))
+_JOB_ORDERS_SQL = (
+    "SELECT source, TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age "
+    "FROM overseer_command WHERE target_name = %s AND kind = 'job' "
+    "AND status <> 'error' AND FIND_IN_SET(SUBSTRING_INDEX(command, ':', 1), %s) "
+    "ORDER BY id DESC LIMIT 10")
+
+
+def _job_orders(name: str) -> list:
+    """The newest orders that set the job of `name` and were not refused, newest first:
+    `source`, and `age` in seconds."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_JOB_ORDERS_SQL, (name, _JOB_ORDER_MODES))
+        return list(cur.fetchall())
+
+
+def _settle_trip_jobs() -> None:
+    """Put a head on headtrip.HOLD_JOB once a trip, and give back a job that is still
+    ours when no trip is under way. The order's own row says whose it is, so a restart
+    or a lost memo leaves no head held, and another's order stands."""
+    now = time.time()
+    live = {t.name: t for t in headtrip.live(_HEAD_TRIPS or (), now).values()}
+    for row in _fetch_queue_roster():
+        name, job = str(row["name"]), str(row.get("job") or "").strip().lower()
+        trip = live.get(name)
+        if trip is None and job == headtrip.HOLD_JOB:
+            orders = _job_orders(name)
+            if orders and orders[0]["source"] == headtrip.HOLD_SOURCE:
+                _insert_job(name, jobs.DEFAULT, headtrip.KIND)
+                log.info("head class trip: %s is on no trip; its job is %s again",
+                         name, jobs.DEFAULT)
+        elif trip is not None and not trip.back and job in ("", jobs.DEFAULT):
+            if any(o["source"] == headtrip.HOLD_SOURCE
+                   and int(o["age"]) <= now - trip.began for o in _job_orders(name)):
+                continue
+            _insert_job(name, headtrip.HOLD_JOB, headtrip.HOLD_SOURCE)
+            log.info("head class trip: %s holds on job=%s between its steps", name,
+                     headtrip.HOLD_JOB)
+
+
+def _step_head_trips(facts, idle_members, holds) -> list:
     """`idle_members` with class_trip set for each head that may step on its trip.
     Moves the trips under way on, starts the ones headtrip allows. Blocking."""
     trips, now, on = _head_trips(), time.time(), headtrip.enabled()
