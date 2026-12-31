@@ -7500,6 +7500,32 @@ def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float) -> 
                  campaignqueue._family(family), ", ".join(off))
 
 
+# family -> the (name, aim) pairs its muster has handed back.
+_RAID_MUSTER_ENDED: dict = {}
+
+
+def _muster_ends_walks(family: str, names: list) -> None:
+    """Hand back the town walks the raid's family is on when its muster begins
+    (#4874); _economy_aim_hold lets no new one start. Each aim once: a walk that
+    is not the economy's may be written again and is then left alone. The walk
+    to the raid's own attunement stays. What fails here holds no muster back."""
+    if family in _ATTUNE_WALKS:
+        return
+    ended = _RAID_MUSTER_ENDED.setdefault(family, set())
+    try:
+        for name in sorted(names):
+            aim = _current_travel_npc(name)
+            if not aim or (name, aim) in ended or not _is_economy_aim(aim):
+                continue
+            if _release_trade_errand(name, aim):
+                ended.add((name, aim))
+                log.info("raid muster: %s: %s's walk to %r ends, the raid gathers",
+                         campaignqueue._family(family), name, aim)
+    except Exception:
+        log.exception("raid muster: %s: a walk could not be handed back; the "
+                      "next pass tries again", campaignqueue._family(family))
+
+
 def _raid_muster_wait(cur, keyword: str, family: str, names: list,
                       seats: list, queue_id: int = 0) -> str:
     """Hold a queued Molten Core order until seats muster on the door's
@@ -7548,6 +7574,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
     if decision.ready:
         return ""
     _muster_ends_dungeon(family, names, decision, elapsed)
+    _muster_ends_walks(family, names)
     by_name = {s.name: s for s in muster_seats}
     for name in decision.hearths:
         _insert_hearth(name, raidmuster.SOURCE)
@@ -7645,6 +7672,7 @@ def _raid_stone_forget(under_way) -> None:
         looked = _RAID_MUSTER_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > raidmuster.STALE_SECONDS:
             _RAID_MUSTER_HELD.pop(family, None)
+            _RAID_MUSTER_ENDED.pop(family, None)
 
 
 def _raid_stone_orders() -> list:
@@ -7733,6 +7761,7 @@ def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
     _RAID_MUSTER_HELD.pop(family, None)
     _RAID_MUSTER_SALES.pop(family, None)
     _RAID_MUSTER_WAIT.pop(family, None)
+    _RAID_MUSTER_ENDED.pop(family, None)
     if keyword in raidmuster.KEYWORDS:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
 
@@ -10555,8 +10584,12 @@ def _economy_aim_hold(claimant: str, name: str, inside=None) -> str:
         return ""
     if inside is None:
         inside = name in _members_inside_instance([name])
+    # A raid that gathers holds its seats (#4874). Looked up: the errand tests
+    # load this function alone.
+    mustering = name in globals().get("_mustering_raid_seats", frozenset)()
     verdict = errandgate.decide(
-        time.monotonic(), _ERRAND_RECALLED.get(name), claimant, bool(inside))
+        time.monotonic(), _ERRAND_RECALLED.get(name), claimant, bool(inside),
+        mustering)
     said = verdict.said(name, claimant)
     if _ERRAND_HOLD_SAID.get((name, claimant)) != verdict.reason:
         _ERRAND_HOLD_SAID[(name, claimant)] = verdict.reason

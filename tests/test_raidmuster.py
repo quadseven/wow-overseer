@@ -316,6 +316,80 @@ class MusterReadsItsSeats(unittest.TestCase):
         self.assertEqual(realm.memos, kept)
 
 
+class MusterKeepsItsFamily(unittest.TestCase):
+    """A leader set out for a bank eight thousand yards away while the raid
+    gathered: the muster counted it as here, and the raid would have waited for
+    it at the door."""
+
+    FAR = "at:0:-14416.0,522.1,5.0"
+
+    def setUp(self):
+        self.aims = {"Mog": self.FAR, "Tib": ""}
+        for name, held in (
+            ("_RAID_MUSTER_ENDED", {}),
+            ("_RAID_MUSTER_HELD", {}),
+            ("_ERRAND_HOLD_SAID", {}),
+        ):
+            self._patch(name, held)
+        self._patch("_ATTUNE_WALKS", set())
+        self._patch("_current_travel_npc", self.aims.get)
+        self._patch("_release_trade_errand", self._release)
+
+    def _patch(self, name, value):
+        patcher = mock.patch.object(bridge, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _release(self, name, aim):
+        self.assertEqual(self.aims[name], aim)
+        self.aims[name] = ""
+        return True
+
+    def test_a_walk_under_way_is_handed_back(self):
+        bridge._muster_ends_walks("Mog", ["Mog", "Tib"])
+        self.assertEqual(self.aims, {"Mog": "", "Tib": ""})
+
+    def test_an_aim_written_again_is_left_alone(self):
+        bridge._muster_ends_walks("Mog", ["Mog"])
+        self.aims["Mog"] = self.FAR
+        bridge._muster_ends_walks("Mog", ["Mog"])
+        self.assertEqual(self.aims["Mog"], self.FAR)
+
+    def test_a_trainer_and_the_walk_to_the_attunement_stay(self):
+        self.aims["Mog"] = bridge.learnaim.TRAINER_ROLE
+        bridge._muster_ends_walks("Mog", ["Mog"])
+        self.assertEqual(self.aims["Mog"], bridge.learnaim.TRAINER_ROLE)
+        self.aims["Mog"] = self.FAR
+        bridge._ATTUNE_WALKS.add("Mog")
+        bridge._muster_ends_walks("Mog", ["Mog"])
+        self.assertEqual(self.aims["Mog"], self.FAR)
+
+    def test_no_economy_walk_starts_until_the_muster_is_over(self):
+        def held():
+            return bool(bridge._economy_aim_hold("guild fund", "Mog", inside=False))
+
+        self.assertFalse(held())
+        bridge._RAID_MUSTER_HELD["Mog"] = {"Mog", "Tib"}
+        self.assertTrue(held())
+        bridge._RAID_MUSTER_HELD.clear()
+        self.assertFalse(held())
+
+    def test_the_waiting_muster_asks_for_it(self):
+        realm = Realm({"Mog": standing(), "Tib": standing()})
+        with (
+            mock.patch.object(bridge, "_connect", realm),
+            mock.patch.object(bridge, "_muster_ends_walks") as ends,
+        ):
+            bridge._raid_muster_wait(
+                realm,
+                raidrun.MOLTEN_CORE,
+                "Mog",
+                ["Mog", "Tib"],
+                [("Mog", "moltencore", "Mog", 0, "tank")],
+            )
+        ends.assert_called_once_with("Mog", ["Mog", "Tib"])
+
+
 class MusterQuorumAndTiming(unittest.TestCase):
     def test_starts_at_once_with_34_seats_3_tanks_9_healers_on_continent(self):
         # Source: #4874 requirement (4) — 34/3/9 starts immediately.

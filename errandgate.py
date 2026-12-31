@@ -55,6 +55,7 @@ import dungeonstall
 INSIDE_INSTANCE = "inside_instance"
 RECALL_COOLDOWN = "recall_cooldown"
 DEAD = "dead"
+MUSTERING = "mustering"
 
 # The town slot claimants whose aim is a self-contained economy errand: the
 # member leaves the party for a counter, a mailbox or a forge and comes back.
@@ -120,6 +121,11 @@ class Verdict:
                 "family waited at a door, so %s takes no errand for it for "
                 "%d more minute(s)" % (member, claimant, minutes)
             )
+        if self.reason == MUSTERING:
+            return (
+                "%s is gathered for a raid, so %s takes no errand for it until "
+                "the raid starts or is called off" % (member, claimant)
+            )
         if self.reason == DEAD:
             return (
                 "%s is dead or a ghost, so %s takes no errand for it; the "
@@ -142,16 +148,25 @@ def dead_hold(dead: bool) -> Verdict:
     return Verdict(False, DEAD) if dead else ALLOWED
 
 
-def decide(now, last_recall_at, aim_kind, inside_instance: bool = False) -> Verdict:
+def decide(
+    now,
+    last_recall_at,
+    aim_kind,
+    inside_instance: bool = False,
+    mustering: bool = False,
+) -> Verdict:
     """May the pass `aim_kind` (its town slot claimant) aim a member now?
 
     `last_recall_at` is when the member's errand was last handed back at a
     door, on the same clock as `now`, or None. `inside_instance` is whether
-    its fresh snapshot reads an instance map."""
+    its fresh snapshot reads an instance map. `mustering` is whether a raid
+    that waits for its seats holds it."""
     if not is_economy(aim_kind):
         return ALLOWED
     if inside_instance:
         return Verdict(False, INSIDE_INSTANCE)
+    if mustering:
+        return Verdict(False, MUSTERING)
     if not dungeonstall.recall_cooling(last_recall_at, now):
         return ALLOWED
     left = dungeonstall.RECALL_COOLDOWN_SECONDS - (float(now) - float(last_recall_at))
