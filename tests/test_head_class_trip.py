@@ -232,6 +232,19 @@ class TheFamilyWaits(unittest.TestCase):
         )
         self.assertEqual(self.held(None), set())
 
+    def test_the_trip_under_way_is_named_for_the_town_slot(self):
+        trip = headtrip.Trip("Zug", "Zug", NOW - 60)
+        for trips, heads in (
+            ((trip,), {"Zug": "Zug"}),
+            ((dataclasses.replace(trip, ended=NOW),), {}),
+            (None, {}),
+        ):
+            with (
+                mock.patch.object(bridge, "_HEAD_TRIPS", trips),
+                mock.patch.object(bridge.time, "time", return_value=NOW),
+            ):
+                self.assertEqual(bridge._heads_on_trip(), heads)
+
     def test_the_operators_own_row_wins_and_the_line_names_the_trip(self):
         trip = headtrip.Trip("Zug", "Zug", NOW - 60)
         with mock.patch.object(bridge, "_HEAD_TRIPS", (trip,)):
