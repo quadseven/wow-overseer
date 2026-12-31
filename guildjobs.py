@@ -1485,6 +1485,27 @@ def _place_of(member):
     return int(spot[0]), float(spot[1]), float(spot[2])
 
 
+# Two busy refusals of a crossing this close are asks of one step: the step asks
+# again after bridge.IN_FLIGHT_WAIT_SECONDS, a new step not before
+# classquest.CROSS_RETRY_MINUTES. Rows carry whole minutes.
+BUSY_ASK_MINUTES = 2
+
+
+def _one_busy_ask_a_step(rows) -> list:
+    """`rows` with the busy refusals of one crossing step as one, its newest. A head
+    on its trip asks up to ten times in a step (bridge._class_cross_row), and the
+    gate, which gives up after five, would shut the crossing for hours."""
+    out, newer = [], None
+    for age, row in sorted(
+        ((retrygate.tried(r).age_minutes, r) for r in rows), key=lambda pair: pair[0]
+    ):
+        busy = retrygate.tried(row).reason in guildroute.CROSS_BUSY_REASONS
+        if not (busy and newer is not None and age - newer <= BUSY_ASK_MINUTES):
+            out.append(row)
+        newer = age if busy else None
+    return out
+
+
 def retry_hold(source, command, rows):
     """The shared retry gate's hold on a step whose first row is `source` and
     `command`, or None. The one rule for the bridge, which asks it before it
@@ -1497,6 +1518,7 @@ def retry_hold(source, command, rows):
             for r in rows
             if not (r.get("command") == ISLE_CLICK and r.get("status") == "unchanged")
         ]
+        rows = _one_busy_ask_a_step(rows)
     return retrygate.hold(
         rows,
         passing=retry_passing(source),

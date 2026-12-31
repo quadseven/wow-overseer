@@ -30691,14 +30691,19 @@ class Bridge(discord.Client):
             detail = answer.get("detail")
             if (
                 str(answer.get("status") or "") == "error"
-                and guildroute.refused_in_flight(detail)
+                and (guildroute.refused_in_flight(detail)
+                     # A TRIP HAS A CLOCK (#4431): the next pass would wait out
+                     # the crossing's retry minutes, and the head wanders off.
+                     or (str(detail or "") in guildroute.CROSS_BUSY_REASONS
+                         and step.holder in globals().get(
+                             "_trip_travellers", frozenset)()))
                 and flight_reasks < IN_FLIGHT_REASKS
             ):
                 flight_reasks += 1
                 log.info(
-                    "guild jobs: %s is in flight (crossing row %d); waiting %.0fs "
-                    "for landing before re-asking (%d/%d)",
-                    step.holder, row_id, IN_FLIGHT_WAIT_SECONDS,
+                    "guild jobs: %s cannot cross yet (crossing row %d): %s; asked "
+                    "again in %.0fs (%d/%d)",
+                    step.holder, row_id, detail, IN_FLIGHT_WAIT_SECONDS,
                     flight_reasks, IN_FLIGHT_REASKS,
                 )
                 await asyncio.sleep(IN_FLIGHT_WAIT_SECONDS)
