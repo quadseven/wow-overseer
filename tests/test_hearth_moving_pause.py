@@ -25,7 +25,7 @@ CASTING = ("error", "character is already casting")
 HOME = ("applied", "")
 
 
-def asked(answers, command="use", home=(), slept=None):
+def asked(answers, command="use", home=(), slept=None, walk=None):
     """(went home, how many asks) of one hearth row met by `answers`. `home` is
     what each look at where the member stands reads: elsewhere when it ends."""
     row = guildjobs.guildcorps.Row("hearth", command, "", "guildjobs:hearth:Pebble")
@@ -46,6 +46,7 @@ def asked(answers, command="use", home=(), slept=None):
         mock.patch.object(bridge, "_insert_corps_row", insert),
         mock.patch.object(bridge.asyncio, "sleep", nap),
         mock.patch.object(bridge, "_stands_at_home", lambda name: next(looks, False)),
+        mock.patch.object(bridge, "_own_walk_open", lambda name: walk or {}),
     ):
         went = asyncio.run(bridge.Bridge._recall_row(this, step, row))
     return went, len(rows)
@@ -79,6 +80,24 @@ class TheHoldCastsTheStone(unittest.TestCase):
             cur.fetchone.return_value = got
             with mock.patch.object(bridge, "_connect", return_value=conn):
                 self.assertIs(want, bridge._stands_at_home("Pebble"))
+
+
+class AWalkOfOursHasTheMember(unittest.TestCase):
+    WALK = {"id": 7, "command": "walk-to-mailbox 5 max:20000"}
+
+    def test_no_hearth_is_asked_while_it_is_open(self):
+        self.assertEqual((False, 0), asked([HOME], walk=self.WALK))
+
+    def test_a_stranded_knights_recall_is_asked_all_the_same(self):
+        self.assertEqual((True, 1), asked([HOME], "recall", walk=self.WALK))
+
+    def test_a_failed_read_asks_as_before(self):
+        down = bridge.pymysql.err.OperationalError(2003, "down")
+        with (
+            mock.patch.object(bridge, "_connect", side_effect=down),
+            self.assertLogs(bridge.log, "ERROR"),
+        ):
+            self.assertEqual({}, bridge._own_walk_open("Pebble"))
 
 
 class ThePause(unittest.TestCase):

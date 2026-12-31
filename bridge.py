@@ -11473,6 +11473,29 @@ def _hearth_goes_nowhere(name: str, source: str) -> bool:
     return True
 
 
+# A WALK OF OURS STILL HAS THE MEMBER (#3844): the worldserver holds it for that
+# walk, so a hearth is refused as moving and the hold casts nothing. A row left
+# open past a far walk and its longest stay is under way no more.
+_OWN_WALK_OPEN_SQL = (
+    "SELECT id, command FROM overseer_command WHERE target_name = %s "
+    "AND command LIKE 'walk-to-%%' AND status IN ('pending', 'claimed', 'verifying') "
+    "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id DESC LIMIT 1"
+)
+OWN_WALK_OPEN_SECONDS = 4500
+
+
+def _own_walk_open(name: str) -> dict:
+    """The newest walk row of `name` that is not finished, or {}. A failed read
+    is {}: the hearth is asked, as it was before this was read."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_OWN_WALK_OPEN_SQL, (name, OWN_WALK_OPEN_SECONDS))
+            return cur.fetchone() or {}
+    except pymysql.err.MySQLError:
+        log.exception("hearth: the open walks of %s could not be read", name)
+        return {}
+
+
 def _stands_at_home(name: str) -> bool:
     """Whether `name` stands where its hearthstone is bound. A member not read,
     or a failed read, does not."""
@@ -30238,8 +30261,14 @@ class Bridge(discord.Client):
         change it (a fight, a move, a cast that never started); True when it
         went home. A `use` refused as moving is cast by the worldserver's own hold
         (guildjobs.hold_casts), so where the member stands is read before the
-        next ask, and it ends after guildjobs.MOVING_IN_A_ROW moves in a row."""
+        next ask, and it ends after guildjobs.MOVING_IN_A_ROW moves in a row. It
+        is not asked at all while a walk of ours has the member."""
         moving, own = 0, not guildjobs.is_recall_row(row.command)
+        walk = await asyncio.to_thread(_own_walk_open, step.holder) if own else {}
+        if walk:
+            log.info("guild jobs: no hearth for %s in this pass: walk row %d has it (%s)",
+                     step.holder, walk["id"], walk["command"])
+            return False
         for attempt in range(1, guildjobs.RECALL_ATTEMPTS + 1):
             row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
             if not row_id:
