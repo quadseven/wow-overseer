@@ -11473,6 +11473,21 @@ def _hearth_goes_nowhere(name: str, source: str) -> bool:
     return True
 
 
+def _stands_at_home(name: str) -> bool:
+    """Whether `name` stands where its hearthstone is bound. A member not read,
+    or a failed read, does not."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_HEARTH_ENDS_SQL, (name,))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError:
+        log.exception("hearth: whether %s is home could not be read", name)
+        return False
+    return bool(row) and hearthcast.lands_where_it_stands(
+        (row["map_id"], row["pos_x"], row["pos_y"], row["pos_z"]),
+        (row["home_map"], row["home_x"], row["home_y"], row["home_z"]))
+
+
 def _insert_hearth(name: str, source: str = jev_movement.SOURCE) -> int:
     """One kind='hearth' row: the character uses its hearthstone. 0, and no
     row, when it is bound where it stands (_hearth_goes_nowhere)."""
@@ -30221,8 +30236,10 @@ class Bridge(discord.Client):
         """Write a hearth row (a stranded knight's `recall`, a member's `use`)
         and ask again every guildjobs.RECALL_ASK_SECONDS while the answer says the next moment may
         change it (a fight, a move, a cast that never started); True when it
-        went home. A `use` ends after guildjobs.MOVING_IN_A_ROW moves in a row."""
-        moving = 0
+        went home. A `use` refused as moving is cast by the worldserver's own hold
+        (guildjobs.hold_casts), so where the member stands is read before the
+        next ask, and it ends after guildjobs.MOVING_IN_A_ROW moves in a row."""
+        moving, own = 0, not guildjobs.is_recall_row(row.command)
         for attempt in range(1, guildjobs.RECALL_ATTEMPTS + 1):
             row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
             if not row_id:
@@ -30237,10 +30254,16 @@ class Bridge(discord.Client):
                 return True
             if not guildjobs.recall_again(status, detail):
                 return False
+            held = own and guildjobs.hold_casts(moving, detail)
+            await asyncio.sleep(
+                guildjobs.HOLD_CASTS_SECONDS if held else guildjobs.RECALL_ASK_SECONDS)
+            if held and await asyncio.to_thread(_stands_at_home, step.holder):
+                log.info("guild jobs: %s is home: the hold of hearth row %d cast its "
+                         "stone", step.holder, row_id)
+                return True
             moving = guildjobs.moving_run(moving, detail)
-            if moving >= guildjobs.MOVING_IN_A_ROW and not guildjobs.is_recall_row(row.command):
+            if own and moving >= guildjobs.MOVING_IN_A_ROW:
                 return False
-            await asyncio.sleep(guildjobs.RECALL_ASK_SECONDS)
         return False
 
     async def _class_cross_row(self, step, row, cap: float) -> None:

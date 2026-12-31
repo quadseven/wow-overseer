@@ -1,6 +1,11 @@
-"""A hearth refused as moving three times in a row waits for the next pass (#3844).
+"""A hearth refused as moving is cast by the worldserver's own hold (#3844).
 
-WHY THIS EXISTS. A guild step asks for a hearth up to RECALL_ATTEMPTS times, some
+WHY THIS EXISTS. The worldserver holds a member it refused as moving, and that hold
+casts the stone some ten seconds later. The row that asked is never told. The step
+asked again into that cast, met "already casting", then a spent stone, and let go of
+a member that stood at home, so its walk on to safer ground was never written.
+
+A guild step asks for a hearth up to RECALL_ATTEMPTS times, some
 seconds apart, for the gap in a fight. A member whose feet do not stop has no
 such gap: nearly every ask after the third "moving" in a row met the same answer,
 and one member was asked fifteen times in a quarter of an hour.
@@ -16,11 +21,13 @@ from test_guildsocial_bridge import bridge
 
 MOVING = ("error", "character is moving")
 FIGHT = ("error", "character is in combat")
+CASTING = ("error", "character is already casting")
 HOME = ("applied", "")
 
 
-def asked(answers, command="use"):
-    """(went home, how many asks) of one hearth row met by `answers`."""
+def asked(answers, command="use", home=(), slept=None):
+    """(went home, how many asks) of one hearth row met by `answers`. `home` is
+    what each look at where the member stands reads: elsewhere when it ends."""
     row = guildjobs.guildcorps.Row("hearth", command, "", "guildjobs:hearth:Pebble")
     step = guildjobs.guildcorps.Step("Pebble", "hearth", 0, "goes home", rows=(row,))
     queue, rows = list(answers), []
@@ -30,13 +37,48 @@ def asked(answers, command="use"):
         return {"status": status, "detail": detail}
 
     this = types.SimpleNamespace(_await_corps_answer=answer)
+    looks = iter(home)
+    nap = mock.AsyncMock(
+        side_effect=lambda s: slept.append(s) if slept is not None else None
+    )
     insert = mock.Mock(side_effect=lambda *a: rows.append(a) or len(rows))
     with (
         mock.patch.object(bridge, "_insert_corps_row", insert),
-        mock.patch.object(bridge.asyncio, "sleep", mock.AsyncMock()),
+        mock.patch.object(bridge.asyncio, "sleep", nap),
+        mock.patch.object(bridge, "_stands_at_home", lambda name: next(looks, False)),
     ):
         went = asyncio.run(bridge.Bridge._recall_row(this, step, row))
     return went, len(rows)
+
+
+class TheHoldCastsTheStone(unittest.TestCase):
+    def test_a_member_home_after_one_moving_is_not_asked_again(self):
+        slept = []
+        self.assertEqual((True, 1), asked([MOVING], home=(True,), slept=slept))
+        self.assertEqual([guildjobs.HOLD_CASTS_SECONDS], slept)
+
+    def test_already_casting_after_a_moving_is_that_cast(self):
+        self.assertEqual((True, 2), asked([MOVING, CASTING], home=(False, True)))
+
+    def test_already_casting_alone_is_another_cast(self):
+        slept = []
+        self.assertEqual((True, 2), asked([CASTING, HOME], home=(True,), slept=slept))
+        self.assertEqual([guildjobs.RECALL_ASK_SECONDS], slept)
+
+    def test_where_it_stands_is_read_off_the_snapshot_and_the_bind(self):
+        row = {"map_id": 1, "pos_x": 10.0, "pos_y": 5.0, "pos_z": 0.0}
+        home = {"home_map": 1, "home_x": 12.0, "home_y": 5.0, "home_z": 0.0}
+        for got, want in (
+            ({**row, **home}, True),
+            ({**row, **home, "home_x": 900.0}, False),
+            (None, False),
+        ):
+            conn = mock.MagicMock()
+            conn.__enter__.return_value = conn
+            cur = conn.cursor.return_value.__enter__.return_value
+            cur.fetchone.return_value = got
+            with mock.patch.object(bridge, "_connect", return_value=conn):
+                self.assertIs(want, bridge._stands_at_home("Pebble"))
 
 
 class ThePause(unittest.TestCase):

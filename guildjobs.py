@@ -16392,6 +16392,22 @@ def hearth_asks_again(command) -> bool:
 MOVING_IN_A_ROW = 3
 
 
+# A HEARTH REFUSED AS MOVING IS ON ITS WAY (#3844). The worldserver holds the member
+# for it, and the hold casts the stone itself some ten seconds later. No row says so:
+# the next ask met "already casting", which was that cast, or a stone on cooldown
+# reported as "moving", and the step let go of a member that was home, with the walk
+# on still unwritten. So after such an answer the step waits this long, the hold, the
+# cast and the landing, and reads where the member stands before it asks again.
+HOLD_CASTS_SECONDS = 30.0
+
+
+def hold_casts(moving: int, detail) -> bool:
+    """Whether the worldserver's hold is about to cast the refused hearth, or
+    does: "moving", or "already casting" after a "moving" of the same step."""
+    said = str(detail or "")
+    return "is moving" in said or (moving > 0 and "already casting" in said)
+
+
 def moving_run(count: int, detail) -> int:
     """`count` with this answer: one more "moving" in a row, or none."""
     return count + 1 if "is moving" in str(detail or "") else 0
