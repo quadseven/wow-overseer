@@ -55191,7 +55191,7 @@ def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
     out: dict = {}
     asked = {f: names for f, names in families.items()
              if not individual.linked(jobs_by_family.get(f, {}))
-             and not _on_head_trip(names)}
+             and not _head_goes_first(names)}
     if not asked:
         return out
     try:
@@ -55413,30 +55413,43 @@ def _read_head_trip_held() -> None:
         log.exception("head class trip: the clocks could not be read; nothing is held")
 
 
-def _held_for_trip(family: str) -> str:
-    """The due head for which what would take the gap of `family` waits now, or "".
-    The first thing held begins the clock. Blocking."""
-    clocks, now, head = _HEAD_TRIP_HELD, time.time(), _HEAD_TRIP_DUE.get(family)
+def _due_head(family: str, now: float) -> tuple:
+    """(the name of the due head `family` waits for now or "", since when something
+    is held for it or None). Asking begins no clock."""
+    clocks, head = _HEAD_TRIP_HELD, _HEAD_TRIP_DUE.get(family)
     if clocks is None or head is None:
-        return ""
+        return "", None
     since = clocks.get(family)
     if since is not None and now - since >= headtrip.DAY_SECONDS:
         since = None
-    if not headtrip.holds_back(head, since, now):
-        return ""
-    if since is None:
-        clocks[family] = now
+    return (head.name if headtrip.holds_back(head, since, now) else ""), since
+
+
+def _held_for_trip(family: str) -> str:
+    """The due head for which what would take the gap of `family` waits now, or "".
+    The first thing held begins the clock. Blocking."""
+    now = time.time()
+    name, since = _due_head(family, now)
+    if name and since is None:
+        _HEAD_TRIP_HELD[family] = now
         _memo_upsert(headtrip.KIND_HELD, family, {}, now, now + headtrip.DAY_SECONDS)
-    return head.name
+    return name
 
 
 def _on_head_trip(names) -> bool:
     """Whether one of `names` leads its family on a class quest trip now, or would if
     the family stays off a town errand. Blocking."""
-    if any(t.name in names
-           for t in headtrip.live(_HEAD_TRIPS or (), time.time()).values()):
+    return _head_goes_first(names, _held_for_trip)
+
+
+def _head_goes_first(names, waits=None) -> bool:
+    """Whether one of `names` is on a trip of its own, or is due, ready and waited for.
+    `waits` family -> the head waited for; without it nothing is held by asking."""
+    now = time.time()
+    if any(t.name in names for t in headtrip.live(_HEAD_TRIPS or (), now).values()):
         return True
-    return any(d.ready and d.name in names and bool(_held_for_trip(family))
+    waits = waits or (lambda family: _due_head(family, now)[0])
+    return any(d.ready and d.name in names and bool(waits(family))
                for family, d in list(_HEAD_TRIP_DUE.items()))
 
 
@@ -55530,9 +55543,13 @@ def _head_class_trips(facts, idle_members, holds) -> list:
                         need=need[trip.name], in_run=trip.family in running)
     free = {m.name for m in idle_members} | {
         n for n, why in holds.items() if why == familyclass.ON_ERRAND}
+    # The trip holds the whole family, so it waits for a member that is away on a
+    # class walk of its own (classwindow.py), and nothing waits for it meanwhile.
+    away = {read.family_of.get(t.name) for t in _class_trips_now(read.family_of)}
+    free = {n for n in free if read.family_of.get(n) not in away}
     _judge_due_heads(every, read, need, now, free, on)
     if on:
-        _start_head_trips(idle_members, read, need, now, holds)
+        _start_head_trips(idle_members, read, need, now, holds, away)
     ready = {t.name for t in headtrip.live(_HEAD_TRIPS, now).values()
              if not t.back and _family_on_quest(t, read)}
     return [dataclasses.replace(m, class_trip=True) if m.name in ready else m
@@ -55608,13 +55625,11 @@ def _judge_due_heads(every, read, need, now, free, on) -> None:
         read.raids, read.persons, free) if on else {}
 
 
-def _start_head_trips(members, read, need, now, holds) -> None:
+def _start_head_trips(members, read, need, now, holds, away) -> None:
     """Start what headtrip.start allows among the idle family `members`. `holds` says
-    why a head that is not among them is not idle."""
+    why a head that is not among them is not idle, `away` the families with a member
+    on a class quest walk."""
     heads = _trip_heads(members, read, need)
-    # The trip holds the whole family, so it waits for a member that is away on a
-    # class walk of its own (classwindow.py).
-    away = {read.family_of.get(t.name) for t in _class_trips_now(read.family_of)}
     begun, refused = headtrip.start(
         [h for h in heads if h.family not in away], _HEAD_TRIPS, now,
         {m.name: m.quests_done for m in members}, read.raids, read.persons)

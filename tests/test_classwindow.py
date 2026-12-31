@@ -284,6 +284,18 @@ class TheBridgeReadsTheWindows(BridgeTest):
             ):
                 self.assertEqual(self.windows(run_age=90), windows)
 
+    def test_a_head_that_goes_first_is_asked_without_a_clock(self):
+        due = {"Boss": headtrip.Due("Boss", bridge.time.time(), ready=True)}
+        written = mock.Mock()
+        with (
+            mock.patch.object(bridge, "_HEAD_TRIPS", ()),
+            mock.patch.object(bridge, "_HEAD_TRIP_DUE", due),
+            mock.patch.object(bridge, "_HEAD_TRIP_HELD", {}),
+            mock.patch.object(bridge, "_memo_upsert", written),
+        ):
+            self.assertEqual(self.windows(run_age=90), {})
+        written.assert_not_called()
+
     def test_a_family_on_a_run_or_a_raid_has_none(self):
         for job in ("dungeon:dire-maul-west-north", "raid:ubrs"):
             with self.subTest(job=job):
