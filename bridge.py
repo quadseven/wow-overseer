@@ -111,6 +111,7 @@ import taughtspells
 import classparty
 import classhunt
 import classquest
+import classwindow
 import steps as classquest_steps
 import classreagents
 import classuse
@@ -669,6 +670,13 @@ def _follower_group_row(cur, holder: str):
     return cur.fetchone()
 
 
+def _on_family_roster(cur, name: str) -> bool:
+    """Is `name` a member of a roster family?"""
+    cur.execute("SELECT 1 AS yes FROM overseer_roster WHERE name = %s AND enabled = 1",
+                (name,))
+    return bool(cur.fetchone())
+
+
 def _cursor_stone_stander(cur) -> bool:
     """Whether `overseer_build` reports `stone_stander = stone` on `cur`."""
     try:
@@ -692,7 +700,10 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     raid seat's bag-loop sale walk and its walk to a banker (#3745): a seat
     follows the raid head whenever a raid order stands. A raid-stone walk or
     release (`source == stonegather.SOURCE`) passes only when the module
-    reports `stone_stander = stone` (#2571).
+    reports `stone_stander = stone` (#2571). A family member's class
+    quest walk passes (#4431): the plan gives a follower one only to a quest giver, in
+    individual mode and between runs (familyclass.py), and the module's gate
+    lets a walk to a quest giver through.
     """
     if not followhold.is_walk(command):
         return False
@@ -702,6 +713,9 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     seat_sale = action == guildjobs.SEAT_SELL_ACTION + "-walk"
     bank = action == guildjobs.SEAT_BANK_ACTION + "-walk"
     sale = quester_sale or seat_sale
+    lesson = (action == classquest.ACTION + "-walk"
+              and followhold.is_spawn_walk(command) and _on_family_roster(cur, holder))
+    bank = bank or lesson
     stone = (
         source == stonegather.SOURCE
         and stonegather.is_stone_walk(command)
@@ -716,6 +730,9 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     elif following and followhold.passes_following(command, sale, bank, stone=stone):
         if quester_sale:
             log.info("questers: %s is grouped as a follower and sells with full bags", holder)
+        elif lesson:
+            log.info("guild jobs: %s is grouped as a follower and walks to its class quest "
+                     "giver (%s)", holder, command)
         elif stone:
             log.info(
                 "raid stone: %s is grouped as a follower and walks to the meeting "
@@ -9170,6 +9187,12 @@ def _apply_queue_move(
         return move.why
     if not move.keyword:
         return move.why
+    # A MEMBER ON ITS CLASS QUEST TRIP IS WAITED FOR (classwindow.py, #4431), by
+    # the planner's own runs alone. Looked up: the queue tests load this alone.
+    on_trip = globals().get("_class_trip_withholds")
+    trip_why = on_trip(names, move) if on_trip is not None else ""
+    if trip_why:
+        return "withheld: " + trip_why
     withheld: list = []
     if raidrun.is_raid(move.keyword):
         bag_wait = globals().get("_raid_bag_wait")
@@ -29799,7 +29822,8 @@ class Bridge(discord.Client):
                 log.info("guild jobs: %s began another step since the plan; its "
                          "%s step waits", step.holder, step.action)
                 continue
-            if step.holder in errand:
+            seen = _CLASS_OPEN.get(step.holder)
+            if step.holder in errand and not (seen and seen.freed):
                 log.info("guild jobs: %s began a town errand since the plan; its "
                          "%s step waits", step.holder, step.action)
                 if step.action in (classquest.ACTION, classquest.CROSS_ACTION):
@@ -29815,6 +29839,7 @@ class Bridge(discord.Client):
             if (step.action == "sell" or vendor_walk) and not sale_walks:
                 continue
             self._job_steps[step.holder] = now
+            _note_class_trip(step)
             _shadow_class_step(step)
             rides = _is_crossing(step)
             task = asyncio.create_task(
@@ -32189,6 +32214,13 @@ class Bridge(discord.Client):
             elif not state.active:
                 return
         if not state.active:
+            # NO ERRAND STARTS WHILE A MEMBER IS ON ITS CLASS QUEST TRIP (#4431):
+            # it would hearth the leader away, and the module fetches a follower
+            # that stands on another land than its leader. The trip has an end.
+            # Looked up: the adapter tests load this method in isolation.
+            on_trip = globals().get("_class_trip_names", lambda _names: set())
+            if on_trip(names):
+                return
             # A TRADE TURN THAT RELEASED THIS FAMILY'S ERRAND (tradeturn.py,
             # #2262) lets no new one start until the turn ends, or the family
             # goes back to town and the turn spends its time with no trade
@@ -32241,6 +32273,10 @@ class Bridge(discord.Client):
         positions = await self._settled_positions(names)
         hub = state.hub
         state = townerrand.rejoined_at_hub(state, hub, positions)
+        # A MEMBER ON ITS CLASS QUEST TRIP IS NOT CALLED BACK (#4431): no hearth
+        # and no gathering for it. Looked up: the adapter tests load this alone.
+        on_trip = globals().get("_class_trip_names", lambda _names: set())
+        state = townerrand.leave_out(state, on_trip(names))
         state = await self._town_errand_regroup(state, names, positions, now,
                                                 label, leader)
         bag_pressure_needed = False
@@ -33034,6 +33070,9 @@ class Bridge(discord.Client):
         followers = [n for n in far if n != leader]
         unable = (await asyncio.to_thread(unable_of, followers, 300.0)
                   if unable_of and followers else {})
+        on_trip = globals().get("_class_trip_names", lambda _names: set())
+        unable = dict(unable, **{n: "on its class quest trip"
+                                 for n in on_trip(followers)})
         left_out = frozenset(unable)
         if unable:
             for who, reason in sorted(unable.items()):
@@ -55169,6 +55208,120 @@ def _errand_names() -> set:
     return {n for key, st in list(_TOWN_ERRANDS.items()) if st.active for n in key}
 
 
+# THE CLASS WINDOWS (classwindow.py, #4431). `_CLASS_OPEN` is what the last guild
+# jobs pass read of each family member with a window: name -> _ClassOpen.
+# `_CLASS_TRIPS` is who set off in one: name -> classwindow.Trip. Both live in
+# memory: a restart forgets the trip, and the planner's run is not held for it.
+_ClassOpen = collections.namedtuple("_ClassOpen", "window family member freed")
+_CLASS_OPEN: dict = {}
+_CLASS_TRIPS: dict = {}
+
+_LAST_RUN_AGE_SQL = (
+    "SELECT TIMESTAMPDIFF(SECOND, ended_at, NOW()) AS age FROM overseer_dungeon_run "
+    "WHERE leader_name = %s AND state = 'ended' AND ended_at IS NOT NULL "
+    "ORDER BY id DESC LIMIT 1"
+)
+
+
+def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
+    """family -> its open classwindow.Window. `families` maps the idle families
+    to their members' names. A family on a dungeon or raid job, with an order
+    that goes first, or whose head is on its own trip (headtrip.py), has none; a
+    window that cannot be read is no window."""
+    out: dict = {}
+    asked = {f: names for f, names in families.items()
+             if not individual.linked(jobs_by_family.get(f, {}))
+             and not _head_goes_first(names)}
+    if not asked:
+        return out
+    try:
+        pending = campaignqueue.pending_by_family(_fetch_queue_rows())
+        with _connect() as conn, conn.cursor() as cur:
+            for family, names in asked.items():
+                if classwindow.ordered_first(pending.get(family)):
+                    continue
+                cur.execute(spirerun.LAST_SQL,
+                            (family, spirerun.KEYWORD, spirerun.SOURCE))
+                window = classwindow.no_quorum(
+                    spirerun.last_of(cur.fetchone()), time.time())
+                if window is None:
+                    cur.execute(_LAST_RUN_AGE_SQL, (family,))
+                    window = classwindow.after_run(
+                        (cur.fetchone() or {}).get("age"),
+                        [r.age_minutes for r in recent or ()
+                         if r.walk and r.action == classquest.ACTION and r.name in names])
+                if window is not None:
+                    out[family] = window
+    except Exception:
+        # An optional step never costs the pass its plan.
+        log.exception("class window: the windows could not be read; no family member "
+                      "walks further than the ordinary gap this pass")
+        return {}
+    return out
+
+
+def _note_class_trip(step) -> None:
+    """A family member set off on a class quest walk inside its window. One that
+    cannot be noted is no trip: the step goes on and nothing waits for it. Its end is
+    on the monotonic clock its readers ask, its start is an epoch second for its rows."""
+    try:
+        seen = _CLASS_OPEN.get(step.holder)
+        spot = getattr(step.move, "spot", None)
+        if (seen is None or spot is None or step.walk is None
+                or step.action != classquest.ACTION):
+            return
+        seconds = min(seen.window.left, classwindow.trip_seconds(
+            familyclass._yards(seen.member, spot), seen.window))
+        _CLASS_TRIPS[step.holder] = classwindow.Trip(
+            step.holder, seen.family, seen.window.kind, time.monotonic() + seconds,
+            time.time())
+    except Exception:
+        log.exception("class window: %s's trip could not be noted; no run waits for it",
+                      step.holder)
+        return
+    log.info("class window: %s sets off for its class quest (%s); it is given %d minutes",
+             step.holder, seen.window.kind, int(seconds // 60))
+
+
+def _class_trip_names(names) -> set:
+    """Who of `names` is on a class quest trip now."""
+    return {t.name for t in classwindow.under_way(
+        list(_CLASS_TRIPS.values()), names, time.monotonic())}
+
+
+def _class_trips_now(names) -> list:
+    """The trips of `names` that go on, read against the walk's own rows: one
+    that failed, or was answered with nobody to bring back, is forgotten. Trips
+    that cannot be read are no trips: nothing waits for them."""
+    going = []
+    try:
+        trips = classwindow.under_way(
+            list(_CLASS_TRIPS.values()), names, time.monotonic())
+        if not trips:
+            return []
+        with _connect() as conn, conn.cursor() as cur:
+            for trip in trips:
+                cur.execute(classwindow.TRIP_ROW_SQL, (
+                    trip.name, guildjobs.source_for(classquest.ACTION, trip.name),
+                    guildjobs.source_for(classquest.ACTION + "-walk", trip.name),
+                    int(trip.began)))
+                if classwindow.over(trip, cur.fetchone()):
+                    _CLASS_TRIPS.pop(trip.name, None)
+                    log.info("class window: %s's class quest step is over", trip.name)
+                else:
+                    going.append(trip)
+    except Exception:
+        log.exception("class window: the trips could not be read; the run is not held")
+        return []
+    return going
+
+
+def _class_trip_withholds(names, move) -> str:
+    """Why the campaign planner's next run waits for a class quest trip, or ""
+    (classwindow.hold_line)."""
+    return classwindow.hold_line(_class_trips_now(names), move, time.monotonic())
+
+
 def _idle_family_members(facts) -> list:
     """The roster family members whose family is between runs (#2336)."""
     return _family_class_state(facts)[0]
@@ -55194,9 +55347,6 @@ def _family_class_state(facts) -> tuple:
         return [], familyclass.not_idle_holds((), members=members, status_read=False)
     inside = {m.name for m in members
               if m.map_id is not None and m.map_id not in guildrun.OPEN_WORLD_MAPS}
-    errand = _errand_names()
-    holds = familyclass.not_idle_holds(
-        roster, live, inside, errand, members=members, roster_read=bool(roster))
     idle = familyclass.idle_names(roster, live, inside)
     jobs_by_family = {}
     for row in roster:
@@ -55210,12 +55360,39 @@ def _family_class_state(facts) -> tuple:
         if individual.active(standing, family)
         for name in standing
     }
+    family_of = {name: family for family, standing in jobs_by_family.items()
+                 for name in standing}
+    windows = _class_windows(
+        {f: set(standing) for f, standing in jobs_by_family.items()
+         if idle.intersection(standing)},
+        jobs_by_family, facts.get("recent"))
+    # No window for a member on another land than its leader: the module hearths
+    # such a follower to him at once, whatever it is walking to.
+    lands = {m.name: m.map_id for m in members}
+
+    def window_of(m):
+        leader = family_of.get(m.name)
+        return windows.get(leader) if m.map_id == lands.get(leader) else None
+
     candidates = [
-        dataclasses.replace(m, individual_class_walk=m.name in individual_walkers)
+        dataclasses.replace(m, individual_class_walk=m.name in individual_walkers,
+                            class_window=window_of(m))
         for m in members if m.name in idle
     ]
     # A member on a town errand is busy though the claims table does not say so
-    # (#2338): its bag-room walks and aims are the errand's.
+    # (#2338): its bag-room walks and aims are the errand's. A follower with room
+    # in its bags is let go in a class window (classwindow.free_of_errand).
+    freed = {m.name for m in candidates
+             if classwindow.free_of_errand(m, family_of.get(m.name))}
+    errand = _errand_names() - freed
+    for m in members:
+        _CLASS_OPEN.pop(m.name, None)
+    for m in candidates:
+        if m.class_window is not None:
+            _CLASS_OPEN[m.name] = _ClassOpen(
+                m.class_window, family_of[m.name], m, m.name in freed)
+    holds = familyclass.not_idle_holds(
+        roster, live, inside, errand, members=members, roster_read=bool(roster))
     return familyclass.errand_free(candidates, errand), holds
 
 
@@ -55299,33 +55476,46 @@ def _read_head_trip_held() -> None:
         log.exception("head class trip: the clocks could not be read; nothing is held")
 
 
-def _held_for_trip(family: str) -> str:
-    """The due head for which what would take the gap of `family` waits now, or "".
-    The first thing held begins the clock. Blocking."""
-    clocks, now, head = _HEAD_TRIP_HELD, time.time(), _HEAD_TRIP_DUE.get(family)
+def _due_head(family: str, now: float) -> tuple:
+    """(the name of the due head `family` waits for now or "", since when something
+    is held for it or None). Asking begins no clock."""
+    clocks, head = _HEAD_TRIP_HELD, _HEAD_TRIP_DUE.get(family)
     if clocks is None or head is None:
-        return ""
+        return "", None
     since = clocks.get(family)
     if since is not None and now - since >= headtrip.DAY_SECONDS:
         since = None
-    if not headtrip.holds_back(head, since, now):
-        return ""
-    if since is None:
-        clocks[family] = now
+    return (head.name if headtrip.holds_back(head, since, now) else ""), since
+
+
+def _held_for_trip(family: str) -> str:
+    """The due head for which what would take the gap of `family` waits now, or "".
+    The first thing held begins the clock. Blocking."""
+    now = time.time()
+    name, since = _due_head(family, now)
+    if name and since is None:
+        _HEAD_TRIP_HELD[family] = now
         _memo_upsert(headtrip.KIND_HELD, family, {}, now, now + headtrip.DAY_SECONDS)
-    return head.name
+    return name
 
 
 def _on_head_trip(names) -> bool:
     """Whether one of `names` leads its family on a class quest trip now, or would if
-    the family stays off a town errand. While the trips cannot be read, a head that
-    makes trips may be on one. Blocking."""
-    trips = _head_trips()
+    the family stays off a town errand. Blocking."""
+    return _head_goes_first(names, _held_for_trip)
+
+
+def _head_goes_first(names, waits=None) -> bool:
+    """Whether one of `names` is on a trip of its own, or is due, ready and waited for.
+    `waits` family -> the head waited for; without it nothing is held by asking. While
+    the trips cannot be read, a head that makes trips may be on one. Blocking."""
+    trips, now = _head_trips(), time.time()
     if _HEAD_TRIPS is None:
         return any(name in headtrip.WHO for name in names)
-    if any(t.name in names for t in headtrip.live(trips, time.time()).values()):
+    if any(t.name in names for t in headtrip.live(trips, now).values()):
         return True
-    return any(d.ready and d.name in names and bool(_held_for_trip(family))
+    waits = waits or (lambda family: _due_head(family, now)[0])
+    return any(d.ready and d.name in names and bool(waits(family))
                for family, d in list(_HEAD_TRIP_DUE.items()))
 
 
@@ -55419,9 +55609,13 @@ def _head_class_trips(facts, idle_members, holds) -> list:
                         need=need[trip.name], in_run=trip.family in running)
     free = {m.name for m in idle_members} | {
         n for n, why in holds.items() if why == familyclass.ON_ERRAND}
+    # The trip holds the whole family, so it waits for a member that is away on a
+    # class walk of its own (classwindow.py), and nothing waits for it meanwhile.
+    away = {read.family_of.get(t.name) for t in _class_trips_now(read.family_of)}
+    free = {n for n in free if read.family_of.get(n) not in away}
     _judge_due_heads(every, read, need, now, free, on)
     if on:
-        _start_head_trips(idle_members, read, need, now, holds)
+        _start_head_trips(idle_members, read, need, now, holds, away)
     ready = {t.name for t in headtrip.live(_HEAD_TRIPS, now).values()
              if not t.back and _family_on_quest(t, read)}
     return [dataclasses.replace(m, class_trip=True) if m.name in ready else m
@@ -55497,12 +55691,16 @@ def _judge_due_heads(every, read, need, now, free, on) -> None:
         read.raids, read.persons, free) if on else {}
 
 
-def _start_head_trips(members, read, need, now, holds) -> None:
+def _start_head_trips(members, read, need, now, holds, away) -> None:
     """Start what headtrip.start allows among the idle family `members`. `holds` says
-    why a head that is not among them is not idle."""
+    why a head that is not among them is not idle, `away` the families with a member
+    on a class quest walk."""
+    heads = _trip_heads(members, read, need)
     begun, refused = headtrip.start(
-        _trip_heads(members, read, need), _HEAD_TRIPS, now,
+        [h for h in heads if h.family not in away], _HEAD_TRIPS, now,
         {m.name: m.quests_done for m in members}, read.raids, read.persons)
+    refused.update((h.name, "waits for a family member on its class quest walk")
+                   for h in heads if h.family in away)
     for trip in begun:
         _keep_head_trip(trip)
         log.info("%s", headtrip.start_line(trip))

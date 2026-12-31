@@ -123,6 +123,28 @@ class Trips(unittest.TestCase):
         with realm(muster=frozenset({"Stranger"})):
             self.assertEqual(run([head()]), {"Zug": True})
 
+    def test_a_follower_on_its_class_walk_lets_the_head_wait(self):
+        """The head's trip holds the whole family (classwindow.py)."""
+
+        def walk(name):
+            return bridge.classwindow.Trip(
+                name, "Zug", "after a run", bridge.time.monotonic() + 600, NOW
+            )
+
+        for away, started in (
+            ({"Zork": walk("Zork")}, False),
+            ({"Stranger": walk("Stranger")}, True),
+            ({}, True),
+        ):
+            with (
+                self.subTest(sorted(away)),
+                mock.patch.object(bridge, "_CLASS_TRIPS", away),
+                mock.patch.object(bridge.classwindow, "over", return_value=False),
+                realm() as out,
+            ):
+                self.assertEqual(run([head()]), {"Zug": started})
+                self.assertEqual(bool(out.rows), started)
+
     def test_the_head_steps_only_when_its_family_is_on_quest(self):
         for job in ("town run", "dungeon:dire-maul-north"):
             with self.subTest(job), realm(jobs=job) as out:
@@ -413,6 +435,33 @@ class TheTripGoesFirst(unittest.TestCase):
             self.assertEqual(self.at(95), (False, False))
             self.assertEqual(self.at(24 * 60 - 1), (False, False))
             self.assertEqual(out.clocks, {"Zug": ({}, NOW)})
+
+    def test_asking_for_a_window_begins_no_clock(self):
+        """A follower's window (classwindow.py) stays shut for a ready head, inside
+        its minutes and no longer."""
+        with realm(source="overseer:planner") as out:
+            run([], self.ERRAND, every=[head()])
+            self.assertTrue(bridge._head_goes_first(["Zug"]))
+            self.assertEqual((out.clocks, bridge._HEAD_TRIP_HELD), ({}, {}))
+            self.assertTrue(bridge._on_head_trip(["Zug"]))
+            with mock.patch.object(bridge.time, "time", return_value=NOW + 91 * 60):
+                run([], self.ERRAND, every=[head()])
+                self.assertFalse(bridge._head_goes_first(["Zug"]))
+
+    def test_a_follower_on_its_class_walk_lets_the_errand_start(self):
+        """The head is due and not ready, so its minutes are not used up."""
+        walk = bridge.classwindow.Trip(
+            "Zork", "Zug", "after a run", bridge.time.monotonic() + 600, NOW
+        )
+        with (
+            mock.patch.object(bridge, "_CLASS_TRIPS", {"Zork": walk}),
+            mock.patch.object(bridge.classwindow, "over", return_value=False),
+            realm(source="overseer:planner") as out,
+        ):
+            run([], self.ERRAND, every=[head()])
+            self.assertFalse(bridge._on_head_trip(["Zug"]))
+            self.assertEqual(out.clocks, {})
+            self.assertEqual(bridge._HEAD_TRIP_DUE["Zug"].name, "Zug")
 
     def test_the_errand_alone_begins_the_clock_and_ends_with_it(self):
         with realm(source="overseer:planner") as out:

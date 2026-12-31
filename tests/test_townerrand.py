@@ -2079,6 +2079,25 @@ class TheAdapter(unittest.TestCase):
         self.tick()
         self.assertEqual(["Grug"], self.hearths)
 
+    def test_a_member_that_sets_off_during_the_errand_is_left_out_of_it(self):
+        # #4431: the errand goes on for the others and leaves the trip alone.
+        self.assertNotIn("Bork", self.tick().left_out)
+        self.ns["_class_trip_names"] = lambda names: {"Bork"} & set(names)
+        self.assertIn("Bork", self.tick().left_out)
+
+    def test_no_errand_starts_while_a_member_is_on_its_class_quest_trip(self):
+        # It would hearth the leader away, and the module fetches a follower that
+        # stands on another land than its leader.
+        for away in ("Grug", "Bork"):
+            with self.subTest(away=away):
+                self.ns["_TOWN_ERRANDS"].clear()
+                self.ns["_class_trip_names"] = lambda names, who=away: {who}
+                asyncio.run(self.ns["_town_errand_once"](self.fam))
+                self.assertEqual({}, self.ns["_TOWN_ERRANDS"])
+                self.assertEqual([], self.fam.aims)
+        self.ns["_class_trip_names"] = lambda names: set()
+        self.assertTrue(self.tick().active)
+
     def test_the_family_is_not_sent_to_a_hub_only_a_stone_could_reach(self):
         # wow-dev 2026-09-29: head bound in Stormwind, four members bound in
         # Ratchet, all standing in the Barrens.

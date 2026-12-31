@@ -884,6 +884,8 @@ class Member:
     reagent_entries: frozenset = frozenset()
     # The bridge read this family in individual mode between runs.
     individual_class_walk: bool = False
+    # The family's open class window (classwindow.Window, #4431), or None.
+    class_window: object = None
     # A family head on its class quest trip (headtrip.py): it makes the class step
     # of any raid seat, not only the one between two runs.
     class_trip: bool = False
