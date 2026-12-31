@@ -12,9 +12,11 @@ holds the start before `overseer_raid_seat` and `raid:moltencore` are written:
   1. All 40 planned seats are held as called from minute 0 (no new guild run,
      ask, battleground queue, ferry away, class trip, or far walk).
   2. Active dungeon runs finish undisturbed for LEAVE_RUN_SECONDS (45 min);
-     after that, seats still inside leave the way a player leaves (`leave-group`
-     alone so the exit does not break a hearth cast; the next pass hearths or
-     ferries them outside), never in combat.
+     after that, a seat its run still holds outside the instance leaves the
+     group (`leave-group`; the next pass hearths or ferries it), never in
+     combat. A seat inside is not asked: the module refuses `leave-group` in an
+     instance, and the run ends by itself. The family's own dungeon job ends
+     with the muster (off_dungeon).
   3. Off-continent seats outside an instance travel at once: `raidhearth` when
      bound on the door's continent, and `raidferry` from Kalimdor and map 530.
   4. The order starts as soon as EARLY_QUORUM (34 seats, 3 tanks, 9 healers)
@@ -36,6 +38,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import jobs
 import raidhearth
 import raidrun
 
@@ -45,7 +48,8 @@ MEMO_TTL_SECONDS = 24 * 3600
 KEYWORDS = frozenset({raidrun.MOLTEN_CORE})
 
 # Seats in an active dungeon run finish undisturbed for 45 minutes; after that,
-# non-combat seats still inside leave the party (and hearth on a later pass).
+# non-combat seats held by a run outside its instance leave the party, and a
+# family inside loses its dungeon job, so the module walks it out by the door.
 LEAVE_RUN_SECONDS = 45 * 60
 # After 90 minutes, the muster drops from EARLY_QUORUM (34/3/9) to
 # raidrun.FIRST_KILL_QUORUM (30/3/8).
@@ -302,9 +306,27 @@ def _pending_actions(
     leave_runs = tuple(
         s.name
         for s in in_a_run
-        if s.online and s.alive and not s.in_combat and s.name not in backed_l
+        if s.online
+        and s.alive
+        and not s.in_combat
+        and s.name not in backed_l
+        and s.map_id is not None
+        and int(s.map_id) in OPEN_MAPS
     )
     return hearths, leave_runs
+
+
+def off_dungeon(jobs_now: dict, in_a_run, elapsed: float) -> tuple:
+    """The family members whose dungeon job ends because the muster waits.
+
+    A person's order cancels the family's dungeon row, but the job stayed on
+    the roster, and the module opened the next run of it during the muster.
+    Outside, the job ends at once. While one of the family is inside, the run
+    has LEAVE_RUN_SECONDS to finish; after that the job ends too, and the
+    module walks the party out through the door."""
+    if set(jobs_now) & set(in_a_run or ()) and elapsed < LEAVE_RUN_SECONDS:
+        return ()
+    return tuple(name for name, job in jobs_now.items() if jobs.is_dungeon_job(job))
 
 
 def evaluate(

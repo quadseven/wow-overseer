@@ -7456,6 +7456,22 @@ def _muster_elapsed(family: str, queue_id: int) -> float:
     return elapsed
 
 
+def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float) -> None:
+    """Take the family off its dungeon job while its raid's muster waits
+    (raidmuster.off_dungeon, #4874). What fails here holds no muster back."""
+    try:
+        off = raidmuster.off_dungeon(_jobs_of(names), decision.in_a_run, elapsed)
+        for name in off:
+            _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
+    except Exception:
+        log.exception("raid muster: %s: the dungeon job could not be ended; "
+                      "the next pass tries again", campaignqueue._family(family))
+        return
+    if off:
+        log.info("raid muster: %s: the dungeon job of %s ends, the raid gathers",
+                 campaignqueue._family(family), ", ".join(off))
+
+
 def _raid_muster_wait(cur, keyword: str, family: str, names: list,
                       seats: list, queue_id: int = 0) -> str:
     """Hold a queued Molten Core order until seats muster on the door's
@@ -7503,6 +7519,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         log.info("%s", decision.log_line)
     if decision.ready:
         return ""
+    _muster_ends_dungeon(family, names, decision, elapsed)
     by_name = {s.name: s for s in muster_seats}
     for name in decision.hearths:
         _insert_hearth(name, raidmuster.SOURCE)

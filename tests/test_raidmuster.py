@@ -3,8 +3,11 @@
 Every expected value below is derived directly from the muster specification:
   - Early start: >= 34 seats, >= 3 tanks, >= 9 healers on door's continent outside an instance.
   - Fallback start at 90 min: >= 30 seats, >= 3 tanks, >= 8 healers (raidrun.FIRST_KILL_QUORUM).
-  - Run exit grace: seats in a dungeon run finish undisturbed for 45 min, then exit via
-    leave-group + hearthstone (never in combat).
+  - Run exit grace: seats in a dungeon run finish undisturbed for 45 min. After that a seat
+    held by a run but outside its instance leaves the group (never in combat); a seat inside
+    is not asked, because the module refuses leave-group there, and its run ends by itself.
+  - The family's own dungeon job ends with the muster: at once while it is outside, after
+    45 min while it is inside, when the module walks it out through the door.
   - Off-continent travel: raidhearth for EK-bound seats, raidferry from map 1 and map 530.
   - Hold: all 40 planned seats counted as called from minute 0.
 """
@@ -142,13 +145,14 @@ class MusterRunExitGrace(unittest.TestCase):
         self,
     ):
         # Source: #4874 requirement (2) — 45m grace, then leave-group + hearth, never in combat.
-        in_dm_calm = seat(
-            "CalmSeat", "healer", map_id=429, in_run=True, grouped=True, in_combat=False
+        # At the dungeon's door, held by the run: the module lets a member leave there.
+        at_door_calm = seat(
+            "CalmSeat", "healer", map_id=1, in_run=True, grouped=True, in_combat=False
         )
-        in_dm_fight = seat(
-            "FightSeat", "dps", map_id=429, in_run=True, grouped=True, in_combat=True
+        at_door_fight = seat(
+            "FightSeat", "dps", map_id=1, in_run=True, grouped=True, in_combat=True
         )
-        seats = roster(3, 7, 15, extra=[in_dm_calm, in_dm_fight])
+        seats = roster(3, 7, 15, extra=[at_door_calm, at_door_fight])
 
         at_44 = raidmuster.evaluate(
             "Grug", raidrun.MOLTEN_CORE, seats, MC_DOOR, 44 * 60.0
@@ -170,6 +174,93 @@ class MusterRunExitGrace(unittest.TestCase):
             backed_off_leave=("CalmSeat",),
         )
         self.assertEqual(backed.leave_runs, ())
+
+    def test_nobody_is_asked_to_leave_a_group_inside_an_instance(self):
+        # The module refuses leave-group inside an instance (LeaveGroupGate).
+        inside = seat("Inside", "healer", map_id=429, in_run=True, grouped=True)
+        seats = roster(3, 7, 15, extra=[inside])
+
+        late = raidmuster.evaluate(
+            "Grug", raidrun.MOLTEN_CORE, seats, MC_DOOR, 80 * 60.0
+        )
+
+        self.assertEqual(late.leave_runs, ())
+        self.assertIn("Inside", late.in_a_run)
+
+
+class MusterEndsTheFamilysDungeonJob(unittest.TestCase):
+    """The order cancels the family's dungeon row, but its job stayed, and the
+    module opened the next run of it all through the muster."""
+
+    JOBS = {"Mog": "dungeon:scholomance", "Tib": "dungeon", "Wek": "quest"}
+
+    def test_a_family_outside_comes_off_its_dungeon_job_at_once(self):
+        self.assertEqual(
+            raidmuster.off_dungeon(self.JOBS, in_a_run=("Stranger",), elapsed=0.0),
+            ("Mog", "Tib"),
+        )
+
+    def test_a_family_inside_finishes_its_run_for_45_minutes(self):
+        for elapsed, want in ((0.0, ()), (44 * 60.0, ()), (45 * 60.0, ("Mog", "Tib"))):
+            with self.subTest(elapsed=elapsed):
+                self.assertEqual(
+                    raidmuster.off_dungeon(
+                        self.JOBS, in_a_run=("Wek",), elapsed=elapsed
+                    ),
+                    want,
+                )
+
+    def test_a_raid_job_and_a_town_job_stay(self):
+        jobs_now = {"Mog": "raid:moltencore", "Tib": "town run", "Wek": ""}
+        self.assertEqual(raidmuster.off_dungeon(jobs_now, (), 90 * 60.0), ())
+
+    def _bridge_step(self, jobs_now, decision, elapsed):
+        import ast
+        import logging
+
+        import campaignqueue
+        import jobs
+
+        tree = ast.parse((ROOT / "bridge.py").read_text(encoding="utf-8"))
+        cut = [
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_muster_ends_dungeon"
+        ]
+        written = []
+        space = {
+            "raidmuster": raidmuster,
+            "campaignqueue": campaignqueue,
+            "jobs": jobs,
+            "log": logging.getLogger("test"),
+            "_jobs_of": lambda names: {n: jobs_now[n] for n in names},
+            "_insert_job": lambda name, job, source: written.append(
+                (name, job, source)
+            ),
+        }
+        exec(compile(ast.Module(cut, []), "bridge.py", "exec"), space)
+        space["_muster_ends_dungeon"]("Mog", list(jobs_now), decision, elapsed)
+        return written
+
+    def test_the_bridge_writes_the_default_job_for_those_alone(self):
+        import campaignqueue
+        import jobs
+
+        decision = raidmuster.Decision(ready=False, why="waits")
+        self.assertEqual(
+            self._bridge_step(self.JOBS, decision, 0.0),
+            [
+                ("Mog", jobs.DEFAULT, campaignqueue.SOURCE),
+                ("Tib", jobs.DEFAULT, campaignqueue.SOURCE),
+            ],
+        )
+
+    def test_the_waiting_muster_asks_for_it(self):
+        bridge = (ROOT / "bridge.py").read_text(encoding="utf-8")
+        start = bridge.index("def _raid_muster_wait(")
+        body = bridge[start : bridge.index("\ndef ", start + 1)]
+        ready = body.index("if decision.ready:")
+        self.assertGreater(body.index("_muster_ends_dungeon("), ready)
 
 
 class MusterOffContinentTravel(unittest.TestCase):
