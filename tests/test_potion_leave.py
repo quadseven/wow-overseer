@@ -171,7 +171,7 @@ class TheRows(unittest.TestCase):
 class TheRaidOrders(unittest.TestCase):
     RUN = ("active", "stratholme")
 
-    def stops(self, *rows, muster=None):
+    def stops(self, *rows, muster=None, picked=None, held=None):
         queue = [
             dict(family="Red", id=i, position=i, status=status, keyword=keyword)
             for i, (status, keyword) in enumerate(rows)
@@ -183,6 +183,8 @@ class TheRaidOrders(unittest.TestCase):
             mock.patch.object(bridge, "_fetch_queue_rows", return_value=queue),
             mock.patch.object(bridge, "_connect", lambda: FakeConn(self.asked, ten)),
             mock.patch.dict(bridge._RAID_MUSTER_HELD, muster or {}, clear=True),
+            mock.patch.object(bridge, "_raid_picked", return_value=picked or {}),
+            mock.patch.dict(bridge._RAID_STONE_HELD, held or {}, clear=True),
         ):
             return bridge._potion_leave_stops(cohort)
 
@@ -197,6 +199,21 @@ class TheRaidOrders(unittest.TestCase):
         spire = raidrun.UPPER_SPIRE
         for orders in ([("active", spire)], [self.RUN, ("queued", spire)]):
             self.assertEqual((False, frozenset({"Brug"})), self.stops(*orders))
+
+    def test_a_waiting_upper_spire_stops_the_ten_it_picked_too(self):
+        spire = raidrun.UPPER_SPIRE
+        waits = [("queued", spire)]
+        for picked, held, more in (
+            ({"Red": (spire, frozenset({"Tarn"}))}, None, {"Tarn"}),
+            (None, {"Red": {"Vex"}}, {"Vex"}),
+            ({"Red": (raidrun.MOLTEN_CORE, frozenset({"Tarn"}))}, None, set()),
+            ({"Blue": (spire, frozenset({"Tarn"}))}, {"Blue": {"Vex"}}, set()),
+        ):
+            with self.subTest(picked=picked, held=held):
+                self.assertEqual(
+                    (False, frozenset({"Brug"} | more)),
+                    self.stops(*waits, picked=picked, held=held),
+                )
 
     def test_no_raid_or_one_further_back_stops_nobody(self):
         later = (

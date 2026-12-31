@@ -54771,7 +54771,8 @@ def _potion_leave_stops(cohort=None) -> tuple:
 
     A Molten Core order that musters, runs or is the next one queued stops every
     seat. An Upper Spire order that runs or is next stops the ten it seats. The
-    ten are named when it starts, so a queued one stops the ten seated last."""
+    ten are named when it starts, so a queued one stops the ten seated last, and
+    those its waiting order picked or sent to the stone (_raid_picked)."""
     head = cohort.leader if cohort is not None else _head_now()
     family = getattr(cohort, "key", None) or _cohort_of(head) or ""
     rows = campaignqueue.pending_by_family(_fetch_queue_rows()).get(family, ())
@@ -54786,7 +54787,11 @@ def _potion_leave_stops(cohort=None) -> tuple:
         cur.execute(
             "SELECT name FROM overseer_raid_seat WHERE family = %s AND keyword = %s",
             (family, raidrun.UPPER_SPIRE))
-        return False, frozenset(str(r["name"]) for r in cur.fetchall())
+        seated = {str(r["name"]) for r in cur.fetchall()}
+    chosen_for, picked = _raid_picked().get(family, ("", frozenset()))
+    if chosen_for == raidrun.UPPER_SPIRE:
+        seated |= picked
+    return False, frozenset(seated | set(_RAID_STONE_HELD.get(family, ())))
 
 
 def _job_leveling(facts):
