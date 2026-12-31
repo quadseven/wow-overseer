@@ -1176,6 +1176,13 @@ def _act_who(lint, path, who, whos, roster=False):
             "schema",
             "must name a cast member, cast[N], or a member of a cast family",
         )
+    elif isinstance(who, str) and (_FAMILY.match(who) or _GUILD.match(who)):
+        lint.ensure(
+            who in whos,
+            path,
+            "schema",
+            "must be a selector the cast uses: the judge finds no member under another",
+        )
     else:
         lint.ensure(
             _who_ok(who),
