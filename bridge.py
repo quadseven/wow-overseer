@@ -29799,8 +29799,10 @@ class Bridge(discord.Client):
         assigned = {step.holder for step in plan.steps}
         for member in members:
             if member.online and member.alive and member.name not in assigned:
-                log.info("guild jobs: %s held: %s", member.name,
-                         guildjobs.held_reason(plan, member.name))
+                reason = guildjobs.held_reason(plan, member.name)
+                if reason.endswith(guildjobs.ON_ANOTHER_WALK):
+                    reason += _walk_holders(self, member.name)
+                log.info("guild jobs: %s held: %s", member.name, reason)
         # One line per member that did not walk for gear this pass: never silent.
         for line in plan.gear_holds:
             log.info("guild gear: %s", line)
@@ -47874,6 +47876,15 @@ def _fetch_vendor_spots(map_ids) -> tuple:
             x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""),
             near=int(guildjobs.BANKER_NEAR), enemy_group=r["enemy_group"])
         for r in rows or ())
+
+
+def _walk_holders(owner, name: str) -> str:
+    """" (raid order)": which passes hold `name` on a walk, "" when none is
+    known. The refusal itself says only that there is one (#3731)."""
+    store = getattr(owner, "_claims", None)
+    held = store.guild_held(owner) if store is not None else {}
+    labels = sorted(label for label, names in held.items() if name in names)
+    return " (%s)" % ", ".join(labels) if labels else ""
 
 
 def _with_fallback_vendors(members, recent) -> list:

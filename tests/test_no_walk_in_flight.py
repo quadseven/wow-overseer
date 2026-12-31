@@ -215,6 +215,23 @@ class TheHeldLine(unittest.TestCase):
         self.assertEqual(len(held), 1)
         self.assertIn("; not started: %s is in combat" % m.name, held[0])
 
+    def test_the_line_names_who_holds_a_member_on_another_walk(self):
+        m = self.seller()
+        result = guildjobs.JobsPlan(
+            lines={m.name: "wish"},
+            refused={m.name: "%s is already on another guild walk" % m.name},
+        )
+        for held, said in (
+            ({"raid order": {m.name}, "post walk": {"Bb"}}, "guild walk (raid order)"),
+            ({"post walk": {"Bb"}}, "guild walk"),
+        ):
+            writer = mock.Mock(spec=["_log_stranded_knights", "_claims"])
+            writer._claims.guild_held.return_value = held
+            with self.assertLogs(bridge.log, level="INFO") as out:
+                bridge.Bridge._log_guild_job_plan(writer, [m], result)
+            line = next(x for x in out.output if "%s held: " % m.name in x)
+            self.assertTrue(line.endswith(said), line)
+
 
 class TheWaitForTheLanding(unittest.TestCase):
     def wait(self, *reads):

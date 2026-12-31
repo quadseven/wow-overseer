@@ -16,6 +16,7 @@ called for a raid.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import unittest
 
@@ -384,6 +385,23 @@ def _stalled(action: str, spawn: int, age: int = 30, row_id: int = 10, **facts):
     return guildjobs.recent_from_rows([dict(row, **facts)])[0]
 
 
+def _road(spawn: int, x: float):
+    """A walk to vendor `spawn` at (x, 0) that did not arrive in its time."""
+    return guildjobs.Recent(
+        name="Jawless",
+        action=guildjobs.SEAT_SELL_ACTION,
+        age_minutes=30,
+        status="unchanged",
+        walk=True,
+        reason="did not reach the spawn in time",
+        spawn=spawn,
+        row_id=20,
+        command="walk-to-spawn creature:%d near:6 max:20000" % spawn,
+        walk_route=(0, (0.0, 0.0, 0.0), (x, 0.0, 0.0)),
+        end_age=25,
+    )
+
+
 class AnotherVendorAfterAStall(unittest.TestCase):
     """A walk that stopped short of a vendor (a cliff, a floor above) goes to
     another one next, not to the same one again (#3731)."""
@@ -424,6 +442,22 @@ class AnotherVendorAfterAStall(unittest.TestCase):
     def test_with_no_other_vendor_it_asks_as_before_and_burns_no_hearth(self):
         _, step = self.walk(_stalled(self.SEAT, 222), vendors=self.VENDORS[:1])
         self.assertEqual(step.walk.command, "walk-to-vendor any max:20000")
+
+    def test_a_vendor_whose_road_rests_is_passed_over(self):
+        """Stopped short of 222, then of 333 as well: the walk to 333 rests for
+        hours from where the seat stands, so the next one is asked."""
+        vendors = (_spot(222, 20.0, 0.0), _spot(333, 5000.0, 0.0))
+        failed = _road(333, 5000.0)
+        near = _member(vendors=(*vendors, _spot(444, 7000.0, 0.0)))
+        near = dataclasses.replace(near, z=0.0)
+        recent = (failed, _stalled(self.SEAT, 222, age=60))
+        self.assertEqual(
+            guildjobs._fallback_vendor_spot(near, recent, 20000.0).spawn, 444
+        )
+        moved = dataclasses.replace(near, x=-4000.0)
+        self.assertEqual(
+            guildjobs._fallback_vendor_spot(moved, recent, 20000.0).spawn, 333
+        )
 
     def test_after_a_sale_or_six_hours_any_vendor_will_do(self):
         sold = guildjobs.Recent("Jawless", self.SEAT, 5, status="applied", row_id=99)

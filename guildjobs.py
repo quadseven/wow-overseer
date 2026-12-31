@@ -1074,6 +1074,10 @@ class JobsPlan:
     assigned: dict = field(default_factory=dict)
 
 
+# The refusal of a member another pass has on a walk; the bridge says which.
+ON_ANOTHER_WALK = "is already on another guild walk"
+
+
 def held_reason(plan, name) -> str:
     """Why `name` got no step this pass: its class quest's hold or its plan line,
     then what refused the step that line names. plan.notes says the refusal too,
@@ -5986,13 +5990,15 @@ def _refused_vendor_spawns(name: str, recent) -> frozenset:
 
 def _fallback_vendor_spot(member: Member, recent, cap) -> Spot | None:
     """Nearest unrefused vendor spawn of `member`'s own side (or neutral) on
-    its current continent within `cap` yards, or None (#4314)."""
+    its current continent within `cap` yards, or None (#4314). A vendor whose
+    road rests after a walk that failed from here (_failed_road) is passed over:
+    the step would be held for hours, and another vendor never asked (#3731)."""
     if member.map_id is None or member.x is None or member.y is None:
         return None
     refused = _refused_vendor_spawns(member.name, recent) | _stalled_vendors(
         member.name, recent
     )
-    best, best_yards = None, None
+    open_to_it = []
     for spot in getattr(member, "vendors", ()) or ():
         if int(spot.map_id) != int(member.map_id):
             continue
@@ -6001,9 +6007,12 @@ def _fallback_vendor_spot(member: Member, recent, cap) -> Spot | None:
         if not situation.deals_with(spot.enemy_group, member.race):
             continue
         yards = math.hypot(float(member.x) - spot.x, float(member.y) - spot.y)
-        if yards <= float(cap) and (best_yards is None or yards < best_yards):
-            best, best_yards = spot, yards
-    return best
+        if yards <= float(cap):
+            open_to_it.append((yards, spot))
+    for _yards_off, spot in sorted(open_to_it, key=lambda pair: pair[0]):
+        if not _failed_road(member, (spot.command + _cap_word(cap),), recent):
+            return spot
+    return None
 
 
 def _to_vendor_spot(member: Member, action: str, step, spot: Spot, cap):
@@ -8726,7 +8735,7 @@ def _class_hold_for_member(member, owed, busy, planned, notes, recent):
     if unavailable:
         return unavailable
     if busy:
-        return "the member is already on another guild walk"
+        return "the member " + ON_ANOTHER_WALK
     if owed.blocker:
         return owed.said or owed.blocker
     return _class_hold_context(member, planned, notes, recent)
@@ -12354,14 +12363,30 @@ _FAILED_ROAD_REASONS = frozenset(
 
 
 def _failed_road_note(m, step, walks, recent) -> str:
-    """Back off a long spawn walk from the same approach after a real failure.
+    """The plan note for a road that rests (_failed_road), "" when none does."""
+    road = _failed_road(m, walks, recent)
+    if road is None:
+        return ""
+    left, why = road
+    return "%s leaves %s for %d more minute%s after a walk from nearby: %s" % (
+        m.name,
+        step.goal or "the spawn",
+        left,
+        "" if left == 1 else "s",
+        why,
+    )
+
+
+def _failed_road(m, walks, recent) -> tuple | None:
+    """(minutes left, reason): back off a long spawn walk from the same approach
+    after a real failure; None when none of `walks` rests.
 
     An arrival clears the evidence for that spawn. Nearby work, a different
     starting area, and transient refusals do not inherit a failed road's wait.
     """
     targets = {_walk_spawn_key(c) for c in walks if _far_walk_command(c)} - {None}
     if not targets or m.map_id is None or None in (m.x, m.y, m.z):
-        return ""
+        return None
     at = (m.x, m.y, m.z)
     near = guildroute.TRAINER_WALK_YARDS
     history = (
@@ -12383,15 +12408,8 @@ def _failed_road_note(m, step, walks, recent) -> str:
             continue
         map_id, origin, goal = r.walk_route
         if map_id == m.map_id and math.dist(at, origin) <= near < math.dist(at, goal):
-            left = _FAILED_ROAD_MINUTES - r.end_age
-            return "%s leaves %s for %d more minute%s after a walk from nearby: %s" % (
-                m.name,
-                step.goal or "the spawn",
-                left,
-                "" if left == 1 else "s",
-                r.reason,
-            )
-    return ""
+            return _FAILED_ROAD_MINUTES - r.end_age, r.reason
+    return None
 
 
 def job_walk_held(m, step, recent, loop=None) -> str:
@@ -16746,7 +16764,7 @@ def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     if m.flying and _leaves_the_spot(step) and not _waits_for_landing(step):
         return "%s is on a flight path" % m.name
     if m.name in busy:
-        return "%s is already on another guild walk" % m.name
+        return "%s %s" % (m.name, ON_ANOTHER_WALK)
     if started.get(m.guild, 0) >= int(per_guild):
         return "%s waits: %d guild job steps per guild per pass" % (
             m.name,
