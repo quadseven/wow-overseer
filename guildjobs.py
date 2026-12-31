@@ -15875,6 +15875,10 @@ def _evacuate_blackrock_idlers(inputs, state) -> None:
             or member.name in family_names
             or member.name in state.class_holds
             or member.name in inputs.doors
+            # Nobody can be said to stand in the mountain without a place read,
+            # and the class quest look below sums distances from it.
+            or member.x is None
+            or member.y is None
             or _class_quest_in_blackrock(member, inputs.classes)
         ):
             continue
