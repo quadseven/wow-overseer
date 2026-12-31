@@ -222,6 +222,40 @@ class TheLoopWakesForAChainRow(unittest.TestCase):
     def test_a_use_that_failed_does_not(self):
         self.assertFalse(self.run_step(step_of("use-gameobject 190584"), answers=False))
 
+    def test_a_step_of_a_head_on_its_trip_wakes_the_loop_however_it_ended(self):
+        with mock.patch.object(bridge, "_trip_travellers", lambda: {"Brug"}):
+            for answers in (True, False):
+                self.assertTrue(self.run_step(step_of("hunt 12619"), answers=answers))
+            self.assertFalse(self.run_step(step_of("2964", action="job")))
+        self.assertFalse(self.run_step(step_of("hunt 12619")))
+
+    def test_a_trips_crossing_is_followed_to_its_end(self):
+        row = guildjobs.guildcorps.Row(
+            "job", "cross-to-map map:1", "", "guildjobs:classquest-cross:Brug"
+        )
+        for on_trip, first, waits in (
+            ({"Brug"}, {"status": "verifying"}, 2),
+            ({"Brug"}, {"status": "applied"}, 1),
+            ({"Brug"}, {"status": "error", "detail": "no ship"}, 1),
+            (set(), {"status": "verifying"}, 1),
+        ):
+            loop = mock.MagicMock()
+            loop._boat_row_written = mock.AsyncMock()
+            loop._await_corps_answer = mock.AsyncMock(return_value=first)
+            with (
+                mock.patch.object(bridge, "_trip_travellers", lambda t=on_trip: t),
+                mock.patch.object(bridge, "_insert_job_walk", return_value=7),
+            ):
+                asyncio.run(
+                    bridge.Bridge._class_cross_row(loop, step_of(), row, 5000.0)
+                )
+            asked = loop._await_corps_answer.await_args_list
+            self.assertEqual(len(asked), waits, (on_trip, first))
+            if waits == 2:
+                self.assertEqual(
+                    asked[-1].args, (7, float(classquest.CROSS_OPEN_SECONDS))
+                )
+
     def test_a_job_step_does_not(self):
         self.assertFalse(self.run_step(step_of("2964", action="job")))
 

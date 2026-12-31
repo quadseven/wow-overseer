@@ -30440,6 +30440,12 @@ class Bridge(discord.Client):
                 # no slot marked (Bridge._far_wait_turn).
                 _FAR_WALKS_STARTING.discard(step.holder)
                 self._job_steps.pop(step.holder, None)
+                if (step.action == classquest.ACTION
+                        and step.holder in globals().get(
+                            "_trip_travellers", frozenset)()):
+                    # A TRIP HAS A CLOCK (#4431): its next step is asked for
+                    # soon, however this one ended, not a cycle from now.
+                    self._note_follow_up()
 
     async def _resume_job_walks_once(self) -> None:
         """Carry on the walks a restart cut (#4458), once per process.
@@ -30676,6 +30682,11 @@ class Bridge(discord.Client):
                                   or "under way"))
         if rest:
             await self._walk_on_ashore(step, row_id, rest, cap, answer)
+        elif (step.holder in globals().get("_trip_travellers", frozenset)()
+                and str(answer.get("status") or "") not in ("applied", "error")):
+            # Followed to its end, so that the step which wakes the next pass for
+            # a head on its trip ends ashore and not at sea (#4431).
+            await self._await_corps_answer(row_id, float(classquest.CROSS_OPEN_SECONDS))
 
     async def _walk_on_ashore(self, step, row_id: int, rest, cap: float,
                               answer=None) -> None:
@@ -55227,6 +55238,12 @@ def _heads_on_trip() -> dict:
     """family -> the head on a class quest trip now."""
     return {family: trip.name for family, trip
             in headtrip.live(_HEAD_TRIPS or (), time.time()).items()}
+
+
+def _trip_travellers() -> frozenset:
+    """The heads on a class quest trip now. Looked up by the methods that ask: some
+    tests load those in isolation."""
+    return frozenset(_heads_on_trip().values())
 
 
 def _trip_operator_holds(now: float) -> dict:
