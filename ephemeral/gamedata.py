@@ -35,6 +35,20 @@ INSTANCE_MAPS = {
     "Naxxramas": 533,
 }
 
+# The instance maps above that the core opens to a raid group only.
+RAID_MAPS = frozenset(
+    INSTANCE_MAPS[name]
+    for name in (
+        "Onyxia's Lair",
+        "Molten Core",
+        "Zul'Gurub",
+        "Blackwing Lair",
+        "Ruins of Ahn'Qiraj",
+        "Temple of Ahn'Qiraj",
+        "Naxxramas",
+    )
+)
+
 # Typed encounter selectors use the boss slots written by the pinned core.
 INSTANCE_ENCOUNTERS = {
     "Magmus": ("Blackrock Depths", (5,)),
