@@ -7306,7 +7306,7 @@ def _standin_guest_sales(held) -> tuple:
             frozenset({seat.in_name}),
             (here, float(at["pos_x"]), float(at["pos_y"])),
             guildjobs.GUEST_SALE_EVERY, _fetch_vendor_spots([here]),
-            bag_pressure.TOWN_RUN_FREE_SLOTS + 1))
+            bag_pressure.TOWN_RUN_FREE_SLOTS + 1, guildjobs.GUEST_SALE_RETRY))
     return tuple(out)
 
 
