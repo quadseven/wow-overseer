@@ -20,7 +20,7 @@ import json
 import pathlib
 import time
 
-from . import batchstore, decide
+from . import batchstore, decide, worldlog
 from .ghx import GhError, require_identity
 from .kube import KubeError
 
@@ -231,6 +231,13 @@ class Collector:
                 self.prune()
             except KubeError as exc:
                 self.out(f"prune skipped: {exc}")
+            try:
+                worldlog.prune(
+                    self.kube, self.clock(), self.cfg.log_keep_days,
+                    self.cfg.log_keep_mib, self.out,
+                )  # fmt: skip
+            except KubeError as exc:
+                self.out(f"log prune skipped: {exc}")
         return outcomes
 
     def _remove_due_labels(self, rec):
