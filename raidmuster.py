@@ -19,6 +19,7 @@ holds the start before `overseer_raid_seat` and `raid:moltencore` are written:
      with the muster (off_dungeon).
   3. Off-continent seats outside an instance travel at once: `raidhearth` when
      bound on the door's continent, and `raidferry` from Kalimdor and map 530.
+     A guest left inside an instance that no run holds uses its own stone too.
   4. The order starts as soon as EARLY_QUORUM (34 seats, 3 tanks, 9 healers)
      stand on the door's continent outside an instance, or after
      QUORUM_FALLBACK_SECONDS (90 min) with LATE_QUORUM (30 seats, 3 tanks, 8
@@ -84,6 +85,10 @@ class Seat:
     home_x: float | None = None
     home_y: float | None = None
     in_run: bool = False
+    # A family's run that is not over holds this seat, or that is not known.
+    # Not part of in_run: such a row can outlast its people's way out, and they
+    # count as here.
+    in_family_run: bool = False
     grouped: bool = False
     has_stone: bool = True
     hearth_ready: bool = True
@@ -168,13 +173,18 @@ def _should_hearth(
     head: str,
     family_set: set,
 ) -> bool:
-    """Whether an open-world mustering seat should cast its hearthstone now
-    using raidhearth's own distance and head-first rules."""
+    """Whether a mustering seat should cast its hearthstone now using
+    raidhearth's own distance and head-first rules. In an instance only a
+    guest that no run holds does; the module walks the family out itself."""
     if not (s.online and s.alive and not s.in_combat):
         return False
     if s.name in backed_off or not s.has_stone or not s.hearth_ready:
         return False
-    if s.map_id is None or int(s.map_id) not in OPEN_MAPS or s.in_run:
+    if s.map_id is None or s.in_run:
+        return False
+    if int(s.map_id) not in OPEN_MAPS and (
+        s.in_family_run or s.name == head or s.name in family_set
+    ):
         return False
     if s.home_map is None or int(s.home_map) != _door_map(door):
         return False

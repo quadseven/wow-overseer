@@ -8,16 +8,21 @@ Every expected value below is derived directly from the muster specification:
     is not asked, because the module refuses leave-group there, and its run ends by itself.
   - The family's own dungeon job ends with the muster: at once while it is outside, after
     45 min while it is inside, when the module walks it out through the door.
+  - Left inside: a guest in an instance that no run holds, a guild's or a family's, uses its
+    own hearthstone at once; when the runs cannot be read, nobody inside does.
   - Off-continent travel: raidhearth for EK-bound seats, raidferry from map 1 and map 530.
   - Hold: all 40 planned seats counted as called from minute 0.
 """
 
 from pathlib import Path
+import re
 import unittest
+from unittest import mock
 
 import raidferry
 import raidmuster
 import raidrun
+from test_guildsocial_bridge import bridge
 
 ROOT = Path(__file__).resolve().parent.parent
 MC_DOOR = {"map": 0, "x": -7510.87, "y": -1035.87}
@@ -40,6 +45,7 @@ def seat(
     grouped=False,
     has_stone=True,
     hearth_ready=True,
+    in_family_run=False,
 ):
     return raidmuster.Seat(
         name=name,
@@ -54,6 +60,7 @@ def seat(
         home_x=home_x,
         home_y=home_y,
         in_run=in_run,
+        in_family_run=in_family_run,
         grouped=grouped,
         has_stone=has_stone,
         hearth_ready=hearth_ready,
@@ -70,6 +77,210 @@ def roster(here_tanks=3, here_healers=9, here_dps=22, extra=()):
         out.append(seat(f"Dps{i}", "dps"))
     out.extend(extra)
     return out
+
+
+class Realm:
+    """The realm's answers by statement. A snapshot row holds only the columns
+    its statement names, so a fact that is not asked for is missing here too."""
+
+    def __init__(self, seats, stones=None, cooldowns=None, hearthed=()):
+        self.seats = seats
+        self.stones = set(seats) if stones is None else stones
+        self.cooldowns = cooldowns or {}
+        self.hearthed = hearthed
+        self.fails = ()
+        self.rows = []
+        self.lastrowid = 1
+        self.runs = ""
+        self.memos = {}
+        self.sent = []
+
+    def __call__(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, args=None):
+        for table in self.fails:
+            if table in sql:
+                raise bridge.pymysql.err.OperationalError(2013, "gone")
+        self.rows = self._answer(sql, args)
+
+    def _answer(self, sql, args):
+        if sql.startswith("INSERT INTO overseer_bridge_memo"):
+            kind, subject, value, since, _expires = args
+            self.memos[kind, subject] = (value, since)
+            return []
+        if sql.startswith("INSERT INTO overseer_command"):
+            self.sent.append((args[0], args[1]))
+            return []
+        if "FROM overseer_bridge_memo WHERE kind" in sql:
+            return [
+                {"subject": subject, "value": value, "since": since}
+                for (kind, subject), (value, since) in self.memos.items()
+                if kind == args[0]
+            ]
+        if "FROM overseer_guild_run" in sql:
+            return [{"members": self.runs}]
+        if "AS home_map" in sql:
+            ends = {"pos_z": 1.0, "home_map": 0, "home_x": -7500.0}
+            return [{**self.seats[args[0]], **ends, "home_y": -1000.0, "home_z": 1.0}]
+        if "character_inventory" in sql:
+            return [{"name": n, "stones": 1} for n in self.stones]
+        if "character_spell_cooldown" in sql:
+            return [
+                {"name": n, "ends_at": 100 + left, "read_at": 100}
+                for n, left in self.cooldowns.items()
+            ]
+        if "character_homebind" in sql:
+            home = {"map_id": 0, "zone_id": 1, "x": -7500.0, "y": -1000.0, "z": 1.0}
+            return [{"name": n, **home} for n in self.seats]
+        if "FROM overseer_snapshot s" in sql:
+            return [
+                {"name": n, "health": at["health"], "has_corpse": at.get("corpse", 0)}
+                for n, at in self.seats.items()
+            ]
+        if "FROM overseer_snapshot" in sql:
+            columns = re.match(r"SELECT (.*?) FROM", sql).group(1).split(", ")
+            return [
+                {c: {"name": n, **at}[c] for c in columns}
+                for n, at in self.seats.items()
+                if n in args and ("in_combat <> 0" not in sql or at["in_combat"])
+            ]
+        if "kind = 'hearth'" in sql and "DISTINCT" in sql:
+            return [{"target_name": n} for n in self.hearthed]
+        if "`lead` FROM overseer_roster" in sql:
+            return [{"name": "Mog", "lead": 1}, {"name": "Tib", "lead": 0}]
+        return []
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+def standing(map_id=0, **facts):
+    at = {"map_id": map_id, "pos_x": -7500.0, "pos_y": -1000.0, "health": 3000}
+    return {**at, "in_combat": 0, "group_leader": 0, **facts}
+
+
+class MusterReadsItsSeats(unittest.TestCase):
+    """The reader asked its reads for things they do not have, so the muster
+    read no seat at all and only its 90 minutes let an order start."""
+
+    def _seat(self, at=None, **answers):
+        realm = Realm({"Guest": at or standing(229, group_leader=7)}, **answers)
+        with mock.patch.object(bridge, "_connect", realm):
+            (one,) = bridge._raid_muster_seats([(0, 0, "Guest", 0, "healer")], [])
+        return one
+
+    def test_a_seat_in_the_world_is_read(self):
+        one = self._seat()
+        self.assertEqual(
+            (one.name, one.role, one.online, one.alive, one.in_combat, one.grouped),
+            ("Guest", "healer", True, True, False, True),
+        )
+        self.assertEqual((one.map_id, one.home_map), (229, 0))
+        self.assertTrue(one.has_stone and one.hearth_ready)
+
+    def test_fight_death_and_a_ghost_are_read(self):
+        self.assertTrue(self._seat(standing(in_combat=1)).in_combat)
+        self.assertFalse(self._seat(standing(health=0)).alive)
+        self.assertFalse(self._seat(standing(health=1, corpse=1)).alive)
+
+    def test_a_stone_on_cooldown_or_just_used_is_not_ready(self):
+        self.assertFalse(self._seat(cooldowns={"Guest": 90}).hearth_ready)
+        self.assertFalse(self._seat(hearthed=("Guest",)).hearth_ready)
+
+    def test_a_seat_without_a_stone_has_none(self):
+        self.assertFalse(self._seat(stones=set()).has_stone)
+
+    def test_what_was_not_read_is_no_stone_to_use(self):
+        realm = Realm({"Guest": standing(229)})
+        for table, fact in (
+            ("character_inventory", "has_stone"),
+            ("character_spell_cooldown", "hearth_ready"),
+        ):
+            realm.fails = (table,)
+            with (
+                self.subTest(table),
+                mock.patch.object(bridge, "_connect", realm),
+            ):
+                (one,) = bridge._raid_muster_seats([(0, 0, "Guest", 0, "dps")], [])
+                self.assertFalse(getattr(one, fact))
+
+    def _pass(self, realm, minute=0):
+        """One whole muster pass, `minute` minutes after the order: every read
+        and every row goes through the realm's statements."""
+        picked = [("Mog", "moltencore", n, 0, r) for n, r in self._roles(realm.seats)]
+        realm.sent = []
+        with (
+            mock.patch.object(bridge, "_connect", realm),
+            mock.patch.object(bridge.time, "time", return_value=1e9 + 60 * minute),
+            mock.patch.object(bridge.log, "exception") as failed,
+            mock.patch.dict(bridge._RAID_MUSTER_HELD, clear=True),
+            mock.patch.dict(bridge._RAID_MUSTER_SALES, clear=True),
+            mock.patch.dict(bridge._RAID_MUSTER_WAIT, clear=True),
+        ):
+            why = bridge._raid_muster_wait(
+                realm, raidrun.MOLTEN_CORE, "Mog", ["Mog", "Tib"], picked, queue_id=7
+            )
+            failed.assert_not_called()
+            self.assertEqual(bridge._RAID_MUSTER_HELD["Mog"], set(realm.seats))
+        return why, realm.sent
+
+    @staticmethod
+    def _roles(seats):
+        for n in seats:
+            role = {"T": "tank", "H": "healer"}.get(n[0], "dps")
+            yield n, role
+
+    def _forty(self, healers=9, **others):
+        names = ["Mog", "Tib", "T1", "T2", "T3"]
+        names += [f"H{i}" for i in range(healers)] + [f"D{i}" for i in range(20)]
+        return {n: standing() for n in names} | others
+
+    def test_a_whole_pass_counts_the_seats_and_lets_a_full_raid_start(self):
+        self.assertEqual(self._pass(Realm(self._forty())), ("", []))
+
+    def test_a_whole_pass_sends_the_guest_left_inside_home(self):
+        # In a finder group whose head is outside, and no run is open.
+        realm = Realm(self._forty(healers=8, Guest=standing(229, group_leader=7)))
+        why, sent = self._pass(realm)
+        self.assertIn("33/34 ready", why)
+        self.assertEqual(sent, [("Guest", "use")])
+
+    def test_the_clock_goes_on_from_pass_to_pass(self):
+        # Runner stands at its dungeon's door, held by the run that goes on.
+        seats = self._forty(healers=8, Runner=standing(1, group_leader=7))
+        realm = Realm(seats, stones=set())
+        realm.runs = "Runner:healer:priest:60"
+        self.assertEqual(self._pass(realm, minute=0)[1], [])
+        why, sent = self._pass(realm, minute=50)
+        self.assertIn("33/34 ready", why)
+        self.assertEqual(sent, [("Runner", "leave-group")])
+        # 33 seats, 3 tanks and 8 healers are enough after 90 minutes.
+        self.assertEqual(self._pass(realm, minute=91), ("", []))
+
+    def test_a_clock_that_was_not_read_is_not_started_anew(self):
+        realm = Realm(self._forty(healers=8))
+        self._pass(realm)
+        kept = dict(realm.memos)
+        realm.fails = ("SELECT subject, value, since",)
+        with (
+            mock.patch.object(bridge, "_connect", realm),
+            self.assertRaises(bridge.pymysql.err.MySQLError),
+        ):
+            bridge._muster_elapsed("Mog", 7)
+        self.assertEqual(realm.memos, kept)
 
 
 class MusterQuorumAndTiming(unittest.TestCase):
@@ -322,6 +533,91 @@ class MusterOffContinentTravel(unittest.TestCase):
         self.assertIn("Clobba", dec.hearths)
         self.assertIn("Cowpoke", dec.hearths)
         self.assertNotIn("Cronk", dec.hearths)
+
+
+class MusterFetchesWhoWasLeftInside(unittest.TestCase):
+    """A guest left at the exit of a finished run stood in no run row and on no
+    open map, so nothing sent it home, and the group it was still in could not
+    become the raid's."""
+
+    FAMILY = {"head": "Mog", "family_members": {"Tib"}}
+
+    def _hearths(self, guest, *family, elapsed=0.0, **more):
+        seats = roster(3, 6, 15, extra=[guest, *(family or (seat("Mog"), seat("Tib")))])
+        return raidmuster.evaluate(
+            "Mog",
+            raidrun.MOLTEN_CORE,
+            seats,
+            MC_DOOR,
+            elapsed,
+            **{**self.FAMILY, **more},
+        ).hearths
+
+    def _guest(self, **facts):
+        return seat("Guest", "healer", **{"map_id": 229, "grouped": True, **facts})
+
+    def test_a_seat_inside_that_no_run_holds_uses_its_stone_at_once(self):
+        self.assertEqual(self._hearths(self._guest()), ("Guest",))
+
+    def test_a_seat_whose_run_goes_on_is_left_in_it(self):
+        for elapsed in (0.0, 80 * 60.0):
+            with self.subTest(elapsed=elapsed):
+                self.assertEqual(
+                    self._hearths(self._guest(in_run=True), elapsed=elapsed), ()
+                )
+
+    def test_a_guest_in_a_familys_open_run_is_left_in_it(self):
+        # Any family's: its run has no guild run row.
+        for elapsed in (0.0, 80 * 60.0):
+            with self.subTest(elapsed=elapsed):
+                self.assertEqual(
+                    self._hearths(self._guest(in_family_run=True), elapsed=elapsed),
+                    (),
+                )
+
+    def test_a_familys_open_run_does_not_cost_a_seat_outside_its_place(self):
+        out = seat("Guest", "healer", in_family_run=True)
+        waits = raidmuster.evaluate(
+            "Mog", raidrun.MOLTEN_CORE, roster(3, 6, 15, extra=[out]), MC_DOOR, 0.0
+        )
+        self.assertIn("Guest", waits.here)
+
+    def test_the_bridge_reads_everybody_in_a_run_that_is_not_over(self):
+        realm = Realm({})
+        realm._answer = lambda sql, _args: (
+            [{"members": "Mog,Tib, Guest"}, {"members": None}]
+            if "overseer_dungeon_run WHERE state <> 'ended'" in sql
+            else []
+        )
+        with mock.patch.object(bridge, "_connect", realm):
+            self.assertEqual(bridge._open_family_run_names(), {"Mog", "Tib", "Guest"})
+
+    def test_nobody_inside_is_sent_home_when_the_runs_are_not_read(self):
+        realm = Realm({"Guest": standing(229)})
+        for fails, held in (((), False), (("overseer_dungeon_run",), True)):
+            realm.fails = fails
+            with (
+                self.subTest(fails=fails),
+                mock.patch.object(bridge, "_connect", realm),
+            ):
+                (one,) = bridge._raid_muster_seats([(0, 0, "Guest", 0, "dps")], [])
+                self.assertEqual(one.in_family_run, held)
+
+    def test_the_family_itself_is_never_called_out_of_its_dungeon(self):
+        inside = (seat("Mog", map_id=229), seat("Tib", map_id=229))
+        self.assertEqual(self._hearths(seat("Other"), *inside), ())
+
+    def test_the_stones_own_rules_hold_inside_too(self):
+        for facts in (
+            {"in_combat": True},
+            {"alive": False},
+            {"has_stone": False},
+            {"hearth_ready": False},
+            {"home_map": 1},
+        ):
+            with self.subTest(facts):
+                self.assertEqual(self._hearths(self._guest(**facts)), ())
+        self.assertEqual(self._hearths(self._guest(), backed_off_hearth=("Guest",)), ())
 
 
 class RaidFerryMap530Support(unittest.TestCase):
