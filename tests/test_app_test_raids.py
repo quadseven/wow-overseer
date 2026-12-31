@@ -81,6 +81,25 @@ class TestRaidsPage(unittest.TestCase):
         for title in ("Tanks", "Healers", "Damage", "Duty not recorded"):
             self.assertRegex(out, title + r' <span class="tr-num">1<')
 
+    def test_the_boss_that_wiped_the_raid_stands_in_the_list(self):
+        for bosses in ([], None, raid()["bosses"]):
+            out = render([raid(bosses=bosses)])["s"]
+            rows = re.findall(r'<li class="tr-boss".*?</li>', out, re.S)
+            self.assertIn("Gehennas", rows[-1])
+            self.assertIn("not defeated", rows[-1])
+            self.assertIn("30 min in; 3 deaths", rows[-1])
+            # It is no kill: the count of the defeated stays the record's own.
+            self.assertEqual(len(bosses or ()), out.count(">defeated<"))
+        for end in (
+            None,
+            dict(raid()["end"], boss=None),
+            dict(raid()["end"], kind="time"),
+        ):
+            self.assertNotIn("not defeated", render([raid(end=end)])["s"])
+
+    def test_the_times_say_whose_clock_they_are(self):
+        self.assertIn("Times are in your own time zone.", render([raid()])["s"])
+
     def test_what_is_missing_says_not_recorded(self):
         gone = dict.fromkeys(
             ("guild", "place", "started_at", "members", "bosses", "deaths", "end")
