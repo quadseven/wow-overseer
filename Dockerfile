@@ -53,7 +53,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      item_plan.py itemplan.py itemplan_shadow.py itemplan_data.py itemplan_reads.py itemplan_vendor.py itemplan_disenchant.py itemplan_route.py enchantfor.py fireoutfit.py firegift.py \
      jev.py jev_items.py jev_choices.py jev_recovery.py jev_activity.py jev_keep.py jev_openai.py jevview.py \
      lootcouncil.py statweights.py \
-     bank.py bankportal.py bankpolicy.py boundgear.py guildledger.py setswap.py bankforecast.py housedemand.py \
+     bank.py bankportal.py bankpolicy.py boundgear.py cardsale.py guildledger.py setswap.py bankforecast.py housedemand.py \
      mailrun.py mountbuy.py holdings.py hunterpet.py \
      realm.py realmread.py basepath.py appbuild.py deployinfo.py fixproof.py fixpass.py passrecord.py realmmaint.py watchwall.py nowstatus.py realmnav.py classic.py \
      needs.py partystatus.py partyvoice.py lootcard.py lootstory.py epicjourney.py towntrip.py \

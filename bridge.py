@@ -91,6 +91,7 @@ import hydraxian
 import boatqueue
 import bonds
 import boundgear
+import cardsale
 import campaignhandoff
 import campaignplan
 import campaignqueue
@@ -50216,17 +50217,60 @@ def _is_seat_lockbox_sell(holder: str, row: dict) -> bool:
             return False
         if holder in _cached_enabled_roster_names(cache):
             return False
-    if cache is not None and holder in cache.get("seat_lockbox_under_floor", {}):
-        return cache["seat_lockbox_under_floor"][holder]
+    return _seat_under_bag_floor(holder, cache, "seat lockbox")
+
+
+def _seat_under_bag_floor(holder: str, cache, what: str) -> bool:
+    """Whether `holder` has fewer than BAG_FLOOR free slots, read once per plan;
+    False when it could not be read (#3731)."""
+    if cache is not None and holder in cache.get("seat_under_floor", {}):
+        return cache["seat_under_floor"][holder]
     try:
         free_map = _fetch_free_slots([holder])
         under_floor = holder in free_map and int(free_map[holder]) < itemplan.BAG_FLOOR
     except (pymysql.err.MySQLError, OSError, KeyError, TypeError, ValueError):
-        log.warning("loot policy: could not read free slots for seat lockbox %s", holder)
+        log.warning("loot policy: could not read free slots for %s %s", what, holder)
         return False
     if cache is not None:
-        cache.setdefault("seat_lockbox_under_floor", {})[holder] = under_floor
+        cache.setdefault("seat_under_floor", {})[holder] = under_floor
     return under_floor
+
+
+def _guild_card_stock(holder: str, cache) -> "cardsale.Stock | None":
+    """The Darkmoon cards of `holder`'s guild, read once per guild and plan, or
+    None when they could not be read (#3731)."""
+    try:
+        guild_id = _guild_id_for_holder(holder, cache)
+        if guild_id is None:
+            return None
+        if cache is not None and guild_id in cache.get("guild_cards", {}):
+            return cache["guild_cards"][guild_id]
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(cardsale.GUILD_CARDS_SQL,
+                        (guild_id, *cardsale.CARD_NAMES,
+                         guild_id, *cardsale.CARD_NAMES))
+            stock = cardsale.stock_from_rows(
+                cur.fetchall(), _ALL_SEAT_NAMES | _ALL_HEAD_NAMES)
+    except (pymysql.err.MySQLError, OSError):
+        log.warning("loot policy: could not read the guild's cards for %s", holder)
+        return None
+    if cache is not None:
+        cache.setdefault("guild_cards", {})[guild_id] = stock
+    return stock
+
+
+def _is_seat_card_sell(holder: str, row: dict) -> bool:
+    """Raid-seat Darkmoon card vendor exit judge for `lootpolicy.decide`
+    (#3731): a seat outside overseer_roster, under BAG_FLOOR, and a card its
+    guild has to spare (`cardsale.spare`)."""
+    if holder not in _ALL_SEAT_NAMES:
+        return False
+    cache = _plan_cache()
+    if holder in _cached_enabled_roster_names(cache):
+        return False
+    if not _seat_under_bag_floor(holder, cache, "seat card"):
+        return False
+    return cardsale.spare(str(row.get("name") or ""), _guild_card_stock(holder, cache))
 
 
 _DESTROY_STARTER_CAPABILITY_SQL = (
@@ -50385,6 +50429,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     reserve_judge = globals().get("_is_guild_reserve_surplus")
     lockbox_judge = globals().get("_is_seat_lockbox_sell")
     mana_rune_judge = globals().get("_is_mana_rune_sell")
+    card_judge = globals().get("_is_seat_card_sell")
     house_state_fn = globals().get("_house_state_for_family")
     house_closed = False
     if (
@@ -50414,6 +50459,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         guild_reserve_surplus=(lambda item: reserve_judge(holder, item)) if reserve_judge else None,
         seat_lockbox_sell=(lambda item: lockbox_judge(holder, item)) if lockbox_judge else None,
         mana_rune_sell=(lambda item: mana_rune_judge(holder, item)) if mana_rune_judge else None,
+        seat_card_sell=(lambda item: card_judge(holder, item)) if card_judge else None,
     )
     # Once per decision outside a plan. Inside a plan one piece is judged up
     # to three times, and the line is once per piece. A guild that was read
