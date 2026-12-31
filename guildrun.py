@@ -1060,11 +1060,7 @@ def _seats_tank(member: Member) -> bool:
 
 
 def _seats_healer(member: Member) -> bool:
-    return (
-        member.plays(HEALER)
-        and covered(member)
-        and member.class_id not in NO_HEALER_CLASSES
-    )
+    return may_heal(member) and covered(member)
 
 
 def _runnable_by_guild(rows, already_held, seats) -> dict:
@@ -1088,18 +1084,46 @@ def _runnable_by_guild(rows, already_held, seats) -> dict:
     return by_guild
 
 
-def one_of_each_goes(held, rows, taken=(), room=None) -> frozenset:
-    """`held` less the one tank and the one healer a guild cannot do without.
+# HOW MANY OF A GUILD THE SALE HOLD LEAVES FREE FOR EACH SCARCE SEAT (#3731).
+# Nearly every ask that found no group found no healer, and a guild asks for
+# several doors at a time, so one free healer is not enough: three.
+SELL_HOLD_TANKS_FREE = 1
+SELL_HOLD_HEALERS_FREE = 3
 
-    A guild whose every free tank, or every free healer, is held to sell forms
-    no group at all. The one of them with the most free slots (`room`, name ->
-    slots) goes in as it is. `taken` are the members no run could have anyway."""
+
+def _let_go(held: set, free: set, floor: int, first) -> None:
+    """Take names out of `held`, by `first`, until `floor` of `free` are out."""
+    short = floor - len(free - held)
+    if short > 0:
+        held.difference_update(sorted(free & held, key=first)[:short])
+
+
+def enough_go(held, rows, taken=(), room=None, fresh=(), promised=()) -> frozenset:
+    """`held` less the tanks and healers a guild cannot do without.
+
+    A guild whose free healers are held to sell forms no group. Of those held,
+    the ones with the most free slots (`room`, name -> slots) go in as they are,
+    until SELL_HOLD_TANKS_FREE and SELL_HOLD_HEALERS_FREE are free. `taken` are
+    the members any other hold keeps out of a run: they are not free.
+
+    `fresh` are those just out of a run, who sell before the next one: of them
+    only the last tank and the last healer goes. `promised` are the members of an
+    open ask: a healer among them, not fresh, keeps the word given, or the ask
+    would lose its healer when another one comes free."""
     held = set(held or ())
+    fresh = held & set(fresh or ())
+    promised = set(promised or ())
     room = room or {}
-    for seats in (_seats_tank, _seats_healer):
-        for free in _runnable_by_guild(rows, taken, seats).values():
-            if free and free <= held:
-                held.discard(min(free, key=lambda n: (-int(room.get(n) or 0), n)))
+
+    def first(name):
+        return -int(room.get(name) or 0), name
+
+    for free in _runnable_by_guild(rows, taken, _seats_tank).values():
+        _let_go(held, free, SELL_HOLD_TANKS_FREE, first)
+    for free in _runnable_by_guild(rows, taken, _seats_healer).values():
+        held -= (free & promised) - fresh
+        _let_go(held, free - (fresh & held), SELL_HOLD_HEALERS_FREE, first)
+        _let_go(held, free, 1, first)
     return frozenset(held)
 
 
