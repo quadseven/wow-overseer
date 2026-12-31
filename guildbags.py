@@ -252,6 +252,18 @@ def _worn_soon(bags) -> tuple:
     return sizes, left
 
 
+def unwanted(names, containers) -> set:
+    """The guids of the spare bags that none of `names`, the raid seats of one
+    guild, would wear: too small to be handed on, so they may be sold (#3731).
+    Empty while one of them was not read."""
+    read = {b.name: _worn_soon(b) for b in containers if b.name in set(names)}
+    if not read or set(names) - set(read):
+        return set()
+    smallest = min(min(sizes, default=0) for sizes, _ in read.values())
+    wanted_from = smallest + (bag_market.MIN_UPGRADE_GAIN if smallest else 1)
+    return {b.guid for _, left in read.values() for b in left if b.slots < wanted_from}
+
+
 def handovers(members, containers, in_post, busy, recent, cap) -> dict:
     """giver -> the walk on which it posts its spare bags to raid seats (#3731).
 

@@ -65,6 +65,14 @@ def bank_enabled(environ=None) -> bool:
     return raw not in ("off", "0", "false", "no")
 
 
+def seats_now(guild: str) -> frozenset:
+    """The approved seats of a guild outside its family's first group, by the
+    approved name alone."""
+    return frozenset(
+        s.name for group in raidteams.GROUPS.get(guild, ())[1:] for s in group
+    )
+
+
 def seat_names(guild: str) -> frozenset:
     """The approved seats of a guild outside its family's first group: both the
     approved name and the name held until the rename."""
