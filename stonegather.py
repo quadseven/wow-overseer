@@ -58,6 +58,12 @@ WALK_REST_SECONDS = 1800.0
 # briefly (>60s so no seat is asked twice in one minute) instead of burning
 # nearby seats for 30 minutes on a transient flight path or far-walk cap (#2571).
 WALK_REFUSAL_REST_SECONDS = 120.0
+# A walk that ended on the road but brought the seat this much nearer the stone
+# takes no turn away (#2571): the seat goes on, and nobody farther off is sent.
+WALK_NEARER_YARDS = 100.0
+# Such a seat keeps its turn this long after the walk while it cannot go on at
+# once, as in a fight.
+TURN_KEPT_SECONDS = 300.0
 # While a raid order is under way, a seat rests less between two walks to the
 # stone and is asked at most MAX_REGATHER_WALKS times per order (#2571).
 REGATHER_REST_SECONDS = 300.0
@@ -166,6 +172,13 @@ class Walk:
     open: bool
     busy: bool = False
     retryable_refusal: bool = False
+    nearer: float = 0.0  # the yards it brought the seat nearer the stone
+    ended: float = 0.0  # seconds since its row last changed
+
+    @property
+    def came_nearer(self) -> bool:
+        """It ended on the road and still brought the seat a good way on."""
+        return not self.open and self.nearer >= WALK_NEARER_YARDS
 
     @property
     def no_try(self) -> bool:
@@ -310,17 +323,32 @@ def walk_refused_retryable(status, result) -> bool:
     """
     if str(status or "").strip().lower() not in ("error", "refused", "unchanged"):
         return False
-    if isinstance(result, dict):
-        body = result
-    elif isinstance(result, (str, bytes, bytearray)) and result:
-        try:
-            parsed = json.loads(result)
-        except (ValueError, TypeError):
-            return False
-        body = parsed if isinstance(parsed, dict) else {}
-    else:
-        return False
+    body = _result_body(result)
     return body.get("outcome") == "refused" and body.get("retryable") is True
+
+
+def walk_nearer(status, result) -> float:
+    """The yards a walk that ended on the road brought its seat nearer the stone."""
+    if str(status or "").strip().lower() not in ("error", "unchanged"):
+        return 0.0
+    body = _result_body(result)
+    if body.get("outcome") == "refused":
+        return 0.0
+    try:
+        won = float(body["start_yards"]) - float(body["yards_now"])
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    return max(0.0, won)
+
+
+def _result_body(result) -> dict:
+    """A row's result as a dict, {} when it cannot be read."""
+    if isinstance(result, (str, bytes, bytearray)) and result:
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return {}
+    return result if isinstance(result, dict) else {}
 
 
 def raid_group(seats) -> int:
@@ -341,22 +369,34 @@ def _may_walk(seat: Seat, stone, walks: dict) -> bool:
         if walk is not None and walk.retryable_refusal
         else WALK_REST_SECONDS
     )
-    rested = walk is None or (not walk.open and walk.age >= rest)
+    rested = walk is None or walk.came_nearer or (not walk.open and walk.age >= rest)
+    return _can_click(seat, stone) and not seat.flying and not seat.in_combat and rested
+
+
+def _can_click(seat: Seat, stone) -> bool:
+    """A free, living seat on the stone's continent."""
     free = not (seat.head or seat.family or seat.busy or seat.group)
+    return free and seat.alive and yards(seat, stone) < math.inf
+
+
+def _keeps_turn(seat: Seat, stone, walks: dict) -> bool:
+    """Whether a seat that came nearer only waits to walk on, as in a fight."""
+    walk = walks.get(seat.name)
     return (
-        free
-        and seat.alive
-        and not seat.flying
-        and not seat.in_combat
-        and rested
-        and yards(seat, stone) < math.inf
+        walk is not None
+        and walk.came_nearer
+        and walk.ended < TURN_KEPT_SECONDS
+        and _can_click(seat, stone)
+        and not _may_walk(seat, stone, walks)
     )
 
 
 def gave_up(walk: Walk) -> bool:
     """Whether a seat's last walk to the stone ended on the road, not in a
-    refusal before its first step, and the seat still rests from it."""
-    return not (walk.open or walk.no_try) and walk.age < WALK_REST_SECONDS
+    refusal before its first step, and the seat still rests from it. A walk that
+    brought it a good way nearer takes no rest."""
+    short = not (walk.open or walk.no_try or walk.came_nearer)
+    return short and walk.age < WALK_REST_SECONDS
 
 
 def _refused_lately(seats, walks: dict) -> bool:
@@ -373,7 +413,9 @@ def pair(
     `walks` is name -> Walk, the last walk to the stone asked of each seat;
     `waited` is how long the order has waited for the pair, `limit` the longest
     it does (pair_wait). After a refusal before the first step SPARE_WALKERS
-    more are asked than are missing.
+    more are asked than are missing. A seat whose last walk brought it
+    WALK_NEARER_YARDS nearer goes on without a rest, and its turn is kept for
+    TURN_KEPT_SECONDS while a fight holds it up.
     """
     there = clickers(seats, stone)
     if len(there) >= 2:
@@ -387,8 +429,10 @@ def pair(
         for s in seats
         if s.name not in there
         and s.name in walks
-        and walks[s.name].open
-        and walks[s.name].age < WALK_SECONDS
+        and (
+            (walks[s.name].open and walks[s.name].age < WALK_SECONDS)
+            or _keeps_turn(s, stone, walks)
+        )
     ]
     want = 2 - len(there) - len(coming)
     if want > 0 and _refused_lately(seats, walks):
