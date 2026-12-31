@@ -104,6 +104,7 @@ import recap
 import runreport
 import realm
 import realmread
+import restartnotice
 import restsupply
 import runtimeline
 import stream
@@ -8152,6 +8153,38 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, "application/json",
                    json.dumps(clientstate.describe(record, now)).encode())
 
+    def _restart_notice_post(self) -> None:
+        """POST /api/restart-notice {"reason", "from", "until"} - a planned
+        restart, announced in the overseer channel before its window (#2366).
+
+        The roll automation calls this before a site-affecting restart. The
+        caller check is the site's own machine-entry check (_read_json_body:
+        application/json only, bounded, on a deadline); no secret of its own.
+        The times are ISO 8601 with a zone and the reason is one of
+        restartnotice.REASONS, so the announcement's words are never the
+        caller's. One memo row per window (INSERT IGNORE): the same window
+        sent twice keeps its posted flag, and the bridge says it once.
+        """
+        body = self._read_json_body()
+        if body is None:
+            return
+        notice, why = restartnotice.parse(body, time.time())
+        if notice is None:
+            self._send(400, "application/json", json.dumps({"error": why}).encode())
+            return
+        try:
+            with _connect() as conn, conn.cursor() as cur:
+                cur.execute(restartnotice.INSERT_SQL,
+                            (restartnotice.KIND, restartnotice.subject(notice),
+                             json.dumps(restartnotice.value(notice)),
+                             time.time(), restartnotice.expires(notice)))
+        except pymysql.err.MySQLError:
+            log.exception("restart notice: the window could not be stored")
+            self._send(503, "application/json", b'{"error": "world unreachable"}')
+            return
+        self._send(200, "application/json", json.dumps(
+            {"ok": True, "line": restartnotice.line(notice)}).encode())
+
     @_get_route("party status query failed")
     def _party_status(_query: dict, _ctx) -> tuple[int, dict]:
         """GET /api/party-status - one line the in-game addon can render.
@@ -9049,6 +9082,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/spectate": _spectate_post,
         "/api/frame": _frame_post,
         "/api/streamclient": _clientstate_post,
+        "/api/restart-notice": _restart_notice_post,
         # The cutter routes need the shared CUTTER_TOKEN as a bearer header
         # (_cutter_refused); with it unset they refuse.
         "/api/clips/claim": _clips_claim,

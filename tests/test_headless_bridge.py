@@ -244,9 +244,12 @@ class TheChatRelayIsTheOnlyThingLeftOut(unittest.TestCase):
 
     def test_only_the_relay_and_the_run_reports_are_discord_only(self):
         """The run report pass (mod-overseer#152) only posts to Discord, so
-        headless it too could only warn that its channel is invisible."""
+        headless it too could only warn that its channel is invisible. The
+        restart notice pass (#2366) is the same shape: its whole job is one
+        channel line, and headless it would mark a window posted without
+        saying it, stealing the announcement from the gateway process."""
         self.assertEqual(
-            ["_relay_chat", "_run_report_loop"],
+            ["_relay_chat", "_run_report_loop", "_restart_notice_loop"],
             [name for name, headless in _registry() if not headless],
         )
 

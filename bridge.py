@@ -254,6 +254,7 @@ import readtimeout
 import recruit
 import realmread
 import relay
+import restartnotice
 import runreport
 import retire
 import retrygate
@@ -13836,6 +13837,7 @@ PASSES = (
     _Pass("_supervise_goals"),
     _Pass("_relay_chat", headless=False),
     _Pass("_run_report_loop", headless=False),
+    _Pass("_restart_notice_loop", headless=False),
     _Pass("_run_talk_loop"),
     _Pass("_hold_council"),
     _Pass("_design_tabard"),
@@ -27609,6 +27611,47 @@ class Bridge(discord.Client):
             except Exception:
                 log.exception("deploy beat failed; retrying next cycle")
             await asyncio.sleep(deployinfo.BEAT_SECONDS)
+
+    async def _restart_notice_loop(self) -> None:
+        """The planned restart announcement (#2366), on a short clock so the
+        word is out before the window begins. Discord-only, like the chat
+        relay: headless there is no channel to say it in, and marking a
+        window posted without saying it would steal the announcement from
+        the gateway process."""
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                await self._restart_notice_once()
+            except Exception:
+                log.exception("restart notice: pass failed; retrying next cycle")
+            await asyncio.sleep(restartnotice.CYCLE_SECONDS)
+
+    async def _restart_notice_once(self) -> None:
+        """Say each unposted restart window once, then mark it posted.
+
+        A send that fails leaves the row unposted, so the next cycle tries
+        again; a window already over is marked without a word. The posted
+        flag lives in the memo, so a bridge restart in between says nothing
+        twice.
+        """
+        rows = await asyncio.to_thread(_memo_read, restartnotice.KIND)
+        now = time.time()
+        for subject, notice, say in restartnotice.actions(rows, now):
+            value = rows[subject][0]
+            if notice is None:
+                log.warning("restart notice: a malformed row is set posted: %s", subject)
+            elif say:
+                try:
+                    await self._rhythm_channel().send(restartnotice.line(notice))
+                except Exception:
+                    log.exception("restart notice: %s was not said; retrying next cycle",
+                                  subject)
+                    continue
+            marked = dict(value, posted=True) if isinstance(value, dict) else {"posted": True}
+            expires = (restartnotice.expires(notice) if notice is not None
+                       else now + restartnotice.KEEP_AFTER_SECONDS)
+            await asyncio.to_thread(_memo_upsert, restartnotice.KIND, subject,
+                                    marked, now, expires)
 
     async def _fix_proof_loop(self) -> None:
         """Whether each merged fix changed the realm (fixpass.py, #4453)."""
