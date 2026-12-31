@@ -5076,6 +5076,11 @@ async def _next_spots(names, before) -> dict:
 # flight across a continent takes with room to spare.
 LANDING_POLL_SECONDS = 10.0
 LANDING_WAIT_SECONDS = 20 * 60
+# A flight path bends, so the straight line between two spots can be slow in the
+# middle of a flight. Landed is LANDED_READINGS in a row not over LANDED_SPEED
+# yards a second, just above the fastest mount (14).
+LANDED_SPEED = 15.0
+LANDED_READINGS = 2
 
 
 async def _read_flying(members) -> list:
@@ -30279,25 +30284,31 @@ class Bridge(discord.Client):
         )
 
     async def _wait_landing(self, name: str) -> bool:
-        """Wait until `name` is off its flight path (standstill.flying); False
+        """Wait until `name` is off its flight path (LANDED_READINGS); False
         when it still flies after LANDING_WAIT_SECONDS or its position is no
         longer read. A failed read ends the wait: the realm refuses a walk in
         flight, and the step asks again (IN_FLIGHT_REASKS)."""
         deadline = time.monotonic() + LANDING_WAIT_SECONDS
         try:
             before = await asyncio.to_thread(_fetch_spots, [name])
+            slow = 0
             while time.monotonic() < deadline:
-                await asyncio.sleep(LANDING_POLL_SECONDS)
                 after = await _next_spots([name], before)
                 if name not in after:
                     log.info("guild jobs: %s waits for its landing no longer: its "
                              "position is not read", name)
                     return False
-                if name not in standstill.flying(before, after):
-                    log.info("guild jobs: %s has landed and is asked to walk", name)
-                    return True
-                before = after
                 self._job_steps[name] = time.monotonic()
+                if name not in standstill.flying(before, after, LANDED_SPEED):
+                    slow += 1
+                    if slow >= LANDED_READINGS:
+                        log.info("guild jobs: %s has landed and is asked to walk", name)
+                        return True
+                    before = after
+                    continue
+                slow = 0
+                await asyncio.sleep(LANDING_POLL_SECONDS)
+                before = await asyncio.to_thread(_fetch_spots, [name])
         except pymysql.err.MySQLError:
             log.exception("guild jobs: %s: whether it has landed could not be read", name)
             return True
@@ -35180,10 +35191,6 @@ class Bridge(discord.Client):
             seated=frozenset(facts.get("seated", ())))
         # ROOM TO LOOT BEFORE THE DOOR (#1568).
         members = _skip_bag_room(members, skipped, _bag_room_short(self, facts))
-        # ONE SALE AFTER EVERY RUN (#3731).
-        taken = {r["name"] for r in facts["rows"]} - {m.name for m in members}
-        members = _skip_bag_room(members, skipped, _sale_held(self, facts, taken),
-                                 guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
         members = _skip_bag_room(members, skipped, _attune_held(self, facts),
                                  guildrun.GOES_TO_LOTHOS)
@@ -35195,11 +35202,17 @@ class Bridge(discord.Client):
             {str(r["name"]) for r in facts.get("rows") or () if r.get("name")}
             - {m.name for m in members}
         )
+        sellers = _sale_wanted(self, facts)
         members = _skip_bag_room(
             members, skipped,
-            _class_quest_held(self, facts, already_held=already_held),
+            _class_quest_held(self, facts, already_held=already_held | sellers[0]),
             guildrun.MC_CLASS_QUEST_HOLD,
         )
+        # ONE SALE AFTER EVERY RUN (#3731), asked last: it leaves a guild enough
+        # tanks and healers that no other hold keeps.
+        taken = {r["name"] for r in facts["rows"]} - {m.name for m in members}
+        members = _skip_bag_room(members, skipped, _sale_held(facts, sellers, taken),
+                                 guildrun.SELLS_FIRST)
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -35313,9 +35326,6 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568): a member short of bag room is
         # held, within a bound, while the guild jobs pass sends it to sell.
         held, lent, needs = _hold_bag_room(held, lent, needs, _bag_room_short(self, facts))
-        # A FULL SEAT SELLS BEFORE ITS NEXT RUN (#3731), within a bound.
-        held, lent, needs = _hold_bag_room(held, lent, needs, _sale_held(self, facts, held),
-                                           guildrun.SELLS_FIRST)
         # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152): a level 60 seat
         # without it is held, within a bound, while the guild jobs pass walks it
         # to Lothos Riftwaker. A run already queued or inside is not touched.
@@ -35328,9 +35338,16 @@ class Bridge(discord.Client):
         # A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT NEW 5-MAN
         # RUNS (#4431), within a 6h/6h bound and tank floor, unless its own
         # class quest needs that dungeon.
+        sellers = _sale_wanted(self, facts)
         held, lent, needs, class_quest_doors = _apply_class_quest_hold(
-            self, facts, held, lent, needs, doors
+            self, facts, held, lent, needs, doors, sellers[0]
         )
+        # A FULL SEAT SELLS BEFORE ITS NEXT RUN (#3731), within a bound, asked
+        # last: it leaves a guild enough tanks and healers no other hold keeps.
+        held, lent, needs = _hold_bag_room(
+            held, lent, needs,
+            _sale_held(facts, sellers, set(held) | set(class_quest_doors)),
+            guildrun.SELLS_FIRST)
         # THE RAID SEATS BELOW 60 GO FIRST (seatlift): their groups are formed
         # here, not asked for, and what is left of the guild asks as before.
         if spaced:
@@ -45212,14 +45229,14 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
 SALE_HOLD_MEMO_SECONDS = guildrun.SELL_HOLD_EVERY_SECONDS + 3600
 
 
-def _sale_held(owner, facts: dict, taken=()) -> frozenset:
-    """The raid seats held this pass to sell before their next run (#3731):
-    those the guild jobs pass named due (guildjobs.sale_due), while their clock
-    allows it (guildrun.SELL_HOLD_SECONDS) or while they are fresh out of a run
-    and have not sold since (guildrun.unsold_since_run). Only the approved seats
-    of the two raids: the guild's other members take their places meanwhile. A
-    seat under 60 is never held, nor the last tank or healer a guild has free
-    (guildrun.one_of_each_goes; `taken` are those no run could have anyway)."""
+def _sale_wanted(owner, facts: dict) -> tuple:
+    """(the raid seats that would sell before their next run, those of them fresh
+    out of a run) (#3731): those the guild jobs pass named due
+    (guildjobs.sale_due), while their clock allows it (guildrun.SELL_HOLD_SECONDS)
+    or while they are fresh out of a run and have not sold since
+    (guildrun.unsold_since_run). Only the approved seats of the two raids: the
+    guild's other members take their places meanwhile. A seat under 60 is never
+    held."""
     book = getattr(owner, "_sale_hold_since", None)
     if book is None:
         book = owner._sale_hold_since = {}
@@ -45233,9 +45250,22 @@ def _sale_held(owner, facts: dict, taken=()) -> frozenset:
     seen = frozenset().union(
         *(getattr(owner, "_sale_seen_by", None) or {}).values())
     _sync_hold_clock(book, clock, seen - due)
-    fresh = due & frozenset(facts.get("unsold_since_run") or ())
-    return guildrun.one_of_each_goes(
-        held | (fresh - levelling), facts.get("rows"), taken, facts.get("bag_room"))
+    fresh = (due & frozenset(facts.get("unsold_since_run") or ())) - levelling
+    return frozenset(held | fresh), fresh
+
+
+def _sale_held(facts: dict, wanted: tuple, taken=()) -> frozenset:
+    """Those of `wanted` (_sale_wanted) held this pass, less the tanks and healers
+    their guild needs (guildrun.enough_go). Asked after every other hold: `taken`
+    are the members those keep out of a run, who count as nobody free."""
+    held, fresh = wanted
+    live = {a.id: a for a in facts.get("asks") or ()
+            if a.state in (guildsocial.OPEN, guildsocial.FILLED)}
+    promised = {a.asker for a in live.values()} | {
+        a.member for a in facts.get("answers") or ()
+        if a.ask_id in live and a.state in (guildsocial.YES, guildsocial.SEATED)}
+    return guildrun.enough_go(held, facts.get("rows"), taken, facts.get("bag_room"),
+                              fresh=fresh, promised=promised)
 
 
 # The attunement hold's clock outlives a hold and the wait before the next one.
@@ -45346,13 +45376,14 @@ def _class_quest_held(owner, facts: dict, already_held=frozenset()) -> frozenset
 
 
 def _apply_class_quest_hold(owner, facts: dict, held: dict, lent, needs: dict,
-                            doors) -> tuple:
+                            doors, sellers=frozenset()) -> tuple:
     """Apply the bounded Molten Core class-quest hold to social-pass state.
+    `sellers` are about to be held to sell, so its tank floor counts none of them.
 
     Seats whose own class quest needs a dungeon are exempted for that dungeon
     only (returned in `door_limited`); all other held seats are placed in
     `held` via `_hold_bag_room`."""
-    mc_held = _class_quest_held(owner, facts, already_held=held)
+    mc_held = _class_quest_held(owner, facts, already_held=set(held) | sellers)
     if not mc_held:
         return held, lent, needs, {}
     due_quests = {

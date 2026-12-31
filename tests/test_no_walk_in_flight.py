@@ -220,20 +220,48 @@ class TheWaitForTheLanding(unittest.TestCase):
     def wait(self, *reads):
         this = mock.Mock(_job_steps={"A": 0.0})
         with (
-            mock.patch.object(bridge, "_fetch_spots", side_effect=list(reads)),
+            mock.patch.object(bridge, "_fetch_spots", side_effect=list(reads)) as read,
             mock.patch.object(bridge.asyncio, "sleep", mock.AsyncMock()),
         ):
-            return asyncio.run(bridge.Bridge._wait_landing(this, "A")), this
+            landed = asyncio.run(bridge.Bridge._wait_landing(this, "A"))
+        self.reads = read.call_count
+        return landed, this
 
-    def test_it_goes_on_at_the_first_reading_on_the_ground(self):
+    def test_it_goes_on_at_the_second_reading_on_the_ground(self):
         landed, this = self.wait(
             {"A": spot(0, 100)},
-            {"A": spot(10 * FLIGHT, 110)},
-            {"A": spot(20 * FLIGHT, 120)},
-            {"A": spot(20 * FLIGHT + 5, 130)},
+            {"A": spot(6 * FLIGHT, 106)},
+            {"A": spot(16 * FLIGHT, 116)},  # read anew after the pause
+            {"A": spot(16 * FLIGHT + 5, 122)},
+            {"A": spot(16 * FLIGHT + 9, 128)},
         )
         self.assertTrue(landed)
         self.assertGreater(this._job_steps["A"], 0.0)
+
+    def test_one_slow_reading_in_a_bend_is_no_landing(self):
+        """A flight path bends, and the straight line between two spots is short."""
+        landed, _ = self.wait(
+            {"A": spot(0, 100)},
+            {"A": spot(40, 106)},
+            {"A": spot(40 + 6 * FLIGHT, 112)},
+            {"A": spot(500, 122)},
+            {"A": spot(540, 128)},
+            {"A": spot(540, 134)},
+        )
+        self.assertTrue(landed)
+        self.assertEqual(self.reads, 6)
+
+    def test_slower_than_a_flight_but_faster_than_a_mount_is_still_the_air(self):
+        self.assertGreater(bridge.LANDED_SPEED, 14.0)  # the fastest mount
+        landed, _ = self.wait(
+            {"A": spot(0, 100)},
+            {"A": spot(6 * 17, 106)},
+            {"A": spot(6 * 17, 116)},
+            {"A": spot(6 * 17, 122)},
+            {"A": spot(6 * 17, 128)},
+        )
+        self.assertTrue(landed)
+        self.assertEqual(self.reads, 5)
 
     def test_a_member_whose_position_is_not_read_is_left_alone(self):
         self.assertFalse(self.wait({}, *[{}] * 20)[0])
