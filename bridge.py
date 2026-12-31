@@ -49080,7 +49080,8 @@ def _guild_wearers() -> tuple:
             if cache is not None:
                 cache["wearers_failed"] = exc
             raise
-        _RARE_WEARERS_READ.update(at=at, wearers=wearers, worn=worn)
+        _RARE_WEARERS_READ.update(at=at, wearers=wearers, worn=worn,
+                                  kept=equipscore.Kept())
     return _RARE_WEARERS_READ["wearers"], _RARE_WEARERS_READ["worn"]
 
 
@@ -49113,7 +49114,15 @@ def _rare_wanted_by(holder: str, row: dict):
                 result = None
             else:
                 book = _jev_item_book()
-                result = equipscore.wanted_by(piece[0], wearers, worn, book)
+                # Answered once per piece and guild read. `kept` is taken before
+                # its rows are compared: a read that lands in between then
+                # leaves the old answers with the old rows.
+                read = globals().get("_RARE_WEARERS_READ") or {}
+                kept = {"kept": read.get("kept")}
+                if read.get("worn") is not worn:
+                    kept = {}
+                result = equipscore.wanted_by(
+                    piece[0], wearers, worn, book, **kept)
                 # A roster member's equips are the gear drive's (#2381). A
                 # piece the drive would put on waits for it, whatever the
                 # judge above says: sold, the member never wears it. A piece
