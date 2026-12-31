@@ -13690,13 +13690,24 @@ def _glade_errand(m, move, recent, book, cap):
     return rows, tuple(stops), ""
 
 
+def _stone_home(m, recent):
+    """The hearth row that ends a trip to the other continent, or None when the
+    stone is not ready or not bound on the land the member leaves. It is used over
+    there, so stone_step's rule for a member at its bind has no say in it."""
+    if m.home_map is None or int(m.home_map) != int(m.map_id):
+        return None
+    if _cooling(m, "hearth", recent):
+        return None
+    return guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
+
+
 def _way_back(m, last, recent):
     """(seconds, the hearth row or None): how a druid comes home from Moonglade.
     By its own stone when that is ready and bound on its leader's land; else the
     module fetches it by boat when its leave ends."""
-    home = m.home_map is not None and int(m.home_map) == int(m.map_id)
-    if home and not _cooling(m, "hearth", recent):
-        return 0.0, guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
+    stone = _stone_home(m, recent)
+    if stone is not None:
+        return 0.0, stone
     side = guildlevel.side_of(getattr(m, "race", None))
     shores = weaponskill.LANDINGS.get((side, classquest.MOONGLADE_MAP), ())
     pier = min(
@@ -13804,11 +13815,8 @@ def _family_cross_step(m, move, recent, book, cap):
     long = classwindow.crossing_refusal(ashore, m.class_window)
     if long:
         return None, "%s's %s" % (m.name, long)
-    if (
-        m.home_map is None
-        or int(m.home_map) != int(m.map_id)
-        or _cooling(m, "hearth", recent)
-    ):
+    home = _stone_home(m, recent)
+    if home is None:
         return None, "%s's hearthstone does not bring it home now" % m.name
     if class_crossing_cooling(m.name, recent):
         return None, "%s's last crossing is young" % m.name
@@ -13825,7 +13833,6 @@ def _family_cross_step(m, move, recent, book, cap):
         "",
         source_for(classquest.CROSS_ACTION, m.name),
     )
-    home = guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
     said = "%s, hands it in and hearths home" % move.said
     return (
         guildcorps.Step(

@@ -55281,15 +55281,14 @@ def _class_windows(families: dict, jobs_by_family: dict, recent) -> dict:
     return out
 
 
-_CROSSING_LEAVE_SQL = "SELECT value FROM overseer_build WHERE name = '%s'" % (
-    classwindow.LEAVE_FACT)
+_CROSSING_LEAVE_SQL = "SELECT value FROM overseer_build WHERE name = %s"
 
 
 def _crossing_leave_supported() -> bool:
     """Whether the running module takes a leave on a crossing row. Unread is no."""
     try:
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(_CROSSING_LEAVE_SQL)
+            cur.execute(_CROSSING_LEAVE_SQL, (classwindow.LEAVE_FACT,))
             return classwindow.leave_supported((cur.fetchone() or {}).get("value"))
     except Exception:
         log.exception("class window: the module's build could not be read; nobody crosses")
