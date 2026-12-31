@@ -27031,7 +27031,10 @@ class Bridge(discord.Client):
         reason, which describes one quester's attempt rather than the world.
         A changed durable reason is written even when the ledger already has a
         broken row, so a specific explanation replaces an older generic one."""
+        left_alone = questers.left_alone_holds(plan.broken)
         for b in plan.broken:
+            if b.quest in left_alone:
+                continue
             prior = held.get(b.quest)
             durable = (
                 questers.ledger_state("broken", b.ledger_reason)
@@ -27047,6 +27050,9 @@ class Bridge(discord.Client):
                          m.name, b.title or b.quest, b.quest, b.reason)
                 held[b.quest] = b.ledger_reason
         for qid, reason in sorted(held.items()):
+            if qid in left_alone:
+                held.pop(qid, None)
+                continue
             key = (m.name, qid)
             old = ledger.get(key)
             old_reason = ledger_reasons.get(key)
