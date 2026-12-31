@@ -7425,8 +7425,12 @@ def _raid_stone_ahead(keyword: str, family: str, names: list,
             _raid_keep_pick(keyword, family, planned[1])
             _raid_stone_wait(cur, keyword, family, names, planned[1], ahead=True)
     except Exception:
+        # The next pass picks again; until then no seat is held for an ask that
+        # was not made.
+        _RAID_PICKED.pop(family, None)
         log.exception("raid stone: %s: nobody was asked to the stone while the "
-                      "family is in town", campaignqueue._family(family))
+                      "family is in town, and its picked seats are free",
+                      campaignqueue._family(family))
 
 
 def _raid_keep_pick(keyword: str, family: str, seats: list) -> None:

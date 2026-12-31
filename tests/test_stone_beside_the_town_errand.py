@@ -95,6 +95,17 @@ class BesideTheTownErrand(unittest.TestCase):
             self.assertIn("town first", self.one_pass())
         self.assertEqual(self.asked, [])
 
+    def test_a_pass_that_fails_after_the_pick_keeps_no_seat(self):
+        self.one_pass()
+        self.assertIn("Oak", bridge._raid_picked())
+        lost = bridge.pymysql.err.OperationalError(2013, "lost")
+        with (
+            mock.patch.object(bridge, "_raid_stone_wait", side_effect=lost),
+            self.assertLogs(bridge.log, "ERROR"),
+        ):
+            self.assertIn("town first", self.one_pass())
+        self.assertNotIn("Oak", bridge._raid_picked())
+
 
 if __name__ == "__main__":
     unittest.main()
