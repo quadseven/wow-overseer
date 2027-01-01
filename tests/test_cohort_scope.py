@@ -51,12 +51,18 @@ than the schema does.
 
 import ast
 import builtins
+import copy
 import pathlib
 import re
 import sqlite3
 import unittest
 
 BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
+_BRIDGE_SOURCE = BRIDGE.read_text(encoding="utf-8")
+_BRIDGE_TREE = ast.parse(_BRIDGE_SOURCE)
+_BRIDGE_FUNCTIONS = [
+    node for node in ast.walk(_BRIDGE_TREE) if isinstance(node, ast.FunctionDef)
+]
 
 
 # --- the three statements as they stood before infra#4221 -------------------
@@ -78,13 +84,19 @@ HISTORIC_CLEAR_ALL = "UPDATE overseer_roster SET drive_quest = 0 WHERE drive_que
 
 
 def _bridge_source() -> str:
-    return BRIDGE.read_text(encoding="utf-8")
+    return _BRIDGE_SOURCE
+
+
+def _bridge_tree() -> ast.Module:
+    return _BRIDGE_TREE
 
 
 def _function(name: str) -> ast.FunctionDef:
-    for node in ast.walk(ast.parse(_bridge_source())):
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
+            # A fresh copy per caller, as a per-call parse gave, so no test
+            # shares a mutable node with another.
+            return copy.deepcopy(node)
     raise AssertionError("%s not found in bridge.py" % name)
 
 
