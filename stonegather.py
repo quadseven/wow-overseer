@@ -94,10 +94,11 @@ ASK_AGAIN_SECONDS = 60.0
 STANDING_FOR_HEAD = 6
 # A seat that did not come this often no longer keeps the pair at the stone.
 MAX_TRIES = 4
-# A clicker the module found no step for (off_ground) counts as not at the stone
-# until it stands this far from that spot. It is sent there once more by a fresh
-# walk; refused again it makes room for the next seat, and after this many
-# refusals it clicks no more in the order (#2571).
+# A clicker the module found no step for, or reads as moving while it stands
+# (off_ground), counts as not at the stone until it stands this far from that
+# spot. It is sent there once more by a fresh walk; refused again it makes room
+# for the next seat, and after this many refusals it clicks no more in the order
+# (#2571).
 OFF_SPOT_YARDS = 5.0
 GROUND_WALKS = 1
 MAX_GROUND_FAULTS = 4
@@ -252,9 +253,14 @@ def is_stone_walk(command) -> bool:
 
 
 def off_ground(step: Summon, detail) -> str:
-    """The clicker a refused summon names: the module found no safe step for it.
-    "" when the refusal is about anything else."""
+    """The clicker a refused summon names: the module found no safe step for it,
+    or still reads it as moving after it was told to stand (#4874). "" when the
+    refusal is about anything else."""
     said = str(detail or "")
+    if "summoner is moving" in said:
+        return step.clicker
+    if "the second clicker is moving" in said:
+        return step.helper
     if "does not hold" not in said:
         return ""
     if "the ground between the second clicker and" in said:
