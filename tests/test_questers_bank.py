@@ -247,5 +247,57 @@ class ThePassItselfBanks(unittest.TestCase):
         self.assertEqual(reads, [])
 
 
+class AShamansTotemsComeHome(unittest.TestCase):
+    """A quester shaman whose totems lie in its bank fetches them before its sale
+    and its move: without them it casts nothing in any fight."""
+
+    def run_pass(self, banked, recent=(), **who):
+        from test_questers_bridge import Pass, bridge
+        from test_questers_bridge import quester as bridge_quester
+
+        facts = {"level": 44, "class_id": 7, "free_slots": 5, **who}
+        run = Pass([bridge_quester(**facts)])
+        run.self._guild_walk_cap = lambda: 5000
+        with (
+            mock.patch.object(
+                bridge, "_quester_tools_to_fetch", return_value=(banked, recent)
+            ),
+            mock.patch.object(bridge, "_fetch_banker_spots", lambda maps: [BANKER]),
+        ):
+            return run.run(now=100.0).started
+
+    def test_it_takes_them_out_before_its_move(self):
+        got = self.run_pass({("Mirra", 91), ("Mirra", 90), ("Other", 92)})
+        self.assertEqual([questers.BANK_ACTION], [s.action for s in got])
+        self.assertEqual(
+            ["withdraw guid:90", "withdraw guid:91"], [r.command for r in got[0].rows]
+        )
+        self.assertTrue(got[0].walk.command.startswith("walk-to-spawn creature:777"))
+
+    def test_only_as_many_as_fit(self):
+        got = self.run_pass({("Mirra", 90), ("Mirra", 91)}, free_slots=2)
+        self.assertEqual(2, len(got[0].rows))
+        self.assertEqual(
+            1,
+            len(
+                questers.tools_step(
+                    quester(class_id=7, free_slots=1), (90, 91), BANKER, (), 5000
+                ).rows
+            ),
+        )
+
+    def test_with_none_banked_the_move_goes_on(self):
+        self.assertNotIn(questers.BANK_ACTION, [s.action for s in self.run_pass(set())])
+
+    def test_another_class_is_not_read_for(self):
+        got = self.run_pass({("Mirra", 90)}, class_id=5)
+        self.assertNotIn(questers.BANK_ACTION, [s.action for s in got])
+
+    def test_one_visit_per_cooldown(self):
+        young = guildjobs.Recent("Mirra", questers.BANK_ACTION, 5, "error")
+        got = self.run_pass({("Mirra", 90)}, recent=(young,))
+        self.assertNotIn(questers.BANK_ACTION, [s.action for s in got])
+
+
 if __name__ == "__main__":
     unittest.main()

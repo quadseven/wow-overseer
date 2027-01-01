@@ -4771,6 +4771,18 @@ def bank_step(member, stacks, banker, recent, cap, tried=()):
     )
 
 
+def tools_step(member, banked, banker, recent, cap):
+    """The guildcorps.Step that takes a quester's own class tools out of its bank,
+    or None: it is offline, dead or unplaced, its last bank visit is younger than
+    BANK_COOLDOWN_MINUTES, it has no free slot, or no banker is in reach. It goes
+    before the sale and the move: without them its spells fail in every fight."""
+    if not member.online or not member.alive or not member.placed:
+        return None
+    if bank_cooling(member.name, recent):
+        return None
+    return guildjobs.tool_fetch_step(member, banked, banker, cap, BANK_ACTION)
+
+
 def _walks_to_object(move) -> bool:
     """True when the move's spot is a gameobject spawn. Only a quest giver or
     ender row says so by `creature` (GAMEOBJECT_GIVERS_SQL reads 0): a

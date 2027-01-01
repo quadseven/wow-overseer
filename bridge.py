@@ -27203,7 +27203,9 @@ class Bridge(discord.Client):
         carried, worn, sold = (await asyncio.to_thread(_fetch_quester_bags, full)
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
-        drinks = await _quester_drink_steps(free, self._job_steps, cap)
+        # Its own class tools come out of the bank before anything else.
+        drinks = {**await _quester_drink_steps(free, self._job_steps, cap),
+                  **await _quester_tool_steps(free, self._job_steps, cap)}
         # THE ITEM PLAN'S GIVE, DISENCHANT AND AUCTION STEPS (#3650): the
         # family economy pass carries those routes out for family members
         # only, and questers belong to no family, so their uncommon stacks
@@ -63021,6 +63023,43 @@ async def _quester_drink_steps(members, busy, cap) -> dict:
     except pymysql.err.MySQLError:
         log.exception("questers: the questers' drink could not be judged; none is "
                       "bought this pass")
+        return {}
+
+
+def _quester_tools_to_fetch(names) -> tuple:
+    """((name, item guid) of the class tools in these questers' banks, the recent
+    rows of their sales and bank visits), blocking."""
+    banked = _fetch_banked_class_tools(names)
+    if not banked:
+        return banked, ()
+    with _connect() as conn, conn.cursor() as cur:
+        rows = _job_read(cur, "quester sales", _JOB_RECENT_SQL, (QUESTER_SALE_LIKE,))
+    return banked, guildjobs.recent_from_rows(rows)
+
+
+async def _quester_tool_steps(members, busy, cap) -> dict:
+    """name -> the step that takes a shaman quester's totems out of its bank
+    (questers.tools_step). A failed read fetches nothing and never stops the
+    questers' pass."""
+    shamans = [m for m in members
+               if m.name not in busy and m.class_id == itemplan.SHAMAN]
+    try:
+        banked, recent = await asyncio.to_thread(
+            _quester_tools_to_fetch, sorted(m.name for m in shamans))
+        out = {}
+        for m in shamans:
+            guids = sorted(guid for name, guid in banked if name == m.name)
+            if not guids or not m.placed:
+                continue
+            spots = await asyncio.to_thread(_fetch_banker_spots, [int(m.map_id)])
+            step = questers.tools_step(
+                m, guids, seatbags.nearest_banker(m, spots, cap), recent, cap)
+            if step is not None:
+                out[m.name] = step
+        return out
+    except pymysql.err.MySQLError:
+        log.exception("questers: the banked class tools could not be read; none is "
+                      "fetched this pass")
         return {}
 
 

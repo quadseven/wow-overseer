@@ -6545,14 +6545,20 @@ def _gift_fetch_step(m, cap):
 
 
 def _tool_fetch_step(m, cap):
-    """A seat's own class tools, out of its bank: without them its spells fail."""
-    guids = m.banked_tools[: max(0, int(m.free_slots or 0))]
-    if not guids or m.banker is None:
+    """A seat's own class tools, out of its bank."""
+    return tool_fetch_step(m, m.banked_tools, m.banker, cap, SEAT_BANK_ACTION)
+
+
+def tool_fetch_step(m, banked, banker, cap, action):
+    """A member's own class tools, out of its bank, as many as it has free slots
+    for: without them its spells fail. None with no room or no banker."""
+    guids = tuple(banked)[: max(0, int(m.free_slots or 0))]
+    if not guids or banker is None:
         return None
     return guildcorps.Step(
         m.name,
-        SEAT_BANK_ACTION,
-        int(m.banker.spawn),
+        action,
+        int(banker.spawn),
         "%s walks to a banker to take out %d tool(s) its class spells ask for"
         % (m.name, len(guids)),
         rows=tuple(
@@ -6560,17 +6566,17 @@ def _tool_fetch_step(m, cap):
                 "bank",
                 "withdraw guid:%d" % guid,
                 "",
-                source_for(SEAT_BANK_ACTION, m.name),
+                source_for(action, m.name),
             )
             for guid in guids
         ),
         walk=guildcorps.Row(
             "job",
-            m.banker.command + _cap_word(cap),
+            banker.command + _cap_word(cap),
             "",
-            source_for(SEAT_BANK_ACTION + "-walk", m.name),
+            source_for(action + "-walk", m.name),
         ),
-        goal=m.banker.name or "a banker",
+        goal=banker.name or "a banker",
     )
 
 
