@@ -9,10 +9,12 @@ out for hours.
 """
 
 import asyncio
+import dataclasses
 import json
 import unittest
 from unittest import mock
 
+import claims
 import classquest
 import guildcorps
 import guildjobs
@@ -72,6 +74,7 @@ def cross_step():
 def runner():
     r = bridge.Bridge.__new__(bridge.Bridge)
     r._job_steps = {}
+    r._claims = claims.Claims()
     return r
 
 
@@ -146,86 +149,90 @@ class InFlightMatcherAndRetryGate(unittest.TestCase):
 
 
 class WalkWaitsForLanding(unittest.TestCase):
-    def test_walk_refused_in_flight_waits_and_retries_until_arrived(self):
+    def run_step(self, answers, landings, before=(), called=(), step=None):
+        """(walks asked, rows run, sleeps) of a class quest step whose walks get
+        `answers` and whose landings are `landings`, one for each wait. `before`
+        are the seats a raid had called at its start, `called` those it has
+        called at the landing."""
         b = runner()
-        step = walk_step()
-        sleeps = []
-        inserts = []
-        ran_rows = []
-        answers = [
-            mock.Mock(state="refused", said=WALK_FLIGHT),
-            mock.Mock(state="refused", said=WALK_FLIGHT),
-            mock.Mock(state=guildroute.ARRIVED, said="", yards=2.0),
-        ]
-
-        async def fake_sleep(seconds):
-            sleeps.append(seconds)
-
-        async def fake_retry_held(_prefix, _step):
-            return False
-
-        async def fake_follow(_prefix, _holder, walk_id, _cap, _reinsert, _goal):
-            return answers.pop(0), walk_id
-
-        async def fake_run_row(_step, row, _cap):
-            ran_rows.append(row.command)
-            return True
-
-        def fake_insert(_step, row, _rest, _cap):
-            inserts.append(row.command)
-            return len(inserts)
-
-        b._retry_held = fake_retry_held
-        b._follow_guild_walk = fake_follow
-        b._run_step_row = fake_run_row
+        b._claims.walks.register(claims.RAID_ORDER, frozenset(before))
+        sleeps, ran = [], []
+        b._retry_held = mock.AsyncMock(return_value=False)
+        b._follow_guild_walk = mock.AsyncMock(side_effect=answers)
+        b._wait_landing = mock.AsyncMock(side_effect=landings)
         b._note_job_walk_unsupported = lambda *_a, **_kw: None
         b._note_follow_up = lambda: None
 
-        with (
-            mock.patch.object(bridge, "_insert_job_walk", fake_insert),
-            mock.patch.object(bridge, "_memo_delete", lambda *_a: None),
-            mock.patch.object(bridge.asyncio, "sleep", fake_sleep),
-        ):
-            asyncio.run(b._run_job_step(step, CAP))
+        async def run_row(_step, row, _cap):
+            ran.append(row.command)
+            return True
 
-        self.assertEqual(len(inserts), 3)
-        self.assertEqual(
-            sleeps, [bridge.IN_FLIGHT_WAIT_SECONDS, bridge.IN_FLIGHT_WAIT_SECONDS]
-        )
-        self.assertEqual(ran_rows, ["turnin quest:1525"])
-
-    def test_walk_refused_in_flight_stops_at_reask_bound(self):
-        b = runner()
-        step = walk_step()
-        sleeps = []
-        inserts = []
-
-        async def fake_sleep(seconds):
+        async def sleep(seconds):
             sleeps.append(seconds)
 
-        async def fake_retry_held(_prefix, _step):
-            return False
-
-        async def fake_follow(_prefix, _holder, walk_id, _cap, _reinsert, _goal):
-            return mock.Mock(state="refused", said=WALK_FLIGHT), walk_id
-
-        def fake_insert(_step, row, _rest, _cap):
-            inserts.append(row.command)
-            return len(inserts)
-
-        b._retry_held = fake_retry_held
-        b._follow_guild_walk = fake_follow
-        b._note_job_walk_unsupported = lambda *_a, **_kw: None
-
+        b._run_step_row = run_row
+        insert = mock.Mock(side_effect=range(1, 100))
         with (
-            mock.patch.object(bridge, "_insert_job_walk", fake_insert),
+            mock.patch.object(bridge, "_insert_job_walk", insert),
             mock.patch.object(bridge, "_memo_delete", lambda *_a: None),
-            mock.patch.object(bridge.asyncio, "sleep", fake_sleep),
+            mock.patch.object(bridge.asyncio, "sleep", sleep),
+            mock.patch.object(
+                bridge, "_fetch_called_raid_seats", return_value=frozenset(called)
+            ),
         ):
-            asyncio.run(b._run_job_step(step, CAP))
+            asyncio.run(b._run_job_step(step or walk_step(), CAP))
+        self.waits = b._wait_landing.await_args_list
+        return insert.call_count, ran, sleeps
 
-        self.assertEqual(len(inserts), bridge.IN_FLIGHT_REASKS + 1)
-        self.assertEqual(len(sleeps), bridge.IN_FLIGHT_REASKS)
+    def refused(self, times):
+        return [(mock.Mock(state="refused", said=WALK_FLIGHT), 1)] * times
+
+    def test_a_walk_refused_in_flight_is_asked_again_at_the_landing(self):
+        arrived = (mock.Mock(state=guildroute.ARRIVED, said="", yards=2.0), 2)
+        asked, ran, sleeps = self.run_step(self.refused(1) + [arrived], [True])
+        self.assertEqual((asked, ran), (2, ["turnin quest:1525"]))
+        # One wait for the landing, however long the flight: no count of fixed ones.
+        self.assertEqual(sleeps, [])
+        self.assertEqual(self.waits[0].args[0], NAME)
+
+    def test_a_stop_between_two_flights_is_waited_out_as_well(self):
+        arrived = (mock.Mock(state=guildroute.ARRIVED, said="", yards=2.0), 3)
+        asked, ran, _ = self.run_step(self.refused(2) + [arrived], [True, True])
+        self.assertEqual((asked, ran), (3, ["turnin quest:1525"]))
+        # Both waits share the one deadline of the step.
+        self.assertEqual(self.waits[0].args[1], self.waits[1].args[1])
+
+    def test_a_flight_that_outlasts_the_wait_ends_the_step(self):
+        asked, ran, _ = self.run_step(self.refused(1), [False])
+        self.assertEqual((asked, ran), (1, []))
+
+    def test_a_seat_called_to_a_raid_in_flight_is_not_asked_again(self):
+        asked, ran, _ = self.run_step(self.refused(2), [True, True], called={NAME})
+        self.assertEqual((asked, ran), (1, []))
+
+    def test_one_called_while_it_lands_first_is_asked_for_no_walk(self):
+        step = dataclasses.replace(walk_step(), lands_first=True)
+        asked, ran, _ = self.run_step([], [True], called={NAME}, step=step)
+        self.assertEqual((asked, ran), (0, []))
+
+    def test_a_step_planned_for_a_called_seat_goes_on(self):
+        arrived = (mock.Mock(state=guildroute.ARRIVED, said="", yards=2.0), 2)
+        asked, ran, _ = self.run_step(
+            self.refused(1) + [arrived], [True], before={NAME}, called={NAME}
+        )
+        self.assertEqual((asked, ran), (2, ["turnin quest:1525"]))
+
+    def test_the_call_of_another_seat_changes_nothing(self):
+        arrived = (mock.Mock(state=guildroute.ARRIVED, said="", yards=2.0), 2)
+        asked, _, _ = self.run_step(
+            self.refused(1) + [arrived], [True], called={"Another"}
+        )
+        self.assertEqual(asked, 2)
+
+    def test_the_asks_are_bounded(self):
+        times = bridge.IN_FLIGHT_REASKS + 1
+        asked, ran, _ = self.run_step(self.refused(times), [True] * times)
+        self.assertEqual((asked, ran), (times, []))
 
 
 class CrossingWaitsForLanding(unittest.TestCase):

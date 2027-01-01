@@ -299,6 +299,7 @@ class TheWaitForTheLanding(unittest.TestCase):
                 b = runner()
                 b._retry_held = mock.AsyncMock(return_value=False)
                 b._wait_landing = mock.AsyncMock(return_value=landed)
+                b._hold_called_raid_seats = mock.AsyncMock()
                 with mock.patch.object(
                     bridge, "_insert_job_walk", return_value=0
                 ) as asked:
@@ -313,12 +314,13 @@ class TheWaitForTheLanding(unittest.TestCase):
             (replace(walk_step(), lands_first=True), 3, 0),
             (replace(walk_step(), action="quester-sell"), 2, 0),
             (replace(walk_step(), action="sell"), 2, 0),
-            (walk_step(), 0, 2),
+            (walk_step(), 2, 0),
         ):
             with self.subTest(action=step.action, lands_first=step.lands_first):
                 b = runner()
                 b._retry_held = mock.AsyncMock(return_value=False)
                 b._wait_landing = mock.AsyncMock(return_value=True)
+                b._hold_called_raid_seats = mock.AsyncMock()
                 air = mock.Mock(state="refused", said="character is on a flight path")
                 over = mock.Mock(state="failed", said="stopped getting nearer")
                 b._follow_guild_walk = mock.AsyncMock(
