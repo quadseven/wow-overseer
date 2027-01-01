@@ -77,6 +77,27 @@ class FarmMiningDecree(unittest.TestCase):
         )
 
 
+class NoLetterSendsTheFamilyAway(unittest.TestCase):
+    def test_each_decree_starts_only_when_nobody_has_mail(self):
+        """A seed that did not empty the mailboxes is INVALID, never red."""
+        for path in (DECREE, REACH, DWELL):
+            with self.subTest(decree=path.stem):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(lint.lint_text(text), [])
+                by_name = {o["name"]: o for o in loads(text)["observe"]}
+                check = by_name["nobody-has-mail"]
+                self.assertEqual(
+                    (check["role"], check["when"]), ("precondition", "start")
+                )
+                self.assertIn("FROM mail WHERE receiver IN (@cast)", check["sql"])
+                self.assertEqual(check["expect"], {"scalar": "= 0"})
+
+    def test_what_is_under_trial_is_not_seeded(self):
+        """The tool purchase is the fix, so a pick in both arms would hide it."""
+        seeded = loads(DECREE.read_text(encoding="utf-8"))["cast"][0]["set"]
+        self.assertNotIn("items", seeded)
+
+
 class FarmMiningDecreesLeaveRoomToMine(unittest.TestCase):
     """The seed frees the slots first and then puts each item in one of them
     (ephemeral/compiler.py `_member`), so a seeded pick costs a freed slot."""

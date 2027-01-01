@@ -273,7 +273,7 @@ def refusal(head: Head, trips, now: float, raid: bool, person: bool) -> str:
     if raid:
         return "a raid musters, is inside or is ordered"
     if person:
-        return "a person's order waits for its family"
+        return "a person's order waits for its family, or a hold keeps it at its job"
     return _count_refusal(head, trips, now) or _idle_refusal(head.idle_minutes)
 
 

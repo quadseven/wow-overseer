@@ -308,9 +308,14 @@ Lessons from the runs so far:
 - A roster family brings its own campaign queue along from the template, and the
   queue moves it to its next dungeon within minutes. When a decree orders a whole
   family (`who: family:<name>`) to `farm` or `farm:<what>`, the seed gives the
-  family the same operator hold in both arms. The farm pass still runs. Under any
-  other order the family keeps its queue. A bridge older than the operator hold
-  does not read it, so such an arm still follows the queue.
+  family an operator hold in both arms. The farm pass still runs. The hold also
+  names `errand`, so no town errand and no class quest trip of the leader starts.
+  The seed empties the family's mailboxes too, letters and the items in them:
+  bought gear in a letter starts a town errand. Under any other order the family
+  keeps its queue and its mail. A bridge older than the operator hold, or than a
+  word of its scope, does not read it. So read the bridge log of such a control by
+  hand before you believe its FAIL: with a member on `town run` it failed for the
+  errand, not for the reason the ticket names.
 - A decree cannot take an item away. Nothing in `set` removes a named item:
   `spells_remove` drops spells only, and `free_backpack_slots` deletes whatever
   sits in the highest backpack slots, not an item you choose. To test a missing
