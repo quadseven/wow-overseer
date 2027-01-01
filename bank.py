@@ -1329,6 +1329,8 @@ def _wanted_back(holding, member, family, totals, storage):
     it names none. Asked first, the route took one recipe out four times in a
     day (#4710).
     """
+    if holding.template_id in disposition.CLASS_TOOLS:
+        return "%s's class spells ask for it in the bags" % member.name
     verdict = _verdict(holding, family, member.level, totals)
     if storage is None:
         return verdict.why if verdict.route in WITHDRAW_ROUTES else ""

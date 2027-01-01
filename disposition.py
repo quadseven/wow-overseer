@@ -366,6 +366,12 @@ TOOL_TRADES = {
 }
 
 
+# A shaman's Earth, Fire, Water and Air Totem, and the Totem of the Earthen Ring that
+# stands for all four. Every totem spell asks for its own in the bags, and the bank
+# does not count. They are bound and have no price, so only a shaman holds them.
+CLASS_TOOLS = frozenset({5175, 5176, 5177, 5178, 46978})
+
+
 def tool_trades(entry: int, bag_family: int) -> tuple:
     """The trades a tool serves: its named entry, else its bag bits."""
     named = TOOL_TRADES.get(int(entry))

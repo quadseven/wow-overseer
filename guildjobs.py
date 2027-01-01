@@ -867,6 +867,8 @@ class Member:
     # Item guids of starved herbs in this member's personal bank (#2410 Slice 3b);
     # taken out at a banker only when already in a capital so Slice 3a posts them.
     banked_herbs: tuple = ()
+    # Item guids of its own class tools (disposition.CLASS_TOOLS) in its bank.
+    banked_tools: tuple = ()
     # Item guids in its own bank that a mustering Molten Core seat takes out
     # for its own fire resistance set when a banker is on its way (#4750).
     muster_fire_banked: tuple = ()
@@ -6542,6 +6544,50 @@ def _gift_fetch_step(m, cap):
     )
 
 
+def _tool_fetch_step(m, cap):
+    """A seat's own class tools, out of its bank: without them its spells fail."""
+    guids = m.banked_tools[: max(0, int(m.free_slots or 0))]
+    if not guids or m.banker is None:
+        return None
+    return guildcorps.Step(
+        m.name,
+        SEAT_BANK_ACTION,
+        int(m.banker.spawn),
+        "%s walks to a banker to take out %d tool(s) its class spells ask for"
+        % (m.name, len(guids)),
+        rows=tuple(
+            guildcorps.Row(
+                "bank",
+                "withdraw guid:%d" % guid,
+                "",
+                source_for(SEAT_BANK_ACTION, m.name),
+            )
+            for guid in guids
+        ),
+        walk=guildcorps.Row(
+            "job",
+            m.banker.command + _cap_word(cap),
+            "",
+            source_for(SEAT_BANK_ACTION + "-walk", m.name),
+        ),
+        goal=m.banker.name or "a banker",
+    )
+
+
+def tools_before_quest(m, recent, cap):
+    """The trip to a banker for a member's own class tools, ahead of its class
+    quest: it cannot fight its way through one without them. None for a seat
+    called to its raid, one on its way, and one whose bank step rests."""
+    if not m.banked_tools or m.raid_called or not _can_go_to_town(m):
+        return None
+    if _walk_in_flight(m.name, recent) or _cooling(m, SEAT_BANK_ACTION, recent):
+        return None
+    step = _tool_fetch_step(m, cap)
+    if step is None or bridge_hold(m, step, recent) is not None:
+        return None
+    return step
+
+
 def muster_fire_steps(members, recent, busy, cap) -> list:
     """Personal-bank withdrawal steps for mustering Molten Core seats whose
     banker is on their way and who keep MUSTER_FIRE_FREE (8) bag slots free
@@ -6799,6 +6845,8 @@ def _seat_rungs(m, kept, recent, cap):
         ]
         if _destroy_had_its_turn(m.name, recent):
             rungs[0], rungs[1] = rungs[1], rungs[0]
+    if m.banked_tools and _can_go_to_town(m):
+        rungs.insert(0, (SEAT_BANK_ACTION, lambda: _tool_fetch_step(m, cap)))
     if m.banked_gifts and _can_go_to_town(m):
         rungs.append((SEAT_BANK_ACTION, lambda: _gift_fetch_step(m, cap)))
     if m.banked_herbs and _in_capital(m) and _can_go_to_town(m):
@@ -7712,6 +7760,12 @@ def _seat_bag_due(m) -> bool:
     return 0 < free < SEAT_BAG_FLOOR and len(m.plan_sales or ()) >= SEAT_DUE_MIN_SALES
 
 
+def _bag_turn_due(m) -> bool:
+    """Whether a raid seat's bag turn is kept for it: full bags, or its own class
+    tools in the bank."""
+    return _seat_bag_due(m) or (m.role == RAIDER and bool(m.banked_tools))
+
+
 def sale_due(members) -> frozenset:
     """The raid seats under SEAT_BAG_FLOOR free slots whose plan sells at least
     SEAT_DUE_MIN_SALES stacks: one visit to a vendor would give them room, so a
@@ -7735,7 +7789,7 @@ def _plan_members(inputs, state):
         with _own_error_only(m.name, inputs, state):
             if _class_eligible(m, inputs):
                 class_eligible.add(m.name)
-            if _seat_bag_due(m) and m.name not in state.busy:
+            if _bag_turn_due(m) and m.name not in state.busy:
                 due = seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
                 if due is not None and not (m.flying and _leaves_the_spot(due)):
                     key = (m.guild, _bag_turn(due))
@@ -7941,9 +7995,12 @@ def _plan_roamer_out(member, inputs, state) -> bool:
 
 
 def _sale_first(member, inputs, state):
-    """seat_sale_before_quest's step while the guild has a turn for it this
-    pass, else None: a seat without a turn goes on with its class quest."""
-    step = seat_sale_before_quest(
+    """tools_before_quest's or seat_sale_before_quest's step while the guild has
+    a turn for it this pass, else None: a seat without a turn goes on with its
+    class quest."""
+    step = tools_before_quest(
+        member, inputs.recent, inputs.cap
+    ) or seat_sale_before_quest(
         member, inputs.classes, inputs.kept, inputs.recent, inputs.cap
     )
     return _with_a_turn(member, step, inputs, state)
@@ -8040,6 +8097,7 @@ def _bag_errand_waiting(member, inputs) -> bool:
         or member.plan_destroy
         or member.banked_gifts
         or member.banked_herbs
+        or member.banked_tools
         or _offer_for(inputs.bags, member.name) is not None
         or _offer_for(inputs.equip_room, member.name) is not None
     )
@@ -8258,7 +8316,7 @@ def _seat_bag_limit(member, step, allowance, state):
     """
     if step.action not in SEAT_BAG_ACTIONS:
         return allowance
-    if _seat_bag_due(member):
+    if _bag_turn_due(member):
         return allowance
     due = state.due_full_bags.get((member.guild, _bag_turn(step)), set())
     waiting = due.difference(state.lines, state.busy, state.left_out)

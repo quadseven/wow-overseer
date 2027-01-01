@@ -47822,6 +47822,25 @@ def _fetch_banked_starved_herbs(members) -> list:
         raise
 
 
+def _fetch_banked_class_tools(names) -> set:
+    """(name, item guid) of the class tools in these members' personal banks."""
+    if not names:
+        return set()
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT c.name AS name, ci.item AS guid "
+            "FROM characters c JOIN character_inventory ci ON ci.guid = c.guid "
+            "JOIN item_instance ii ON ii.guid = ci.item "
+            "WHERE FIND_IN_SET(c.name, %s) AND FIND_IN_SET(ii.itemEntry, %s) "
+            "AND ((ci.bag = 0 AND ci.slot BETWEEN 39 AND 66) OR "
+            "ci.bag IN (SELECT b.item FROM character_inventory b "
+            "WHERE b.guid = c.guid AND b.bag = 0 "
+            "AND b.slot BETWEEN 67 AND 73))",
+            (",".join(names), ",".join(map(str, sorted(disposition.CLASS_TOOLS)))),
+        )
+        return {(str(r["name"]), int(r["guid"])) for r in cur.fetchall()}
+
+
 def _seat_bag_relief(members, cap):
     """(members with each seat's plan attached, log lines), blocking.
 
@@ -47832,6 +47851,11 @@ def _seat_bag_relief(members, cap):
             members, _read_seat_bags, _fetch_banker_spots, cap,
             time.monotonic(), _SEAT_MEMO,
             auctioneers_for=_fetch_seat_auctioneers)
+        tools = _fetch_banked_class_tools(sorted(
+            m.name for m in members
+            if m.class_id == itemplan.SHAMAN and m.role != guildjobs.FAMILY))
+        if tools:
+            members = seatbags.attach_tools(members, tools, _fetch_banker_spots, cap)
         pieces = _fire_gift_pieces()
         if pieces:
             members = seatbags.attach_gifts(

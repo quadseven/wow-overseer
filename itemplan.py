@@ -1337,6 +1337,9 @@ def kept_for_use(plan_: "Plan") -> tuple:
 
 
 def _rule_tool(w: _World, s: Stack, me: Member):
+    if s.entry in disposition.CLASS_TOOLS:
+        why = "its class spells ask for it in the bags"
+        return [_opt(KEEP_CARRY, TOOLS, why, "R5", carry_forced=True)]
     trades = disposition.TOOL_TRADES.get(s.entry)
     if not trades:
         return _rule_fishing_pole(w, s, me)
