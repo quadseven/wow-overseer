@@ -949,6 +949,32 @@ class OffRosterTest(unittest.TestCase):
             with self.subTest(act=act):
                 self.assertIn("decree.act[1]", self.paths(self.decree(act=[act])))
 
+    def test_it_may_be_renamed(self):
+        d = self.decree(
+            act=[
+                {"at": "0s", "command": {"who": "Kellan", "kind": "job", "text": text}}
+                for text in ("rename-to Stoneone", "rename-to Brix")
+            ]
+        )
+        self.assertEqual(self.paths(d), [])
+
+    def test_only_one_whole_rename_is_let_through(self):
+        for text in (
+            "rename-to",
+            "rename-to stoneone",
+            "rename-to Stone1",
+            "rename-to Stoneone Brix",
+            "rename-toStoneone",
+            "xrename-to Stoneone",
+            "raid:moltencore rename-to Stoneone",
+        ):
+            act = {
+                "at": "0s",
+                "command": {"who": "Kellan", "kind": "job", "text": text},
+            }
+            with self.subTest(text=text):
+                self.assertIn("decree.act[1]", self.paths(self.decree(act=[act])))
+
     def test_the_same_acts_may_name_a_roster_member(self):
         d = self.decree(act=[{"at": "1m", "roster": {"who": "Grug", "job": "quest"}}])
         self.assertEqual(self.paths(d), [])
