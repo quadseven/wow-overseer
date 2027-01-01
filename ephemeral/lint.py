@@ -1627,6 +1627,22 @@ def _reads_empty_credit(sql, schema):
     return not maps or bool(maps & set(gamedata.INSTANCE_MAPS.values()))
 
 
+_NAMES_A_FAMILY = re.compile(r"\b(?:family|leader_name)\b", re.IGNORECASE)
+
+
+def _counts_anybodys_run(o, sql, schema):
+    """True for a precondition on dungeon runs that names no family.
+
+    The template holds every family, and another family's run would hold it.
+    """
+    return (
+        o.get("role") == "precondition"
+        and ("acore_characters", "overseer_dungeon_run")
+        in dbschema.tables_read(sql, schema)
+        and not _NAMES_A_FAMILY.search(sql)
+    )
+
+
 def _observe_sql(lint, path, o, known_var):
     sql = o["sql"]
     if not isinstance(sql, str):
@@ -1651,6 +1667,12 @@ def _observe_sql(lint, path, o, known_var):
         f"{path}.sql",
         "credit",
         "reads log_encounter, which the core fills in Wrath raids only; use `encounter:`, or creature_respawn for one boss",
+    )
+    lint.ensure(
+        not _counts_anybodys_run(o, sql, lint.schema),
+        f"{path}.sql",
+        "family",
+        "reads overseer_dungeon_run without the family, so another family's run would hold it",
     )
     lint.ensure(
         not _COORD_SQL.search(sql),

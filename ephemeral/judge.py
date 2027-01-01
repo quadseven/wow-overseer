@@ -72,6 +72,7 @@ HTTP_TIMEOUT_SECONDS = 15
 # (ROSTER_POLL_MS); a slow world overshoots, so the first act waits several passes.
 ROSTER_PASS_SECONDS = 30
 STAYED_ONLINE = "off-roster-cast-stayed-online"
+CAST_AT_START = "cast-in-the-world-at-start"
 _CAST_ONLINE_SQL = "SELECT guid FROM characters WHERE guid IN (@cast) AND online = 1"
 SA_DIR = pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
@@ -354,6 +355,8 @@ class Judge:
     ):
         self.start_wait = start_wait
         self.start_waited = 0
+        self.start_absent = []
+        self._cast_look = {}
         self.t0 = None
         self.decree = decree
         self.world = world
@@ -405,6 +408,7 @@ class Judge:
             "t0": t0,
             "elapsed_s": int(elapsed),
             "start_wait_s": int(self.start_waited),
+            "start_absent": self.start_absent,
             "assertions": records,
             "acts": self.act_rows,
         }
@@ -469,8 +473,13 @@ class Judge:
         self.records[STAYED_ONLINE] = {**rec, "when": "end", "samples": 1}
 
     def _await_start(self, started):
-        """Poll the `start` preconditions until they hold, for at most `start_wait`.
+        """Poll until the cast is in the world and the `start` preconditions hold,
+        for at most `start_wait`.
 
+        The cast is waited for whether or not the decree asks: the module refuses
+        an order to a character who is not in the world and never asks again, so
+        an order seconds too early leaves a whole run without its job. When a
+        member never comes the run ends INVALID with the name.
         Nothing is recorded and no order is given while waiting: a look that
         fails (violated, timed out, errored) is simply "not yet". When the wait
         ends, held or not, the normal single start sampling follows and decides:
@@ -482,22 +491,39 @@ class Judge:
             for n, o in self.observes.items()
             if o.get("when") == "start" and o.get("role") == "precondition"
         ]
-        if names and self.start_wait > 0:
+        cast = bool(self.handoff.get("members"))
+        if (names or cast) and self.start_wait > 0:
             waiting_from = self.clock()
             while True:
-                if all(self._evaluate(n)["status"] == "held" for n in names):
+                self.start_absent = self._absent_cast() if cast else []
+                if not self.start_absent and all(
+                    self._evaluate(n)["status"] == "held" for n in names
+                ):
                     break
                 waited = self.clock() - waiting_from
                 if waited >= self.start_wait:
                     break
                 self.sleep(min(self.poll, self.start_wait - waited))
             self.start_waited = self.clock() - waiting_from
+            asked = any("online" in o for o in self.observes.values())
+            if self.start_absent and not asked:
+                self.records[CAST_AT_START] = {**self._cast_look, "samples": 1}
             started = self.clock()
             self.t0 = self.world.db_now()
             self.rendered = self._render(
                 self.observes, {**self.handoff["variables"], "t0": self.t0}
             )
         return started
+
+    def _absent_cast(self):
+        """The cast members not in the world now; all of them when the look fails."""
+        self.rendered[CAST_AT_START] = render_sql(
+            _CAST_ONLINE_SQL, self.handoff["variables"]
+        )
+        rec = self._evaluate_cast_online(CAST_AT_START, {"role": "precondition"})
+        self._cast_look = rec
+        everybody = [m["name"] for m in self.handoff["members"]]
+        return rec.get("missing_members", everybody)
 
     @staticmethod
     def _unheld_precondition(r):

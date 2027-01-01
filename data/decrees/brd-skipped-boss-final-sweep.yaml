@@ -32,7 +32,7 @@ observe:
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM overseer_dungeon_run WHERE map_id = 230 AND started_at >= @t0
+      SELECT COUNT(*) FROM overseer_dungeon_run WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
     expect: {scalar: ">= 1"}
   # The judge needs the core's own credited-encounter record when an instance is arranged.
   - name: encounter-credited
@@ -51,6 +51,6 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run r JOIN overseer_dungeon_run_event k ON k.run_id = r.id AND k.kind = 'dc_skip'
-      WHERE r.map_id = 230 AND r.started_at >= @t0 AND r.state = 'ended' AND r.outcome = 'complete'
+      WHERE r.family = 'Grug' AND r.map_id = 230 AND r.started_at >= @t0 AND r.state = 'ended' AND r.outcome = 'complete'
         AND k.created_at >= @t0 AND r.ended_at >= k.created_at
     expect: {scalar: ">= 1"}

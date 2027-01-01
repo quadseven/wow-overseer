@@ -38,7 +38,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The judge needs the core's own credited-encounter record when an instance is arranged.
   - name: encounter-credited

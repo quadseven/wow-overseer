@@ -106,7 +106,7 @@ observe:
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM overseer_dungeon_run WHERE map_id = 229 AND started_at >= @t0
+      SELECT COUNT(*) FROM overseer_dungeon_run WHERE family = 'Grug' AND map_id = 229 AND started_at >= @t0
     expect: {scalar: ">= 1"}
   # No instance is arranged, so the run's own copy has no name here. The core writes a row when a boss of its
   # encounter list dies: death plus the spawn's delay plus up to 300 s for an elite's corpse. All 300 s come
@@ -126,7 +126,7 @@ observe:
     when: end
     sql: |
       SELECT id, state, ended_reason, outcome FROM overseer_dungeon_run
-      WHERE map_id = 229 AND started_at >= @t0
+      WHERE (family = 'Grug' OR family = '') AND map_id = 229 AND started_at >= @t0
         AND (state <> 'ended' OR (COALESCE(ended_reason, '') = '' AND COALESCE(outcome, '') = ''))
     expect: {rows: 0}
   - name: no-assertion-failure

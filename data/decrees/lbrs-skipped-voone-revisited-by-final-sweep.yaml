@@ -46,7 +46,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 229 AND portal_keyword = 'lower-blackrock-spire' AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+      WHERE family = 'Grug' AND map_id = 229 AND portal_keyword = 'lower-blackrock-spire' AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The judge needs the core's own credited-encounter record when an instance is
   # arranged. Vosh'gajin (creature 9236, LBRS bit 1) is the boss before Voone,
@@ -126,6 +126,6 @@ observe:
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run r
       JOIN overseer_dungeon_run_event k ON k.run_id = r.id AND k.kind = 'dc_skip'
-      WHERE r.map_id = 229 AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND r.state = 'ended'
+      WHERE r.family = 'Grug' AND r.map_id = 229 AND r.started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND r.state = 'ended'
         AND r.outcome = 'complete' AND k.created_at >= @t0 AND r.ended_at >= k.created_at
     expect: {scalar: ">= 1"}

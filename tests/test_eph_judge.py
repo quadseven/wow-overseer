@@ -710,6 +710,7 @@ class StartWaitTest(unittest.TestCase):
         return d
 
     def run_waiting(self, world, clock, wait=600, poll=10):
+        world.answer("FROM characters", [(1,), (2,)])
         return judge.Judge(
             self.decree(),
             world,
@@ -790,6 +791,68 @@ class StartWaitTest(unittest.TestCase):
             judge.start_wait_from_env({"EPH_START_WAIT_SECONDS": "-5"}),
             judge.START_WAIT_SECONDS,
         )
+
+
+class UnaskedCastWaitTest(unittest.TestCase):
+    """An order to a character who is not in the world is refused and never asked again."""
+
+    def run_waiting(self, world, clock, wait=120):
+        return judge.Judge(
+            copy.deepcopy(GUZZLER),
+            world,
+            HANDOFF,
+            log_text=lambda: "",
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+            poll=10,
+            run_id="run-1",
+            sha="a" * 64,
+            arm="control",
+            start_wait=wait,
+        ).run()
+
+    def test_the_first_order_waits_for_the_cast_though_the_decree_does_not_ask(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer(
+            "FROM characters", lambda now: [(1,)] if now < 60 else [(1,), (2,)]
+        )
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["verdict"], "PASS", result["reasons"])
+        self.assertGreaterEqual(world.commands[0][0], 60)
+        self.assertLess(world.commands[0][0], 90)
+        self.assertEqual(result["start_absent"], [])
+
+    def test_a_cast_in_the_world_already_costs_no_wait(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer("FROM characters", [(1,), (2,)])
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["start_wait_s"], 0)
+        self.assertEqual(world.commands[0][0], 0)
+
+    def test_a_member_who_never_comes_ends_the_run_invalid_by_name(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer("FROM characters", [(1,)])
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(result["start_absent"], ["Ugga"])
+        self.assertTrue(any("Ugga" in r for r in result["reasons"]), result["reasons"])
+        self.assertEqual(world.commands, [])
+        self.assertLess(clock.now, 140)
+
+    def test_a_look_that_fails_to_the_end_is_invalid_and_orders_nothing(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+
+        def gone(_now):
+            raise RuntimeError("the database went away")
+
+        world.answer("FROM characters", gone)
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(world.commands, [])
 
 
 class CastOnlineWaitTest(unittest.TestCase):

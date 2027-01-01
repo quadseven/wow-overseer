@@ -281,7 +281,7 @@ observe:
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM overseer_dungeon_run WHERE map_id = 409 AND started_at >= @t0
+      SELECT COUNT(*) FROM overseer_dungeon_run WHERE family = 'Zug' AND map_id = 409 AND started_at >= @t0
     expect: {scalar: ">= 1"}
   - name: the-raid-ran-its-own-phases-inside
     role: precondition
