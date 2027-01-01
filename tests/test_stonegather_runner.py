@@ -53,6 +53,9 @@ class _Cursor:
 
 
 class _World(unittest.TestCase):
+    # The phase the run's own timeline names for the raid's leader.
+    phase = "ASSEMBLE"
+
     def setUp(self):
         self.rows = []
 
@@ -66,6 +69,9 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_errand_names", return_value=set()),
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
             mock.patch.object(bridge, "_raid_stone_active_walks", return_value={}),
+            mock.patch.object(
+                bridge, "_active_raid_phase", side_effect=lambda head: self.phase
+            ),
             mock.patch.object(
                 bridge, "_fetch_module_stone_stander", return_value=False
             ),
@@ -219,6 +225,7 @@ class _Bridge:
     _raid_stone_summon = bridge.Bridge._raid_stone_summon
     _raid_stone_release = bridge.Bridge._raid_stone_release
     _raid_stone_hold = bridge.Bridge._raid_stone_hold
+    _raid_stone_entry = getattr(bridge.Bridge, "_raid_stone_entry", None)
     _raid_ferry_hold = bridge.Bridge._raid_ferry_hold
     _raid_ferry_free = bridge.Bridge._raid_ferry_free
 
@@ -455,6 +462,87 @@ class TheRaidIsSummoned(_World):
         self.this._raid_stone_asked = {7: {"seats": {}, "released": True}}
         bridge._RAID_STONE_HELD.clear()
         self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+
+    def astray(self):
+        """Nobody stands at the stone, and one raider is far from the door."""
+        self.seats = {
+            "Ana": stonegather.Seat("Ana", "dps", 0, 250.0, 200.0, group=9),
+            "Bo": stonegather.Seat("Bo", "dps", 0, 260.0, 200.0, group=9),
+            "Lil": stonegather.Seat("Lil", "healer", 1, group=9),
+            "Zed": stonegather.Seat("Zed", "tank", 0, 255.0, 200.0, head=True, group=9),
+        }
+        bridge._RAID_STONE_HELD.clear()
+
+    def test_an_entry_nobody_made_fetches_the_pair_back_to_the_stone(self):
+        self.astray()
+        self.this._raid_stone_asked = {
+            7: {"seats": {}, "released": True, "walk_tries": {"Ana": 9, "Bo": 9}}
+        }
+        self.phase = "ENTER"
+        self.once()
+        self.assertEqual(self.rows, [])
+        self.phase = "ASSEMBLE"
+        self.once()
+        go = stonegather.walk_command(STONE)
+        self.assertEqual(self.rows, [("Ana", "job", go, ""), ("Bo", "job", go, "")])
+        self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
+        self.rows.clear()
+        self.seats["Ana"] = dataclasses.replace(self.seats["Ana"], x=101.0)
+        self.seats["Bo"] = dataclasses.replace(self.seats["Bo"], x=103.0)
+        self.assertTrue(self.once())
+        self.assertEqual(self.rows, [("Ana", "summon", "use Lil", "Bo")])
+
+    def test_the_entry_of_a_run_that_was_cut_off_leaves_the_next_forming_its_pair(self):
+        self.astray()
+        for self.phase in ("ENTER", "FORM"):
+            self.once()
+        self.assertEqual(
+            [row[:2] for row in self.rows], [("Ana", "job"), ("Bo", "job")]
+        )
+
+    def test_it_stays_released_when_all_stand_at_the_door_again(self):
+        self.astray()
+        self.arrive("Lil")
+        self.this._raid_stone_asked = {7: {"seats": {}, "released": True}}
+        for self.phase in ("ENTER", "ASSEMBLE", "ASSEMBLE"):
+            self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+        self.assertTrue(self.this._raid_stone_asked[7]["released"])
+
+    def test_who_spent_his_tries_keeps_nobody_from_the_door(self):
+        self.astray()
+        spent = (stonegather.MAX_TRIES, 0, time.monotonic())
+        self.this._raid_stone_asked = {7: {"seats": {"Lil": spent}, "released": True}}
+        for self.phase in ("ENTER", "ASSEMBLE"):
+            self.assertFalse(self.once())
+        self.assertEqual(self.rows, [])
+
+    def test_a_raid_that_goes_in_lets_its_pair_go_and_summons_nobody(self):
+        self.phase = "ENTER"
+        self.assertFalse(self.once())
+        self.assertFalse(self.once())
+        go = "walk-to-spawn gameobject:700"
+        self.assertEqual(self.rows, [("Ana", "job", go, ""), ("Bo", "job", go, "")])
+        self.assertEqual(self.this._raid_ferry_names, set())
+
+    def test_who_already_left_the_stone_is_not_sent_back_there_at_the_entry(self):
+        self.seats["Ana"] = dataclasses.replace(self.seats["Ana"], x=250.0)
+        self.seats["Bo"] = dataclasses.replace(self.seats["Bo"], x=260.0)
+        self.phase = "ENTER"
+        walk = stonegather.Walk(open=True, age=5.0)
+        with mock.patch.object(
+            bridge, "_raid_stone_active_walks", return_value={"Bo": walk}
+        ):
+            self.assertFalse(self.once())
+        self.assertEqual([row[0] for row in self.rows], ["Bo"])
+        self.assertEqual(self.this._raid_ferry_names, set())
+
+    def test_a_phase_that_cannot_be_read_changes_nothing(self):
+        self.astray()
+        self.this._raid_stone_asked = {7: {"seats": {}, "released": True}}
+        for self.phase in ("ENTER", "", ""):
+            self.once()
         self.assertEqual(self.rows, [])
 
     def test_raid_stone_walks_reads_busy_detail_on_finished_statuses(self):
