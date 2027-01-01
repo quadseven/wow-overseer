@@ -1197,6 +1197,10 @@ UNPINNABLE = {
         "molten-core-ten-seats-walk-from-the-stone-and-cross",
         "no-step-of-the-road-was-refused-for-a-wall",
     ): Unpinnable(NEWER_MODULE, "mod-overseer 7f356b19 (#2082)"),
+    (
+        "molten-core-ten-seats-walk-from-the-stone-and-cross-bonkers",
+        "no-step-of-the-road-was-refused-for-a-wall",
+    ): Unpinnable(NEWER_MODULE, "mod-overseer 7f356b19 (#2082)"),
     # The core's entities.player and movement.motionmaster loggers. The decree
     # sends them to the Console and Server appenders, not to the EphModule file
     # the judge reads, so as written these checks can never find the line.
