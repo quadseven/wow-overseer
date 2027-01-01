@@ -13,6 +13,7 @@ The positions and members are invented.
 """
 
 import ast
+import dataclasses
 import pathlib
 import unittest
 from unittest import mock
@@ -98,6 +99,71 @@ def by_the_sale_vendor_fallback(m):
     return guildjobs._sale_vendor_fallback(m, "sell", step, refused, 1500.0)
 
 
+def by_the_dead_crossing(m):
+    died = guildjobs.Recent(
+        name=m.name,
+        action=guildjobs.guildlevel.CROSS_ACTION,
+        age_minutes=25,
+        status="error",
+        refusal=guildjobs.classquest.CROSS_DIED_REFUSAL,
+        reason=guildjobs.classquest.CROSS_DIED_REFUSAL,
+        retryable=False,
+        dest=1,
+    )
+    choice = guildjobs.guildlevel.Choice(cross_to=1)
+    with mock.patch.object(guildjobs, "_home_zone", return_value=1637):
+        return guildjobs.level_cross_step(m, choice, "outgrown", (died,))[0]
+
+
+def by_the_dead_class_crossing(m):
+    died = guildjobs.Recent(
+        name=m.name,
+        action=guildjobs.classquest.CROSS_ACTION,
+        age_minutes=25,
+        status="error",
+        refusal=guildjobs.classquest.CROSS_DIED_REFUSAL,
+        reason=guildjobs.classquest.CROSS_DIED_REFUSAL,
+        retryable=False,
+        dest=1,
+    )
+    move = guildjobs.classquest.Move(
+        kind=guildjobs.classquest.CROSS,
+        quest=1498,
+        to_map=1,
+        said="cross to Kalimdor",
+    )
+    with mock.patch.object(guildjobs, "_home_zone", return_value=1637):
+        return guildjobs._cross_step(m, move, (died,))[0]
+
+
+def by_blackrock_idle(m):
+    # Shift m to the eastern edge of the Blackrock crater so bound(41.0) lands
+    # outside the crater (>40y away -> hearth) while bound(23.0) stays within
+    # 40y of its bind (stone_step returns None).
+    shifted = dataclasses.replace(
+        m,
+        map_id=guildjobs.BLACKROCK_CRATER_MAP,
+        x=-7130.0,
+        y=-1080.0,
+        home_map=guildjobs.BLACKROCK_CRATER_MAP,
+        home_x=-7130.0 + (m.home_x - m.x),
+        home_y=-1080.0,
+    )
+    return guildjobs.blackrock_idle_step(shifted, idle_minutes=6.0)
+
+
+def by_the_potion_leave(m):
+    return guildjobs.potion_leave_step(guildjobs.replace(m, potion_leave=True))
+
+
+def by_the_way_out(m):
+    # At the cap, twice dead in a day where it stands, its home in an open zone.
+    capped = dataclasses.replace(m, level=guildjobs.guildlevel.LEVEL_CAP)
+    deaths = {int(capped.zone_id): 2}
+    with mock.patch.object(guildjobs, "_home_zone", return_value=1637):
+        return guildjobs.way_out(capped, (), deaths, (), None, 1500.0)
+
+
 RUNGS = {
     "death_loop_hearth": by_the_death_loop,
     "hearth_step": by_the_failed_gear_walk,
@@ -105,6 +171,11 @@ RUNGS = {
     "island_hearth_step": by_the_island,
     "stood_still_step": by_the_stand,
     "_sale_vendor_fallback": by_the_sale_vendor_fallback,
+    "level_cross_step": by_the_dead_crossing,
+    "_cross_step": by_the_dead_class_crossing,
+    "blackrock_idle_step": by_blackrock_idle,
+    "potion_leave_step": by_the_potion_leave,
+    "way_out": by_the_way_out,
 }
 
 
@@ -141,7 +212,17 @@ class EveryRungOfThePlan(unittest.TestCase):
             if isinstance(n, ast.Call)
             and [getattr(a, "value", None) for a in n.args[:2]] == ["hearth", "use"]
         }
-        self.assertEqual(builders, {"stone_step"})
+        # _stone_home ends a trip across the sea: the row is used on the other
+        # continent, never at the bind (test_classwindow_crossing, _glade).
+        self.assertEqual(builders, {"stone_step", "_stone_home"})
+        askers = {
+            f.name
+            for f in tree.body
+            if isinstance(f, ast.FunctionDef)
+            for n in ast.walk(f)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_stone_home"
+        }
+        self.assertEqual(askers, {"_way_back", "_family_cross_step"})
 
 
 class EachRungsFallback(unittest.TestCase):

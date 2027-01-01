@@ -11,6 +11,8 @@ import pathlib
 import re
 import unittest
 
+import bag_upgrade
+
 BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
 
 
@@ -78,12 +80,19 @@ class TheRowsCarryWhatThePlannerReads(unittest.TestCase):
             self.assertIn(column, sql)
 
     def test_only_real_bags(self):
-        """ITEM_CLASS_CONTAINER is 1. Quivers and ammo pouches also have
-        ContainerSlots and would be handed to a warrior as loot room."""
+        """ITEM_CLASS_CONTAINER is 1. Quivers and ammo pouches (class 11) also
+        have ContainerSlots and would be handed to a warrior as loot room. They
+        are read, for a worn one fills a bag position, and are never a bag."""
         src = _source()
         sql = src[src.index("_BAG_STATE_SQL = (") : src.index("def _fetch_bag_state(")]
-        self.assertIn("it.class = 1", sql)
+        self.assertIn("it.class IN (1, 11)", sql)
         self.assertIn("it.ContainerSlots > 0", sql)
+        row = dict(holder="Abel", name="Quiver", slots=16, bag=0, item_class=11)
+        found = bag_upgrade.members_from_rows(
+            [{**row, "guid": 1, "slot": 19}, {**row, "guid": 2, "slot": 23}], ["Abel"]
+        )
+        self.assertEqual((found[0].worn, found[0].carried), ((), ()))
+        self.assertEqual(found[0].positions, 3)
 
     def test_fill_counts_what_is_inside_each_bag(self):
         src = _source()

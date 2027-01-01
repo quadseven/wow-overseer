@@ -179,7 +179,10 @@ def _start_harness():
         "_guild_run_last_formed_at": lambda: None,
         "_restore_bag_holds": lambda: None,
         "_restore_floor_whys": lambda: None,
+        "_restore_floor_waits": lambda: None,
         "_restore_vendor_counts": lambda: None,
+        "_TOWN_ERRAND_RELEASED": types.SimpleNamespace(restore=lambda: None),
+        "_RAID_BAG_WAIT_SINCE": types.SimpleNamespace(restore=lambda: None),
     }
     for store in set(re.findall(r"_ensure_\w+_(?:store|index)", src)):
         ns[store] = lambda store=store: ensured.append(store)
@@ -243,9 +246,12 @@ class TheChatRelayIsTheOnlyThingLeftOut(unittest.TestCase):
 
     def test_only_the_relay_and_the_run_reports_are_discord_only(self):
         """The run report pass (mod-overseer#152) only posts to Discord, so
-        headless it too could only warn that its channel is invisible."""
+        headless it too could only warn that its channel is invisible. The
+        restart notice pass (#2366) is the same shape: its whole job is one
+        channel line, and headless it would mark a window posted without
+        saying it, stealing the announcement from the gateway process."""
         self.assertEqual(
-            ["_relay_chat", "_run_report_loop"],
+            ["_relay_chat", "_run_report_loop", "_restart_notice_loop"],
             [name for name, headless in _registry() if not headless],
         )
 

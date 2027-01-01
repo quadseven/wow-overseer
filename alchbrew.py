@@ -62,10 +62,13 @@ RAID_HERBS = frozenset(
     }
 )
 
-# Output item entry for every Alchemy ladder recipe in craft.RECIPES[171].
+# Output item entry for every Alchemy ladder recipe in craft.RECIPES[171], plus
+# Peacebloom-free trainer-taught fallbacks used when Peacebloom is absent.
 RECIPE_OUTPUTS = {
     2330: 118,  # Minor Healing Potion
+    2331: 2455,  # Minor Mana Potion (Peacebloom-free fallback, 30-84)
     2337: 858,  # Lesser Healing Potion
+    3171: 3383,  # Elixir of Wisdom (Peacebloom-free fallback, 90-109)
     3447: 929,  # Healing Potion
     3173: 3385,  # Lesser Mana Potion
     7181: 1710,  # Greater Healing Potion
@@ -78,6 +81,40 @@ RECIPE_OUTPUTS = {
     17553: 13443,  # Superior Mana Potion
     17556: 13446,  # Major Healing Potion
 }
+
+
+@dataclass(frozen=True)
+class FallbackRecipe:
+    """Trainer-taught Peacebloom-free recipe used when the primary rung lacks herbs."""
+
+    spell_id: int
+    name: str
+    min_skill: int
+    max_skill: int
+    reagents: tuple  # ((item_entry, count), ...)
+
+
+# Verified against craftbook.json: neither uses Peacebloom or any raid herb.
+PEACEBLOOM_FREE_FALLBACKS = (
+    FallbackRecipe(
+        3171,
+        "Elixir of Wisdom",
+        min_skill=90,
+        max_skill=109,
+        reagents=(
+            (785, 1),
+            (2450, 2),
+            (3371, 1),
+        ),  # Mageroyal, 2x Briarthorn, Empty Vial
+    ),
+    FallbackRecipe(
+        2331,
+        "Minor Mana Potion",
+        min_skill=30,
+        max_skill=84,
+        reagents=((785, 1), (765, 1), (3371, 1)),  # Mageroyal, Silverleaf, Empty Vial
+    ),
+)
 
 # Jobs where stand-still brewing must stand down (Condition 1).
 # `"dungeon:"` is allowed on an open continent map (between runs); inside any
@@ -233,6 +270,20 @@ def _bag_room_ok(c: Candidate, output_entry: int) -> bool:
     return int(c.free_slots) >= MIN_FREE_SLOTS + 1
 
 
+def _pick_fallback(c: Candidate):
+    """Pick a known Peacebloom-free trainer recipe if the primary rung is short."""
+    for fb in PEACEBLOOM_FREE_FALLBACKS:
+        if not (fb.min_skill <= c.skill_value <= fb.max_skill):
+            continue
+        if fb.spell_id not in c.known_spells:
+            continue
+        if any(entry in RAID_HERBS for entry, _n in fb.reagents):
+            continue
+        if _has_reagents(c.bags, fb.reagents):
+            return fb
+    return None
+
+
 def _pick_recipe(c: Candidate) -> tuple:
     """Return (recipe, skip_reason) for this alchemist's current rung."""
     recipe = craft.recipe_for(ALCHEMY, c.skill_value)
@@ -257,12 +308,18 @@ def _pick_recipe(c: Candidate) -> tuple:
         recipe.spell_id not in c.known_spells
         and recipe.spell_id not in AUTO_KNOWN_SPELLS
     ):
+        fb = _pick_fallback(c)
+        if fb is not None:
+            return fb, ""
         return None, "recipe %s (%d) not known" % (recipe.name, recipe.spell_id)
 
     reagents = _reagents_for(recipe.spell_id)
     if fed is not None and recipe.spell_id != fed[0]:
         reagents = reagents + ((int(fed[1].entry), int(fed[1].per_cast)),)
     if not _has_reagents(c.bags, reagents):
+        fb = _pick_fallback(c)
+        if fb is not None:
+            return fb, ""
         return None, "missing reagents for %s" % recipe.name
     return recipe, ""
 

@@ -553,6 +553,9 @@ class Step:
     # comparison of the step executor (steps.py). Not part of the step's
     # identity: two steps that write the same rows are the same step.
     move: object = field(default=None, compare=False, repr=False)
+    # The holder was on a flight path when the step was planned: the bridge asks
+    # for the walk once it has landed (Bridge._wait_landing).
+    lands_first: bool = False
 
 
 def source_for(action, key) -> str:

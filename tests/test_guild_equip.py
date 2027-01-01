@@ -197,6 +197,7 @@ def _guild_pass(roster, *, real_scoring=False):
         "_equip_history": Mock(return_value=[]),
         "_level_changes": Mock(return_value={}),
         "pymysql": Mock(err=Mock(MySQLError=OSError)),
+        "_in_combat_of": Mock(return_value=set()),
         "log": Mock(),
     }
     # Compiles a slice of our own bridge.py source, never external input.

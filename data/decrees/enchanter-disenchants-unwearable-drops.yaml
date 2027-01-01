@@ -33,15 +33,12 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE map_id = 36 AND started_at >= @t0
+      WHERE family = 'Grug' AND map_id = 36 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   - name: encounter-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 36 AND time >= @t0
-    expect: {scalar: ">= 1"}
+    encounter: {instance: dm, boss: "Any Deadmines boss"}
   - name: enchanter-holds-enchanting
     role: precondition
     when: start

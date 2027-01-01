@@ -65,6 +65,11 @@ NEVER_REASONS = (
     "malformed use-spell-on command",
     "the character does not know that spell",
     "that spell takes no creature target",
+    "malformed fly-eye command",
+    "no eye serves that quest",
+    "a building of the quest has no marker on this map",
+    "expected talk creature:<entry> menu:<id> option:<index> quest:<id>",
+    "no known dialogue for this quest and option",
 )
 ELSEWHERE_REASONS = ("character is inside an instance or battleground",)
 # A target out of reach: one walk toward it again may fix it.
@@ -94,6 +99,21 @@ DEAD_WAIT_SECONDS = 60.0
 # which the use is a defect and not a wait (#678): three steps of
 # MAX_ATTEMPTS asks each.
 STREAK_LIMIT = 9
+# A talk is asked once a step, and given up after this many that did not
+# complete the quest, whatever each one said (#4431).
+TALK_LIMIT = 3
+# A spirit that a use brings rises when the fight is won and stays two minutes:
+# the talk is asked every few seconds for this long, fight included.
+SPIRIT_SECONDS = 300.0
+SPIRIT_WAIT_SECONDS = 10.0
+# On arrival the walk back lets the member go, and its own play had it 158 yards
+# off half a minute later, with the spirit standing there. The walk back therefore
+# asks for a stay past the next ask and the walk up to the spirit; each new walk
+# takes the stay over.
+SPIRIT_STAY_SECONDS = 40
+# The module's words while it takes a member up to a creature that is near but
+# out of a dialogue's reach: on its way, so no failed talk.
+WALKS_UP = "walking up to the quest creature"
 
 
 class RefusalStreaks:
@@ -103,14 +123,18 @@ class RefusalStreaks:
     def __init__(self):
         self._by: dict = {}
 
-    def refused(self, name, quest, reason) -> bool:
+    def refused(self, name, quest, reason, limit=STREAK_LIMIT) -> bool:
         """Record one refusal; True when the same reason has now stood
-        STREAK_LIMIT times running."""
+        `limit` times running. The quest is then given up and the run is over:
+        after the hold-off it needs `limit` refusals again."""
         key = (name, int(quest))
         last, count = self._by.get(key, ("", 0))
         count = count + 1 if last == reason else 1
+        if count >= limit:
+            self._by.pop(key, None)
+            return True
         self._by[key] = (reason, count)
-        return count >= STREAK_LIMIT
+        return False
 
     def done(self, name, quest) -> None:
         self._by.pop((name, int(quest)), None)
@@ -128,7 +152,8 @@ class UseAnswer:
 
 
 def is_use_row(command) -> bool:
-    """True for a quest row that uses an item, a gameobject or a spell."""
+    """True for a quest row that uses an item, a gameobject or a spell, flies the
+    Eye of Acherus, or hears a creature out."""
     head = str(command or "").split(" ", 1)[0]
     return head in (
         classquest.USE_ITEM,
@@ -136,7 +161,24 @@ def is_use_row(command) -> bool:
         classquest.USE_HERE,
         classquest.USE_SPELL,
         classquest.CAST_MAINHAND,
+        classquest.FLY_EYE,
+        classquest.TALK,
     )
+
+
+def spirit_walk(command) -> str:
+    """The walk row back to where the spirit rises, held there on arrival."""
+    return "%s stay:%d" % (command, SPIRIT_STAY_SECONDS)
+
+
+def walks_up(answer) -> bool:
+    """Whether a talk row's answer says the member is walking up to it."""
+    return str((answer or {}).get("detail") or "") == WALKS_UP
+
+
+def is_talk_row(command) -> bool:
+    """True for a row that hears a quest's creature out (classquest.TALK)."""
+    return str(command or "").split(" ", 1)[0] == classquest.TALK
 
 
 def _body(result) -> dict:
@@ -217,19 +259,38 @@ def _refused(holder, detail, body) -> UseAnswer:
     )
 
 
-def judge(holder, status, detail, result) -> UseAnswer:
-    """What one use row's status, detail and result say."""
+def judge(holder, status, detail, result, command="") -> UseAnswer:
+    """What one use row's status, detail and result say. `command` is the row's
+    own: a worldserver older than `fly-eye` still carries every other verb, so
+    that answer ends this one quest and not every use quest of the guild."""
     status = str(status or "").strip().lower()
     detail = str(detail or "").strip()
     body = _body(result)
     if status in ("pending", "claimed", "verifying", ""):
         return UseAnswer(WAITING, "%s's use row has not been answered" % holder)
+    talk = is_talk_row(command)
+    if unsupported(status, detail) and talk:
+        return UseAnswer(
+            NEVER,
+            "this worldserver does not carry the %s order yet, so %s cannot hear "
+            "the quest's creature out" % (classquest.TALK, holder),
+        )
     if unsupported(status, detail):
+        if str(command or "").split(" ", 1)[0] == classquest.FLY_EYE:
+            return UseAnswer(
+                NEVER,
+                "this worldserver does not carry the %s order yet, so %s cannot fly "
+                "the Eye of Acherus" % (classquest.FLY_EYE, holder),
+            )
         return UseAnswer(
             UNSUPPORTED,
             "this worldserver answered the use as %r, so it cannot use a quest "
             "item or object yet; use quests are named as blocked until it can" % detail,
         )
+    if status == "applied" and talk:
+        # Its result carries the quest's status and no outcome word: the module
+        # writes `applied` only when the quest is complete.
+        return UseAnswer(PROGRESSED, "%s heard its quest's creature out" % holder)
     if status == "applied":
         return _applied(holder, body)
     if status == "unchanged":

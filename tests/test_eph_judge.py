@@ -22,6 +22,16 @@ GUZZLER = loads(
         encoding="utf-8"
     )
 )
+SHIPPED_GUZZLER = copy.deepcopy(GUZZLER)
+# The judge still takes a run-bound read of log_encounter as credit, for maps on
+# which the core fills it. The tests of that rule keep the form the trial had.
+for _o in GUZZLER["observe"]:
+    if _o["name"] == "encounter-credited":
+        del _o["encounter"]
+        _o["sql"] = (
+            "SELECT COUNT(*) FROM log_encounter WHERE map = 230 AND time >= @t0\n"
+        )
+        _o["expect"] = {"scalar": ">= 1"}
 FOLLOWER_GUARD = loads(
     (ROOT / "data" / "decrees" / "guard-follower-homebound-elsewhere.yaml").read_text(
         encoding="utf-8"
@@ -700,6 +710,7 @@ class StartWaitTest(unittest.TestCase):
         return d
 
     def run_waiting(self, world, clock, wait=600, poll=10):
+        world.answer("FROM characters", [(1,), (2,)])
         return judge.Judge(
             self.decree(),
             world,
@@ -782,6 +793,68 @@ class StartWaitTest(unittest.TestCase):
         )
 
 
+class UnaskedCastWaitTest(unittest.TestCase):
+    """An order to a character who is not in the world is refused and never asked again."""
+
+    def run_waiting(self, world, clock, wait=120):
+        return judge.Judge(
+            copy.deepcopy(GUZZLER),
+            world,
+            HANDOFF,
+            log_text=lambda: "",
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+            poll=10,
+            run_id="run-1",
+            sha="a" * 64,
+            arm="control",
+            start_wait=wait,
+        ).run()
+
+    def test_the_first_order_waits_for_the_cast_though_the_decree_does_not_ask(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer(
+            "FROM characters", lambda now: [(1,)] if now < 60 else [(1,), (2,)]
+        )
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["verdict"], "PASS", result["reasons"])
+        self.assertGreaterEqual(world.commands[0][0], 60)
+        self.assertLess(world.commands[0][0], 90)
+        self.assertEqual(result["start_absent"], [])
+
+    def test_a_cast_in_the_world_already_costs_no_wait(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer("FROM characters", [(1,), (2,)])
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["start_wait_s"], 0)
+        self.assertEqual(world.commands[0][0], 0)
+
+    def test_a_member_who_never_comes_ends_the_run_invalid_by_name(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer("FROM characters", [(1,)])
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(result["start_absent"], ["Ugga"])
+        self.assertTrue(any("Ugga" in r for r in result["reasons"]), result["reasons"])
+        self.assertEqual(world.commands, [])
+        self.assertLess(clock.now, 140)
+
+    def test_a_look_that_fails_to_the_end_is_invalid_and_orders_nothing(self):
+        clock = Clock()
+        world = guzzler_world(clock)
+
+        def gone(_now):
+            raise RuntimeError("the database went away")
+
+        world.answer("FROM characters", gone)
+        result = self.run_waiting(world, clock)
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(world.commands, [])
+
+
 class CastOnlineWaitTest(unittest.TestCase):
     def decree(self):
         d = copy.deepcopy(GUZZLER)
@@ -860,6 +933,96 @@ class CastOnlineWaitTest(unittest.TestCase):
             any("log lines naming them: 1" in r for r in result["reasons"]),
             result["reasons"],
         )
+
+
+class OffRosterTest(unittest.TestCase):
+    """Live, a quester stands on no roster (#2002). The login row that brings it
+    into the world is taken away once the cast is online, before the first act."""
+
+    def decree(self, off=("cast[1]",)):
+        d = copy.deepcopy(GUZZLER)
+        d["cast"] = [
+            {
+                "who": who,
+                "set": {},
+                **({"off_roster": True} if f"cast[{i}]" in off else {}),
+            }
+            for i, who in enumerate(("Grug", "Ugga"))
+        ]
+        for step in d["act"]:
+            for order in step.values():
+                if isinstance(order, dict) and "who" in order:
+                    order["who"] = "Grug"
+        d["observe"].append(
+            {
+                "name": "cast-online",
+                "role": "precondition",
+                "when": "start",
+                "online": "cast",
+            }
+        )
+        return d
+
+    def play(self, online, off=("cast[1]",), release=None):
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer("FROM characters", online)
+        world.released = []
+
+        def take(name):
+            world.released.append((clock.now, name))
+            if release:
+                raise release
+
+        world.release_login = take
+        handoff = copy.deepcopy(HANDOFF)
+        handoff["members"] = [
+            {"guid": 1, "name": "Grug", "who": "Grug", "cast_index": 0},
+            {"guid": 2, "name": "Ugga", "who": "Ugga", "cast_index": 1},
+        ]
+        result = judge.Judge(
+            self.decree(off), world, handoff, log_text=lambda: "",
+            clock=clock.monotonic, sleep=clock.sleep, poll=10, run_id="run-1",
+            sha="a" * 64, arm="control", start_wait=120,
+        ).run()  # fmt: skip
+        return result, world
+
+    def test_the_login_goes_after_the_cast_is_online_and_a_roster_pass_before_the_acts(
+        self,
+    ):
+        both = [(1,), (2,)]
+        result, world = self.play(lambda now: [(1,)] if now < 60 else both)
+        self.assertEqual(result["verdict"], "PASS", result["reasons"])
+        [(when, name)] = world.released
+        self.assertEqual(name, "Ugga")
+        self.assertGreaterEqual(when, 60)
+        self.assertGreaterEqual(world.commands[0][0] - when, judge.ROSTER_PASS_SECONDS)
+        self.assertGreater(judge.ROSTER_PASS_SECONDS, 5)
+
+    def test_without_the_word_nobody_is_released(self):
+        result, world = self.play([(1,), (2,)], off=())
+        self.assertEqual(result["verdict"], "PASS", result["reasons"])
+        self.assertEqual(world.released, [])
+        self.assertNotIn("off-roster-cast-stayed-online", str(result))
+
+    def test_a_member_offline_at_the_end_makes_the_run_invalid(self):
+        result, world = self.play(lambda now: [(1,), (2,)] if now < 300 else [(1,)])
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertTrue(world.released)
+        rec = named(result, "off-roster-cast-stayed-online")
+        self.assertEqual(rec["missing_members"], ["Ugga"])
+        self.assertTrue(any("Ugga" in r for r in result["reasons"]))
+
+    def test_a_cast_that_never_came_online_is_not_released(self):
+        result, world = self.play([(1,)])
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(world.released, [])
+
+    def test_a_refused_release_is_invalid_and_gives_no_order(self):
+        result, world = self.play([(1,), (2,)], release=guard.GuardError("no such row"))
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertEqual(world.commands, [])
+        self.assertTrue(any("no such row" in r for r in result["reasons"]))
 
 
 class ScalarAndCreditTest(unittest.TestCase):
@@ -1045,19 +1208,18 @@ class ScalarAndCreditTest(unittest.TestCase):
         self.assertEqual(named(r, "encounter-credited")["status"], "violated")
 
     def test_the_shipped_decree_credit_observation_meets_the_rule(self):
-        r = self.credit_run(
-            next(
-                o["sql"]
-                for o in GUZZLER["observe"]
-                if o["name"] == "encounter-credited"
-            ),
-            next(
-                o["expect"]
-                for o in GUZZLER["observe"]
-                if o["name"] == "encounter-credited"
-            ),
-        )
-        self.assertEqual(r["verdict"], "PASS", r["reasons"])
+        for end, verdict in ((255, "PASS"), (0, "INVALID")):
+            with self.subTest(end=end):
+                clock = Clock()
+                world = FakeWorld(clock)
+                world.answer(
+                    "SELECT completedEncounters FROM instance WHERE id = 7 AND map = 230",
+                    lambda now, end=end: [(end if now >= 10 else 0,)],
+                )
+                world.answers += guzzler_world(clock).answers
+                r = run(SHIPPED_GUZZLER, world, clock)
+                self.assertEqual(r["verdict"], verdict, r["reasons"])
+                self.assertFalse(any("log_encounter" in q for _, q in world.selects))
 
     def test_the_credit_must_come_from_the_core_log_not_a_run_flag(self):
         d = copy.deepcopy(GUZZLER)
@@ -1879,6 +2041,41 @@ class WriteRetryTest(unittest.TestCase):
         full = json.loads(out[-1])
         self.assertIn(full["verdict"], ("PASS", "FAIL", "INVALID"))
         self.assertEqual(full["run_id"], "run-9")
+
+
+class AnchorsBesideTheDecreeTest(unittest.TestCase):
+    def test_the_judge_knows_an_anchor_that_came_with_the_decree(self):
+        shipped = ROOT / "data" / "decrees"
+        old = "captured: brm-meeting-stone"
+        text = (shipped / "raid-order-seats-arrive-at-door.yaml").read_text("utf-8")
+        self.assertIn(old, text)
+        anchors = (shipped / "anchors.yaml").read_text("utf-8")
+        wrote = []
+
+        class Store:
+            def write(self, cm):
+                wrote.append(json.loads(cm["data"]["result.json"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "decree.yaml"
+            path.write_text(text.replace(old, "captured: new-stone"), "utf-8")
+            for beside in (
+                anchors,
+                anchors.replace("brm-meeting-stone:", "new-stone:"),
+            ):
+                path.with_name("anchors.yaml").write_text(beside, "utf-8")
+                judge.run(
+                    str(path),
+                    RunEntryTest.ENV,
+                    connect=lambda **kw: ScriptedConn(),
+                    store=Store(),
+                    log_path=str(pathlib.Path(tmp) / "world.log"),
+                    out=lambda line: None,
+                    clock=Clock(),
+                )
+        unknown, known = (" ".join(r["reasons"]) for r in wrote)
+        self.assertIn("'new-stone' is not in anchors.yaml", unknown)
+        self.assertNotIn("new-stone", known)
 
 
 class InClusterTest(unittest.TestCase):

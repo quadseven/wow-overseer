@@ -448,6 +448,32 @@ PINS = {
             ),
         ),
     ),
+    ("molten-core-ten-seats-cross-the-door", "no-seat-was-refused-the-last-step"): Pin(
+        writers=(
+            module(
+                "WARN",
+                "overseer: raid run for family '{}' refuses to walk '{}' from "
+                "the staging point onto areatrigger {}: no grounded step is "
+                "proved; it stays here and retries",
+                "Grug",
+                "Frakk",
+                3529,
+            ),
+        ),
+        ignores=(
+            # The step it does take, said once for each seat.
+            module(
+                "INFO",
+                "overseer: raid run for family '{}' steps '{}' from the "
+                "staging point onto areatrigger {}, so it is knocked back into "
+                "{}",
+                "Grug",
+                "Frakk",
+                3529,
+                "Molten Core",
+            ),
+        ),
+    ),
     ("ubrs-ten-seat-run", "the-dungeon-brain-was-accepted-in-the-spire"): Pin(
         writers=(
             module(
@@ -1028,6 +1054,13 @@ FARM_DWELL = bridge_info(
     "wait",
     "dwelling at a mining skill spawn for 0 of 120 seconds so the bots gather it",
 )
+# A line that only begins a dwell is not one that lasted (#2482).
+FARM_DWELLED = bridge_info(
+    FARM_LINE,
+    "Zug's family",
+    "wait",
+    "dwelling at a mining skill spawn for 90 of 120 seconds so the bots gather it",
+)
 FARM_HOP = bridge_info(
     FARM_LINE,
     "Zug's family",
@@ -1044,7 +1077,11 @@ FARM_PINS = {
     (
         "farm-dwells-and-picks-copper-ore",
         "the-bridge-logged-a-dwell-at-a-node",
-    ): Pin(writers=(FARM_DWELL,), ignores=(FARM_HOP, FARM_NO_MATERIAL)),
+    ): Pin(writers=(FARM_DWELLED,), ignores=(FARM_DWELL, FARM_HOP, FARM_NO_MATERIAL)),
+    (
+        "farm-dwells-and-picks-copper-ore",
+        "the-family-hopped-after-the-dwell",
+    ): Pin(writers=(FARM_HOP,), ignores=(FARM_DWELL, FARM_DWELLED, FARM_NO_MATERIAL)),
     ("farm-job-gathers-a-named-herb-and-ends", "the-bridge-logged-a-pick"): Pin(
         writers=(FARM_PICK,), ignores=(FARM_HOP, FARM_DWELL, FARM_NO_MATERIAL)
     ),

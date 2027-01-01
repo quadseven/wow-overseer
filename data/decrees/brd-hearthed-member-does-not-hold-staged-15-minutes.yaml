@@ -38,10 +38,32 @@ act:
   # anybody leaves. Both leave on the same held observation, which leaves three inside.
   - when: magmus-was-credited
     by: 20m
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
   - when: magmus-was-credited
     by: 20m
-    command: {who: Bork, kind: hearth, text: "hearth"}
+    command: {who: Bork, kind: hearth, text: "use"}
+  # The module refuses a hearth while the character moves or fights and says to ask later, so it is asked again
+  # each minute. Once home, a further one is refused for the cooldown and changes nothing.
+  - at: 2m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 2m
+    command: {who: Bork, kind: hearth, text: "use"}
+  - at: 3m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 3m
+    command: {who: Bork, kind: hearth, text: "use"}
+  - at: 4m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 4m
+    command: {who: Bork, kind: hearth, text: "use"}
+  - at: 5m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 5m
+    command: {who: Bork, kind: hearth, text: "use"}
+  - at: 6m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 6m
+    command: {who: Bork, kind: hearth, text: "use"}
 observe:
   - name: cast-online
     role: precondition
@@ -78,7 +100,7 @@ observe:
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The scenario: the run was CLEARING and was then staged with members outside.
   - name: the-run-was-staged-after-clearing
@@ -95,31 +117,43 @@ observe:
   - name: magmus-was-credited
     role: precondition
     when: end
-    sql: |
-      SELECT COUNT(*) FROM log_encounter
-      WHERE map = 230 AND creditEntry = 9938 AND time >= @t0
-    expect: {scalar: ">= 1"}
-  - name: og-and-bork-ended-off-the-instance
+    encounter: {instance: brd, boss: Magmus}
+  # The answers stay in the result, so a run whose hearth never took says why.
+  - name: the-hearths-were-answered
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM characters
-      WHERE guid IN (@cast) AND name IN ('Og', 'Bork') AND map <> 230
-    expect: {scalar: "= 2"}
+      SELECT target_name, status, LEFT(result, 90), created_at FROM overseer_command
+      WHERE kind = 'hearth' AND source = 'eph-judge' AND created_at >= @t0 AND target_name IN ('Og', 'Bork')
+    expect: {rows: ">= 1"}
+  # A hold closed with both of them outside. Where they stand at the end says nothing: once the hold is closed,
+  # the dungeon finder puts the family back on the dungeon's map.
+  - name: a-hold-closed-with-og-and-bork-outside
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'split_failed'
+        AND ended_reason LIKE '%Og (%' AND ended_reason LIKE '%Bork (%' AND ended_reason NOT LIKE '%in another copy of the dungeon%'
+    expect: {scalar: ">= 1"}
   # The fix: the hold closes at the five minute living-member patience, not the fifteen minute backstop.
   - name: the-hold-closed-naming-og-short-of-15-minutes
     role: check
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0 AND outcome = 'split_failed'
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE) AND outcome = 'split_failed'
         AND ended_reason LIKE '%Og (%' AND ended_reason NOT LIKE '%for 15 minutes%'
+        AND ended_reason NOT LIKE '%in another copy of the dungeon%'
     expect: {scalar: ">= 1"}
+  # The finder can put the family into two copies of the dungeon, and that split is held for 15 minutes too. Nobody
+  # is hearthed out then, so it is another fault than this one and is not counted here.
   - name: no-15-minute-hold
     role: check
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
         AND ended_reason LIKE '%nobody else got in for 15 minutes%'
+        AND ended_reason NOT LIKE '%in another copy of the dungeon%'
     expect: {rows: 0}

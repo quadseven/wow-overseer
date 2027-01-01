@@ -339,6 +339,19 @@ class DiskTest(Base):
         with self.assertRaises(runcfg.ConfigError):
             runcfg.from_dict({**raw, "min_free_hard_percent": 30})
 
+    def test_a_zero_cap_node_is_not_asked_for_its_disk(self):
+        self.cfg.nodes["node-b"].max_worlds = 0
+        del self.c.node_stats["node-b"]
+        self.add("444444-c1", "control", claim="client-data-b")
+        self.tick()
+        self.assertFalse(any("node stats unreadable" in line for line in self.logs))
+        self.assertFalse(
+            any(
+                "nodes/node-b/proxy/stats/summary" in " ".join(a)
+                for a, _ in self.c.calls
+            )
+        )
+
     def test_refuses_when_stats_cannot_be_read(self):
         del self.c.node_stats["node-a"]
         self.add("444444-c1", "control")
@@ -528,6 +541,24 @@ class QueueTest(Base):
         self.tick()
         self.assertFalse(self.suspended("999999-c1"))
         self.assertTrue(self.suspended("888888-c1"))
+
+    def test_a_candidate_starts_before_an_older_job_and_stops_no_running_one(self):
+        self.c.objs[("resourcequotas", "wow-ephemeral", "wow-ephemeral")]["status"][
+            "hard"
+        ]["requests.cpu"] = "1500m"
+        self.add("999999-c1", "control", age=500)
+        self.add("888888-c1", "control", age=50)
+        jobs = {j["metadata"]["name"]: j for j in self.c.of("jobs")}
+        jobs["eph-888888-c1"]["metadata"]["labels"]["eph/first"] = "1"
+        self.tick()
+        self.assertFalse(self.suspended("888888-c1"))
+        self.assertTrue(self.suspended("999999-c1"))
+        self.add("777777-c1", "control", age=20)
+        jobs = {j["metadata"]["name"]: j for j in self.c.of("jobs")}
+        jobs["eph-777777-c1"]["metadata"]["labels"]["eph/first"] = "1"
+        self.tick()
+        self.assertFalse(self.suspended("888888-c1"))
+        self.assertTrue(self.suspended("777777-c1"))
 
     def test_small_job_backfills_past_a_waiting_big_one(self):
         self.c.objs[("resourcequotas", "wow-ephemeral", "wow-ephemeral")]["status"][
@@ -1553,6 +1584,31 @@ class RelocateTest(Base):
                         },
                     }
                 )
+
+
+class LockedNodeTest(Base):
+    """A node locked for new work (spec.unschedulable) is left out."""
+
+    def test_locked_machine_is_left_out(self):
+        self.c.objs[("nodes", "", "node-b")]["spec"] = {"unschedulable": True}
+        self.add("b10001-c1", "control", claim="client-data-b")
+        self.tick()
+        self.assertTrue(self.suspended("b10001-c1"))
+        self.assertTrue(
+            any("locked" in line or "unschedulable" in line for line in self.logs)
+        )
+
+    def test_unlocked_machine_is_taken(self):
+        self.c.objs[("nodes", "", "node-b")]["spec"] = {"unschedulable": False}
+        self.add("b10002-c1", "control", claim="client-data-b")
+        self.assertEqual(self.tick(), ["b10002-c1"])
+
+    def test_no_answer_about_the_machine_means_as_today(self):
+        # The node object cannot be read (missing_ok -> None); the disk stats
+        # still stand, so it is not treated as gone and the job starts as before.
+        del self.c.objs[("nodes", "", "node-b")]
+        self.add("b10003-c1", "control", claim="client-data-b")
+        self.assertEqual(self.tick(), ["b10003-c1"])
 
 
 if __name__ == "__main__":

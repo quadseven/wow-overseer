@@ -137,6 +137,11 @@ export function resolve(route) {
     if (p[1] !== "mc" || !isGuild(g)) return { redirect: guildHome("#/raid/mc/") };
     return { view: "raid", section: "raid", params: { guild: g } };
   }
+  // Rehearsals on a test server: a page of its own, never a tab of the raid.
+  if (top === "test-raids") {
+    if (p.length > 1) return { view: "notfound", section: "", params: {} };
+    return { view: "testraids", section: "raid", params: {} };
+  }
   if (top === "attention") return { view: "attention", section: "now", params: {} };
   if (top === "economy") {
     const tab = ["auction", "trades", "professions", "bank"].includes(p[1]) ? p[1] : "gold";
@@ -164,6 +169,18 @@ export function resolve(route) {
   if (top === "next" && p[1] === "map") {
     if (p.length > 2) return { view: "notfound", section: "", params: {} };
     return { view: "nextmap", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "clips") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextclips", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "chat") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextchat", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "council") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextcouncil", section: "", params: {} };
   }
   return { view: "notfound", section: "", params: {} };
 }

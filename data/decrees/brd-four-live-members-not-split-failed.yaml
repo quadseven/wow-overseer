@@ -32,7 +32,17 @@ act:
   # All five are inside, so the run is adopted as CLEARING first. Og's hearth then takes one member off the
   # map, and the census stages the run with four inside.
   - at: 90s
-    command: {who: Og, kind: hearth, text: "hearth"}
+    command: {who: Og, kind: hearth, text: "use"}
+  # The module refuses a hearth while the character moves or fights and says to ask later, so it is asked again
+  # each minute. Once home, a further one is refused for the cooldown and changes nothing.
+  - at: 3m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 4m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 5m
+    command: {who: Og, kind: hearth, text: "use"}
+  - at: 6m
+    command: {who: Og, kind: hearth, text: "use"}
 observe:
   - name: cast-online
     role: precondition
@@ -53,12 +63,20 @@ observe:
       JOIN characters ch ON ch.guid = hb.guid
       WHERE hb.guid IN (@cast) AND ch.name = 'Og' AND hb.mapId = 1
     expect: {scalar: "= 1"}
+  # The answers stay in the result, so a run whose hearth never took says why.
+  - name: the-hearth-was-answered
+    role: precondition
+    when: end
+    sql: |
+      SELECT target_name, status, LEFT(result, 90), created_at FROM overseer_command
+      WHERE kind = 'hearth' AND source = 'eph-judge' AND created_at >= @t0 AND target_name IN ('Og')
+    expect: {rows: ">= 1"}
   - name: a-brd-run-opened
     role: precondition
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run
-      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
   # The scenario: the run was CLEARING and was then staged with a member outside.
   - name: the-run-was-staged-after-clearing
@@ -79,6 +97,6 @@ observe:
     when: end
     sql: |
       SELECT id FROM overseer_dungeon_run
-      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
         AND outcome = 'split_failed'
     expect: {rows: 0}

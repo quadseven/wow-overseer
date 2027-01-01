@@ -242,6 +242,34 @@ def _banker_room(names, family, bank_rows, roster):
     return {family: ledger.banker_room()}
 
 
+def _guild_reserve_totals(cur, names, templates) -> tuple[dict, dict]:
+    """(member_guilds, guild_entry_totals) for carried gems and classic essences (#3731).
+
+    Runs zero queries when no carried entry falls under the guild-reserve rule.
+    """
+    reserve_entries = sorted(
+        entry
+        for entry, tmpl in (templates or {}).items()
+        if itemplan.guild_reserve_for_entry(_int(tmpl.get("item_class"), -1), entry) > 0
+    )
+    if not names or not reserve_entries:
+        return {}, {}
+    mg_rows = _fetch(cur, itemplan_data.MEMBER_GUILDS_SQL % _marks(names), list(names))
+    mg = itemplan_data.member_guilds(mg_rows)
+    guild_ids = sorted(set(mg.values()))
+    if not guild_ids:
+        return mg, {}
+    sql = itemplan_data.GUILD_ENTRY_TOTALS_SQL % (
+        _marks(guild_ids),
+        _marks(reserve_entries),
+        _marks(guild_ids),
+        _marks(reserve_entries),
+    )
+    params = guild_ids + reserve_entries + guild_ids + reserve_entries
+    totals = itemplan_data.guild_entry_totals(_fetch(cur, sql, params))
+    return mg, totals
+
+
 def _known_spells(cur, names, spell_ids):
     if not names or not spell_ids:
         return {}
@@ -367,6 +395,14 @@ def _read_cursor_inputs(connect, names, entries, rows, spell_reagents=None):
             got["known_spells"] = (
                 reads.attempt(
                     "known spells", lambda: _known_spells(cur, names, spell_ids)
+                )
+                if got[shadow.BINDING] is not None
+                else None
+            )
+            got["guild_reserve_totals"] = (
+                reads.attempt(
+                    "guild reserve totals",
+                    lambda: _guild_reserve_totals(cur, names, got[shadow.BINDING]),
                 )
                 if got[shadow.BINDING] is not None
                 else None
@@ -503,6 +539,10 @@ def read(
     banker_free = reads.attempt(
         "banker room", lambda: _banker_room(names, family, bank_rows, roster)
     )
+    reserve_pair = got.get("guild_reserve_totals")
+    member_guilds, guild_entry_totals = (
+        reserve_pair if reserve_pair is not None else (None, None)
+    )
     return shadow.Extras(
         open_quest_items=quest,
         worn=worn,
@@ -523,5 +563,7 @@ def read(
         class_reagents=got.get("class_reagents"),
         worn_bags=got.get(shadow.WORN_BAGS),
         fishers=fishers,
+        member_guilds=member_guilds,
+        guild_entry_totals=guild_entry_totals,
         unread=dict(reads.unread),
     )

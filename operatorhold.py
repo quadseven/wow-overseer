@@ -39,10 +39,19 @@ off.
 
 SCOPE NAMES WHAT A HOLD FORBIDS (#2560). The `scope` column is a comma list of
 writer names: `queue`, `council`, `activity`, `levelroute`, `gearrouting`, `lending`,
-`farm`, `craft`.
+`farm`, `craft`, `errand`.
 `all` names every writer. An empty scope is the default and stands for
 DEFAULT_SCOPE, today's meaning: the drives and lending, never gathering. A
-writer asks `covers`; nothing reads the free-text reason to decide.
+writer asks `covers`; nothing reads the free-text reason to decide. A scope
+REPLACES the default, so a hold that keeps the drives off and the errand too
+names them all (`queue,council,...,errand`).
+
+`errand` keeps a family at the job the operator gave it (#2466). No new town
+errand starts (townerrand.py), which puts the family on `town run` and hearths
+it home, and no class quest trip of its head starts (headtrip.py), which holds
+every writer, the farm among them, for as long as it lasts. One already under way
+finishes. It is not in the default: class quests come first, and no family loses
+them unless somebody names the word.
 
 SET AND CLEAR IT WITH ONE STATEMENT on acore_characters:
 
@@ -64,12 +73,20 @@ from dataclasses import dataclass
 
 TABLE = "overseer_operator_hold"
 
+# The source of the hold the bridge itself makes for a head's class quest trip
+# (headtrip.KIND, #4431). No row of the table carries it.
+TRIP_SOURCE = "head_class_trip"
+
 # The family value that holds every family.
 EVERY_FAMILY = "*"
 
 # The writers an empty scope forbids: every writer this module's docstring says
-# a hold stops. Farm and craft are named by a scope, never by the default.
+# a hold stops. Farm, craft and errand are named by a scope, never by the default.
 DEFAULT_SCOPE = ("queue", "council", "activity", "levelroute", "gearrouting", "lending")
+
+# The scope word that lets no town errand and no head's class quest trip start,
+# never part of the default.
+ERRAND = "errand"
 
 # The scope word that names every writer.
 ALL_SCOPE = "all"
@@ -168,9 +185,11 @@ def held(holds: dict, family: str, writer: str = ""):
 def line(writer: str, who: str, hold: Hold) -> str:
     """The one line a held writer says."""
     until = "until %s UTC" % hold.expires_at if hold.expires_at else "until cleared"
-    return "%s: %s held by operator: %s (%s; it writes nothing)" % (
+    by = "" if hold.source == TRIP_SOURCE else " by operator"
+    return "%s: %s held%s: %s (%s; it writes nothing)" % (
         writer,
         who,
+        by,
         hold.reason or "no reason given",
         until,
     )

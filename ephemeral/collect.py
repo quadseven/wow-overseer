@@ -20,8 +20,8 @@ import json
 import pathlib
 import time
 
-from . import batchstore, decide
-from .ghx import require_identity
+from . import batchstore, decide, raidrecord, worldlog
+from .ghx import GhError, require_identity
 from .kube import KubeError
 
 LABEL_WAITING = "awaiting-live-check"
@@ -130,6 +130,53 @@ class Collector:
             got[rid] = result
         return got
 
+    def keep_raids(self):
+        """Add each new raid record to the one map the site reads (#5041).
+
+        The cluster lets the runner only ADD a key there: a patch that names a
+        key the map holds is refused whole, so a held one is skipped and each
+        new one goes alone. A failure is said and tried again next pass: a
+        page's record never holds up a verdict.
+        """
+        try:
+            raids = self.kube.list("configmaps", selector=raidrecord.LABEL)
+            if not raids:
+                return
+            held = self.kube.get("configmaps", raidrecord.ALL).get("data") or {}
+        except KubeError as exc:
+            self.out(f"raid records not read: {exc}")
+            return
+        self._say_room(held)
+        for cm in raids:
+            name = cm["metadata"]["name"]
+            run = name[len(raidrecord.NAME) :]
+            text = (cm.get("data") or {}).get(raidrecord.KEY)
+            if name.startswith(raidrecord.NAME) and text and run not in held:
+                self._keep_raid(name, run, text)
+
+    def _say_room(self, held):
+        """Say that the map fills up while there is still room for raids.
+
+        The runner may add a record and never take one out, so the oldest leave
+        by a change to the map in git, and that needs a word ahead.
+        """
+        used = sum(len(k.encode()) + len(v.encode()) for k, v in held.items())
+        if used * 4 >= raidrecord.MAP_BYTES * 3:
+            share = used * 100 // raidrecord.MAP_BYTES
+            self.out(
+                f"{raidrecord.ALL} holds {len(held)} raids, {share}% of its room: "
+                "take the oldest out before it is full"
+            )
+
+    def _keep_raid(self, name, run, text):
+        if len(text.encode()) > raidrecord.MAX_BYTES:
+            self.out(f"{name} is too large for a raid record: not copied")
+            return
+        try:
+            self.kube.patch_merge("configmaps", raidrecord.ALL, {"data": {run: text}})
+        except KubeError as exc:
+            self.out(f"{name} not copied: {exc}")
+
     def prune(self):
         """Delete copied posted results, or aged results from decided batches or orphans."""
         known_runs = set()
@@ -175,7 +222,9 @@ class Collector:
             raise CollectError(f"cannot read results: {exc}") from exc
         if post:
             require_identity(self.env)
+            self.keep_raids()
         outcomes = {}
+        job_cache = {}
         for did, batch, rec in batchstore.iter_batches(self.cfg.results_dir):
             decision = batchstore.load_decision(self.cfg.results_dir, did, batch)
             if decision is not None:
@@ -196,6 +245,23 @@ class Collector:
                     why = "; ".join((res.get(run["run_id"]) or {}).get("reasons") or [])
                     self.out(f"  {run['run_id']} INVALID: {why[:INVALID_LINE_CHARS]}")
             if d["outcome"] == "pending" or not post:
+                if post and d["outcome"] == "pending":
+                    lost = self._lost_batch_decision(
+                        self.cfg.results_dir, did, batch, rec, res, job_cache
+                    )
+                    if lost is not None:
+                        if not self._remove_due_labels(rec):
+                            outcomes[rec["batch"]] = "pending"
+                            continue
+                        outcomes[rec["batch"]] = "unclear"
+                        self.out(
+                            f"{rec['decree_id']} batch {rec['batch']}: "
+                            f"unclear ({lost['notes']})"
+                        )
+                        batchstore.save_decision(self.cfg.results_dir, did, batch, lost)
+                continue
+            if post and not self._remove_due_labels(rec):
+                outcomes[rec["batch"]] = "pending"
                 continue
             notes = self._act(rec, d, res)
             batchstore.save_decision(
@@ -213,7 +279,93 @@ class Collector:
                 self.prune()
             except KubeError as exc:
                 self.out(f"prune skipped: {exc}")
+            try:
+                worldlog.prune(
+                    self.kube, self.clock(), self.cfg.log_keep_days,
+                    self.cfg.log_keep_mib, self.out,
+                )  # fmt: skip
+            except KubeError as exc:
+                self.out(f"log prune skipped: {exc}")
         return outcomes
+
+    def _remove_due_labels(self, rec):
+        """Take due_label off every ticket this decree serves, or say why not.
+
+        Only when the optional runner setting is set, and only that one label.
+        False means the batch must stay undecided so the next tick tries again
+        before anything is sent (#4038).
+        """
+        label = str(getattr(self.cfg, "due_label", "") or "").strip()
+        if not label:
+            return True
+        ok = True
+        for entry in self._proves_entries(rec):
+            repo, n = entry.get("repo"), entry.get("issue")
+            if not repo or not isinstance(n, int):
+                continue
+            try:
+                self.gh.remove_label(repo, n, label)
+            except (GhError, KubeError, OSError) as exc:
+                ok = False
+                self.out(f"due label: could not remove {label} from {repo}#{n}: {exc}")
+        return ok
+
+    def _live_job_names(self, cache):
+        """The Jobs in the namespace, listed once per collect pass when needed."""
+        if "names" not in cache:
+            try:
+                jobs = self.kube.list("jobs")
+                names = set()
+                for job in jobs:
+                    name = ((job or {}).get("metadata") or {}).get("name")
+                    if not isinstance(name, str) or not name:
+                        raise ValueError("job list entry has no name")
+                    names.add(name)
+            except (KubeError, ValueError, TypeError, AttributeError):
+                names = None
+            cache["names"] = names
+        return cache["names"]
+
+    def _lost_batch_decision(self, results_dir, did, batch, rec, res, job_cache):
+        """The unclear decision for a batch nothing can ever decide, or None.
+
+        A record older than queue_max_age_seconds (the dispatcher's own
+        age-out) holds its decree's slot for ever while it is undecided
+        (has_active_submission). It is decided `unclear` here (#4038) when
+        every run without a copied result has no Job left in the namespace,
+        also when other runs of the batch did copy one. A live Job of a
+        missing run, a young record or an unreadable record time decides
+        nothing. The Jobs are listed, not read one by one, and a list that
+        cannot be had is "I do not know" and decides nothing. The decision
+        is a plain `unclear` one, so batchstore.MAX_UNCLEAR_BATCHES keeps
+        its usual limit of three.
+        """
+        try:
+            age = (
+                self.clock()
+                - pathlib.Path(batchstore.record_path(results_dir, did, batch))
+                .stat()
+                .st_mtime
+            )
+        except OSError:
+            return None
+        if age <= self.cfg.queue_max_age_seconds:
+            return None
+        missing = [run for run in rec["runs"] if run["run_id"] not in res]
+        if not missing:
+            return None
+        names = self._live_job_names(job_cache)
+        if names is None:
+            return None
+        if any(batchstore.job_name(run["run_id"]) in names for run in missing):
+            return None
+        return {
+            "outcome": "unclear",
+            "notes": f"no Job left for any run with no copied result "
+            f"({len(res)} of {len(rec['runs'])} results copied); "
+            "nothing could ever decide it",
+            "posted": False,
+        }
 
     def _act(self, rec, d, res):
         status, _pr, commit = decree_status(self.gh, self.cfg, rec)
@@ -254,6 +406,10 @@ class Collector:
             self._ledger(repo, n, "unclear", evidence, "")
             return f"{repo}#{n}: {outcome}, nothing posted"
         url = self._comment_once(repo, n, body, rec)
+        if rec.get("candidate"):
+            # Not the realm's build: the evidence stands, no box, label or state moves.
+            self._ledger(repo, n, "unclear", f"candidate, {evidence}", url)
+            return f"{repo}#{n}: candidate {outcome}, evidence posted, left open"
         if outcome in ("pass-uncontrolled", "underpowered"):
             self._ledger(repo, n, "unclear", f"{outcome}: " + d["statistics"], url)
             return f"{repo}#{n}: {outcome}, evidence posted, left open"

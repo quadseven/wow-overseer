@@ -540,8 +540,9 @@ class TheRouteTable(unittest.TestCase):
                 ("duskwood", 25, 18),
                 ("hillsbrad-a", 30, 16),
                 ("arathi-a", 32, 12),
-                ("stranglethorn-a", 40, 18),
-                ("hinterlands-a", 45, 18),
+                # Booty Bay is not on the way: no far walk of the Alliance
+                # reaches it (guildlevel.NO_WAY_HUBS).
+                ("hinterlands-a", 40, 8),
                 ("searing-a", 50, 12),
                 ("burning-a", 51, 10),
                 ("plaguelands-a", 58, 16),

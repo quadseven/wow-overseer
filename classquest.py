@@ -278,6 +278,26 @@ USE_HERE = "use-item-here"
 # hunter's Tame Beast at the beast it tames (hunterpet.py). No class quest step
 # writes it.
 USE_SPELL = "use-spell-on"
+# The Eye of Acherus, flown over the quest's buildings (mod-overseer `fly-eye`,
+# #3666): see EYE_FLIGHTS.
+FLY_EYE = "fly-eye"
+# The build fact of a module that carries the order (overseer_build.fly_eye).
+FLY_EYE_FACT, FLY_EYE_CAPABILITY = "fly_eye", "quest"
+# A spoken quest step (mod-overseer `talk`, #4431): the member opens the
+# creature's own dialogue and picks each offered line. No objective row says so
+# (SpecialFlags 2), so each is written down: quest -> (creature entry, the menu
+# whose option credits the quest, that option). The druid's Great Bear Spirit
+# (5929 Alliance, 5930 Horde) is heard out in Moonglade. The module walks the
+# menus to the last. Body and Heart (6001, 6002): the dust the quest hands over
+# brings Lunaclaw to the Moonkin Stone, and its spirit (12144), which has no spawn
+# row, rises where it falls and stays two minutes. Each side has its own option.
+TALK = "talk"
+SPOKEN = {
+    5929: (11956, 3884, 0),
+    5930: (11956, 3884, 0),
+    6001: (12144, 3862, 0),
+    6002: (12144, 3862, 1),
+}
 # A known spell cast on the member's main-hand weapon beside a spell focus (the
 # mod-overseer verb `cast-spell-on-mainhand spell:<id>`, the packet a client
 # sends from the runeforging window).
@@ -317,6 +337,10 @@ FOCUS_ITEMS = {
     6626: 203,
     6913: 83,
     6999: 103,
+    # THE DRUID'S BODY AND HEART: Cenarion Moondust (Alliance) and Lunardust
+    # (Horde) bring Lunaclaw to a Moonkin Stone (177525).
+    15208: 943,
+    15710: 943,
     # THE SHAMAN'S CALL OF WATER (2026-10-10). 1535, 1536 and 1534 hand over an
     # Empty Waterskin whose spell fills it only beside a water spell focus
     # (Spell.dbc RequiresSpellFocus): 7766 Brown (9586) at the Quilboar Watering
@@ -338,10 +362,17 @@ FOCUS_ITEMS = {
     # beside a Gorishi Hive Hatchery, spell focus 463 (gameobject 174793).
     11132: 463,
 }
+# ONE STONE EACH. Several objects can carry the focus an item works beside,
+# while the script it starts brings the creature to one fixed place. The Moonkin
+# Stone of Auberdine is the Alliance dust's, the one between Mulgore and the
+# Barrens the Horde's (item -> gameobject spawn, #4431).
+OWN_FOCUS = {15208: 48565, 15710: 13477}
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
 # The item's spell completes the quest objective; unlike spell-focus items,
 # its target is positional and is not named by a world database condition.
+# Its quest fails half an hour after the take, so the fetch, the use and the
+# hand-in are one step.
 ENDPOINT_USE_ITEMS = {15877}
 
 # GROUND A SCRIPT WATCHES. Two class quest objectives appear only
@@ -390,6 +421,15 @@ RELEASED_KILLS = {
 }
 
 
+# AN OBJECTIVE SEEN THROUGH THE EYE OF ACHERUS (#3666). The death
+# knight's Death Comes From On High (12641) counts four markers of New Avalon,
+# level 70 triggers nobody can fight: the Eye the knight possesses siphons each.
+# The hunt for them was given up as too strong. The module's `fly-eye` row does
+# the whole flight from the control mechanism on the deck. quest -> (the
+# mechanism's gameobject entries, the markers).
+EYE_FLIGHTS = {12641: ((191609,), (28525, 28543, 28542, 28544))}
+
+
 # A REWARD THAT TEACHES NOTHING IS NO CLASS REWARD. Relic of the Earthen Ring
 # (14100 Horde, 14111 Alliance) asks a shaman for the four totems the Calls of
 # Earth, Fire, Water and Air hand over and gives one relic that stands for them.
@@ -403,8 +443,13 @@ NO_CLASS_REWARD = frozenset({14100, 14111})
 
 def released_objects(objectives) -> frozenset:
     """The gameobject entries whose use frees one of the objective creature
-    entries `objectives` (RELEASED_KILLS), for the object spawn read."""
-    return frozenset(g for c in objectives for g in RELEASED_KILLS.get(c, ()))
+    entries `objectives` (RELEASED_KILLS), or starts the flight that sees one
+    (EYE_FLIGHTS), for the object spawn read."""
+    freers = {g for c in objectives for g in RELEASED_KILLS.get(c, ())}
+    for mechanisms, markers in EYE_FLIGHTS.values():
+        if not set(markers).isdisjoint(objectives):
+            freers.update(mechanisms)
+    return frozenset(freers)
 
 
 # A GAMEOBJECT THAT HANDS AN ITEM OVER (2026-12-23, #4539). Quest 4296 Tablet
@@ -425,9 +470,10 @@ def giving_objects(items) -> frozenset:
 
 
 def scripted_entries() -> frozenset:
-    """The creature entries whose spawns mark scripted ground, for the spawn
-    read (SPAWNS_SQL)."""
-    return frozenset(e for e, _g in (*SCRIPTED_KILLS.values(), *SCRIPTED_FOCI.values()))
+    """The creature entries whose spawns mark scripted ground, and those a quest
+    has the member speak to (SPOKEN), for the spawn read (SPAWNS_SQL)."""
+    scripted = (*SCRIPTED_KILLS.values(), *SCRIPTED_FOCI.values(), *SPOKEN.values())
+    return frozenset(e for e, *_other in scripted)
 
 
 # A member this near its target (yards) is already beside it: the use row is
@@ -536,6 +582,8 @@ def cross_cap_retry_minutes(name: str) -> int:
 # the last, the member is not asked to cross there again until that long after
 # the last one: the module's own campaign crossing hands a dungeon back on the
 # same count and for the same two hours (CrossingAttemptLimits).
+CROSS_DIED_REFUSAL = "the character died on the way"
+CROSS_DEATH_HOLD_MINUTES = 3 * 60
 CROSS_GROUND_GAVE_UP = "the walk to the berth gave up on the ground"
 # A crossing that held its place is a turn, not a refusal at once (#4062).
 # cross_slot_empty used to say yes to every error, so a death or a ground
@@ -546,7 +594,7 @@ CROSS_GROUND_GAVE_UP = "the walk to the berth gave up on the ground"
 # the module's words; those rows were absent from that window.
 CROSS_TURN_TAKEN = frozenset(
     {
-        "the character died on the way",
+        CROSS_DIED_REFUSAL,
         CROSS_GROUND_GAVE_UP,
         "the last yards to the berth gave no step",
         "the character left the world on the way",
@@ -1014,7 +1062,11 @@ class Use:
     does not hand over; None when no chest holds it or the take hands it over.
     `summons` are the objective creatures the gameobjects of `targets` summon
     (THE TARGET IS SUMMONED), and `elite` is True when every one of them is
-    elite (a group's fight)."""
+    elite (a group's fight). FLY_EYE is started at a gameobject of `targets`;
+    its `summons` are the markers it sees and `quest` the quest its row names.
+    TALK is a creature of `targets` heard out for `quest` (SPOKEN), and `ender`
+    takes the quest in the same visit. USE_HERE with a `quest` brings the creature
+    that is then heard out for it."""
 
     verb: str
     item: int = 0
@@ -1027,6 +1079,13 @@ class Use:
     elite: bool = False
     # CAST_MAINHAND: the spell cast on the weapon.
     spell: int = 0
+    # FLY_EYE: the quest whose buildings the Eye sees, and whether the running
+    # module carries the order (Book.without_eye).
+    quest: int = 0
+    carried: bool = True
+    # TALK: the spawn that takes the quest once it is heard. An item used where
+    # the quest ends (ENDPOINT_USE_ITEMS), and its fetch: that place.
+    ender: Spawn | None = None
 
 
 @dataclass(frozen=True)
@@ -1110,6 +1169,34 @@ class Quest:
         return not self.races or bool(int(self.races) & (1 << (int(race) - 1)))
 
 
+def open_on_map(book: "Book", quest_log: dict, map_id: int) -> bool:
+    """Whether `quest_log` has an open class quest in `book` whose current step
+    (hand-in for STATUS_COMPLETE, objective spots or ender for STATUS_INCOMPLETE)
+    lies on `map_id`. Used as the ferry's cold-start fallback before the first
+    job pass has run."""
+    if book is None or not quest_log:
+        return False
+    want = int(map_id)
+    for qid, status in quest_log.items():
+        if status == STATUS_COMPLETE:
+            q = book.quests.get(qid) or book.late.get(qid)
+            if q is not None and any(int(s.map_id) == want for s in q.enders):
+                return True
+        elif status == STATUS_INCOMPLETE:
+            q = book.quests.get(qid)
+            if q is None:
+                continue
+            work = (
+                *q.fields,
+                *q.source_fields,
+                *(s for u in q.uses for s in u.spots),
+            )
+            spots = work or q.enders
+            if any(int(s.map_id) == want for s in spots):
+                return True
+    return False
+
+
 # LORD BANEHOLLOW (7623) AND SHADOWY POTION (18802 / SPELL 23179) (#4431).
 # Lord Banehollow (entry 9516, map 1 Felwood Shadow Hold) has faction 1434,
 # hostile to both Alliance and Horde, so own_side rightly keeps handins shut
@@ -1138,6 +1225,20 @@ SHADOW_HOLD_SAFE_SQL = (
     "ORDER BY c.guid "
     "LIMIT 1"
 )
+
+# CALL OF FIRE (1526) AND FIRE SAPTA (6636 / SPELL 8898).
+# Minor Manifestation of Fire (creature 5893, spawn 170 on map 1) is invisible
+# until the shaman drinks Fire Sapta (item 6636, spell 8898). A shaman holding
+# 1526 without a Fire Sapta recovers one from Telf Joolam (creature 5900,
+# spawn 3381 on map 1) via repeatable quest 1464 ("Fire Sapta"), which must
+# not be blocked when 1464 is already in character_queststatus_rewarded.
+CALL_OF_FIRE_QUEST = 1526
+CALL_OF_FIRE_FOLLOWUP = 1527
+FIRE_SAPTA_QUEST = 1464
+FIRE_SAPTA_ITEM = 6636
+FIRE_SAPTA_SPELL = 8898
+FIRE_SAPTA_GIVER_ENTRY = 5900
+FIRE_MANIFESTATION_ENTRY = 5893
 
 
 @dataclass(frozen=True)
@@ -1192,6 +1293,22 @@ class Book:
         }
         return replace(self, quests=quests)
 
+    def without_eye(self) -> "Book":
+        """The same book for a worldserver that does not carry `fly-eye`: the
+        flight is named as what the quest waits for, and no row is written."""
+        flown = {
+            i: replace(
+                q,
+                uses=tuple(
+                    replace(u, carried=False) if u.verb == FLY_EYE else u
+                    for u in q.uses
+                ),
+            )
+            for i, q in self.quests.items()
+            if any(u.verb == FLY_EYE for u in q.uses)
+        }
+        return replace(self, quests={**self.quests, **flown}) if flown else self
+
     def watch_items(self) -> list:
         """The item entries to read from a member's bags: every use item, the
         items a use quest hands over and the items it requires."""
@@ -1208,6 +1325,8 @@ class Book:
                 out.update(u.item for u in q.uses if u.item)
         if self.quest(BANEHOLLOW_QUEST) is not None:
             out.add(SHADOWY_POTION_ITEM)
+        if self.quest(CALL_OF_FIRE_QUEST) is not None:
+            out.add(FIRE_SAPTA_ITEM)
         return sorted(out)
 
     def use_entries(self) -> tuple:
@@ -1449,6 +1568,14 @@ def _sources(r) -> tuple:
     return tuple(seen)
 
 
+def _endpoint_use(use, enders):
+    """A use made where the quest ends, and the fetch before it: both know that
+    place, so one visit goes on from the chest to the hand-in (#4431)."""
+    ender = next(iter(enders), None)
+    fetch = None if use.fetch is None else replace(use.fetch, ender=ender)
+    return replace(use, spots=enders, ender=ender, fetch=fetch)
+
+
 def _chest_fetch(item, aims):
     """The USE_OBJECT that gets `item` from the chests that hold it, None when
     no chest does."""
@@ -1471,6 +1598,8 @@ def _item_use(item, provided, aims):
     foci = focus.get(item, ())
     if foci:
         spots = tuple(s for g in foci for s in object_spawns.get(g, ()))
+        if item in OWN_FOCUS:
+            spots = tuple(s for s in spots if int(s.guid) == OWN_FOCUS[item])
         if not spots:
             spots = _scripted_focus(item, creature_spawns)
         return Use(USE_HERE, item, 1, foci, spots, handed, fetch)
@@ -1536,7 +1665,12 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
         use = _summoned(sorted(droppers.get(item, ())), aims)
         if use is not None:
             out.append(replace(use, item=item, count=count))
+    flight = _eye_flight(r, object_spawns)
+    if flight is not None:
+        out.append(flight)
     for entry, count in _pairs(r, "npc", "npc_count", 4, True):
+        if flight is not None and entry in flight.summons:
+            continue
         if entry in RELEASED_KILLS:
             # Used, not hunted: the freed creature comes to the member.
             freers = RELEASED_KILLS[entry]
@@ -1552,7 +1686,29 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
     cast = _mainhand_cast(_int(r.get("id")), aims)
     if cast is not None:
         out.append(cast)
+    qid = _int(r.get("id"))
+    if qid in SPOKEN:
+        called = next((i for i, u in enumerate(out) if u.verb == USE_HERE), None)
+        if called is not None:
+            # The use brings what is spoken to: the talk follows it (#4431).
+            out[called] = replace(out[called], quest=qid)
+            return tuple(out)
+        creature = SPOKEN[qid][0]
+        spots = tuple(creature_spawns.get(creature, ()))
+        out.append(Use(TALK, targets=(creature,), spots=spots, quest=qid))
     return tuple(out)
+
+
+def _eye_flight(r, object_spawns):
+    """The FLY_EYE Use of a quest in EYE_FLIGHTS whose row asks for its markers,
+    else None."""
+    qid = _int(r.get("id"))
+    mechanisms, markers = EYE_FLIGHTS.get(qid, ((), ()))
+    asked = {entry for entry, _n in _pairs(r, "npc", "npc_count", 4, True)}
+    if not asked.intersection(markers):
+        return None
+    spots = tuple(s for g in mechanisms for s in object_spawns.get(g, ()))
+    return Use(FLY_EYE, 0, 1, mechanisms, spots, summons=markers, quest=qid)
 
 
 def _mainhand_cast(qid, aims):
@@ -1593,8 +1749,10 @@ def _quest(
     inside = tuple(i for p in provided for i in (held or {}).get(p, ()))
     enders = tuple(ends.get(qid, ()))
     uses = tuple(
-        replace(use, spots=enders)
+        _endpoint_use(use, enders)
         if use.verb == USE_HERE and use.item in ENDPOINT_USE_ITEMS
+        else replace(use, ender=next(iter(enders), None))
+        if use.verb == TALK
         else use
         for use in _uses(r, items, provided + inside, droppers, aims)
     )
@@ -2184,6 +2342,8 @@ def _hunting(quest: Quest, member) -> bool:
         for entry in use.summons
         if entry in RELEASED_KILLS
     }
+    # A marker the Eye sees is no creature to fight (EYE_FLIGHTS).
+    used |= {e for use in quest.uses if use.verb == FLY_EYE for e in use.summons}
     kills = {e for e, _n in quest.kills if e not in used}
     if any(s.entry in kills for s in quest.fields):
         return True
@@ -2288,10 +2448,15 @@ def _use_blocker(quest: Quest, member) -> tuple:
                 _across(member, quest.fields),
             )
         return "", ""
+    if not use.carried:
+        return OBJECT, (
+            "%s needs the %s order, which this worldserver does not carry yet"
+            % (quest.title, use.verb)
+        )
     if not use.spots:
         what = (
             "gameobject"
-            if use.verb in (USE_OBJECT, USE_HERE, CAST_MAINHAND)
+            if use.verb in (USE_OBJECT, USE_HERE, CAST_MAINHAND, FLY_EYE)
             else "creature"
         )
         return (
@@ -3143,10 +3308,21 @@ def _use_move(member, quest: Quest, use: Use, why: str, tried) -> Move:
         what = "uses item %d beside" % use.item
     elif use.verb == CAST_MAINHAND:
         what = "casts spell %d on its weapon beside" % use.spell
+    elif use.verb == FLY_EYE:
+        what = "flies the Eye of Acherus from"
+    elif use.verb == TALK:
+        what = "speaks with"
     else:
         what = "uses item %d on" % use.item if use.verb == USE_ITEM else "uses"
     said = "%s %s %s for %s" % (member.name, what, spot.name or "its target", why)
     return Move(USE, quest.id, quest.klass, spot, said, "", why, use=use)
+
+
+def talk_command(quest) -> str:
+    """The row that hears out the creature `quest` has the member speak to."""
+    creature, menu, option = SPOKEN[int(quest)]
+    words = (TALK, creature, menu, option, int(quest))
+    return "%s creature:%d menu:%d option:%d quest:%d" % words
 
 
 def use_command(use: Use, spot: Spawn) -> str:
@@ -3155,6 +3331,10 @@ def use_command(use: Use, spot: Spawn) -> str:
         return "%s item:%d" % (USE_HERE, int(use.item))
     if use.verb == CAST_MAINHAND:
         return "%s spell:%d" % (CAST_MAINHAND, int(use.spell))
+    if use.verb == FLY_EYE:
+        return "%s quest:%d" % (FLY_EYE, int(use.quest))
+    if use.verb == TALK:
+        return talk_command(use.quest)
     if use.verb == USE_ITEM:
         return "%s creature:%d item:%d" % (USE_ITEM, int(spot.entry), int(use.item))
     return "%s %d" % (USE_OBJECT, int(spot.entry))
@@ -3251,7 +3431,14 @@ def handins(book: Book, member) -> list:
     return sorted(out, key=lambda m: m.kind != TURN_IN)
 
 
-def next_move(book: Book, member, avoid=None, held_off=frozenset()):
+def next_move(
+    book: Book,
+    member,
+    avoid=None,
+    held_off=frozenset(),
+    *,
+    released=frozenset(),
+):
     """(the move to make or None, [blocker sentences]) for one member.
 
     The first move that is not blocked wins; every blocked one is named, so a
@@ -3271,7 +3458,7 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
             move = _isle_route(book, member, move)
         if move.kind == BLOCKED:
             blocked.append(blocked_sentence(member, move))
-            if held is None and _held_here(book, member, move):
+            if held is None and _held_here(book, member, move, released):
                 held = move
             continue
         if move.kind in (CROSS, ISLE_ORB) and held is not None:
@@ -3428,11 +3615,15 @@ def _isle_orb_route(book: Book, member, blocked: Move) -> Move:
 # reward. Moves on the same continent still go.
 
 
-def _held_here(book: Book, member, move: Move) -> bool:
+def _held_here(book: Book, member, move: Move, released=frozenset()) -> bool:
     """True when a BLOCKED move is a HOLDING one, its quest is in the member's
-    log, and its work (the objective, or a use's targets) lies on the member's
-    map."""
-    if move.blocker not in HOLDING or not _status(member, move.quest):
+    log, it is not permanently refused on this map (`released`), and its work
+    (the objective, or a use's targets) lies on the member's map."""
+    if (
+        move.blocker not in HOLDING
+        or not _status(member, move.quest)
+        or int(move.quest) in (released or ())
+    ):
         return False
     quest = book.quests.get(int(move.quest))
     if quest is None or member.map_id is None:
@@ -3475,9 +3666,10 @@ class Hunt:
 
 
 class Hunts:
-    """What each member's hunt has done lately, kept in memory by the bridge.
+    """What each member's hunt has done lately. In memory here; the bridge's
+    subclass keeps it across a restart (classkept.py), because a hunt needs longer
+    to come to its end than the bridge often runs.
 
-    A restart forgets it, which only gives a stalled hunt a fresh 30 minutes.
     Times are seconds from one clock for the life of the object, any epoch
     (time.time() or time.monotonic(), which may start near 0): no time is a
     sentinel, an unset hold-off is None."""
@@ -3591,6 +3783,12 @@ class Owing:
     def expired(self, name, mark, now, hours=OWED_HOURS) -> bool:
         """Whether the member has made no progress for `hours`."""
         return self.idle(name, mark, now) >= hours * 3600
+
+    def stalled_for(self, name, now, hours=OWED_HOURS) -> bool:
+        """Read-only check: whether `name` already has a recorded mark unchanged
+        for at least `hours`. Starts no clock and mutates nothing."""
+        seen = self._by.get(name)
+        return seen is not None and max(0.0, now - seen[1]) >= hours * 3600
 
     def copy(self) -> "Owing":
         """A plain copy to judge by in another thread: what is asked of it

@@ -6,6 +6,8 @@ import re
 import unittest
 from unittest.mock import Mock
 
+import operatorhold
+
 from ephemeral import anchors as anchors_mod
 from ephemeral import dbschema, guard, lint, resolve, sqlgen
 from ephemeral.compiler import compile_seed
@@ -815,6 +817,36 @@ class GuardTest(unittest.TestCase):
         self.assertEqual([call[0] for call in calls.mock_calls], ["close", "commit"])
         self.assertFalse(conn.rolled_back)
 
+    def test_release_login_takes_only_the_rows_the_seed_wrote(self):
+        g, conn, cur = self.quest_aim_connection()
+        conn.commit = Mock(wraps=conn.commit)
+        g.release_login("Mirra")
+        roster, hold = (c.args for c in cur.execute.call_args_list)
+        self.assertRegex(
+            roster[0], r"^DELETE FROM `acore_characters`\.`overseer_roster` "
+        )
+        self.assertEqual(roster[1], ("Mirra", "ephemeral cast login"))
+        self.assertRegex(
+            hold[0], r"^DELETE FROM `acore_characters`\.`overseer_operator_hold` "
+        )
+        self.assertEqual(hold[1], ("Mirra", "ephemeral cast login", "ephemeral seed"))
+        conn.commit.assert_called_once()
+
+    def test_release_login_refuses_any_count_but_one_and_rolls_back(self):
+        for rowcount in (0, 2):
+            with self.subTest(rowcount=rowcount):
+                g, conn, _ = self.quest_aim_connection(rowcount)
+                with self.assertRaises(guard.GuardError):
+                    g.release_login("Mirra")
+                self.assertTrue(conn.rolled_back)
+
+    def test_release_login_refuses_a_bad_name_before_a_cursor(self):
+        g, conn, _ = self.quest_aim_connection()
+        for name in ("", "mirra", "Mirra' OR 1", None):
+            with self.subTest(name=name), self.assertRaises(guard.GuardError):
+                g.release_login(name)
+        conn.cursor.assert_not_called()
+
     def test_quest_aim_refuses_invalid_input_before_accessing_a_cursor(self):
         g, conn, _ = self.quest_aim_connection()
         for target, quest in (
@@ -1162,6 +1194,24 @@ class CompileTest(unittest.TestCase):
         self.assertIn(expected + "1, 0, 0, 0)", members[0])
         self.assertIn(expected + "2, 0, 0, 0)", members[1])
 
+    def test_two_groups_get_two_numbers(self):
+        # #762: the database holds group 7. Both groups were planned as 8, so
+        # the second insert broke the primary key and the world never started.
+        d = doc()
+        d["cast"] = [{"who": "Grug", "set": {}}, {"who": "Ugga", "set": {}}]
+        d["arrange"] = [
+            {"group": {"leader": "Grug", "members": ["Grug"]}},
+            {"group": {"leader": "Ugga", "members": ["Ugga"]}},
+        ]
+        plan = compile_(d)
+        for table in ("groups", "group_member"):
+            rows = [
+                s.sql for s in plan.statements if s.table == table and s.op == "insert"
+            ]
+            self.assertEqual(len(rows), 2)
+            self.assertIn("VALUES (8, 1, ", rows[0])
+            self.assertIn("VALUES (9, 2, ", rows[1])
+
     def test_instance_group_and_bind(self):
         d = doc()
         d["cast"] = [
@@ -1199,6 +1249,49 @@ class CompileTest(unittest.TestCase):
         )
         self.assertEqual(plan.variables["cast"], "1, 2")
         self.assertEqual(plan.variables["Ugga"], 2)
+
+    def test_a_small_group_inside_a_raid_is_a_raid_group(self):
+        # #1659: a family of five placed in Molten Core was written as a party,
+        # and the core sent it out at login. In the core's `groups` table a
+        # groupType of 0 is a party and 2 is a raid.
+        for place, map_id, group_type in (
+            ("Blackrock Depths", 230, 0),
+            ("Molten Core", 409, 2),
+        ):
+            with self.subTest(place=place):
+                resolver = FakeResolver()
+                resolver.creatures = {
+                    "Test Boss": [
+                        {
+                            "map": map_id,
+                            "zone": 0,
+                            "x": 1.0,
+                            "y": 2.0,
+                            "z": 3.0,
+                            "o": 0.0,
+                        }
+                    ]
+                }
+                d = doc()
+                d["cast"] = [
+                    {"who": "family:grug", "set": {"at": {"creature": "Test Boss"}}}
+                ]
+                d["arrange"] = [
+                    {"instance": {"map": place, "as": "inst", "bind": "family:grug"}},
+                    {"group": {"members": "family:grug", "leader": "Grug"}},
+                ]
+                plan = compile_(d, resolver)
+                (row,) = [
+                    s.sql
+                    for s in plan.statements
+                    if s.table == "groups" and s.op == "insert"
+                ]
+                columns, values = row.split(" VALUES ")
+                names = (
+                    columns[columns.index("(") + 1 : -1].replace("`", "").split(", ")
+                )
+                written = dict(zip(names, values.strip("();").split(", "), strict=True))
+                self.assertEqual(written["groupType"], str(group_type))
 
     def test_a_repeated_instance_alias_is_invalid_even_if_lint_is_bypassed(self):
         d = doc()
@@ -1577,6 +1670,31 @@ class CompileTest(unittest.TestCase):
         with self.assertRaises(SeedError):
             compile_(d)
 
+    def test_off_roster_is_refused_for_a_real_roster_member(self):
+        d = doc()
+        d["cast"] = [{"who": "Zork", "off_roster": True, "set": {"alive": True}}]
+        d["act"] = []
+        d["observe"].append(
+            {"name": "on", "role": "precondition", "when": "start", "online": "cast"}
+        )
+        with self.assertRaisesRegex(SeedError, "Zork is on the roster"):
+            compile_(d)
+
+    def test_off_roster_still_logs_the_character_in_by_a_roster_row(self):
+        r = FakeResolver()
+        r.chars["Kellan"] = 9
+        d = doc()
+        d["cast"] = [{"who": "Kellan", "off_roster": True, "set": {"alive": True}}]
+        d["act"] = []
+        d["observe"].append(
+            {"name": "on", "role": "precondition", "when": "start", "online": "cast"}
+        )
+        plan = compile_(d, r)
+        self.assertTrue(
+            any("INSERT INTO" in s and "overseer_roster" in s for s in sql_of(plan))
+        )
+        self.assertTrue(any("taken off the roster" in n for n in plan.notes))
+
     def test_named_character_overrides_the_same_one_in_a_family(self):
         d = doc()
         d["cast"] = [
@@ -1614,6 +1732,91 @@ class CompileTest(unittest.TestCase):
         )
         self.assertTrue(verify_statement(logins[0], SCHEMA))
         self.assertTrue(any("Kellan is not on the roster" in n for n in plan.notes))
+
+    def test_a_cast_member_logged_in_that_way_is_held_from_the_family_passes(self):
+        """The campaign queue read the family of one as a family, planned it a
+        dungeon and took its quest aim and its job (#2002)."""
+        r = FakeResolver()
+        r.chars["Kellan"] = 9
+        d = doc()
+        d["cast"] = [{"who": "Kellan", "set": {"alive": True}}]
+        plan = compile_(d, r)
+        holds = [s for s in sql_of(plan) if "overseer_operator_hold" in s]
+        self.assertEqual(
+            holds,
+            [
+                "REPLACE INTO `acore_characters`.`overseer_operator_hold` (`family`, "
+                "`reason`, `source`) VALUES ('Kellan', 'ephemeral cast login', "
+                "'ephemeral seed')"
+            ],
+        )
+        self.assertTrue(verify_statement(holds[0], SCHEMA))
+        self.assertTrue(any("Kellan is held from" in n for n in plan.notes))
+
+    def test_the_hold_covers_what_would_take_its_job_or_its_aim(self):
+        hold = operatorhold.read([{"family": "Kellan", "reason": "x", "live": 1}])
+        for writer in ("queue", "council", "activity", "levelroute"):
+            with self.subTest(writer=writer):
+                self.assertIsNotNone(operatorhold.held(hold, "Kellan", writer))
+        self.assertIsNone(operatorhold.held(hold, "Grug", "queue"))
+
+    def test_a_family_of_the_roster_is_not_held(self):
+        d = doc()
+        d["cast"] = [
+            {"who": "family:zug", "set": {"alive": True}},
+            {"who": "Grug", "set": {"alive": True}},
+        ]
+        self.assertFalse(
+            [s for s in sql_of(compile_(d)) if "overseer_operator_hold" in s]
+        )
+
+    def farm_holds(self, *orders):
+        d = doc()
+        d["cast"] = [
+            {"who": "family:zug", "set": {"alive": True}},
+            {"who": "Zork", "set": {"alive": True}},
+        ]
+        d["act"] = [
+            {"at": "0s", "roster": {"who": who, "job": job}} for who, job in orders
+        ]
+        plan = compile_(d)
+        return plan, [s for s in sql_of(plan) if "overseer_operator_hold" in s]
+
+    def test_a_family_ordered_to_farm_is_held_from_its_own_campaign_queue(self):
+        """Its queue hearthed it to a town within minutes, so nobody mined (#2466)."""
+        for job in ("farm:mining", "farm:785", "farm"):
+            with self.subTest(job=job):
+                plan, holds = self.farm_holds(("family:zug", job), ("Zork", "quest"))
+                self.assertEqual(
+                    holds,
+                    [
+                        "REPLACE INTO `acore_characters`.`overseer_operator_hold` "
+                        "(`family`, `reason`, `source`) VALUES ('zug', "
+                        "'ephemeral farm order', 'ephemeral seed')"
+                    ],
+                )
+                self.assertTrue(verify_statement(holds[0], SCHEMA))
+                self.assertTrue(any("family zug is held" in n for n in plan.notes))
+
+    def test_one_family_ordered_to_farm_twice_is_held_once(self):
+        _, holds = self.farm_holds(
+            ("family:zug", "farm:mining"), ("cast[0]", "farm:785")
+        )
+        self.assertEqual(len(holds), 1)
+
+    def test_a_family_named_by_its_place_in_the_cast_is_held_too(self):
+        _, holds = self.farm_holds(("cast[0]", "farm:mining"))
+        self.assertEqual(len(holds), 1)
+
+    def test_any_other_order_leaves_the_family_its_queue(self):
+        for job in ("dungeon:blackrock-depths", "raid:moltencore", "quest"):
+            with self.subTest(job=job):
+                self.assertEqual(self.farm_holds(("family:zug", job))[1], [])
+
+    def test_the_farm_hold_stops_the_queue_and_not_the_farm_pass(self):
+        hold = operatorhold.read([{"family": "zug", "reason": "x", "live": 1}])
+        self.assertIsNotNone(operatorhold.held(hold, "Zug", "queue"))
+        self.assertIsNone(operatorhold.held(hold, "Zug", "farm"))
 
     def test_a_family_member_or_selector_adds_no_roster_row(self):
         d = doc()
@@ -1817,6 +2020,22 @@ class SeedRunTest(unittest.TestCase):
         self.assertEqual(calls[0]["host"], "127.0.0.1")
         self.assertEqual(len(conn.executed), 1)
         self.assertEqual(conn.commits, 1)
+
+    def test_an_anchor_that_came_with_the_decree_is_known(self):
+        import tempfile
+
+        from ephemeral import seedrun
+
+        out = []
+        with tempfile.TemporaryDirectory() as tmp:
+            decree, anchors = self.files(tmp)
+            seed = lambda: seedrun.run(  # noqa: E731
+                decree, self.ENV, connect=lambda **kw: ScriptedConn(), out=out.append
+            )
+            self.assertEqual(seed(), 0, out)
+            pathlib.Path(anchors).unlink()
+            self.assertEqual(seed(), 3)
+        self.assertIn("good-spot", out[-1])
 
     def test_a_real_run_leaves_the_judge_its_handoff(self):
         import json

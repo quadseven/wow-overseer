@@ -3395,7 +3395,7 @@ def route_deliverable(
 
     TRADE when the holder and a ranked receiver are within trade range and
     the receiver has a free slot. MAIL when the holder is at a mailbox and the
-    receiver is family. The item itself never goes by GIVE. Otherwise the item
+    receiver is family and not known to be full. The item itself never goes by GIVE. Otherwise the item
     waits, with one note naming what it waits on. A receiver takes at most one
     item per pass, and at most `per_pass` routes come back.
 
@@ -3427,7 +3427,7 @@ def route_deliverable(
             )
             continue
         chosen = None
-        walls = {"taken": [], "absent": [], "full": [], "apart": []}
+        walls = {"taken": [], "absent": [], "full": [], "unopened": [], "apart": []}
         unfreed = []
         for option in (route,) + tuple(route.alternates):
             verb, wall = _verb_for(option, here, spots, room, posting, taken)
@@ -3471,10 +3471,11 @@ def _few(names: list) -> str:
 def _verb_for(option, here, spots, room, posting, taken) -> tuple:
     """(verb, "") when this receiver can take the item now, else ("", wall).
 
-    The wall is which of four things stopped it: "taken" (already has one
+    The wall is which of five things stopped it: "taken" (already has one
     coming this pass), "absent" (not in the world), "full" (beside the holder
-    with no free slot) or "apart" (neither beside the holder nor reachable by
-    post).
+    with no free slot), "unopened" (reachable by post, with no free slot to
+    take the piece out of the letter) or "apart" (neither beside the holder nor
+    reachable by post).
     """
     if option.taker in taken:
         return "", "taken"
@@ -3486,6 +3487,9 @@ def _verb_for(option, here, spots, room, posting, taken) -> tuple:
             return "", "full"
         return TRADE, ""
     if option.family and option.holder in posting:
+        # Only bags read as full: a receiver nobody read is posted to.
+        if room.get(option.taker, 1) <= 0:
+            return "", "unopened"
         return MAIL, ""
     return "", "apart"
 
@@ -3515,6 +3519,11 @@ def _route_withheld(route, posting, walls: dict, unfreed=()) -> str:
         said.extend(
             "no slot could be freed for %s (%s)" % (taker, why)
             for taker, why in unfreed
+        )
+    if walls["unopened"]:
+        said.append(
+            "%s ha%s no free bag slot to open a letter"
+            % (_few(walls["unopened"]), "ve" if len(walls["unopened"]) > 1 else "s")
         )
     if absent:
         said.append(

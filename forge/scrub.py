@@ -161,7 +161,13 @@ def playerbots_audit_queries() -> list[str]:
 
 
 def _neutral_job(table: str) -> str:
-    return f"UPDATE {CHARS}.{table} SET job = '{NEUTRAL_JOB}'"
+    """No roster character starts with a job or a town errand of the live realm.
+
+    The bridge ends an errand (`travel_npc`), and most trial worlds run without
+    one: there it stood for good, and the module refused every other walk of
+    that character.
+    """
+    return f"UPDATE {CHARS}.{table} SET job = '{NEUTRAL_JOB}', travel_npc = ''"
 
 
 SCRUB_RULES: dict[str, Callable[[str], str]] = {"neutral-job": _neutral_job}

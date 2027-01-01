@@ -195,6 +195,7 @@ class Realm:
                 "_movement_due",
                 "_movement_for",
                 "_movement_facts",
+                "_sells_before_leaving",
                 "_movement_record",
                 "_carry_out_movement",
             ],
@@ -216,6 +217,8 @@ class Realm:
                     exception=self.fail,
                 ),
                 "_fetch_queue_roster": self.roster,
+                "_raid_picked": lambda: {},
+                "raidrun": __import__("raidrun"),
                 "_movement_reads": self.reads,
                 "_staging_phase": lambda leader: self.staging,
                 "_insert_jev_judgment": lambda judgment: None,
@@ -230,6 +233,7 @@ class Realm:
             "_movement_due",
             "_movement_for",
             "_movement_facts",
+            "_sells_before_leaving",
             "_movement_record",
             "_carry_out_movement",
         ):
@@ -262,7 +266,7 @@ class Realm:
             if self.aim and self.mine
             else None
         )
-        return types.SimpleNamespace(holder=holder, abandon=lambda *a: None)
+        return types.SimpleNamespace(holder=holder, abandon=lambda *a, **k: None)
 
     def release(self, leader, aim):
         self.released.append(aim)

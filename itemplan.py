@@ -105,6 +105,7 @@ import guildshare
 import lootpolicy
 import raidsupply
 import raidteams
+import restsupply
 
 log = logging.getLogger("wow-overseer.itemplan")
 
@@ -248,6 +249,7 @@ LIST_AT_VENDOR_QUOTE = "vendor quote"  # an AUCTION decision's `target` with no 
 FAILED_LISTINGS_BEFORE_VENDOR = 2  # listings that came back unsold before a vendor
 DE_VENDOR_CEILING = 50_000  # copper: dearer gear than this is sold, not broken down
 FOOD_STACKS_KEPT = 3  # carried food and drink stacks kept per member
+DRINK_UNITS_HELD = restsupply.STACK  # drink a mana user keeps whatever its bags lack
 GUILD_TAB_MATERIALS = guildbank.TABS[0].tab_id
 GUILD_TAB_GEAR = guildbank.TABS[1].tab_id
 GUILD_TAB_RAID = guildbank.TABS[2].tab_id
@@ -256,6 +258,17 @@ BANK_WORTH = 5_000  # copper per slot: a stack worth more banks before it is sol
 PERSONAL_BANK_SLOTS = 28
 BACKPACK_SLOTS = 16
 CARRIED_BAGS = 4
+
+# Per-guild reserves and protected sets shared with lootpolicy (#3731).
+GEM_GUILD_RESERVE = lootpolicy.GEM_GUILD_RESERVE
+ESSENCE_GUILD_RESERVE = lootpolicy.ESSENCE_GUILD_RESERVE
+CLASSIC_ESSENCE_ENTRIES = lootpolicy.CLASSIC_ESSENCE_ENTRIES
+FIRE_PLAN_ENTRIES = lootpolicy.FIRE_PLAN_ENTRIES
+DEMONIC_RUNE = lootpolicy.DEMONIC_RUNE
+DARK_RUNE = lootpolicy.DARK_RUNE
+MANA_RUNES = lootpolicy.MANA_RUNES
+ZERO_MANA_CLASSES = lootpolicy.ZERO_MANA_CLASSES
+guild_reserve_for_entry = lootpolicy.guild_reserve_for_entry
 
 TRADE_OF_SKILL = {v: k for k, v in guildshare.SKILL_LINES.items()}
 FISHING = 356
@@ -308,44 +321,47 @@ def disenchant_need(s) -> int | None:
 
 # Armor each class wears, by item level of the member (classic proficiencies).
 CLOTH, LEATHER, MAIL, PLATE, SHIELD = 1, 2, 3, 4, 6
-WARRIOR, PALADIN, HUNTER, ROGUE, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID = (
-    1,
-    2,
-    3,
-    4,
-    5,
-    7,
-    8,
-    9,
-    11,
-)
+(
+    WARRIOR,
+    PALADIN,
+    HUNTER,
+    ROGUE,
+    PRIEST,
+    DEATH_KNIGHT,
+    SHAMAN,
+    MAGE,
+    WARLOCK,
+    DRUID,
+) = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
 
 
 def preferred_armor(class_id: int, level: int) -> int:
-    """The armor type a class actually wants at a level."""
+    """The armor type a class actually wants at a level (0 for unknown class)."""
     if class_id in (PRIEST, MAGE, WARLOCK):
         return CLOTH
     if class_id in (ROGUE, DRUID):
         return LEATHER
     if class_id in (HUNTER, SHAMAN):
         return MAIL if level >= 40 else LEATHER
+    if class_id == DEATH_KNIGHT:
+        return PLATE
     if class_id in (WARRIOR, PALADIN):
         return PLATE if level >= 40 else MAIL
-    return CLOTH
+    return 0
 
 
 _SHIELD_CLASSES = frozenset({WARRIOR, PALADIN, SHAMAN})
-# Weapon subclass -> proficient classes (classic).
+# Weapon subclass -> proficient classes (classic + Death Knight).
 _WEAPON_CLASSES = {
-    0: {WARRIOR, PALADIN, HUNTER, SHAMAN},
-    1: {WARRIOR, PALADIN, HUNTER, SHAMAN},
+    0: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT, SHAMAN},
+    1: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT, SHAMAN},
     2: {WARRIOR, HUNTER, ROGUE},
     3: {WARRIOR, HUNTER, ROGUE},
-    4: {WARRIOR, PALADIN, ROGUE, PRIEST, SHAMAN, DRUID},
-    5: {WARRIOR, PALADIN, SHAMAN, DRUID},
-    6: {WARRIOR, PALADIN, HUNTER, DRUID},
-    7: {WARRIOR, PALADIN, HUNTER, ROGUE, MAGE, WARLOCK},
-    8: {WARRIOR, PALADIN, HUNTER},
+    4: {WARRIOR, PALADIN, ROGUE, PRIEST, DEATH_KNIGHT, SHAMAN, DRUID},
+    5: {WARRIOR, PALADIN, DEATH_KNIGHT, SHAMAN, DRUID},
+    6: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT, DRUID},
+    7: {WARRIOR, PALADIN, HUNTER, ROGUE, DEATH_KNIGHT, MAGE, WARLOCK},
+    8: {WARRIOR, PALADIN, HUNTER, DEATH_KNIGHT},
     10: {WARRIOR, HUNTER, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID},
     13: {WARRIOR, HUNTER, ROGUE, SHAMAN, DRUID},
     15: {WARRIOR, HUNTER, ROGUE, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID},
@@ -391,6 +407,11 @@ class Stack:
     # Whether a quest the holder is on or could still take names the stack
     # (`bag_pressure.QUEST_NEEDED_SQL`, the row's `quest_item`); None is unread.
     quest_needed: bool | None = None
+    # item_template.startquest and item_template.lockid; None is unread (#3731).
+    start_quest: int | None = None
+    lock_id: int | None = None
+    # item_template.spellcategory_1: what is eaten or drunk; None is unread.
+    spell_category: int | None = None
     # item_instance.guid, so the guild loot policy can be asked about this very
     # copy (0 when the row carried none).
     guid: int = 0
@@ -460,6 +481,9 @@ class Context:
     open_quest_items: Mapping[str, frozenset] | None = None
     # (holder, entry) -> "wear" | "not better": the gear passes' own verdict.
     gear_verdict: Mapping[tuple, str] = field(default_factory=dict)
+    # Exact winning Stack.keys when per-slot/per-copy verdicts were chosen;
+    # None preserves the legacy (holder, entry) lookup for direct callers.
+    gear_verdict_keys: frozenset | None = None
     # entry -> (copper per unit, live listings). Absent means no price data.
     market: Mapping[int, tuple] = field(default_factory=dict)
     # True when auction history failed, or the whole price read did. The
@@ -516,6 +540,29 @@ class Context:
     # policy instead of judging "nobody wants it" on its own. None means the
     # policy is not wired in (a pure test), and the plan judges alone.
     loot_route: Callable | None = None
+    # True when auction.house_state judged the realm's house closed (#2605):
+    # no AUCTION route is emitted, and eligible uncommon/common recipes skip
+    # the two-failure auction loop and go straight to SELL_VENDOR.
+    house_closed: bool = False
+    # True when personal bank free slots were actually read (not default 28).
+    bank_read: bool = False
+    # True when guild bank setup was read and all non-raid tabs are full;
+    # False when room exists; None when unread (fail closed).
+    guild_bank_full: bool | None = None
+    # True when worn gear / upgrade verdicts were actually read.
+    worn_read: bool = False
+    # Holders whose free carried slot count was actually read; None allows
+    # direct pure tests that construct Member.carried_slots directly.
+    free_slots_read: frozenset | None = None
+    # Slice D (#3731): member name -> guild_id, (guild_id, entry) -> total
+    # units across bags + personal banks + guild bank, and entries named by any
+    # open guild craft. Any None fails closed (sells nothing under reserve).
+    member_guilds: Mapping[str, int] | None = None
+    guild_entry_totals: Mapping[tuple, int] | None = None
+    guild_craft_entries: frozenset | None = None
+    # True for raid-seat planning (seatbags.plan_for): lockboxes are opened by
+    # rogues themselves or sold under BAG_FLOOR by non-rogues, never mailed.
+    seat_mode: bool = False
 
 
 @dataclass(frozen=True)
@@ -554,6 +601,7 @@ class Option:
     cap_rank: tuple = ()  # lower sorts first inside the group
     carry_forced: bool = False
     cap_units: bool = False  # the group's size counts units, not stacks
+    cap_strict: bool = False  # never let a stack push total units over size
 
 
 @dataclass(frozen=True)
@@ -665,6 +713,46 @@ def trade_needs(member: Member) -> dict:
     return needs
 
 
+def guild_open_craft_entries(
+    members: Iterable[Member],
+    guild_roster,
+    family_skills: Mapping[str, tuple] | None = None,
+) -> frozenset | None:
+    """Every item entry named by an open craft of any member or guild crafter.
+
+    Returns None when `guild_roster` is None (unread -> fail closed).
+    Includes `family_skills` so head-family crafters outside `members` (e.g.
+    when planning raid seats alone) still protect their open craft reagents.
+    """
+    if guild_roster is None:
+        return None
+    entries: set = set()
+    for m in members or ():
+        entries.update(trade_needs(m))
+    for name, skills in (family_skills or {}).items():
+        if skills:
+            probe = Member(
+                name=str(name), family="", level=60, class_id=0, skills=tuple(skills)
+            )
+            entries.update(trade_needs(probe))
+    for row in guild_roster:
+        if len(row) < 3:
+            continue
+        name, trade, skill = row[0], row[1], row[2]
+        line = guildshare.SKILL_LINES.get(str(trade))
+        if not line or int(skill or 0) <= 0:
+            continue
+        probe = Member(
+            name=str(name),
+            family="",
+            level=60,
+            class_id=0,
+            skills=((line, int(skill), int(skill)),),
+        )
+        entries.update(trade_needs(probe))
+    return frozenset(entries)
+
+
 def _covered_trades() -> frozenset:
     return frozenset(TRADE_OF_SKILL[s] for s in craft.RECIPES if s in TRADE_OF_SKILL)
 
@@ -694,16 +782,25 @@ def band_need(member: Member, stack: Stack) -> str | None:
 # Who wears what.
 
 
-def wearable(stack: Stack, member: Member) -> bool:
+def wearable(stack: Stack, member: Member, *, inventory_type: int = 0) -> bool:
+    if member.class_id <= 0:
+        return False
+    if stack.allowable_class > 0 and not _matches_class(
+        member.class_id, stack.allowable_class
+    ):
+        return False
     if stack.item_class == C_WEAPON:
         return member.class_id in _WEAPON_CLASSES.get(stack.subclass, ())
     if stack.item_class != C_ARMOR:
         return False
-    if stack.subclass == 0:  # rings, necklaces, trinkets
+    if stack.subclass == 0:  # rings, necklaces, trinkets, off-hand frills
         return True
-    if stack.subclass == SHIELD:
+    if inventory_type == 16:  # cloaks: any class
+        return True
+    if stack.subclass == SHIELD or inventory_type == 14:
         return member.class_id in _SHIELD_CLASSES
-    return stack.subclass == preferred_armor(member.class_id, member.level)
+    pref = preferred_armor(member.class_id, member.level)
+    return pref > 0 and stack.subclass == pref
 
 
 def wanted_by(stack: Stack, member: Member) -> str | None:
@@ -748,6 +845,8 @@ def _destroy_allowed(stack: Stack, ctx: Context) -> bool:
         and stack.bind in (BIND_NONE, BIND_EQUIP, BIND_USE, BIND_PICKUP)
         and stack.item_class
         not in (C_QUEST, C_KEY, C_CONTAINER, C_RECIPE, C_GEM, C_TRADE, C_REAGENT)
+        and stack.entry not in MANA_RUNES
+        and not stack.name.startswith("Libram of ")
     )
     # The flag is asked only here. A price, a vendor value, or any other
     # refusal is the same answer as on main, and it is not logged.
@@ -784,6 +883,14 @@ class _World:
         self.held = held
         self.darkmoon_counts = darkmoon_counts
         self.darkmoon_aces = darkmoon_aces
+        carried_counts: dict = {}
+        for s in stacks:
+            if s.carried:
+                carried_counts[s.holder] = carried_counts.get(s.holder, 0) + 1
+        self.free_now = {
+            name: m.carried_slots - carried_counts.get(name, 0)
+            for name, m in self.members.items()
+        }
         self.enchanters = self._enchanters()
         self._loot_routes: dict = {}
 
@@ -830,6 +937,12 @@ class _World:
                 return name
         return None
 
+    def holds_darkmoon_ace(self, stack: Stack) -> bool:
+        """Whether a member of the holder's family holds an ace of the suit."""
+        _rank, suit = bag_pressure.darkmoon_card(stack.name)
+        family = self.by_family.get(self.members[stack.holder].family, ())
+        return any((m.name, suit) in self.darkmoon_aces for m in family)
+
     def keeps_darkmoon_card(self, stack: Stack) -> bool:
         card = bag_pressure.darkmoon_card(stack.name)
         if card is None:
@@ -859,8 +972,26 @@ def _certainly_useless(s: Stack) -> bool:
 
 
 def _listing_options(w: _World, s: Stack, rule: str, why: str, goal: str) -> list:
-    """List a real carried item, then use its vendor only after two failures."""
+    """List a real carried item, then use its vendor after two failures (or
+    immediately when the auction house is closed, for priced common/uncommon
+    non-Darkmoon items; #2605)."""
     if not s.tradable:
+        return []
+    if w.ctx.house_closed:
+        if (
+            s.sell > 0
+            and s.quality <= 2
+            and not bag_pressure.is_darkmoon(s.name)
+            and not s.name.startswith("Libram of ")
+        ):
+            return [
+                _opt(
+                    SELL_VENDOR,
+                    goal,
+                    "auction house is closed: vendor fallback without failed listings",
+                    rule,
+                )
+            ]
         return []
     failed = w.ctx.failed_listings.get((s.holder, s.entry), 0)
     if failed >= FAILED_LISTINGS_BEFORE_VENDOR:
@@ -884,9 +1015,42 @@ def _listing_options(w: _World, s: Stack, rule: str, why: str, goal: str) -> lis
     return out
 
 
+def _seat_card_vendor_allowed(w: _World, s: Stack, me: Member) -> bool:
+    """Whether a raider under BAG_FLOOR sells this Darkmoon card (#3731).
+
+    The loot policy is the judge (`cardsale.spare` behind it) and names the
+    raiders: with no policy wired in, or none that says vendor, the card keeps
+    its place. A family that holds an ace keeps every card of the suit, because
+    its members can hand each other what the deck still lacks."""
+    if not (s.carried and s.sell > 0):
+        return False
+    if not w.ctx.seat_mode and w.holds_darkmoon_ace(s):
+        return False
+    if s.name.startswith("Ace of "):
+        return False
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return False
+    if w.free_now.get(me.name, BAG_FLOOR) >= BAG_FLOOR:
+        return False
+    return (
+        w.ctx.loot_route is not None
+        and w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    )
+
+
 def _rule_quest(w: _World, s: Stack, me: Member):
     card = bag_pressure.darkmoon_card(s.name)
     if card:
+        if _seat_card_vendor_allowed(w, s, me):
+            return [
+                _opt(
+                    SELL_VENDOR,
+                    ROOM,
+                    "Darkmoon card the guild has to spare, raid seat under bag floor",
+                    "R3",
+                )
+            ]
         if w.keeps_darkmoon_card(s):
             return [
                 _opt(
@@ -918,13 +1082,13 @@ def _rule_quest(w: _World, s: Stack, me: Member):
         return [
             _opt(KEEP_CARRY, ATTUNEMENT, "attunement item", "R3", carry_forced=True)
         ]
-    if s.item_class != C_QUEST:
-        return None
     known = w.ctx.open_quest_items
     if known is not None and s.entry in known.get(s.holder, frozenset()):
         return [
             _opt(KEEP_CARRY, QUEST, "an open quest needs it", "R3", carry_forced=True)
         ]
+    if s.item_class != C_QUEST:
+        return None
     if known is None:
         return [
             _opt(
@@ -1090,7 +1254,12 @@ def _rule_bag(w: _World, s: Stack, me: Member):
 def _rule_gear_now(w: _World, s: Stack, me: Member):
     if not s.gear:
         return None
-    verdict = w.ctx.gear_verdict.get((s.holder, s.entry))
+    if w.ctx.gear_verdict_keys is not None:
+        if s.key not in w.ctx.gear_verdict_keys:
+            return None
+        verdict = "wear"
+    else:
+        verdict = w.ctx.gear_verdict.get((s.holder, s.entry))
     if verdict == "wear":
         return [
             _opt(
@@ -1168,6 +1337,9 @@ def kept_for_use(plan_: "Plan") -> tuple:
 
 
 def _rule_tool(w: _World, s: Stack, me: Member):
+    if s.entry in disposition.CLASS_TOOLS:
+        why = "its class spells ask for it in the bags"
+        return [_opt(KEEP_CARRY, TOOLS, why, "R5", carry_forced=True)]
     trades = disposition.TOOL_TRADES.get(s.entry)
     if not trades:
         return _rule_fishing_pole(w, s, me)
@@ -1266,7 +1438,129 @@ def _rule_class_reagent(w: _World, s: Stack, me: Member):
     ]
 
 
+# Classes with a mana bar (carry one stack of each mana rune for raid night; #3731).
+_MANA_USER_CLASSES = frozenset({PALADIN, HUNTER, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID})
+
+
+def _mana_rune_vendor_safe(w: _World, s: Stack, me: Member) -> bool:
+    """Fail-closed vendor safety gate for mana runes under BAG_FLOOR (#3731)."""
+    if not (s.carried and s.sell > 0 and s.quality <= 2):
+        return False
+    if s.start_quest != 0 or s.quest_needed is True:
+        return False
+    fire, fire_known = _raid_fire(w, s)
+    if not fire_known or fire:
+        return False
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return False
+    if w.ctx.free_slots_read is not None and me.name not in w.ctx.free_slots_read:
+        return False
+    if w.free_now.get(me.name, BAG_FLOOR) >= BAG_FLOOR:
+        return False
+    return (
+        w.ctx.loot_route is None or w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    )
+
+
+def _dark_rune_overflow_options(w: _World, s: Stack, me: Member) -> list:
+    """Tradable Dark Rune routes: family mana user, Raid Supplies tab, personal
+    bank, and vendor only when under BAG_FLOOR with no room anywhere (#3731)."""
+    out = []
+    if not w.ctx.seat_mode:
+        takers = [
+            sib for sib in w.siblings(s.holder) if sib.class_id in _MANA_USER_CLASSES
+        ]
+        if takers:
+            taker = max(takers, key=lambda m: (w.free_now.get(m.name, 0), m.name))
+            out.append(
+                _opt(
+                    GIVE,
+                    RAID_NIGHT,
+                    "raid mana rune for family mana user %s" % taker.name,
+                    "R6",
+                    target=taker.name,
+                )
+            )
+    out.append(
+        _opt(
+            GUILD_BANK,
+            RAID_NIGHT,
+            "raid mana rune for the Raid Supplies tab",
+            "R6",
+            target="Raid Supplies",
+            tab=GUILD_TAB_RAID,
+        )
+    )
+    out.append(
+        _opt(
+            BANK_PERSONAL,
+            RAID_NIGHT,
+            "raid mana rune, tab full",
+            "R6",
+        )
+    )
+    if _mana_rune_vendor_safe(w, s, me) and _holder_under_floor_with_full_banks(w, me):
+        out.append(
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "raid mana rune: under bag floor with no room anywhere",
+                "R6",
+            )
+        )
+    return out
+
+
+def _rule_mana_rune(w: _World, s: Stack, me: Member):
+    """Dark Rune and Demonic Rune routing (#3731): mana users carry one stack
+    of each; Warriors/Rogues/DKs may sell bound Demonic Rune under BAG_FLOOR;
+    tradable Dark Rune goes to a caster/Raid Supplies/bank and sells under
+    BAG_FLOOR only when no room exists anywhere."""
+    if s.entry not in MANA_RUNES:
+        return None
+    out = []
+    if me.class_id in _MANA_USER_CLASSES:
+        out.append(
+            _opt(
+                KEEP_CARRY,
+                RAID_NIGHT,
+                "raid mana rune for healer or mana user",
+                "R6",
+                cap_group=("manarune", s.holder, s.entry, 1),
+                carry_forced=True,
+            )
+        )
+    if s.entry == DARK_RUNE and s.tradable:
+        return out + _dark_rune_overflow_options(w, s, me)
+    if (
+        s.entry == DEMONIC_RUNE
+        and me.class_id in ZERO_MANA_CLASSES
+        and _mana_rune_vendor_safe(w, s, me)
+    ):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "bound Demonic Rune on zero-mana class under bag floor",
+                "R6",
+            )
+        ]
+    out.append(
+        _opt(
+            BANK_PERSONAL,
+            RAID_NIGHT,
+            "soulbound raid mana rune: banked",
+            "R6",
+        )
+    )
+    return out
+
+
 def _rule_raid(w: _World, s: Stack, me: Member):
+    mana_rune = _rule_mana_rune(w, s, me)
+    if mana_rune is not None:
+        return mana_rune
     kind = raid_entries().get(s.entry)
     fire, fire_known = _raid_fire(w, s)
     if not fire_known and s.gear:
@@ -1372,9 +1666,46 @@ def _rule_spell_made(w: _World, s: Stack, me: Member):
     return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
 
 
+def _held_drink(w: _World, s: Stack, me: Member) -> bool:
+    """Whether this is one of the stacks that make up the DRINK_UNITS_HELD a
+    mana user keeps to rest between pulls: the best drink its level may use
+    first, then the biggest stack."""
+
+    def drink(o: Stack) -> bool:
+        return (
+            o.holder == s.holder
+            and o.carried
+            and _food(o)
+            and o.spell_category == restsupply.DRINK_CATEGORY
+            and o.req_level <= me.level
+        )
+
+    if me.class_id not in restsupply.MANA_CLASS_IDS or not drink(s):
+        return False
+
+    def rank(o: Stack) -> tuple:
+        return (-o.req_level, -o.count, o.entry, o.index)
+
+    ahead = sum(o.count for o in w.stacks if drink(o) and rank(o) < rank(s))
+    return ahead < DRINK_UNITS_HELD
+
+
 def _rule_consumable(w: _World, s: Stack, me: Member):
     if s.item_class != C_CONSUMABLE:
         return None
+    if s.entry in raidsupply.HONOR_POTIONS and s.carried:
+        return [
+            _opt(
+                KEEP_CARRY,
+                RAID_NIGHT,
+                "raid combat potion: kept in bags for the raid",
+                "R6",
+                carry_forced=True,
+            )
+        ]
+    if _held_drink(w, s, me):
+        why = "drink for the rest between pulls"
+        return [_opt(KEEP_CARRY, CONSUMABLE, why, "R7", carry_forced=True)]
     if _food(s):
         out = [
             _opt(
@@ -1400,6 +1731,8 @@ def _rule_material(w: _World, s: Stack, me: Member):
     if s.item_class not in (C_TRADE, C_GEM, C_REAGENT, C_CONSUMABLE, C_MISC):
         return None
     if s.item_class == C_CONSUMABLE and s.subclass in (5,):
+        return None
+    if _is_lockbox(s):
         return None
     need = w.needs[s.holder].get(s.entry)
     trade = None
@@ -1489,8 +1822,64 @@ def _crafter_can_use(w: _World, s: Stack) -> bool:
     return any(trade in trades for _name, trade, _skill in w.ctx.guild_crafters)
 
 
+def _guild_reserve_safe(w: _World, s: Stack, me: Member) -> int:
+    """Return the per-guild unit reserve if `s` passes every Slice D guard, else 0."""
+    reserve = guild_reserve_for_entry(s.item_class, s.entry)
+    if reserve <= 0 or not (s.carried and s.sell > 0 and s.quality <= 2):
+        return 0
+    if s.start_quest != 0 or s.quest_needed is True:
+        return 0
+    fire, fire_known = _raid_fire(w, s)
+    if not fire_known or fire:
+        return 0
+    if s.entry in raid_entries() or s.entry in FIRE_PLAN_ENTRIES:
+        return 0
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return 0
+    crafts = w.ctx.guild_craft_entries
+    if crafts is None or s.entry in crafts:
+        return 0
+    return reserve
+
+
+def _guild_reserve_vendor_option(w: _World, s: Stack, me: Member):
+    """SELL_VENDOR option strictly capped to excess above the per-guild reserve (#3731)."""
+    reserve = _guild_reserve_safe(w, s, me)
+    if reserve <= 0:
+        return None
+    if w.ctx.member_guilds is None or w.ctx.guild_entry_totals is None:
+        return None
+    guild_id = w.ctx.member_guilds.get(me.name)
+    if guild_id is None:
+        return None
+    total = w.ctx.guild_entry_totals.get((guild_id, s.entry))
+    if total is None or int(total) <= reserve:
+        return None
+    if (
+        w.ctx.loot_route is not None
+        and w.loot_route(s.holder, s.guid) != lootpolicy.VENDOR
+    ):
+        return None
+    excess = int(total) - reserve
+    return _opt(
+        SELL_VENDOR,
+        SURPLUS,
+        "guild holds %d, above %d reserve" % (int(total), reserve),
+        "R10",
+        cap_group=("guildreserve", guild_id, s.entry, excess),
+        cap_units=True,
+        cap_strict=True,
+    )
+
+
 def _surplus_material(w: _World, s: Stack, me: Member) -> list:
     out = []
+    reserve_sale = _guild_reserve_vendor_option(w, s, me)
+    if reserve_sale is not None:
+        if s.tradable:
+            out += _market_options(w, s, "R11")
+        out.append(reserve_sale)
     if s.tradable and w.worker_of(s.holder, s):
         who = w.worker_of(s.holder, s)
         out.append(
@@ -1521,9 +1910,11 @@ def _surplus_material(w: _World, s: Stack, me: Member) -> list:
                     tab=GUILD_TAB_MATERIALS,
                 )
             )
-        out += _market_options(w, s, "R11")
+        if reserve_sale is None:
+            out += _market_options(w, s, "R11")
     out += _bank_if_worth(s, "R10")
-    out += _vendor_options(s, "R10", "surplus past every trade's need")
+    if guild_reserve_for_entry(s.item_class, s.entry) == 0:
+        out += _vendor_options(s, "R10", "surplus past every trade's need")
     if not out:
         out.append(_opt(BANK_PERSONAL, SURPLUS, "no buyer and no price", "R10"))
         if _destroy_allowed(s, w.ctx):
@@ -1532,6 +1923,8 @@ def _surplus_material(w: _World, s: Stack, me: Member) -> list:
 
 
 def _market_options(w: _World, s: Stack, rule: str) -> list:
+    if w.ctx.house_closed:
+        return []
     quote = w.ctx.market.get(s.entry)
     if not quote or s.sell <= 0 or not s.tradable:
         return []
@@ -1553,7 +1946,61 @@ def _market_options(w: _World, s: Stack, rule: str) -> list:
     return []
 
 
-def _gear_surplus(w: _World, s: Stack, me: Member, why: str) -> list:
+def _full_banks_gear_stack_eligible(s: Stack) -> bool:
+    """Green gear with a price, or soulbound blue gear with a price; never epics or unread."""
+    if not (s.carried and s.gear and s.loc != WORN and s.sell > 0):
+        return False
+    if s.quality >= 4 or s.bind not in _KNOWN_BINDS or s.soulbound is None:
+        return False
+    return s.quality == 2 or (s.quality == 3 and not s.tradable)
+
+
+def _full_banks_gear_safe_from_quest_and_raid(w: _World, s: Stack, me: Member) -> bool:
+    """Fail closed if a quest or raid fire-resistance rule claims or leaves `s` unread."""
+    if s.item_class == C_QUEST or s.quest_needed is True:
+        return False
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return False
+    fire, fire_known = _raid_fire(w, s)
+    return fire_known and not fire and s.entry not in raid_entries()
+
+
+def _holder_under_floor_with_full_banks(w: _World, me: Member) -> bool:
+    """True only when free slots (< BAG_FLOOR), personal bank, and guild bank are all read full."""
+    if w.ctx.free_slots_read is not None and me.name not in w.ctx.free_slots_read:
+        return False
+    if w.free_now.get(me.name, BAG_FLOOR) >= BAG_FLOOR:
+        return False
+    return (
+        w.ctx.bank_read
+        and me.bank_slots <= BANK_RESERVE
+        and w.ctx.guild_bank_full is True
+    )
+
+
+def _full_banks_gear_vendor_allowed(
+    w: _World, s: Stack, me: Member, *, has_sib_upgrade: bool = False
+) -> bool:
+    """Last-option SELL_VENDOR for surplus gear when both banks are read full (#3731)."""
+    if not _full_banks_gear_stack_eligible(s):
+        return False
+    if not _full_banks_gear_safe_from_quest_and_raid(w, s, me):
+        return False
+    if s.req_level > me.level and wearable(s, me):
+        return False
+    if not w.ctx.worn_read or (s.tradable and has_sib_upgrade):
+        return False
+    if not _holder_under_floor_with_full_banks(w, me):
+        return False
+    return (
+        w.ctx.loot_route is None or w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    )
+
+
+def _gear_surplus(
+    w: _World, s: Stack, me: Member, why: str, *, has_sib_upgrade: bool = False
+) -> list:
     """Gear nobody in the family will wear. Never lose a rare or epic."""
     out = []
     de = _disenchant_option(w, s, me)
@@ -1577,6 +2024,19 @@ def _gear_surplus(w: _World, s: Stack, me: Member, why: str) -> list:
         out.append(_opt(BANK_PERSONAL, GEAR_LATER, "epic gear is never sold", "R8"))
         return out
     out += _vendor_options(s, "R8", why)
+    if _full_banks_gear_vendor_allowed(w, s, me, has_sib_upgrade=has_sib_upgrade):
+        if not any(o.route == BANK_PERSONAL for o in out):
+            out.append(
+                _opt(BANK_PERSONAL, ROOM, "%s: personal bank before sale" % why, "R8")
+            )
+        out.append(
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "%s: bags under floor and personal and guild banks are full" % why,
+                "R8",
+            )
+        )
     if not out:
         out.append(_opt(BANK_PERSONAL, ROOM, "no price and no wearer", "R8"))
         if _destroy_allowed(s, w.ctx):
@@ -1729,7 +2189,7 @@ def _rule_gear(w: _World, s: Stack, me: Member):
         why = "soulbound and outgrown or unwearable by its holder"
     else:
         why = "nobody in the family will wear it"
-    out += _gear_surplus(w, s, me, why)
+    out += _gear_surplus(w, s, me, why, has_sib_upgrade=bool(sibs))
     return out
 
 
@@ -1741,8 +2201,12 @@ def _member_knows(w: _World, name: str, s: Stack) -> bool:
     return spells is not None and s.spell_id in spells
 
 
-def _within_next_skill_range(skill: int, rank: int) -> bool:
+def within_next_skill_range(skill: int, rank: int) -> bool:
+    """True when a crafter at `skill` can reach `rank` now or in the next skill tier."""
     return skill > 0 and rank <= range_top(skill) + RANGE
+
+
+_within_next_skill_range = within_next_skill_range
 
 
 def _matches_class(class_id: int, allowable_class: int) -> bool:
@@ -1998,21 +2462,111 @@ def _rule_recipe(w: _World, s: Stack, me: Member):
     return out
 
 
-def _rule_misc(w: _World, s: Stack, me: Member):
-    out = []
-    if s.item_class == C_MISC and s.subclass == 0 and s.name.endswith("Lockbox"):
-        for m in w.members.values():
-            if m.class_id == ROGUE and m.family == me.family and m.name != s.holder:
-                out.append(
-                    _opt(
-                        GIVE,
-                        SURPLUS,
-                        "%s is the family rogue" % m.name,
-                        "R7",
-                        target=m.name,
-                    )
+def _is_lockbox(s: Stack) -> bool:
+    """Whether `s` is a carried or banked lockbox (`item_class == C_MISC`)."""
+    if s.item_class != C_MISC:
+        return False
+    if s.lock_id is not None:
+        return s.lock_id > 0
+    return s.subclass == 0 and s.name.endswith("Lockbox")
+
+
+def _seat_lockbox_vendor_allowed(w: _World, s: Stack, me: Member) -> bool:
+    """Whether a non-rogue raid seat under BAG_FLOOR may vendor a lockbox (#3731)."""
+    if not (s.carried and s.sell > 0 and s.quality <= 2):
+        return False
+    if s.lock_id is None or s.lock_id <= 0 or s.start_quest != 0:
+        return False
+    fire, fire_known = _raid_fire(w, s)
+    if not fire_known or fire or s.quest_needed is True:
+        return False
+    open_quests = w.ctx.open_quest_items
+    if open_quests is None or s.entry in open_quests.get(me.name, frozenset()):
+        return False
+    if w.ctx.free_slots_read is not None and me.name not in w.ctx.free_slots_read:
+        return False
+    if w.free_now.get(me.name, BAG_FLOOR) >= BAG_FLOOR:
+        return False
+    return (
+        w.ctx.loot_route is None or w.loot_route(s.holder, s.guid) == lootpolicy.VENDOR
+    )
+
+
+def _seat_lockbox_options(w: _World, s: Stack, me: Member) -> list:
+    """Raid-seat lockbox rule (#3731): rogues keep and open their own;
+    non-rogues sell under BAG_FLOOR and keep otherwise. Never mailed or given."""
+    if me.class_id == ROGUE:
+        return [
+            _opt(
+                KEEP_CARRY,
+                SURPLUS,
+                "rogue raid seat opens its own lockbox",
+                "R11",
+                carry_forced=True,
+            )
+        ]
+    if _seat_lockbox_vendor_allowed(w, s, me):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "non-rogue raid seat lockbox under bag floor",
+                "R11",
+            )
+        ]
+    return [
+        _opt(
+            KEEP_CARRY,
+            SURPLUS,
+            "raid seat lockbox kept (no mail; bags at or above floor or guard held)",
+            "R11",
+            carry_forced=True,
+        )
+    ]
+
+
+def _family_lockbox_options(w: _World, s: Stack, me: Member) -> list:
+    """Head-family lockbox routing: rogue keeps own, sibling rogue gets GIVE,
+    or a family with no rogue sells under BAG_FLOOR (#3731)."""
+    if me.class_id == ROGUE:
+        return [
+            _opt(
+                KEEP_CARRY,
+                SURPLUS,
+                "family rogue opens its own lockbox",
+                "R7",
+                carry_forced=True,
+            )
+        ]
+    for m in w.members.values():
+        if m.class_id == ROGUE and m.family == me.family and m.name != s.holder:
+            return [
+                _opt(
+                    GIVE,
+                    SURPLUS,
+                    "%s is the family rogue" % m.name,
+                    "R7",
+                    target=m.name,
                 )
-                break
+            ]
+    if _seat_lockbox_vendor_allowed(w, s, me):
+        return [
+            _opt(
+                SELL_VENDOR,
+                ROOM,
+                "no rogue in family; lockbox under bag floor",
+                "R11",
+            )
+        ]
+    return []
+
+
+def _rule_misc(w: _World, s: Stack, me: Member):
+    if w.ctx.seat_mode and _is_lockbox(s):
+        return _seat_lockbox_options(w, s, me)
+    out = []
+    if _is_lockbox(s):
+        out += _family_lockbox_options(w, s, me)
     out += _market_options(w, s, "R11")
     out += _vendor_options(s, "R11", "vendor goods, nobody needs it")
     if not out:
@@ -2336,7 +2890,7 @@ def _feasible(
     if o.cap_group:
         gid, size = o.cap_group[:-1], o.cap_group[-1]
         used = groups.get(gid, [])
-        if not _in_cap(used, o, size):
+        if not _in_cap(used, o, size, s.count):
             return False, "its share of %s is full" % (gid[0],)
     if o.route == KEEP_CARRY:
         if o.carry_forced or s.loc == WORN:
@@ -2414,9 +2968,13 @@ def _guild_tab_check(w, family: str, tab: int, tab_used: dict) -> tuple:
     return True, ""
 
 
-def _in_cap(used: list, o: Option, size: int) -> bool:
-    """Is there room in the group. Whole stacks: one may cross the line."""
-    return (sum(u for _k, u in used) if o.cap_units else len(used)) < size
+def _in_cap(used: list, o: Option, size: int, count: int = 1) -> bool:
+    """Is there room in the group. Whole stacks: one may cross the line unless
+    `o.cap_strict` asks never to exceed `size`."""
+    if o.cap_units:
+        total = sum(u for _k, u in used)
+        return (total + count <= size) if o.cap_strict else (total < size)
+    return len(used) < size
 
 
 def _commit(

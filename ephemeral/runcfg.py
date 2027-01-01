@@ -63,9 +63,19 @@ class Config:
     # back to the queue, so its slot and quota return (dispatch.py).
     unschedulable_grace_seconds: int = 10 * 60
     result_keep_days: int = 14
+    # Kept logs of runs that did not pass, all of them together (worldlog.py).
+    log_keep_days: int = 5
+    log_keep_mib: int = 16
     queue_max_age_seconds: int = 24 * 3600
     # Move a waiting Job its node refuses to a node that admits it (dispatch.py).
     relocate_waiting: bool = True
+    # submit --due pacing, off by default. due_one_at_a_time: a new decree waits
+    # while any earlier batch has no decision yet. due_quiet_hours: nothing is
+    # sent in this UTC hour window [start, end); start == end is no window.
+    due_one_at_a_time: bool = False
+    due_quiet_hours: tuple = (0, 0)
+    # An optional second label submit --due requires beside awaiting-live-check.
+    due_label: str = ""
     template_pull_secret: str = ""
 
 
@@ -119,6 +129,24 @@ def _check(cfg):
         raise ConfigError("results_dir is required")
     if not isinstance(cfg.relocate_waiting, bool):
         raise ConfigError("relocate_waiting must be true or false")
+    if not isinstance(cfg.due_one_at_a_time, bool):
+        raise ConfigError("due_one_at_a_time must be true or false")
+    quiet = cfg.due_quiet_hours
+    if (
+        not isinstance(quiet, (list, tuple))
+        or len(quiet) != 2
+        or any(isinstance(v, bool) or not isinstance(v, int) for v in quiet)
+        or not (0 <= quiet[0] < 24)
+        or not (0 <= quiet[1] <= 24)
+    ):
+        raise ConfigError(
+            "due_quiet_hours must be two UTC hours [start, end] within 0..24"
+        )
+    cfg.due_quiet_hours = (quiet[0], quiet[1])
+    if not isinstance(cfg.due_label, str):
+        raise ConfigError("due_label must be a string")
+    if int(cfg.log_keep_days) < 1 or int(cfg.log_keep_mib) < 1:
+        raise ConfigError("log_keep_days and log_keep_mib must be at least 1")
     if int(cfg.queue_max_age_seconds) < 1:
         raise ConfigError("queue_max_age_seconds must be at least 1")
     if not 1 <= int(cfg.min_free_percent) <= 90:

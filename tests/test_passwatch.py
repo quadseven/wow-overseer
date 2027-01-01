@@ -110,9 +110,59 @@ class SamplerTest(unittest.TestCase):
         busy_planner()
         idle_waiter()
         self.assertEqual(
-            sampler.report(), "2 samples; busy in: busy_planner (test_passwatch.py) 50%"
+            sampler.report(),
+            "2 samples; busy in: busy_planner (test_passwatch.py) 50%; "
+            "for: test_busy_app_work_is_counted_and_idle_waits_are_not "
+            "(test_passwatch.py) 50%",
         )
         self.assertEqual(sampler.report(), "0 samples; no app work seen")
+
+    def _job_of(self, start):
+        """The job named while `start(work)` runs `work` its own way."""
+        seen = []
+
+        def shared_scoring():
+            seen.append(passwatch.busy_job(sys._getframe(), str(ROOT / "tests")))
+
+        start(shared_scoring)
+        return seen[0]
+
+    def test_work_on_a_worker_thread_is_named_by_the_function_it_was_given(self):
+        def plan_the_gear(work):
+            work()
+
+        def start(work):
+            asyncio.run(asyncio.to_thread(plan_the_gear, work))
+
+        self.assertEqual(self._job_of(start), "plan_the_gear (test_passwatch.py)")
+
+    def test_a_lambda_given_to_a_worker_is_named_by_what_it_calls(self):
+        def plan_the_gear(work):
+            work()
+
+        def start(work):
+            asyncio.run(asyncio.to_thread(lambda: plan_the_gear(work)))
+
+        self.assertEqual(self._job_of(start), "plan_the_gear (test_passwatch.py)")
+
+    def test_work_on_the_event_loop_is_named_by_its_pass(self):
+        async def step(work):
+            work()
+
+        async def gear_loop(work):
+            await step(work)
+
+        def start(work):
+            asyncio.run(gear_loop(work))
+
+        self.assertEqual(self._job_of(start), "gear_loop (test_passwatch.py)")
+
+    def test_an_idle_stack_has_no_job(self):
+        waiting = SimpleNamespace(
+            f_code=threading.Event.wait.__code__, f_back=sys._getframe()
+        )
+        self.assertEqual(passwatch.busy_job(waiting, str(ROOT / "tests")), "")
+        self.assertEqual(passwatch.busy_job(None, str(ROOT / "tests")), "")
 
     def test_off_switch(self):
         self.assertTrue(passwatch.sampler_enabled({}))

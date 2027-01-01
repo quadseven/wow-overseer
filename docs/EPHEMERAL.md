@@ -274,11 +274,43 @@ Lessons from the runs so far:
   `Overseer.HeadlessRoster` in both arms, and the seed gives one who has no
   roster row a family-of-one row (`Builder.roster_login` in `ephemeral/sqlgen.py`:
   family set to its own name, not a lead, job `rest`). The module then logs it in
-  as a headless bot, and a fidelity delta names it. That row makes the character
-  a roster member for the run, so `quest_aim` and the `roster` act reach it. A
+  as a headless bot, and a fidelity delta names it. The seed also gives it an
+  operator hold (`Builder.login_hold`, `operatorhold.py`) in both arms: the
+  bridge reads the row as a family, and its campaign queue took the character's
+  quest aim and job for a dungeon. The hold covers the queue, the council, the
+  activity choice and the level route, not the farm, craft, bag or town passes.
+  That row makes the character a roster member for the run, so `quest_aim` and
+  the `roster` act reach it. A
   bridge pass that skips roster family members also skips it, so a decree that
   depends on such a pass must say so. A `guild:` selector member is not added:
   name the character instead.
+- A quester stands on no roster in the live realm, and the module treats the two
+  differently: it refuses a roster member's vendor walk ("character is on the
+  roster; aim it through travel_npc"). `off_roster: true` on a named cast entry
+  gives the live state. The seed still logs the character in by its roster row;
+  once the start preconditions hold, the judge deletes that row and its hold,
+  in both arms, waits `ROSTER_PASS_SECONDS` for the module to read its roster
+  again, and only then starts the acts and the window. The module does not log
+  out a character that falls off the list, but nothing logs it in again either:
+  the judge looks once more at the end (`off-roster-cast-stayed-online`), and a
+  member who is gone makes the run INVALID. Lint asks for an `online: cast`
+  start precondition and refuses every act that needs a roster row for that
+  character (`roster`, `quest_aim`, `travel_guard`, `raid_order`, a `job`
+  command); the bridge's own passes drive it. Read its deeds from tables that
+  are written for every character, such as `overseer_command` or
+  `overseer_quest_ledger`: the module fills some tables for roster names only,
+  and there "nothing written" is not "nothing done". The bridge may ask for a
+  vendor walk before the row is gone; the module refuses it, and the refusal
+  holds the next ask for an hour. So such a decree also needs a precondition with
+  `when: end` and no time bound: no `overseer_command` row of that character
+  refused with "character is on the roster". Then that run is INVALID, not a
+  false FAIL.
+- A roster family brings its own campaign queue along from the template, and the
+  queue moves it to its next dungeon within minutes. When a decree orders a whole
+  family (`who: family:<name>`) to `farm` or `farm:<what>`, the seed gives the
+  family the same operator hold in both arms. The farm pass still runs. Under any
+  other order the family keeps its queue. A bridge older than the operator hold
+  does not read it, so such an arm still follows the queue.
 - A decree cannot take an item away. Nothing in `set` removes a named item:
   `spells_remove` drops spells only, and `free_backpack_slots` deletes whatever
   sits in the highest backpack slots, not an item you choose. To test a missing
@@ -320,10 +352,11 @@ SQL are checked against a snapshot of the game databases
     proves: [{repo: owner/name, issue: <n or TODO>, criterion: "<live-check box text>"}]
     # Legacy format: proves: <issue number> and box: "<checkbox text or stable prefix>"
     fix: {repo: owner/name, commit: <sha or TODO>}
-    world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}
+    needs: {repo: owner/name, commit: <full sha>, why: "<one line>"}   # optional, see the no-control rule
+    world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}   # image: see "A candidate build"
     runs: {control: 3, treatment: 3}
     duration: 20m
-    cast:      # characters in the template, by name, family:<name> or guild:<Guild>:<role>
+    cast:      # characters in the template, by name, family:<name> or guild:<Guild>:<role>; off_roster: true for a quester
     arrange:   # instances, groups, creatures, raid seats, before the world loads
     act:       # after load: roster, command, travel_guard, raid_order or quest_aim
     observe:   # preconditions and checks: SQL or a log pattern
@@ -395,12 +428,17 @@ the decree now on the default branch) holds nothing either, so a rewritten decre
 comes due again under the same id instead of needing a rename. A pending
 batch, any other outcome for the current version, or an unreadable decision keeps
 it off the list. It
-prints `owner/name#N <id>` oldest first and writes nothing.
+prints `owner/name#N <id>` oldest first (a candidate build before
+all) and writes nothing.
 `submit --due N --control-history FILE` submits the first N due decrees (read from
 the default branch) with `--control auto`, one batch each. Each is tried as a dry
 run first; a decree whose dry run or submit fails is skipped with the reason
 printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
 slot. With `--dry-run` it only checks them and creates nothing.
+The default branch's `anchors.yaml` is read with them and travels into each run
+beside the decree, so an image older than an anchor still knows it. When a decree
+was skipped because it does not lint, or because it or `anchors.yaml` does not
+parse, the command ends with exit code 1 after the others were sent.
 `eph report` accepts a single issue proof in the configured decree repository,
 using either the proof list or the legacy issue number and box. It posts the
 named decree's batch result, including each run's UTC
@@ -464,7 +502,10 @@ in `cast` overrides the same character inside a `family:` entry.
 
 An `arrange` entry `raid_seats` replaces the snapshot's lineup for one `family`
 and raid `keyword` in the disposable world. Its `seats` list names existing
-cast entries with `who` and `role` (`tank`, `healer` or `dps`). Each expanded
+cast entries with `who` and `role` (`tank`, `healer` or `dps`), and optionally
+`duty`, a word of `overseer_raid_spec` that fits the role (`main tank`,
+`off tank`, `healer`, `melee`, `ranged`, `caster`). The module marks the off
+tanks of a raid from it; without it no off tank is marked. Each expanded
 member gets one seat. Groups get up to five seats in order, with a limit of 40
 across the raid. The fixture supplies the lineup before the world loads. Use an
 ordinary `roster` act to start the order. The core evaluates actual character
@@ -538,6 +579,12 @@ bound on that count:
 - `{at_most: N}`: N or fewer matching lines.
 - `{at_least: N, at_most: M}`: a range, with N no greater than M.
 
+A family placed inside a dungeon opens its run when it logs in, seconds before `@t0`.
+A decree that starts inside therefore reads its run with
+`started_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)`: `started_at >= @t0` misses the run,
+and a check that expects no bad row then holds without having looked at it. Rows of
+the template are older than that.
+
 Use `role: precondition` and `when: end` for a log line that establishes the
 scenario happened in both arms. Its bound must require a positive match and
 its pattern must require nonempty text.
@@ -578,6 +625,19 @@ reasons, the rendered SQL and observed values per assertion, sample rows and
 matched log lines (cut to fit 256 KB, never the verdict). Exit 0 means a verdict
 was written, whatever it was; exit 2 means the harness could not write one.
 
+A run that ends FAIL or INVALID also keeps its logs, because its pod is gone ten
+minutes later. The judge packs the end of the module log and, when there is one,
+of the bridge log into the ConfigMap `eph-result-<run-id>-log`, each up to 300 KB
+gzipped. A log that cannot be kept is said in the judge's output and never changes
+the verdict. Read one with:
+
+    kubectl -n <namespace> get configmap eph-result-<run-id>-log \
+      -o jsonpath='{.binaryData.server\.log\.gz}' | base64 -d | zcat
+
+(`bridge\.log\.gz` for the bridge.) `collect` deletes these logs after
+`log_keep_days` (5 by default), and the oldest first once all of them together
+pass `log_keep_mib` (16 by default).
+
 Two rules keep a PASS honest. A scalar expectation needs exactly one row and one
 column; any other shape is INVALID, so row order can never hide a failing value.
 An instance run also needs a held precondition backed by a core encounter record.
@@ -591,9 +651,30 @@ so no row from an earlier run can satisfy it). The observation reads
 alias, or are unqualified when it is the only table. A run with no core encounter
 evidence is INVALID.
 
-Use a typed `encounter` end precondition for the supported bosses in Blackrock
-Depths, Molten Core and Razorfen Downs. Its alias must identify the decree's only arranged
-instance, on the boss's map and bound to a member of the cast. The judge reads
+A trial about a saved character fights nobody: its instance is only a lock. Write
+`lock: true` on the arranged instance, `bind` it, and read it with a `lock` start
+precondition. The judge then asks for that lock in place of the boss credit:
+
+```yaml
+arrange:
+  - instance: {map: "Molten Core", as: mc, bind: Og, lock: true}
+observe:
+  - {name: og-is-saved-to-the-arranged-copy, role: precondition, when: start, lock: mc}
+```
+
+The judge writes that query itself. It holds only when every member the entry
+binds has a permanent save to that very instance on that map. It asks nothing
+about the rest of the cast; a trial that needs them unsaved says so itself. Such a trial arranges no unlocked instance, and no condition of it may
+speak of a fight (a boss, a clear, a kill, an encounter or its credit). Lint
+refuses it otherwise, and so does the judge. The list of words does not know
+every boss by name, so the reader of the pull request looks for one.
+
+In the dungeons and raids of the old world that table stays empty, so a decree that
+reads it there can never pass. Lint refuses it. A check that compares to a time from
+it is worse: it never matches, and `rows: 0` holds whatever happened.
+
+Use a typed `encounter` end precondition instead. Its alias must identify the decree's
+only arranged instance of the boss's map, bound to a member of the cast. The judge reads
 the same instance save before any act and again at the end. A missing or malformed
 save or a selected encounter that is already DONE before the first act makes
 the run INVALID. The precondition holds when a selected encounter reaches DONE
@@ -607,11 +688,20 @@ in that instance.
   Ragnaros's death.
 - `encounter: {instance: mc, boss: "Any Molten Core boss"}` accepts any of the ten
   Molten Core encounters on an instance where all ten began incomplete.
-- `encounter: {instance: rfd, boss: "Any Razorfen Downs boss"}` reads the
-  instance's `completedEncounters` mask instead of its save, because the Razorfen
-  Downs instance script keeps no boss states. The core sets one bit of that mask
-  per DungeonEncounter.dbc credit, and which bit is which boss is not known here,
-  so any bit counts. The mask must start at zero.
+- `encounter: {instance: brd, boss: "Any Blackrock Depths boss"}`, and the same for
+  Blackfathom Deeps, Blackrock Spire, Deadmines, Maraudon, Razorfen Downs, Scarlet
+  Monastery, Stratholme and Uldaman, reads the instance's `completedEncounters`
+  mask instead of its save. The core sets one bit of that mask per
+  DungeonEncounter.dbc credit, and which bit is which boss is not known here, so
+  any bit counts. The mask must start at zero.
+
+For one named boss outside that list, add a precondition on `creature_respawn`
+joined to `acore_world.creature` for the arranged instance: the core writes that row
+when the creature dies. It is no exact clock: `respawnTime - spawntimesecs` is the
+death plus the time the corpse may lie there, up to 300 seconds for an elite. In a
+comparison take the side that cannot help the trial, or read the module's own `boss`
+row in `overseer_dungeon_run_event`, which stands to the second.
+It stands beside the typed `encounter`, which the judge still asks for.
 
 The judge finds the API server from the pod's `KUBERNETES_SERVICE_HOST` and
 `KUBERNETES_SERVICE_PORT`; without them it prints an INVALID verdict and exits 2,
@@ -638,7 +728,7 @@ digest-pinned tools image. A missing or malformed file is an error.
 running image digests and override files, merges the decree's config onto them
 (every changed key becomes a fidelity delta), and creates one SUSPENDED Job per
 run plus a ConfigMap of that run's inputs, owned by the Job. It starts nothing.
-It refuses: a decree that does not lint, an image other than `follow-dev`, a
+It refuses: a decree that does not lint, an image other than `follow-dev` or a candidate, a
 bridge-on decree whose template has no bridge sidecar, a control arm without
 a control worldserver image (with `bridge: on`, also without `--control-bridge`), and a fix that is wrongly present or absent in an arm's image
 (checked by asking GitHub whether the fix commit is an ancestor of the commit
@@ -897,6 +987,32 @@ Submit errors when no entry both lacks the fix and passes those checks. For a
 module fix with the bridge enabled, submit checks the selected entry's bridge
 separately and errors if that digest is missing or no longer resolves.
 
+#### A candidate build
+
+`follow-dev` plays the server image the realm runs at that minute, so a new build could
+be tried only after its roll. A decree can name one that the realm does not run yet:
+
+    world:
+      class: lean
+      image: {candidate: {worldserver: "sha256:<64 hex>", dbimport: "sha256:<64 hex>"}}
+
+- Only the two digests are named. The registry path is the realm's own.
+- The commits are read from labels the build writes into each image, and so is the build's
+  number. An image without them, or two images of two builds, is refused
+  ([candidate](../ephemeral/candidate.py)). `--treatment-pin` is refused beside it.
+- The treatment arm plays the candidate, its database image brings the copy up to date.
+  The control arm of `--control auto` is the build the realm runs, when that lacks the fix,
+  its images still resolve and the world has no bridge; else it is chosen from the history
+  as ever. The settings are the realm's of today: a setting that comes with the roll
+  belongs into `world.config`.
+- The result says "CANDIDATE, NOT THE REALM'S" in its first line. Whatever the outcome,
+  no box is ticked, no label changes and no issue closes: a build that was not live is no
+  proof about the realm.
+- It goes first: its turn comes before every older ticket's, and its worlds start before
+  the ones that already wait. No running world is stopped for it.
+- Once the realm runs that build, submit refuses the candidate. Set `image: follow-dev`
+  again; the changed text is a new trial and proves in the usual way.
+
 The no-control rule (#3596). When every history entry with a readable commit
 holds the fix, the fix predates the whole history and no control can ever be
 found, so retrying each tick changes nothing. Submit (`--arm both`, the runner's
@@ -907,6 +1023,18 @@ open), and `unclear` on an INVALID run. It is never `proven`. The batch record
 also stops the decree from coming due again. An entry whose fix state could not
 be checked still refuses, because one unreadable comparison does not show that
 the fix predates every set.
+
+A trial can need more of an image than the fix: a scene that no image could play
+before some later commit. Its control would then fail, or stay INVALID, for want of
+the scene and not of the fix, and a control that fails for the wrong reason is a false
+proof. `needs` names that later commit, in the fix's own repository, and `why` says what
+an older image cannot do. An image that holds `needs.commit` holds everything before it,
+the fix included, so no control can exist and the no-control rule above applies. Submit
+checks both halves: it refuses when `needs.commit` does not hold the fix (a control may
+exist then), when that cannot be read, and when the treatment image does not hold
+`needs.commit`. The evidence on the issue says "control arm: none, because" and the reason.
+A raid ordered from outside is such a scene: before mod-overseer #1545 a raid formed only
+when a game client was attached to its leader, and a proving world attaches none.
 
 A history entry can carry a `dist_inventory` from its exact worldserver image. It
 records the entry's complete `worldserver` digest reference, `platform: linux/amd64`,
@@ -958,6 +1086,10 @@ still refuses roster writes.
 
 Use a list under `arrange.group.members` to group distinct cast entries with
 different starting positions or homebinds. A single selector continues to work.
+A group of more than five is written as a raid group, and so is a smaller one with
+a member who stands on a raid map: the core lets only a raid group into a raid.
+What counts is where the decree places the living member or the ghost: a group whose
+member lies dead inside a raid with the ghost outside stays a party.
 
 ## Rehearsal world: a raid night (#2574)
 

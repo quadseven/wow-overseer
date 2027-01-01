@@ -7,6 +7,7 @@ bridge's real writers with the database stubbed: the snapshot says who leads
 the member's group, and the writer either inserts or says why it held.
 """
 
+import asyncio
 import pathlib
 import re
 import types
@@ -40,12 +41,13 @@ bridge = _import_bridge()
 
 class _Cursor:
     """Answers the snapshot read with `group`, an answer read with `answer`,
-    and records every statement."""
+    a build-fact read with `build`, and records every statement."""
 
-    def __init__(self, log, group, answer):
+    def __init__(self, log, group, answer, build=None):
         self.log = log
         self.group = group
         self.answer = answer
+        self.build = build
         self.lastrowid = 0
         self._last = ""
 
@@ -60,6 +62,8 @@ class _Cursor:
             return self.group
         if "FROM overseer_command WHERE id" in self._last:
             return self.answer
+        if "FROM overseer_build" in self._last:
+            return self.build
         return None
 
     def __enter__(self):
@@ -70,11 +74,11 @@ class _Cursor:
 
 
 class _Conn:
-    def __init__(self, log, group, answer=None):
-        self.log, self.group, self.answer = log, group, answer
+    def __init__(self, log, group, answer=None, build=None):
+        self.log, self.group, self.answer, self.build = log, group, answer, build
 
     def cursor(self):
-        return _Cursor(self.log, self.group, self.answer)
+        return _Cursor(self.log, self.group, self.answer, self.build)
 
     def __enter__(self):
         return self
@@ -102,9 +106,11 @@ class FollowerTest(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
-    def write(self, fn, *args, group=None):
+    def write(self, fn, *args, group=None, build=None):
         log = []
-        with mock.patch.object(bridge, "_connect", lambda: _Conn(log, group)):
+        with mock.patch.object(
+            bridge, "_connect", lambda: _Conn(log, group, build=build)
+        ):
             row_id = fn(*args)
         return row_id, _inserts(log)
 
@@ -363,6 +369,96 @@ class ARaidSeatBagLoop(FollowerTest):
                     bridge._insert_corps_row, "Cooltusk", row, group=FOLLOWER
                 )
                 self.assertEqual((row_id, inserts), (0, []))
+
+
+class ARaidStoneRegatherWalk(FollowerTest):
+    """#2571: raid-stone walk and release pass the follower guard only when the
+    module reports stone_stander = stone; regather never logs 'regathers' when
+    its row was held."""
+
+    STONE = types.SimpleNamespace(
+        command="walk-to-spawn gameobject:428",
+        map_id=0,
+        x=-7625.35,
+        y=-1226.51,
+        entry=428,
+    )
+
+    def _stone_row(self, command):
+        return bridge.guildcorps.Row("job", command, "", bridge.stonegather.SOURCE)
+
+    def test_grouped_follower_stone_walk_and_release_pass_with_capability(self):
+        walk = self._stone_row(bridge.stonegather.walk_command(self.STONE))
+        release = self._stone_row(bridge.stonegather.release_command(self.STONE))
+        with self.assertLogs(bridge.log, "INFO") as said:
+            walk_id, walk_ins = self.write(
+                bridge._insert_corps_row,
+                "Stander",
+                walk,
+                group=FOLLOWER,
+                build={"value": "stone"},
+            )
+            rel_id, rel_ins = self.write(
+                bridge._insert_corps_row,
+                "Stander",
+                release,
+                group=FOLLOWER,
+                build={"value": "stone"},
+            )
+        self.assertEqual(walk_id, 41)
+        self.assertEqual(len(walk_ins), 1)
+        self.assertEqual(rel_id, 41)
+        self.assertEqual(len(rel_ins), 1)
+        joined = "\n".join(said.output)
+        self.assertIn("raid stone: Stander is grouped as a follower", joined)
+
+    def test_grouped_follower_stone_walk_and_release_stay_held_without_capability(self):
+        walk = self._stone_row(bridge.stonegather.walk_command(self.STONE))
+        release = self._stone_row(bridge.stonegather.release_command(self.STONE))
+        for build in (None, {"value": ""}):
+            for row in (walk, release):
+                with self.subTest(build=build, cmd=row.command):
+                    row_id, inserts = self.write(
+                        bridge._insert_corps_row,
+                        "Stander",
+                        row,
+                        group=FOLLOWER,
+                        build=build,
+                    )
+                    self.assertEqual((row_id, inserts), (0, []))
+
+    def test_non_stone_command_from_raid_stone_source_stays_held(self):
+        bad = self._stone_row("walk-to-spawn creature:999")
+        row_id, inserts = self.write(
+            bridge._insert_corps_row,
+            "Stander",
+            bad,
+            group=FOLLOWER,
+            build={"value": "stone"},
+        )
+        self.assertEqual((row_id, inserts), (0, []))
+
+    def test_raid_stone_regather_logs_held_instead_of_regathers_when_row_is_held(self):
+        step = types.SimpleNamespace(
+            walkers=("Stander",),
+            names=("Stander",),
+            why="regathers two at the stone (Stander)",
+        )
+        book = {}
+        fake_self = types.SimpleNamespace(_raid_stone_hold=lambda: None)
+        with (
+            mock.patch.object(bridge.stonegather, "regather", lambda *a, **k: step),
+            mock.patch.object(bridge, "_insert_corps_row", lambda *a, **k: 0),
+            self.assertLogs(bridge.log, "INFO") as said,
+        ):
+            asyncio.run(
+                bridge.Bridge._raid_stone_regather(
+                    fake_self, "Fam", [], self.STONE, book, walks={}
+                )
+            )
+        joined = "\n".join(said.output)
+        self.assertIn("held", joined)
+        self.assertNotIn("regathers two at the stone", joined)
 
 
 class EveryWalkWriter(unittest.TestCase):

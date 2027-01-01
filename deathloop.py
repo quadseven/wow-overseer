@@ -75,6 +75,8 @@ SLOW_READ_SECONDS = SLOW_WINDOW_SECONDS + QUIET_SECONDS
 # level-60 member never gains a level, so "until a level gain" alone would ban
 # it from the zone for ever. Under SLOW_READ_SECONDS, which is what is read.
 AVOID_SECONDS = 24 * 3600
+# How the job of a member in a raid or a dungeon begins (_in_run).
+RUN_JOBS = ("raid:", "dungeon:")
 # A risk judged from deaths this fresh only: an old pair of deaths is no risk.
 RISK_READ_SECONDS = WINDOW_SECONDS
 # The stuck reader's kind for the entry.
@@ -404,6 +406,11 @@ def risks(rows, levels=None) -> dict:
     return out
 
 
+def _in_run(d: _Death) -> bool:
+    """Whether the member died on a raid's or a dungeon's job."""
+    return (d.job or "").startswith(RUN_JOBS)
+
+
 def _rover_zones(deaths, level_now) -> set:
     """The zones a day of same-level deaths spread over zones leaves avoided.
 
@@ -412,8 +419,11 @@ def _rover_zones(deaths, level_now) -> set:
     into the same zones. This reads the slow rule's streak over the member's
     whole death list: SLOW_MIN_DEATHS or more hold out every zone that took
     one. A level gain clears it, and so do AVOID_SECONDS without a death
-    anywhere. Pure."""
-    if deaths[0].age > AVOID_SECONDS:
+    anywhere. A death in a run (_in_run) is not counted: a raider's wipes say
+    nothing about the roads, and with them its one death on a road closed that
+    road's whole zone. The per-zone rules still count it. Pure."""
+    deaths = [d for d in deaths if not _in_run(d)]
+    if not deaths or deaths[0].age > AVOID_SECONDS:
         return set()
     streak = _slow_streak(deaths, level_now)
     if len(streak) < SLOW_MIN_DEATHS:
@@ -466,6 +476,22 @@ def _is_idle_cap_open_death(d: _Death, level_now=None) -> bool:
     if level_now is not None and int(level_now) != d.level:
         return False
     return d.job == "" and d.travel_target == "" and not d.grouped
+
+
+def deadly_homes(rows, levels, home_zones, excluded=()) -> dict:
+    """name -> the zone its hearthstone is bound in, for a level-60 member that
+    zone killed alone and jobless as often as shuts any other zone (#3844).
+
+    idle_shut_zones never shuts the zone of a member's own inn (Guard 3), so its
+    own wandering may go on there; the stone bound there is still a bad one."""
+    out = {}
+    for name, deaths in _deaths_of(rows).items():
+        home = _int((home_zones or {}).get(name))
+        if home <= 0 or name in excluded:
+            continue
+        if home in _personal_idle_zones(deaths, (levels or {}).get(name)):
+            out[name] = home
+    return out
 
 
 def guild_deadly_zones(rows, *, guild_zones=None) -> dict:
@@ -687,48 +713,3 @@ def tag_runs(found, run_of) -> dict:
         name: replace(loop, run=int(run_of[name])) if run_of.get(name) else loop
         for name, loop in (found or {}).items()
     }
-
-
-# Members of one run that must each be looping before the run itself is judged
-# to be wiping: one looping member is that member's habit, not the run's.
-RUN_WIPE_MIN_MEMBERS = 2
-
-
-@dataclass(frozen=True)
-class RunStepDown:
-    """One run's step-down decision: which run, which members, why."""
-
-    run: int
-    members: tuple
-    zone: int
-    deaths: int
-
-    def reason(self) -> str:
-        return (
-            f"run wipe (run {self.run}): {len(self.members)} members died "
-            f"{self.deaths} times in all; stepping the run down once"
-        )
-
-
-def run_step_downs(found, min_members=RUN_WIPE_MIN_MEMBERS) -> dict:
-    """run id -> RunStepDown for each run whose tagged loops (see `tag_runs`)
-    number at least `min_members`. The loops already crossed the reader's
-    threshold, so no second threshold is applied. Loops outside a run
-    (`run == 0`) are never grouped, and a run with one looping member yields
-    nothing. Pure: it decides, it writes nothing."""
-    by_run = {}
-    for loop in (found or {}).values():
-        if loop.run:
-            by_run.setdefault(loop.run, []).append(loop)
-    out = {}
-    for run, loops_ in by_run.items():
-        if len(loops_) < min_members:
-            continue
-        zones = sorted(lp.zone for lp in loops_)
-        out[run] = RunStepDown(
-            run=run,
-            members=tuple(sorted(lp.name for lp in loops_)),
-            zone=max(set(zones), key=zones.count),
-            deaths=sum(lp.deaths for lp in loops_),
-        )
-    return out

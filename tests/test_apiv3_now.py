@@ -363,6 +363,7 @@ class TheRoute(unittest.TestCase):
                 "/api/v3/map",
                 "/api/v3/now",
                 "/api/v3/server",
+                "/api/v3/test-raids",
             ],
         )
 
@@ -1234,6 +1235,7 @@ class Dispatch(unittest.TestCase):
                 "/api/v3/map",
                 "/api/v3/now",
                 "/api/v3/server",
+                "/api/v3/test-raids",
             ],
         )
 

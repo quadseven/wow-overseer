@@ -75,6 +75,7 @@ import places
 import raidroles
 import raidsupply
 import raidlineup
+import restsupply
 
 # --- the switch and the limits ---------------------------------------------
 
@@ -119,6 +120,10 @@ SETTLE_SECONDS = 600
 BENCH_MINUTES = 15
 QUEUE_BENCH_MINUTES = 60
 FAMILY_SEAT_BENCH_HOURS = 6
+# After a run lost at WIPE_BAR_DEATHS or more, two deaths a seat, the same
+# members do not get the same wing again for this many hours (#2422).
+WIPE_STEP_DOWN_DOOR_HOURS = 6
+WIPE_BAR_DEATHS = 10
 SHORT_ABANDON_SECONDS = 10 * 60
 MAX_SWAPS = 3
 
@@ -220,6 +225,9 @@ KIND_COMPOSITION = "guild_composition"
 DEFAULT_THRESHOLD = 0.6
 
 TANK, HEALER, DPS = raidroles.SEAT_TANK, raidroles.SEAT_HEALER, raidroles.SEAT_DAMAGE
+# The classes that take no healer seat of a five-man group for now (#2422). Take one
+# out again once its bot casts its heals in a live run.
+NO_HEALER_CLASSES = frozenset({7})  # shaman
 
 # Run states and outcomes, as overseer_guild_run holds them.
 QUEUED, INSIDE, ENDED = "queued", "inside", "ended"
@@ -414,6 +422,8 @@ class Member:
     # Its Lockpicking skill (633), 0 when it has none or it was not read. A
     # locked gate opens for a rogue at the lock's skill (LOCKS).
     lockpicking: int = 0
+    # The units of drink in its bags; None when unread.
+    drinks: int | None = None
 
     @property
     def played_tree(self) -> str:
@@ -506,6 +516,7 @@ def member_from_row(row: dict) -> Member | None:
         has_tank_kit=_optional(row, "has_tank_kit", bool),
         keys=keys_of(row.get("door_keys")),
         lockpicking=int(row.get("lockpicking") or 0),
+        drinks=_optional(row, "drinks", int),
     )
 
 
@@ -887,6 +898,34 @@ def bag_room_holds(
     return frozenset(held), clock
 
 
+# ONE SALE AFTER EVERY RUN (#3731). A run fills the bags, and the next one took
+# the seat before it reached a vendor, though its plan named what to sell. A
+# raid seat the guild jobs pass names as due (guildjobs.sale_due) is held out of
+# the next run until it has sold once since its last run, for at most
+# SALE_HOLD_SECONDS after that run ended. The bound is the run's own end, so it
+# needs no clock, outlives a restart, and starts again only with a new run.
+SELLS_FIRST = "sells before its next run"
+SALE_HOLD_SECONDS = 45 * 60
+
+
+def unsold_since_run(runs, sold: dict) -> frozenset:
+    """The members of `runs` (ended within SALE_HOLD_SECONDS) with no sale since
+    their last one ended.
+
+    `sold` is name -> when its latest sale was done, on the clock of
+    `ended_at`. A run that never went in, or was left at once (rests_members),
+    filled no bag and counts for nobody."""
+    ended: dict = {}
+    for row in runs or ():
+        at = row.get("ended_at")
+        if at is None or not rests_members(row):
+            continue
+        for member in _member_list(row["members"]):
+            name = member["name"]
+            ended[name] = max(at, ended.get(name, at))
+    return frozenset(n for n, at in ended.items() if n not in sold or sold[n] < at)
+
+
 # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152). The guild jobs pass walks a
 # level 60 raid seat without Attunement to the Core to Lothos Riftwaker
 # (guildjobs.attune_step, #4102), but a seat picked for a run is spoken for, so
@@ -933,6 +972,18 @@ def attune_holds(
     return frozenset(held), clock
 
 
+# A FULL SEAT SELLS BEFORE IT GOES IN (#3731). The hold above ends 45 minutes
+# after the last run, sold or not, and never touches a seat that has been out
+# for longer. So seats with no free slot and a dozen stacks to sell went in
+# again, and what they won there had no place. A raid seat the guild jobs pass
+# names as due (guildjobs.sale_due) is held on a clock of its own, kept as the
+# attunement's is (attune_holds): at most SELL_HOLD_SECONDS, and again no sooner
+# than SELL_HOLD_EVERY_SECONDS after that hold began, so a seat that reaches no
+# vendor still gets its runs. A seat no longer due loses its clock.
+SELL_HOLD_SECONDS = 45 * 60
+SELL_HOLD_EVERY_SECONDS = 3 * 3600
+
+
 # A MEMBER THAT STANDS STILL SITS OUT THE ASKS (#4431). The guild jobs pass gives
 # no step to a member that is spoken for, and an ask nobody fills lives ten
 # minutes, with the next one answered about a minute later. In the 12 hours to
@@ -962,6 +1013,213 @@ def still_holds(still, since: dict, now: float, exempt=frozenset()) -> tuple:
     return attune_holds(
         due, since, now, STILL_HOLD_SECONDS, STILL_HOLD_EVERY_SECONDS, exempt
     )
+
+
+# A MOLTEN CORE SEAT WITH AN ACTIONABLE CLASS QUEST SITS OUT NEW 5-MAN GUILD
+# RUNS (#4431). Mirrors attune_holds (#4152) with five bounds:
+#   (a) only seats of the Molten Core list at level 60;
+#   (b) 6 hours held without a step forward on that quest, then 6 hours
+#       runnable (12-hour cycle), resetting if the quest advances;
+#   (c) a seat whose class quest itself needs that dungeon is not held out of
+#       that dungeon (class_quest_doors);
+#   (d) a run already formed is never broken;
+#   (e) tanks and healers stay held too, unless that leaves a guild with fewer
+#       than CLASS_HOLD_TANK_FLOOR runnable tanks, in which case the hold yields
+#       for its tanks, or with fewer than CLASS_HOLD_HEALER_FLOOR runnable
+#       healers, in which case it lets as many go as are missing (#2422).
+MC_CLASS_QUEST_HOLD = "owes an actionable class quest (Molten Core seat)"
+CLASS_HOLD_SECONDS = 6 * 3600
+CLASS_HOLD_EVERY_SECONDS = 12 * 3600
+CLASS_HOLD_TANK_FLOOR = 3
+CLASS_HOLD_HEALER_FLOOR = 3
+
+
+def mc_seats_at_cap(rows, seats=None) -> frozenset:
+    """Molten Core seat names at level SEAT_LEVEL_TARGET (60) or above.
+
+    A row qualifies when its level is an int >= 60 and it is either on the
+    supplied `seats` list or carries an approved raid plan `target_tree`."""
+    out = set()
+    for row in rows or ():
+        name = str(row.get("name") or "")
+        level = row.get("level")
+        if not name or isinstance(level, bool) or not isinstance(level, int):
+            continue
+        if level < SEAT_LEVEL_TARGET:
+            continue
+        if row.get("target_tree") or (seats is not None and name in seats):
+            out.add(name)
+    return frozenset(out)
+
+
+def _unpack_class_clock(prev):
+    if isinstance(prev, (tuple, list)) and len(prev) == 2:
+        return float(prev[0]), prev[1]
+    return float(prev), None
+
+
+def _seats_tank(member: Member) -> bool:
+    return member.plays(TANK) and tank_ready(member)
+
+
+def _seats_healer(member: Member) -> bool:
+    return may_heal(member) and covered(member)
+
+
+def _runnable_by_guild(rows, already_held, seats) -> dict:
+    """guild -> names of its members free to run now whom `seats` takes, those
+    of `already_held` left out."""
+    held = set(already_held or ())
+    by_guild: dict = {}
+    for row in rows or ():
+        member = member_from_row(row)
+        if member is None or member.name in held:
+            continue
+        if not (
+            member.online
+            and member.alive
+            and not member.in_combat
+            and member.map_id in OPEN_WORLD_MAPS
+        ):
+            continue
+        if seats(member):
+            by_guild.setdefault(member.guild, set()).add(member.name)
+    return by_guild
+
+
+# HOW MANY OF A GUILD THE SALE HOLD LEAVES FREE FOR EACH SCARCE SEAT (#3731).
+# Nearly every ask that found no group found no healer, and a guild asks for
+# several doors at a time, so one free healer is not enough: three.
+SELL_HOLD_TANKS_FREE = 1
+SELL_HOLD_HEALERS_FREE = 3
+
+
+def _let_go(held: set, free: set, floor: int, first) -> None:
+    """Take names out of `held`, by `first`, until `floor` of `free` are out."""
+    short = floor - len(free - held)
+    if short > 0:
+        held.difference_update(sorted(free & held, key=first)[:short])
+
+
+def enough_go(held, rows, taken=(), room=None, fresh=(), promised=()) -> frozenset:
+    """`held` less the tanks and healers a guild cannot do without.
+
+    A guild whose free healers are held to sell forms no group. Of those held,
+    the ones with the most free slots (`room`, name -> slots) go in as they are,
+    until SELL_HOLD_TANKS_FREE and SELL_HOLD_HEALERS_FREE are free. `taken` are
+    the members any other hold keeps out of a run: they are not free.
+
+    `fresh` are those just out of a run, who sell before the next one: of them
+    only the last tank and the last healer goes. `promised` are the members of an
+    open ask: a healer among them, not fresh, keeps the word given, or the ask
+    would lose its healer when another one comes free."""
+    held = set(held or ())
+    fresh = held & set(fresh or ())
+    promised = set(promised or ())
+    room = room or {}
+
+    def first(name):
+        return -int(room.get(name) or 0), name
+
+    for free in _runnable_by_guild(rows, taken, _seats_tank).values():
+        _let_go(held, free, SELL_HOLD_TANKS_FREE, first)
+    for free in _runnable_by_guild(rows, taken, _seats_healer).values():
+        held -= (free & promised) - fresh
+        _let_go(held, free - (fresh & held), SELL_HOLD_HEALERS_FREE, first)
+        _let_go(held, free, 1, first)
+    return frozenset(held)
+
+
+def class_quest_holds(
+    due,
+    since: dict,
+    now: float,
+    *,
+    rows=(),
+    already_held=frozenset(),
+    mc_seats=None,
+    wait: float = CLASS_HOLD_SECONDS,
+    every: float = CLASS_HOLD_EVERY_SECONDS,
+    tank_floor: int = CLASS_HOLD_TANK_FLOOR,
+    healer_floor: int = CLASS_HOLD_HEALER_FLOOR,
+) -> tuple:
+    """(names held for an actionable class quest now, the clock to keep).
+
+    `due` is name -> progress token (or an iterable of names, treated as empty
+    token). `since` is name -> (start_monotonic, last_progress_token).
+    """
+    eligible = mc_seats_at_cap(rows, seats=mc_seats)
+    due_map = due if isinstance(due, dict) else {name: "" for name in (due or ())}
+    prev_map = since or {}
+    clock = {}
+    held = set()
+    for name, mark in due_map.items():
+        if name not in eligible:
+            continue
+        prev = prev_map.get(name)
+        if prev is None:
+            start = now
+        else:
+            prev_start, prev_mark = _unpack_class_clock(prev)
+            if mark != prev_mark or now - prev_start >= every:
+                start = now
+            else:
+                start = prev_start
+        clock[name] = (start, mark)
+        if now - start < wait:
+            held.add(name)
+    due_held = frozenset(held)
+    for tanks in _runnable_by_guild(rows, already_held, _seats_tank).values():
+        if len(tanks - held) < tank_floor:
+            held -= tanks
+
+    def held_longest(name):
+        return clock[name][0], name
+
+    for healers in _runnable_by_guild(rows, already_held, _seats_healer).values():
+        _let_go(held, healers, healer_floor, held_longest)
+    for name in due_held - held:
+        if name in prev_map:
+            clock[name] = prev_map[name]
+        else:
+            clock.pop(name, None)
+    return frozenset(held), clock
+
+
+def _quest_spawn_maps(quest) -> set:
+    maps = set()
+    for spot in (*getattr(quest, "starters", ()), *getattr(quest, "enders", ())):
+        map_id = getattr(spot, "map_id", None)
+        if map_id is not None:
+            maps.add(int(map_id))
+    for spot in getattr(quest, "fields", ()):
+        map_id = getattr(spot, "map_id", None)
+        if map_id is not None:
+            maps.add(int(map_id))
+    return maps
+
+
+def class_quest_doors(needs, due_quests=None, book=None, doors=()) -> dict:
+    """name -> frozenset of dungeon door keywords needed by the seat's own
+    class quest (from guildsocial Needs and, when present, classquest.Book)."""
+    out: dict = {}
+    for name, items in (needs or {}).items():
+        for need in items or ():
+            if getattr(need, "class_quest", False) and getattr(need, "keyword", ""):
+                out.setdefault(name, set()).add(str(need.keyword))
+    if book is not None and due_quests and doors:
+        by_map: dict = {}
+        for door in doors:
+            by_map.setdefault(int(door.map_id), set()).add(door.keyword)
+        quests = getattr(book, "quests", {}) or {}
+        for name, qid in due_quests.items():
+            quest = quests.get(int(qid)) if qid else None
+            if quest is None:
+                continue
+            for map_id in _quest_spawn_maps(quest):
+                if map_id in by_map:
+                    out.setdefault(name, set()).update(by_map[map_id])
+    return {name: frozenset(kws) for name, kws in out.items() if kws}
 
 
 def settling(uptime_seconds, settle_seconds: int = SETTLE_SECONDS) -> bool:
@@ -1104,6 +1362,23 @@ def family_seat_benched(recent: list) -> set:
         for member in _member_list(row.get("members"))
         if member.get("name")
     }
+
+
+def wipe_step_down_doors(recent: list) -> frozenset:
+    """(member name, keyword) pairs barred for WIPE_STEP_DOWN_DOOR_HOURS after
+    a run that went in, was not cleared and cost WIPE_BAR_DEATHS (#2422). Read
+    off the end the realm gave the run, so a run cleared after wipes bars
+    nobody."""
+    return frozenset(
+        (member["name"], str(row.get("keyword") or ""))
+        for row in (recent or ())
+        if str(row.get("outcome") or "") in WENT_IN
+        and str(row.get("outcome") or "") != CLEARED
+        and int(row.get("deaths") or 0) >= WIPE_BAR_DEATHS
+        and str(row.get("keyword") or "")
+        for member in _member_list(row.get("members"))
+        if member.get("name")
+    )
 
 
 def rests_members(row: dict) -> bool:
@@ -1779,6 +2054,28 @@ def _seat_rank(member: Member, seat: str) -> int:
     return 0 if fit == "spec" else 1 if fit == "class" else 9
 
 
+def short_of_drink(member: Member) -> bool:
+    """Whether a healer carries less than one stack of drink. An unread count is
+    no lack.
+
+    A healer without drink sits out its mana between pulls and the group waits
+    for it, or it enters the next pull empty (#2422)."""
+    return member.drinks is not None and int(member.drinks) < restsupply.STACK
+
+
+def may_heal(member: Member) -> bool:
+    """May this member take the healer seat of a five-man group: its spent talents
+    heal, and its class is not one whose bot leaves the group to die.
+
+    THE ONE RULE FOR EVERY ROAD TO A GROUP: the coordinator's (compositions), the
+    guild chat's asks and answers, the seat lift and the stand-ins
+    (guildsocial.role_of, can_take) and the family carry. A Restoration shaman's
+    bot leaves nearly all its mana unspent while the tank dies, so a group it heals
+    dies many times as often as any other healer's (#2422). A group without another
+    healer waits for one instead of going in to die."""
+    return member.plays(HEALER) and member.class_id not in NO_HEALER_CLASSES
+
+
 def _dps_rank(member: Member) -> int:
     """Damage dealers first, then anyone whose tree is not a tank or healer."""
     if member.fit(TANK) == "spec" or member.fit(HEALER) == "spec":
@@ -1791,7 +2088,10 @@ def compositions(window: list) -> list:
 
     The best tank by fit, the best healer by fit, and three damage dealers
     from the rest; then the same with the next tank, and with the next
-    healer, so each alternative changes one seat. A window that cannot seat a
+    healer, so each alternative changes one seat. A shaman takes no healer
+    seat (may_heal). Of two healers of one level, one
+    with drink goes first (short_of_drink); the level stays ahead of it, for
+    the first group's levels choose the doors. A window that cannot seat a
     tank and a healer who fit at least by class gives nothing.
     """
     tanks = sorted(
@@ -1799,8 +2099,8 @@ def compositions(window: list) -> list:
         key=lambda m: (_seat_rank(m, TANK), -m.level, m.name),
     )
     healers = sorted(
-        (m for m in window if m.plays(HEALER) and covered(m)),
-        key=lambda m: (_seat_rank(m, HEALER), -m.level, m.name),
+        (m for m in window if may_heal(m) and covered(m)),
+        key=lambda m: (_seat_rank(m, HEALER), -m.level, short_of_drink(m), m.name),
     )
     out = []
     seen = set()

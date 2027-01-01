@@ -3,13 +3,14 @@
 import base64
 import hashlib
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 from datetime import datetime, timezone
 
 from eph_fakes import FakeCluster, FakeGh, make_cfg
-from ephemeral import collect, ghx, kube
+from ephemeral import batchstore, collect, ghx, kube, raidrecord
 
 DECREE_TEXT = "decree: v1\nid: demo-decree\n"
 SHA = hashlib.sha256(DECREE_TEXT.encode()).hexdigest()
@@ -331,6 +332,32 @@ class ProvenTest(Base):
         self.assertEqual(len(self.fg.comments[f"repos/{REPO}/issues/12/comments"]), 1)
 
 
+class CandidateTest(Base):
+    """A build the realm did not run gives evidence and moves nothing."""
+
+    def test_no_outcome_of_a_candidate_ticks_labels_or_closes(self):
+        fails, passes = ["FAIL"] * 3, ["PASS"] * 3
+        for outcome, control, treatment in (
+            ("proven", fails, passes),
+            ("disproven", fails, ["PASS", "FAIL", "PASS"]),
+            ("pass-uncontrolled", ["INVALID"] * 3, passes),
+        ):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                self.rec["candidate"] = "ab" * 8
+                self.save(self.rec)
+                self.results(control, treatment)
+                self.collect()
+                path = f"repos/{REPO}/issues/12"
+                self.assertEqual(self.writes(), [("POST", f"{path}/comments")])
+                self.assertEqual(self.closes(), [])
+                body = next(c[1] for c in self.fg.calls if "-X" in c[0])
+                first = json.loads(body)["body"].splitlines()[1]
+                self.assertTrue(first.startswith("**CANDIDATE, NOT THE REALM'S.**"))
+                self.assertIn(outcome, json.loads(body)["body"])
+                self.assertEqual([x["verdict"] for x in self.ledger()], ["unclear"])
+
+
 class NotProvenTest(Base):
     def test_disproven_posts_unlabels_and_leaves_open(self):
         self.results(["FAIL"] * 3, ["PASS", "FAIL", "PASS"])
@@ -389,6 +416,309 @@ class NotProvenTest(Base):
         self.results(["FAIL"] * 3, ["PASS"] * 3)
         self.assertEqual(self.collect(post=False, env={}), {"abc123": "proven"})
         self.assertEqual(self.writes(), [])
+
+
+class RaidRecordTest(Base):
+    """Each raid record becomes one key of the map the site reads (#5041)."""
+
+    def setUp(self):
+        super().setUp()
+        self.c.put("configmaps", "wow-ephemeral", raidrecord.ALL, {"data": {}})
+
+    def raid(self, run, text="{}"):
+        self.c.put(
+            "configmaps",
+            "wow-ephemeral",
+            raidrecord.NAME + run,
+            {
+                "metadata": {"labels": {raidrecord.LABEL: "true"}},
+                "data": {raidrecord.KEY: text},
+            },
+        )
+
+    def patches(self):
+        return [a for a, _in in self.c.calls if "patch" in a]
+
+    def collector(self):
+        return collect.Collector(
+            self.cfg, self.k, self.gh, env=ENV, out=self.logs.append
+        )
+
+    def sent(self):
+        return [json.loads(argv[-1])["data"] for argv in self.patches()]
+
+    def test_every_new_record_is_added_alone_under_its_run(self):
+        self.raid("abc123-t1", '{"run": "abc123-t1"}')
+        self.raid("abc123-c1", '{"run": "abc123-c1"}')
+        self.collector().run()
+        self.assertEqual(
+            [
+                {"abc123-c1": '{"run": "abc123-c1"}'},
+                {"abc123-t1": '{"run": "abc123-t1"}'},
+            ],
+            self.sent(),
+        )
+        self.assertTrue(all(raidrecord.ALL in argv for argv in self.patches()))
+
+    def test_a_raid_the_map_holds_is_never_sent_again(self):
+        self.raid("abc123-t1", '{"new": 1}')
+        self.raid("abc123-t2")
+        self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]["data"] = {
+            "abc123-t1": '{"old": 1}'
+        }
+        self.collector().run()
+        self.collector().run()
+        self.assertEqual([{"abc123-t2": "{}"}], self.sent())
+
+    def test_a_record_too_large_is_said_and_holds_up_no_other(self):
+        self.raid("abc123-c1", "x" * (raidrecord.MAX_BYTES + 1))
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertEqual([{"abc123-t1": "{}"}], self.sent())
+        self.assertTrue([x for x in self.logs if "eph-raid-abc123-c1 is too" in x])
+
+    def test_a_map_that_fills_up_is_said_before_it_is_full(self):
+        held = {"old-t%d" % n: "x" * 3000 for n in range(270)}
+        self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]["data"] = held
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertEqual([{"abc123-t1": "{}"}], self.sent())
+        (said,) = [x for x in self.logs if "of its room" in x]
+        self.assertIn("eph-raids holds 270 raids", said)
+
+    def test_a_map_with_room_says_nothing(self):
+        self.raid("abc123-t1")
+        self.collector().run()
+        self.assertFalse([x for x in self.logs if "of its room" in x])
+
+    def test_without_the_map_it_says_so_and_goes_on(self):
+        self.raid("abc123-t1")
+        del self.c.objs[("configmaps", "wow-ephemeral", raidrecord.ALL)]
+        self.collector().run()
+        self.assertEqual([], self.patches())
+        self.assertTrue([x for x in self.logs if "raid records not read" in x])
+
+    def test_no_record_and_a_dry_run_write_nothing(self):
+        self.collector().run()
+        self.raid("abc123-t1")
+        self.collector().run(post=False)
+        self.assertEqual([], self.patches())
+
+    def test_a_refused_copy_is_said_and_holds_up_no_verdict(self):
+        self.raid("abc123-t1")
+        self.c.fail["patch"] = 1
+        self.results(["FAIL"] * 3, ["PASS"] * 3)
+        self.assertEqual({"abc123": "proven"}, self.collector().run())
+        self.assertTrue([x for x in self.logs if "eph-raid-abc123-t1 not copied" in x])
+
+
+class LostBatchTest(Base):
+    """A stored batch nothing can ever decide is decided unclear (#4038).
+
+    A record older than queue_max_age_seconds whose runs have no copied
+    result and no Job left for any of them can only ever answer pending,
+    and an undecided record holds the decree's slot for ever. The guard
+    needs all three facts; one live Job, one copied result, a young record
+    or a failing cluster read is "I do not know" and decides nothing. The
+    limit of unclear batches a decree may hold stays the batchstore's own.
+    """
+
+    NOW = 1794787200.0  # the fixed clock Base.collect reads
+
+    def backdate(self, batch="abc123", margin=100):
+        p = pathlib.Path(self.cfg.results_dir) / "demo-decree" / f"batch-{batch}.json"
+        old = self.NOW - (self.cfg.queue_max_age_seconds + margin)
+        os.utime(p, (old, old))
+
+    def job(self, run_id="eph-abc123-c1"):
+        self.c.put(
+            "jobs",
+            "wow-ephemeral",
+            run_id,
+            {"metadata": {"labels": {"eph/batch": "abc123", "eph/arm": "control"}}},
+        )
+
+    def decision(self, batch="abc123"):
+        p = (
+            pathlib.Path(self.cfg.results_dir)
+            / "demo-decree"
+            / f"decision-{batch}.json"
+        )
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+    def holds(self):
+        return batchstore.has_active_submission(
+            self.cfg.results_dir, "demo-decree", SHA
+        )
+
+    def test_a_lost_batch_past_the_age_is_decided_unclear(self):
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        d = self.decision()
+        self.assertIsNotNone(d)
+        self.assertEqual(d["outcome"], "unclear")
+        self.assertFalse(d.get("posted", True))
+        self.assertIn("no Job", d["notes"])
+        self.assertEqual(self.fg.comments, {})
+        self.assertEqual(self.closes(), [])
+        self.assertFalse(self.holds())
+
+    def test_one_live_job_decides_nothing(self):
+        self.backdate()
+        self.job()
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+        self.assertTrue(self.holds())
+
+    def test_two_results_and_no_job_left_is_decided_unclear(self):
+        self.results(["FAIL", None, None], ["PASS", None, None])
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        self.assertEqual(self.decision()["outcome"], "unclear")
+        self.assertFalse(self.holds())
+
+    def test_two_results_and_one_job_left_decides_nothing(self):
+        self.results(["FAIL", None, None], ["PASS", None, None])
+        self.backdate()
+        self.job("eph-abc123-t2")
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+        self.assertTrue(self.holds())
+
+    def test_a_first_valid_result_that_settles_goes_before_the_lost_rule(self):
+        self.results(["PASS", None, None], ["PASS", None, None])
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
+        self.assertEqual(self.decision()["outcome"], "non-discriminating")
+
+    def test_job_get_forbidden_but_list_allowed_decides_the_lost_batch(self):
+        self.c.forbid_named_get.add("jobs")
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        self.assertEqual(self.decision()["outcome"], "unclear")
+        self.assertFalse(any("eph-" in a for a, _ in self.c.calls if "jobs" in a))
+
+    def test_one_job_list_serves_two_old_undecided_batches(self):
+        self.c.forbid_named_get.add("jobs")
+        self.backdate()
+        rec2 = record()
+        rec2["batch"] = "bcd234"
+        rec2["runs"] = [
+            dict(r, run_id=r["run_id"].replace("abc123", "bcd234"))
+            for r in rec2["runs"]
+        ]
+        self.save(rec2)
+        self.backdate("bcd234")
+        self.assertEqual(self.collect(), {"abc123": "unclear", "bcd234": "unclear"})
+        job_lists = [
+            a
+            for a, _ in self.c.calls
+            if "jobs" in a and "eph-" not in a and "-l" not in a
+        ]
+        self.assertEqual(len(job_lists), 1)
+
+    def test_a_young_record_decides_nothing(self):
+        # Fresh record, no results, no Jobs: the age guard alone refuses.
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+
+    def test_a_cluster_error_decides_nothing(self):
+        self.backdate()
+        self.c.fail = {"jobs": 1}
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+        self.assertTrue(self.holds())
+
+    def test_the_third_unclear_batch_still_holds_the_decree(self):
+        # The guard writes plain `unclear` decisions: the batchstore's own
+        # MAX_UNCLEAR_BATCHES=3 keeps counting them, untouched here — two
+        # unclear batches let the decree come due again, the third holds it.
+        rec2, rec3 = record(), record()
+        for rec, batch in ((rec2, "bcd234"), (rec3, "cde345")):
+            rec["batch"] = batch
+            rec["runs"] = [
+                dict(r, run_id=r["run_id"].replace("abc123", batch))
+                for r in rec["runs"]
+            ]
+        self.backdate()
+        self.save(rec2)
+        self.backdate("bcd234")
+        self.assertEqual(self.collect(), {"abc123": "unclear", "bcd234": "unclear"})
+        self.assertFalse(self.holds())
+        self.save(rec3)
+        self.backdate("cde345")
+        # the second walk reports only what it newly decided
+        self.assertEqual(self.collect(), {"cde345": "unclear"})
+        self.assertTrue(self.holds())
+
+
+class DueLabelRemovalTest(Base):
+    """The due label comes off every ticket the decree serves when a batch ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.due_label = "prove-now"
+        self.issue(labels=("awaiting-live-check", "prove-now"))
+
+    def backdate(self, batch="abc123", margin=100):
+        p = pathlib.Path(self.cfg.results_dir) / "demo-decree" / f"batch-{batch}.json"
+        old = 1794787200.0 - (self.cfg.queue_max_age_seconds + margin)
+        os.utime(p, (old, old))
+
+    def decision(self):
+        p = pathlib.Path(self.cfg.results_dir) / "demo-decree" / "decision-abc123.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+    def removed(self):
+        paths = []
+        for a, _ in self.fg.calls:
+            if "DELETE" not in a:
+                continue
+            path = next((x for x in a if "/labels/" in x), "")
+            if path:
+                paths.append(path)
+        return paths
+
+    def test_after_an_unclear_batch_the_due_label_comes_off_every_ticket(self):
+        self.rec["proves"] = [
+            {"repo": REPO, "issue": 12, "criterion": "c"},
+            {"repo": REPO, "issue": 13, "criterion": "c"},
+        ]
+        self.save(self.rec)
+        self.backdate()
+        self.assertEqual(self.collect(), {"abc123": "unclear"})
+        self.assertEqual(
+            self.removed(),
+            [
+                f"repos/{REPO}/issues/12/labels/prove-now",
+                f"repos/{REPO}/issues/13/labels/prove-now",
+            ],
+        )
+
+    def test_after_a_verdict_only_the_due_label_is_taken_off(self):
+        self.results(["PASS", None, None], ["PASS", None, None])
+        self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
+        self.assertEqual(self.removed(), [f"repos/{REPO}/issues/12/labels/prove-now"])
+
+    def test_no_setting_touches_no_label(self):
+        self.cfg.due_label = ""
+        self.results(["PASS", None, None], ["PASS", None, None])
+        self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
+        self.assertEqual(self.removed(), [])
+
+    def test_a_failed_removal_is_logged_and_retried_before_sending(self):
+        self.results(["FAIL", None, None], ["FAIL", None, None])
+        key = ("DELETE", f"repos/{REPO}/issues/12/labels/prove-now")
+        self.fg.answers[key] = (1, "", "HTTP 500")
+        self.assertEqual(self.collect(), {"abc123": "pending"})
+        self.assertIsNone(self.decision())
+        self.assertEqual(self.fg.comments, {})
+        self.assertTrue(
+            any("prove-now" in line and "could not" in line for line in self.logs)
+        )
+        del self.fg.answers[key]
+        self.assertEqual(self.collect(), {"abc123": "disproven"})
+        self.assertIn(f"repos/{REPO}/issues/12/comments", self.fg.comments)
 
 
 class IdentityTest(Base):

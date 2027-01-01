@@ -80,11 +80,13 @@ _CLEARED = (
     "AND e.kind = 'cleared' AND e.created_at >= q.started_at"
 )
 
-# Whether the raid went in at all: the module writes one ENTER phase row.
+# Whether the raid went in at all: the module writes its HOLD row when the head stands
+# inside. ENTER says only that the raid goes to its door. One that never got through
+# stood in ENTER until the night's ceiling, and read as gone in it rested a day.
 _ENTERED = (
     "EXISTS(SELECT 1 FROM overseer_dungeon_run_event i WHERE "
     "i.family = q.family COLLATE utf8mb4_unicode_ci "
-    "AND i.kind = 'phase' AND i.phase = 'ENTER' "
+    "AND i.kind = 'phase' AND i.phase = 'HOLD' "
     "AND i.created_at >= q.started_at "
     "AND i.created_at <= q.finished_at) AS entered, "
 )
@@ -108,7 +110,9 @@ _REPLACED = (
 # WHEN THE MODULE ENDS AN ORDER FOR NO QUORUM (#2571). mod-overseer writes a
 # phase=IDLE event whose detail ends with this phrase (overseer_decisions.cpp)
 # and holds IDLE permanently until a new order is given. A wipe also returns to
-# IDLE, without this suffix, because the module re-forms after sickness.
+# IDLE, without this suffix, because the module re-forms after sickness. A raid
+# that went in and spent its tries at the bosses ends with the same phrase; it
+# entered, so it rests AFTER_FAILURE_SECONDS.
 ORDER_ENDED = "the order ends"
 _QUORUM_ENDED_AT = (
     "(SELECT UNIX_TIMESTAMP(e.created_at) FROM overseer_dungeon_run_event e WHERE "  # noqa: S608 - constant fragments only
@@ -394,6 +398,39 @@ def _fill_role(placed: list, pool: list, seat: str, wanted: int) -> str:
     return ""
 
 
+# WHO CANNOT LEAVE THE PLACE IT STANDS IN (#2571). The order needs all ten at the
+# door, and one stuck member ended every try. The stranded rule fires a member's
+# own stone about every ten minutes while it does not close on its leader; four
+# refused in two hours with none that landed is a member nothing moves.
+STUCK_REFUSALS = 4
+STUCK_SQL = (
+    "SELECT target_name AS name, SUM(status = 'unchanged') AS refused, "
+    "SUM(status = 'applied') AS landed FROM overseer_command "
+    "WHERE kind = 'hearth' AND created_at > NOW() - INTERVAL 2 HOUR "
+    "AND target_name IN ({holes}) GROUP BY target_name"
+)
+
+
+def stuck(rows: list) -> frozenset:
+    """The names of STUCK_SQL's rows that nothing moves."""
+    return frozenset(
+        str(r["name"])
+        for r in rows
+        if int(r.get("refused") or 0) >= STUCK_REFUSALS
+        and not int(r.get("landed") or 0)
+    )
+
+
+def without_stuck(members: list, family: list, head: str, names) -> tuple:
+    """(members, family) without `names`, for one order's ten. The head stays:
+    the raid forms on its group."""
+    out = set(names) - {head}
+    return (
+        [m for m in members if m.get("name") not in out],
+        [n for n in family if n not in out],
+    )
+
+
 def lineup(members: list, family: list, extras: list | tuple = ()) -> Lineup:
     """Ten seats from `members` (a guild), the family (and any named `extras`)
     guaranteed, or why not."""
@@ -508,10 +545,11 @@ def _span(seconds: float) -> str:
     return "%d minutes" % (rest // 60)
 
 
-def held_line(reason: str) -> str:
-    """Why a family under an operator hold is never read by this pass."""
-    return "held by the operator, so no Upper Spire order is written (%s)" % (
-        reason or "no reason given"
+def held_line(reason: str, by: str = "the operator") -> str:
+    """Why a family under a hold is never read by this pass."""
+    return "held by %s, so no Upper Spire order is written (%s)" % (
+        by,
+        reason or "no reason given",
     )
 
 
@@ -571,8 +609,8 @@ def ending(
     `keyword` and `source` name the raid and the self-order's writer: this
     module's, or mcorder's for Molten Core.
 
-    It ends on a clear, when the module ended the order for want of a quorum
-    (IDLE with ORDER_ENDED), at the night's ceiling, or once the head has
+    It ends on a clear, when the module ended the order for want of a quorum or
+    with its tries at the bosses spent (IDLE with ORDER_ENDED), at the night's ceiling, or once the head has
     failed the door walk RESTAGES_TO_END times without arriving. An operator's
     own standing order is left to the operator. One typed as a sentence asks for
     one run now and leaves nobody to end it, so it ends as a self-order does
@@ -591,7 +629,10 @@ def ending(
     if cleared:
         why = "cleared"
     elif quorum_ended:
-        why = "the module ended the order for want of a quorum at the door"
+        why = (
+            "the module ended the order: no quorum at the door, or its tries at "
+            "the bosses are spent"
+        )
     elif int(restages) >= RESTAGES_TO_END:
         why = "the head failed the door walk %d times" % int(restages)
     elif age_seconds >= CEILING_SECONDS:

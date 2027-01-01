@@ -28,8 +28,10 @@ SERVER = (HERE / "map_server.py").read_text(encoding="utf-8")
 FACTS = (HERE / "guildfacts.py").read_text(encoding="utf-8")
 
 WARRIOR, PALADIN, ROGUE, PRIEST, MAGE, WARLOCK, DRUID = 1, 2, 4, 5, 8, 9, 11
+SHAMAN = 7
 PROTECTION_TALENT = "12301"
 HOLY_TALENT = "14913"
+RESTORATION_TALENT = "16188"
 
 
 def row(name, level, class_id, **kw):
@@ -1407,6 +1409,36 @@ class TheCompositions(unittest.TestCase):
         self.assertEqual(len({frozenset(c.names) for c in comps}), len(comps))
         self.assertLessEqual(len(comps), guildrun.MAX_OPTIONS)
 
+    def test_a_restoration_shaman_takes_no_healer_seat(self):
+        """Its bot hardly heals (#2422), so a group waits for another healer."""
+        shaman = member("Bluk", 20, SHAMAN, talent_spells=RESTORATION_TALENT)
+        self.assertTrue(shaman.plays(guildrun.HEALER))
+        band = cave_band()
+        self.assertEqual(
+            {c.healer.name for c in guildrun.compositions([shaman] + band)},
+            {"Healy", "Pally"},
+        )
+        nobody = [m for m in band if m.name not in ("Healy", "Pally")]
+        self.assertEqual(guildrun.compositions([shaman] + nobody), [])
+
+    def test_a_healer_who_may_not_go_does_not_let_the_shaman_in(self):
+        shaman = member("Bluk", 20, SHAMAN, talent_spells=RESTORATION_TALENT)
+        band = [m for m in cave_band() if m.name != "Pally"]
+        with mock.patch.object(
+            guildrun, "covered", side_effect=lambda m: m.name != "Healy"
+        ):
+            self.assertEqual(guildrun.compositions([shaman] + band), [])
+
+    def test_a_shaman_still_goes_as_a_damage_dealer(self):
+        """Only the healer seat is shut: the class fills a damage seat as before."""
+        shaman = member("Zapp", 20, SHAMAN)
+        seats = guildrun.compositions(cave_band())[0]
+        comps = guildrun.compositions(
+            [seats.tank, seats.healer, *seats.dps[:2], shaman]
+        )
+        self.assertTrue(comps)
+        self.assertIn("Zapp", {m.name for m in comps[0].dps})
+
     def test_no_healer_no_group(self):
         crowd = [m for m in cave_band() if m.class_id not in (PRIEST, PALADIN)]
         self.assertEqual(guildrun.compositions(crowd), [])
@@ -1993,13 +2025,13 @@ class TheSeatsThatCarryStandAtTheBossesLevel(unittest.TestCase):
         self.assertIn('"boss_levels": boss_levels', facts)
         self.assertIn("guildrun.BOSS_LEVELS_SQL", BRIDGE)
         self.assertIn("GROUP BY cr.map", guildrun.BOSS_LEVELS_SQL)
-        # The formation pass and the social pass.
+        # Formation, social runs, and the capped-family carry.
         self.assertEqual(BRIDGE.count('guildrun.doors(facts["finder_floors"])'), 0)
         self.assertEqual(
             BRIDGE.count(
                 'guildrun.doors(facts["finder_floors"], facts.get("boss_levels"))'
             ),
-            2,
+            3,
         )
 
 

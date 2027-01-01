@@ -68,6 +68,7 @@ from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 import jev
+import jev_family_intent
 import jev_items
 import situation
 
@@ -571,6 +572,28 @@ def one_inn(f: Facts) -> bool:
     return all(g is not None and g <= INN_YARDS for g in gaps)
 
 
+def held_by_order(f: Facts) -> bool:
+    """Whether the module holds the leader still while a member walks back.
+
+    The hold lasts up to twenty minutes, longer than the trail a verdict is
+    read from, so a leader that waits as told read "stuck" and its walk was
+    given up (#4714). The module lifts the hold itself, and the leader is
+    judged again from then on. A book gone quiet proves no hold.
+    """
+    book = f.where.intent or {}
+    age = book.get("module_age")
+    return (
+        book.get("current_kind") == "regroup"
+        and age is not None
+        and age <= jev_family_intent.FRESH_SECONDS
+    )
+
+
+def lost(f: Facts, verdict) -> bool:
+    """Whether `verdict` says the leader is lost on a walk it should be making."""
+    return verdict in LOST and not held_by_order(f)
+
+
 def trouble(f: Facts) -> str:
     """Why the family's movement needs a decision now, or ""."""
     why = []
@@ -583,7 +606,7 @@ def trouble(f: Facts) -> str:
             "%s far from the leader, who stands at %s hearthstone point"
             % (", ".join(home), "its" if len(home) == 1 else "their")
         )
-    if f.where.progress.get(f.where.leader) in LOST and f.where.goal is not None:
+    if lost(f, f.where.progress.get(f.where.leader)) and f.where.goal is not None:
         why.append("the leader is %s" % f.where.progress[f.where.leader])
     deaths = (f.where.deaths or {}).get("count", 0)
     if deaths >= DYING_DEATHS:
@@ -709,7 +732,7 @@ def lost_errand_action(f: Facts) -> tuple | None:
         not f.errand
         or f.where.goal is None
         or progress is None
-        or progress.verdict not in LOST
+        or not lost(f, progress.verdict)
     ):
         return None
     status = "stuck" if progress.verdict == situation.STUCK else "circling"

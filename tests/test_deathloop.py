@@ -740,6 +740,29 @@ class ARoverLeavesEveryZoneItDiedInAvoided(unittest.TestCase):
             deathloop.avoided_zones(rows, {"Clunk": 21}), {"Clunk": {REDRIDGE}}
         )
 
+    def test_deaths_inside_a_run_close_no_road(self):
+        """A raider wipes with its run and dies once on the road: the run's deaths
+        say nothing about the zones between."""
+        road = {**death(5, zone=WETLANDS), "job": "quest"}
+        for job, zones in (
+            ("raid:ubrs", None),
+            ("dungeon:lower-blackrock-spire", None),
+            ("quest", {REDRIDGE, WETLANDS, ELWYNN}),
+            ("", {REDRIDGE, WETLANDS, ELWYNN}),
+        ):
+            with self.subTest(job):
+                rows = [road] + [{**r, "job": job} for r in rover_deaths(12, start=10)]
+                found = deathloop.avoided_zones(rows, {"Clunk": 21})
+                self.assertEqual(found.get("Clunk"), zones)
+
+    def test_a_dozen_deaths_in_runs_in_one_zone_still_close_that_zone(self):
+        rows = [
+            {**r, "job": "raid:ubrs"} for r in deaths(12, every=100, start=2, level=21)
+        ]
+        self.assertEqual(
+            deathloop.avoided_zones(rows, {"Clunk": 21}), {"Clunk": {REDRIDGE}}
+        )
+
     def test_a_rover_keeps_the_per_zone_rules_judgements(self):
         # Five in an hour in one zone still avoids exactly that zone, plus the
         # rover's day total names the others it died in.

@@ -116,7 +116,9 @@ def release_enabled(environ=None) -> bool:
     return enabled(env) and raw in ("on", "1", "true", "yes")
 
 
-def pressure_for(names, free_slots, sellable_counts) -> dict:
+def pressure_for(
+    names, free_slots, sellable_counts, target: int = RELEASE_TARGET_FREE
+) -> dict:
     """holder -> slots still to free, for members under the plan's trigger.
 
     A member that is not under the trigger, or whose free slots were not
@@ -129,7 +131,7 @@ def pressure_for(names, free_slots, sellable_counts) -> dict:
         if free is None or free >= itemplan.TRIGGER_FREE:
             continue
         sellable = max(0, _int((sellable_counts or {}).get(name)))
-        need = RELEASE_TARGET_FREE - max(0, _int(free)) - sellable
+        need = target - max(0, _int(free)) - sellable
         if need > 0:
             out[name] = need
     return out
@@ -167,13 +169,15 @@ def _held_reason(decision, stack, row) -> str:
     """Why this SELL_VENDOR decision must not be carried out; '' when it may.
 
     From item class data (the stack's class and subclass, the row's class
-    when the stack lacks one, `disposition.TOOL_TRADES`), never from names.
+    when the stack lacks one, `disposition.TOOL_TRADES`), never from names. A
+    bag is sold only when its row says that no raid seat of its holder's guild
+    would wear it (`guildbags.unwanted`, #3731).
     """
     item_class = getattr(stack, "item_class", None)
     if item_class is None:
         item_class = row.get("item_class")
     subclass = getattr(stack, "subclass", None)
-    if _int(item_class, -1) == itemplan.C_CONTAINER:
+    if _int(item_class, -1) == itemplan.C_CONTAINER and not row.get("unwanted_bag"):
         return HELD_BAG
     if decision.entry in disposition.TOOL_TRADES or (
         _int(item_class, -1) == itemplan.C_WEAPON

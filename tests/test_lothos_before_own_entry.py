@@ -8,7 +8,9 @@ never started never went for Attunement to the Core.
 
 import ast
 import asyncio
+import dataclasses
 import logging
+import time
 import types
 import unittest
 from pathlib import Path
@@ -16,12 +18,16 @@ from pathlib import Path
 import attunestep
 import campaignplan
 import campaignqueue
+import familycarry
 import jobs
+import townslot
+import travel
 
 BRIDGE = (Path(__file__).resolve().parent.parent / "bridge.py").read_text(
     encoding="utf-8"
 )
 SPAWN = (0, -7520.0, -1037.0, 178.0)
+AT_HIM = travel.ground_aim(*SPAWN)  # the aim of the last hop
 QUESTS = (attunestep.QuestRow(7487, 55, 690), attunestep.QuestRow(7848, 55, 1101))
 FAMILY = ("Ann", "Bea", "Cid")
 TURN = campaignplan.OWN_ENTRY_TURN_SECONDS
@@ -119,6 +125,49 @@ class TheStep(unittest.TestCase):
         self.assertEqual(attunestep.step(facts(members=done)).finish, 0)
 
 
+class TheWalkThatRests(unittest.TestCase):
+    """Given up by the town slot, the walk holds neither planner nor entry."""
+
+    def rest(self, x=-8900.0, y=560.0, z=94.0, aim=attunestep.WAY_AIM, **over):
+        members = tuple(attunestep.Member(n, 60, 1, 0, x, y, z) for n in FAMILY)
+        return attunestep.step(facts(members=members, resting=frozenset({aim}), **over))
+
+    def test_the_step_waits_and_holds_nobody(self):
+        for job in ("quest", "dungeon:dire-maul-north"):
+            step = self.rest(job=job)
+            self.assertEqual(step.verdict, attunestep.WAIT, job)
+            self.assertEqual(
+                (step.hold_planner, step.finish, step.aim), (False, 0, False)
+            )
+            self.assertIn("rests", step.line)
+
+    def test_a_family_at_lothos_still_takes_its_quest(self):
+        step = self.rest(*SPAWN[1:], aim=AT_HIM)
+        self.assertEqual(step.verdict, attunestep.GO)
+        self.assertEqual(len(step.rows), len(FAMILY))
+
+    def test_a_member_at_lothos_takes_its_quest_while_the_leader_is_far(self):
+        there = attunestep.Member("Bea", 60, 1, *SPAWN)
+        far = attunestep.Member("Ann", 60, 1, 0, -8900.0, 560.0, 94.0)
+        step = attunestep.step(
+            facts(members=(far, there), resting=frozenset({attunestep.WAY_AIM}))
+        )
+        self.assertEqual([name for name, _ in step.rows], ["Bea"])
+
+    def test_a_family_whose_rows_are_written_is_still_released_there(self):
+        said = frozenset((n, "take quest:7848") for n in FAMILY) | frozenset(
+            (n, "take quest:7487") for n in FAMILY
+        )
+        step = self.rest(*SPAWN[1:], aim=AT_HIM, recent=said)
+        self.assertEqual((step.verdict, step.rows), (attunestep.GO, ()))
+        self.assertTrue(step.release)
+
+    def test_the_last_hop_goes_though_the_long_walk_rests(self):
+        step = self.rest(SPAWN[1] + attunestep.HOP_YARDS - 1.0, *SPAWN[2:])
+        self.assertEqual(step.verdict, attunestep.GO)
+        self.assertTrue(step.aim)
+
+
 def bridge_methods(*names, **space):
     """bridge.py's own methods of these names, over the given globals."""
     nodes = [
@@ -144,6 +193,7 @@ class TheBridge(unittest.TestCase):
         freed=None,
         was_due=False,
         spent=False,
+        gave_up="",
     ):
         self.ended, self.jobs, self.walks, self.steps = [], [], set(), []
         self.due = {"Ann"} if was_due else set()
@@ -156,11 +206,14 @@ class TheBridge(unittest.TestCase):
         attune, end = bridge_methods(
             "_attunement_for",
             "_attune_end_entry",
+            ATTUNE_CLAIMANT="attunement",
             asyncio=asyncio,
             attunestep=attunestep,
             campaignplan=campaignplan,
             campaignqueue=campaignqueue,
+            dataclasses=dataclasses,
             jobs=jobs,
+            time=time,
             _queue_level_rows=lambda fam: [
                 {"name": n, "level": 60, "race": 1, "map_id": 0} for n in FAMILY
             ],
@@ -180,7 +233,14 @@ class TheBridge(unittest.TestCase):
             self.steps.append((step.verdict, step.aim))
             return claimed or not step.aim
 
+        slot = townslot.Slot()
+        if gave_up:
+            slot.abandon("attunement", gave_up, True, time.monotonic())
         owner = types.SimpleNamespace(
+            # Own family, own ledger: another family's says nothing here.
+            _cohort_town_slot=lambda cohort=None: (
+                slot if cohort is None else townslot.Slot()
+            ),
             _mid_run=mid_run,
             _attune_carry_out=carry,
             _attune_hold_spent=lambda *a: spent,
@@ -239,6 +299,22 @@ class TheBridge(unittest.TestCase):
         self.assertTrue(self.run_step(job="dungeon:dire-maul-north", claimed=False))
         self.assertEqual((self.ended, self.walks), ([7], {"Ann"}))
 
+    def test_a_walk_that_rests_leaves_the_planner_its_family(self):
+        self.assertFalse(self.run_step(queued=False, gave_up=attunestep.WAY_AIM))
+        self.assertEqual(self.steps, [(attunestep.WAIT, False)])
+        self.assertEqual((self.due, self.walks), (set(), set()))
+
+    def test_no_working_entry_ends_for_a_walk_that_rests(self):
+        for job in ("quest", "dungeon:dire-maul-north", jobs.TOWN_RUN):
+            held = self.run_step(job=job, gave_up=attunestep.WAY_AIM)
+            self.assertFalse(held, job)
+            self.assertEqual((self.ended, self.jobs), ([], []), job)
+            self.assertIn("Ann", self.pending)
+
+    def test_another_aim_that_rests_does_not_stop_this_walk(self):
+        self.assertTrue(self.run_step(gave_up="at:0:1.0,2.0,3.0"))
+        self.assertEqual(self.ended, [7])
+
     def test_a_family_on_its_walk_reads_as_owned_to_every_job_writer(self):
         walks = {"Ann"}
         (owns,) = bridge_methods(
@@ -275,6 +351,7 @@ class TheBridge(unittest.TestCase):
             asyncio=asyncio,
             campaignplan=campaignplan,
             campaignqueue=campaignqueue,
+            familycarry=familycarry,
             jobs=jobs,
             _fetch_family_intents=lambda: {
                 n: {"current_kind": "quest", "current_target": ""}
@@ -283,16 +360,21 @@ class TheBridge(unittest.TestCase):
         )
         asked = []
 
-        async def queue(key, fam, job, intent, held_order=False):
+        async def queue(key, fam, job, intent, held_order=False, raid_waits=False):
             asked.append(key)
             return True
+
+        async def not_queued(key, fam, leader, pending):
+            return False
 
         fams = {
             k: {"names": [k], "leader": {"name": k, "job": "quest"}}
             for k in ("Ann", "Zed")
         }
         owner = types.SimpleNamespace(
-            _idle_quest_for=queue, _attuning=frozenset({"Ann"})
+            _idle_quest_for=queue,
+            _idle_held_state=not_queued,
+            _attuning=frozenset({"Ann"}),
         )
         asyncio.run(idle(owner, {}, fams))
         self.assertEqual(asked, ["Zed"])

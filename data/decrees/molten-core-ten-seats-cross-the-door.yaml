@@ -1,0 +1,132 @@
+# Ten raiders stand at the Molten Core window and are ordered in: how many of them cross?
+#
+# The staging point (Lothos Riftwaker's place) is 7.3 yards from areatrigger 3529, whose radius is 4. The
+# module's last step proves a grounded step and then moves the seat onto the trigger; a seat for which no
+# such step is proved stays outside and the log says "refuses to walk". This measures that step for five
+# family seats and five guild seats that are not on the roster. Without the fix the module has no walk back
+# for a guild seat that is late (IsRaidGuildSeat); with it, a living guild seat outside walks to the staging
+# point and steps in while the raid is in HOLD, CLEAR or RECOVER (mod-overseer issue 2037, pull 2038).
+#
+# Eight seats stand at the staging point. Two guild seats, Hokk and Gorrk, stand at Franclorn Forgewright,
+# about 136 yards off: they show whether a seat 40 to 200 yards away comes in at all. When each one came in
+# is read from the run's kept log, not from a check.
+#
+# The quorum is the eight near seats with no tank or healer floor, so the two far ones cannot stop the
+# order. The repair floor is zero so that no repair walk holds it.
+#
+# The five guild seats have no fire gear and may die inside. Read each crossing from the kept log as well as
+# from the map at the end: a seat that crossed, died and stands outside as a ghost fails its check.
+#
+# A run that never reaches ENTER is INVALID by the end precondition, never a pass.
+decree: v1
+id: molten-core-ten-seats-cross-the-door
+proves:
+  - {repo: quadseven/mod-overseer, issue: 2037, criterion: "every seat of a ten-seat Molten Core raid is inside at the end, also a guild seat that is not on the roster and starts about 136 yards from the staging point"}
+fix: {repo: quadseven/mod-overseer, commit: "9eaa441691d9d8cf3a3193203fb17e82b360de11"}
+world:
+  class: lean
+  image: follow-dev
+  bridge: "off"
+  random_bots: 0
+  config:
+    Overseer.Raid.QuorumSeats: 8
+    Overseer.Raid.QuorumTanks: 0
+    Overseer.Raid.QuorumHealers: 0
+    Overseer.Raid.RepairFloorPct: 0
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: family:grug
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+  - who: Frakk
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+  - who: Rubba
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+  - who: Hrunt
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+  - who: Hokk
+    set: {alive: true, health_pct: 100, at: {creature: "Franclorn Forgewright"}}
+    ceiling: "nothing granted but position"
+  - who: Gorrk
+    set: {alive: true, health_pct: 100, at: {creature: "Franclorn Forgewright"}}
+    ceiling: "nothing granted but position"
+arrange:
+  - group: {members: [family:grug, Frakk, Rubba, Hrunt, Hokk, Gorrk], leader: Grug}
+  - raid_seats:
+      family: Grug
+      keyword: moltencore
+      seats:
+        - {who: family:grug, role: dps}
+        - {who: Frakk, role: dps}
+        - {who: Rubba, role: dps}
+        - {who: Hrunt, role: dps}
+        - {who: Hokk, role: dps}
+        - {who: Gorrk, role: dps}
+act:
+  - at: 0s
+    roster: {who: family:grug, job: "raid:moltencore"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: ten-seats-are-the-whole-lineup
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Grug' AND keyword = 'moltencore'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 10"}
+  - name: five-of-them-are-not-on-the-roster
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters
+      WHERE guid IN (@cast) AND name NOT IN (SELECT name FROM overseer_roster)
+    expect: {scalar: "= 5"}
+  - name: nobody-has-a-molten-core-save
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_instance ci JOIN instance i ON i.id = ci.instance
+      WHERE ci.guid IN (@cast) AND i.map = 409
+    expect: {scalar: "= 0"}
+  - name: the-raid-reached-enter
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'phase' AND phase = 'ENTER' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  # Read at the end: a seat that died inside and stands outside as a ghost counts as not in.
+  - name: the-five-family-seats-crossed
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      WHERE c.guid IN (@cast) AND c.map = 409 AND c.name IN (SELECT name FROM overseer_roster)
+    expect: {scalar: "= 5"}
+  - name: the-three-guild-seats-at-the-window-crossed
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      WHERE c.guid IN (@cast) AND c.map = 409 AND c.name IN ('Frakk', 'Rubba', 'Hrunt')
+    expect: {scalar: "= 3"}
+  - name: the-two-seats-from-afar-crossed
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      WHERE c.guid IN (@cast) AND c.map = 409 AND c.name IN ('Hokk', 'Gorrk')
+    expect: {scalar: "= 2"}
+  - name: no-seat-was-refused-the-last-step
+    role: check
+    log:
+      pattern: "refuses to walk '[A-Za-z]+' from the staging point onto areatrigger 3529"
+      expect: {at_most: 0}

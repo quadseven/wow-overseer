@@ -73,6 +73,7 @@ import statistics
 from dataclasses import dataclass, field, replace
 
 import armory
+import bag_pressure
 import bankpolicy
 import boundgear
 import craft
@@ -200,6 +201,7 @@ class Item:
     required_level: int = 0
     fire_res: int = 0
     inventory_type: int = 0
+    required_spell: int = 0
 
 
 @dataclass(frozen=True)
@@ -698,13 +700,55 @@ def _judge_ladder(item: Item, held: int, need: Need) -> tuple:
     )
 
 
+# Skill points a recipe may lie above the guild's best crafter of its trade and
+# still wait in the vault.
+RECIPE_REACH = 100
+
+
+def _recipe_points_away(item: Item, members) -> int:
+    """How far a priced recipe lies past RECIPE_REACH, in points; 0 when it waits.
+
+    The best crafter counts whether or not it knows the recipe: a guild that
+    already works at that rank can bring a second crafter there.
+    """
+    best = max((m.skill(item.required_skill) for m in members), default=0)
+    short = item.required_rank - best
+    return short if short > RECIPE_REACH and item.sell_price > 0 else 0
+
+
+def _give_recipe(stacks, item: Item, members, carried: dict) -> dict:
+    """guid -> (taker, why): one copy to the family's best who learns it now.
+
+    Only the family's own bags are read by the pass that uses a recipe. One
+    that needs a specialization is left alone, for nobody's is read here.
+    """
+    able = [
+        m
+        for m in members
+        if m.family
+        and m.skill(item.required_skill) >= item.required_rank
+        and not m.knows(item.spell_id)
+        and not _int((carried.get(m.name) or {}).get(item.entry))
+    ]
+    if not stacks or not able or item.required_spell > 0:
+        return {}
+    best = min(able, key=lambda m: (-m.skill(item.required_skill), m.name))
+    return {
+        stacks[0].guid: (
+            best.name,
+            "%s can learn it now, at %d of %d"
+            % (best.name, best.skill(item.required_skill), item.required_rank),
+        )
+    }
+
+
 def _judge_recipe(item: Item, held: int, members) -> tuple:
     """(kind, target, why) for a profession recipe.
 
     Protected recipes (rare/epic, reputation-bound, quest-bound) and recipes
     somebody can learn right now keep every copy. Otherwise one copy stays
-    while any unlearned guild member holds the trade at any skill, and none
-    when nobody does.
+    while any unlearned guild member holds the trade and the recipe lies within
+    RECIPE_REACH of the guild's best crafter, and none when that is not so.
     """
     protected = _recipe_protected(item)
     if protected:
@@ -716,6 +760,14 @@ def _judge_recipe(item: Item, held: int, members) -> tuple:
             NOW,
             held,
             "%d member(s) can learn it now: %s" % (len(now), named),
+        )
+    away = _recipe_points_away(item, members)
+    if later and away:
+        return (
+            SURPLUS,
+            0,
+            "it needs %d, %d points above the guild's best crafter"
+            % (item.required_rank, away),
         )
     if later:
         named = ", ".join(later[:4]) + (" and more" if len(later) > 4 else "")
@@ -1022,8 +1074,44 @@ def _give(stacks, need: Need, carried: dict, item: Item, given: dict) -> dict:
     return out
 
 
-def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
-    """SELL at the fair price when it beats the vendor, else VENDOR, else KEEP."""
+def _sell_or_vendor(
+    stack, item, price, price_why, kind, why, *, house_closed: bool = False
+) -> Decision:
+    """SELL at the fair price when it beats the vendor, else VENDOR, else KEEP.
+
+    When `house_closed` is True (#2605), never emit SELL: route priced
+    common/uncommon non-protected items to VENDOR and keep rare+, unpriced,
+    Darkmoon cards, librams, class books and protected recipes.
+    """
+    if house_closed:
+        protected = (
+            item.quality >= 3
+            or bag_pressure.is_darkmoon(item.name)
+            or item.name.startswith("Libram of ")
+            or _is_class_book(item)
+            or (item.item_class == ITEM_CLASS_RECIPE and bool(_recipe_protected(item)))
+        )
+        if not protected and item.sell_price > 0:
+            return Decision(
+                stack,
+                item.name,
+                VENDOR,
+                kind,
+                why,
+                note="auction house is closed: routed to vendor",
+                worth=item.sell_price * max(1, stack.count),
+                item_class=item.item_class,
+                quality=item.quality,
+                class_book=_is_class_book(item),
+            )
+        return Decision(
+            stack,
+            item.name,
+            KEEP,
+            kind,
+            why,
+            note="auction house is closed: kept rather than vendored",
+        )
     beats = disposition.AUCTION_BEATS_VENDOR_BY
     if price > 0 and price >= max(1, item.sell_price) * beats:
         return Decision(stack, item.name, SELL, kind, why, price=price, note=price_why)
@@ -1051,7 +1139,9 @@ def _sell_or_vendor(stack, item, price, price_why, kind, why) -> Decision:
     )
 
 
-def _vault_decisions(mine, item, kind, target, why, outside, price, price_why):
+def _vault_decisions(
+    mine, item, kind, target, why, outside, price, price_why, house_closed: bool = False
+):
     """(decisions without the hand-offs, the stacks the vault keeps).
 
     THE MEMBERS' OWN STOCK IS EATEN FIRST: it is in the bags where the casts
@@ -1072,7 +1162,15 @@ def _vault_decisions(mine, item, kind, target, why, outside, price, price_why):
             keep_stacks.append(stack)
         else:
             decisions.append(
-                _sell_or_vendor(stack, item, price, price_why, SURPLUS, why)
+                _sell_or_vendor(
+                    stack,
+                    item,
+                    price,
+                    price_why,
+                    SURPLUS,
+                    why,
+                    house_closed=house_closed,
+                )
             )
     return decisions, keep_stacks
 
@@ -1185,6 +1283,8 @@ def _plan_gives(keep_stacks, item, kind, members, need, carried, given, raid_sea
         return _give_lockboxes(keep_stacks, item, members)
     if _is_class_book(item):
         return _give_class_books(keep_stacks, item, members, raid_seats)
+    if item.item_class == ITEM_CLASS_RECIPE and item.required_skill > 0:
+        return _give_recipe(keep_stacks, item, members, carried)
     if need is not None:
         return _give(keep_stacks, need, carried, item, given)
     return {}
@@ -1413,6 +1513,7 @@ def _plan_item(
     raid_seats,
     gear_upgrades=None,
     book=_ITEM_BOOK_UNLOADED,
+    house_closed: bool = False,
 ):
     """Judge one item, record its target, and decide each of its vault stacks."""
     if gear_upgrades is not None and _is_uncommon_vault_gear(item):
@@ -1444,7 +1545,15 @@ def _plan_item(
             )
         return
     decisions, keep_stacks = _vault_decisions(
-        mine, item, kind, target, why, effective_outside, price, price_why
+        mine,
+        item,
+        kind,
+        target,
+        why,
+        effective_outside,
+        price,
+        price_why,
+        house_closed=house_closed,
     )
     gives = _plan_gives(
         keep_stacks, item, kind, members, need, carried, acc.given, raid_seats
@@ -1479,6 +1588,7 @@ def plan(
     guild: str = "",
     gear_upgrades=None,
     book=_ITEM_BOOK_UNLOADED,
+    house_closed: bool = False,
 ) -> Forecast:
     """The vault's forecast.
 
@@ -1514,6 +1624,7 @@ def plan(
             raid_seats,
             gear_upgrades,
             book=book,
+            house_closed=house_closed,
         )
     return Forecast(
         tuple(acc.lines),
@@ -1538,7 +1649,7 @@ _TEMPLATE_COLUMNS = (
     "it.startquest AS start_quest, it.bonding AS bonding, "
     "it.lockid AS lock_id, it.AllowableClass AS allowable_class, "
     "it.RequiredLevel AS required_level, it.fire_res AS fire_res, "
-    "it.InventoryType AS inventory_type"
+    "it.InventoryType AS inventory_type, it.RequiredSpell AS required_spell"
 )
 
 # S608: every piece of these strings is a module constant or a run of `%s`
@@ -1659,6 +1770,7 @@ def item_from_row(row) -> Item:
         required_level=_int(row.get("required_level")),
         fire_res=_int(row.get("fire_res")),
         inventory_type=_int(row.get("inventory_type")),
+        required_spell=_int(row.get("required_spell")),
     )
 
 
@@ -1706,7 +1818,12 @@ class Facts:
     extra: frozenset = frozenset()
 
     def plan(
-        self, house: int = 0, *, gear_upgrades=None, book=_ITEM_BOOK_UNLOADED
+        self,
+        house: int = 0,
+        *,
+        gear_upgrades=None,
+        book=_ITEM_BOOK_UNLOADED,
+        house_closed: bool = False,
     ) -> Forecast:
         """The forecast over these facts, named for their guild."""
         forecast = plan(
@@ -1722,6 +1839,7 @@ class Facts:
             guild=self.guild,
             gear_upgrades=gear_upgrades,
             book=book,
+            house_closed=house_closed,
         )
         return replace(forecast, guild=self.guild)
 

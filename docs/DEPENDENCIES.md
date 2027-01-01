@@ -29,14 +29,14 @@ SHAs reflect the read-only upstream audit on 2026-12-13.
 | Repo | Branch | Vendored pin / fork base SHA | Audited HEAD SHA (2026-12-13) | Delta | Purpose and dev-realm status |
 |---|---|---|---|---|---|
 | `mod-playerbots/azerothcore-wotlk` | `Playerbot` | `47960183bb03b83e8943eb2f0f39c16df9710c9d` | `03fe795879c9b076116d7fcbc19499dfc871a48c` | +1,278 unread | Core fork with playerbots hooks (game server, boss scripts, auction house, mail, trainers). On dev realm: yes. |
-| `quadseven/mod-playerbots` | `master` (pin on `rebase-2026-10-19`, merge-base `7bae1b5c`) | `40884e9c135c1daf27ffd894a6047502a5701130` | `07214b147af1e39f5001b478104df200d34b0212` | +9 unread | Fork of playerbots AI engine (strategy engine, ten classes, raid and dungeon strategies, RPG, gathering, travel, quests, loot, trading, guild tasks). On dev realm: yes; instance strategies apply on map entry. |
+| `quadseven/mod-playerbots` | `master` (pin on `rebase-2026-10-19`, merge-base `7bae1b5c`) | `013ecfd1f5d8003ca7105667fe9eae65096cc9f8` | `07214b147af1e39f5001b478104df200d34b0212` | +9 unread | Fork of playerbots AI engine (strategy engine, ten classes, raid and dungeon strategies, RPG, gathering, travel, quests, loot, trading, guild tasks). On dev realm: yes; instance strategies apply on map entry. |
 | `mod-playerbots/mod-playerbots` | `master` (fork upstream) | `07214b147af1e39f5001b478104df200d34b0212` (fork HEAD; merge-base `7bae1b5c`) | `b7425db68d1704f5630de7ade62395b6551fd643` | +179 ahead of fork HEAD (+107 ahead of `40884e9c`) | Upstream playerbots repository (21 raid folders including AQ40 and ZG, 21 dungeon folders, updated config keys). Tracked read-only; not built directly. |
 | `quadseven/mod-dungeon-clear` | `quadseven/prod` (default; stale `master` at `2c60c335a02890d770f5cb4bb95d9b74e766cb3e` is 171 behind) | `b9bdae002a2bb2fbfc464075819c85a2a793e426` | `6ef804b3b8b731711f79e9f73b35074950562517` | +189 unread | Fork of dungeon-clear module: tank bot leads a party through a dungeon (navmesh routing, trash pulls, scripted events, looting, resting, resurrection). On dev realm: yes. |
 | `jrad7/mod-dungeon-clear` | `master` (fork upstream) | `6ef804b3b8b731711f79e9f73b35074950562517` (fork HEAD) | `92b250f98829f3334f29fe9f68fef7e21f7d141e` | +47 ahead of fork HEAD | Upstream dungeon-clear repository. Tracked read-only; not built directly. |
 | `DustinHendrickson/mod-ollama-chat` | `main` | `8ba5e791f0a84ee04636f0b19b62d3c4aff3dce1` | `906eb2a45f5b3b815a281977005371193517eb32` | +21 unread | LLM chat voice for bots (personalities, chat memory, sentiment, event and guild chatter). On dev realm: yes; event and guild chatter on, whisper replies off. |
 | `noisiver/mod-junk-to-gold` | `master` | `2134690bb03899e5c9e44d0682e8e6abf0bbbaf2` | `2134690bb03899e5c9e44d0682e8e6abf0bbbaf2` | 0 unread | Sells grey loot on pickup via one loot hook; grey items become money and are destroyed. On dev realm: yes. |
 | `NathanHandley/mod-ah-bot-plus` | `master` | `f685832994c825f90aa5a3dc0e1620aa568e875b` | `f685832994c825f90aa5a3dc0e1620aa568e875b` | 0 unread | Auction house bot (seller, buyer, pricing and listing rules). On dev realm: installed, seller intentionally not used (below). |
-| `quadseven/mod-overseer` | `main` | `fe0ca8f3c9f6e30c144b81fb2aeb19ba3b01db5d` | `ae2cae0ff7e7c6878cd3558958686b30c1177fbe` | +61 unread | This project's control plane inside the worldserver (`overseer_command` verbs, run drivers, recovery, snapshots and records). On dev realm: yes. |
+| `quadseven/mod-overseer` | `main` | `7a5964678b4f591077f9c403e6b61413222c5e59` | `ae2cae0ff7e7c6878cd3558958686b30c1177fbe` | +54 unread | This project's control plane inside the worldserver (`overseer_command` verbs, run drivers, recovery, snapshots and records). On dev realm: yes. |
 
 ## Audit read scope (2026-12-13)
 
@@ -104,9 +104,10 @@ readers know what was inspected directly versus inferred only from commit logs:
 ## What the playerbots module ships
 
 The pinned fork (`quadseven/mod-playerbots` at
-`40884e9c135c1daf27ffd894a6047502a5701130`) is what the realm builds today.
+`013ecfd1f5d8003ca7105667fe9eae65096cc9f8`) is what the realm builds. It is
+`40884e9c` and four commits of `rebase-2026-10-19`: the Garr and Ragnaros rules.
 Fork `master` (`07214b147af1e39f5001b478104df200d34b0212`) carries 9 Molten
-Core commits ahead of the pin, and upstream `mod-playerbots/mod-playerbots`
+Core commits ahead of `40884e9c`, and upstream `mod-playerbots/mod-playerbots`
 (`b7425db68d1704f5630de7ade62395b6551fd643`) is 179 commits ahead of fork HEAD
 (+107 ahead of `40884e9c`).
 

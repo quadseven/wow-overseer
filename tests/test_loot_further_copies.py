@@ -304,6 +304,10 @@ class TheReliefSeesCommonGear(BridgeCase):
         blocks.start()
         self.addCleanup(blocks.stop)
         self.addCleanup(self.bridge._FLOOR_WAIT_SINCE.clear)
+        # Kept over a restart by test_floor_wait_memo; no row is written here.
+        store = mock.patch.object(self.bridge, "_store_floor_waits")
+        store.start()
+        self.addCleanup(store.stop)
         for name, answer in {
             "_policy_verdict": lambda holder, row, classes: self.verdicts[
                 row["item_guid"]

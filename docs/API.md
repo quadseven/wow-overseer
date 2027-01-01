@@ -570,6 +570,12 @@ body is read.
 - Answers: the server verdict, eye tiers abnormal first, with what is live and upstream collapsed unless abnormal.
 - Example: `overseer get /api/v3/server`
 
+## `GET /api/v3/test-raids`
+
+- Query: none
+- Answers: the rehearsal raids, newest first.
+- Example: `overseer get /api/v3/test-raids`
+
 ## `GET /api/wall`
 
 - Query: none

@@ -12,11 +12,14 @@ holds the start before `overseer_raid_seat` and `raid:moltencore` are written:
   1. All 40 planned seats are held as called from minute 0 (no new guild run,
      ask, battleground queue, ferry away, class trip, or far walk).
   2. Active dungeon runs finish undisturbed for LEAVE_RUN_SECONDS (45 min);
-     after that, seats still inside leave the way a player leaves (`leave-group`
-     alone so the exit does not break a hearth cast; the next pass hearths or
-     ferries them outside), never in combat.
+     after that, a seat its run still holds outside the instance leaves the
+     group (`leave-group`; the next pass hearths or ferries it), never in
+     combat. A seat inside is not asked: the module refuses `leave-group` in an
+     instance, and the run ends by itself. The family's own dungeon job ends
+     with the muster (off_dungeon).
   3. Off-continent seats outside an instance travel at once: `raidhearth` when
      bound on the door's continent, and `raidferry` from Kalimdor and map 530.
+     A guest left inside an instance that no run holds uses its own stone too.
   4. The order starts as soon as EARLY_QUORUM (34 seats, 3 tanks, 9 healers)
      stand on the door's continent outside an instance, or after
      QUORUM_FALLBACK_SECONDS (90 min) with LATE_QUORUM (30 seats, 3 tanks, 8
@@ -36,6 +39,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import jobs
 import raidhearth
 import raidrun
 
@@ -45,7 +49,8 @@ MEMO_TTL_SECONDS = 24 * 3600
 KEYWORDS = frozenset({raidrun.MOLTEN_CORE})
 
 # Seats in an active dungeon run finish undisturbed for 45 minutes; after that,
-# non-combat seats still inside leave the party (and hearth on a later pass).
+# non-combat seats held by a run outside its instance leave the party, and a
+# family inside loses its dungeon job, so the module walks it out by the door.
 LEAVE_RUN_SECONDS = 45 * 60
 # After 90 minutes, the muster drops from EARLY_QUORUM (34/3/9) to
 # raidrun.FIRST_KILL_QUORUM (30/3/8).
@@ -60,6 +65,16 @@ DK_START_MAP = 609
 # Drop the held set of a cancelled/gone order after 5 minutes (passes run every
 # minute).
 STALE_SECONDS = 5 * 60
+# Why a seat that no fresh row places is blocked (_classify_seat).
+UNSEEN = ("offline", "position unread")
+# A SHAMAN WITHOUT ITS TOTEMS HEALS NOBODY (#4874). The bot engine lays all its
+# totems again while two or more of the slots stand empty whose spell here it
+# knows, ahead of every heal; a totem item in the bank fills none. Each spell
+# with the totem category of the item it needs in the bags.
+SHAMAN = 7
+TOTEM_SPELLS = {8071: 2, 3599: 4, 5394: 5, 10595: 3}  # earth, fire, water, air
+# A relic of this category stands for all four.
+EVERY_TOTEM = 21
 
 
 @dataclass(frozen=True)
@@ -78,9 +93,21 @@ class Seat:
     home_x: float | None = None
     home_y: float | None = None
     in_run: bool = False
+    # A family's run that is not over holds this seat, or that is not known.
+    # Not part of in_run: such a row can outlast its people's way out, and they
+    # count as here.
+    in_family_run: bool = False
     grouped: bool = False
     has_stone: bool = True
     hearth_ready: bool = True
+    # Neither is a healer to count on: a shaman whose totems are not in its bags
+    # (totemless), and one of whom that could not be read.
+    no_totems: bool = False
+    totems_unread: bool = False
+
+    @property
+    def heals(self) -> bool:
+        return self.role == "healer" and not (self.no_totems or self.totems_unread)
 
 
 @dataclass(frozen=True)
@@ -93,6 +120,7 @@ class Decision:
     hearths: tuple = ()
     leave_runs: tuple = ()
     here: tuple = ()
+    by_stone: tuple = ()
     on_the_way: tuple = ()
     waits_portal: tuple = ()
     in_a_run: tuple = ()
@@ -134,9 +162,9 @@ def _classify_seat(s: Seat, door_map: int) -> tuple[str, str]:
     """Return (bucket, reason) for one seat: 'here', 'on_the_way',
     'waits_portal', 'in_a_run', or 'blocked'."""
     if not s.online:
-        return "blocked", "offline"
+        return "blocked", UNSEEN[0]
     if s.map_id is None:
-        return "blocked", "position unread"
+        return "blocked", UNSEEN[1]
     here_map = int(s.map_id)
     if here_map == DK_START_MAP:
         return "blocked", "death-knight start map"
@@ -161,13 +189,18 @@ def _should_hearth(
     head: str,
     family_set: set,
 ) -> bool:
-    """Whether an open-world mustering seat should cast its hearthstone now
-    using raidhearth's own distance and head-first rules."""
+    """Whether a mustering seat should cast its hearthstone now using
+    raidhearth's own distance and head-first rules. In an instance only a
+    guest that no run holds does; the module walks the family out itself."""
     if not (s.online and s.alive and not s.in_combat):
         return False
     if s.name in backed_off or not s.has_stone or not s.hearth_ready:
         return False
-    if s.map_id is None or int(s.map_id) not in OPEN_MAPS or s.in_run:
+    if s.map_id is None or s.in_run:
+        return False
+    if int(s.map_id) not in OPEN_MAPS and (
+        s.in_family_run or s.name == head or s.name in family_set
+    ):
         return False
     if s.home_map is None or int(s.home_map) != _door_map(door):
         return False
@@ -183,15 +216,66 @@ def _should_hearth(
     return True
 
 
+def left_inside(seats, family, lineup, raid_map, backed_off=()) -> tuple:
+    """Who takes its own stone out of an instance so that a raid can form.
+
+    The module forms no raid while its head is in a dungeon finder group, and
+    that group lasts as long as a guest of it stays inside. `seats` are the
+    raid's lineup and the head's group. The family is the module's to walk out,
+    and a seat that an open run holds leaves with that run. A lineup seat inside
+    the raid's own instance stays: a raid writes no open run, and it may be
+    forming again around the people it already has there."""
+    return tuple(
+        s.name
+        for s in seats
+        if s.map_id is not None
+        and int(s.map_id) not in OPEN_MAPS
+        and s.name not in family
+        and not (s.name in lineup and int(s.map_id) == raid_map)
+        and not (s.in_run or s.in_family_run)
+        and s.online
+        and s.alive
+        and not s.in_combat
+        and s.has_stone
+        and s.hearth_ready
+        and s.name not in backed_off
+    )
+
+
 def _counts(here_seats) -> tuple[int, int, int]:
     """(total, tanks, healers) among seats standing on the door's continent."""
     tanks = sum(1 for s in here_seats if s.role == "tank")
-    healers = sum(1 for s in here_seats if s.role == "healer")
+    healers = sum(1 for s in here_seats if s.heals)
     return len(here_seats), tanks, healers
+
+
+def totemless(known: dict, carried: dict) -> frozenset:
+    """The shamans of `known` that neither heal nor fight for want of totems: name ->
+    the spells of TOTEM_SPELLS it knows, name -> the categories it carries."""
+    out = set()
+    for name, spells in known.items():
+        has = carried.get(name, ())
+        missing = [
+            s for s in spells if s in TOTEM_SPELLS and TOTEM_SPELLS[s] not in has
+        ]
+        if EVERY_TOTEM not in has and len(missing) >= 2:
+            out.add(name)
+    return frozenset(out)
 
 
 def _meets(have: tuple[int, int, int], want: tuple[int, int, int]) -> bool:
     return have[0] >= want[0] and have[1] >= want[1] and have[2] >= want[2]
+
+
+def may_sell(decision: Decision, head: str = "", family_members=()) -> frozenset:
+    """The seats a waiting muster lets make their one sale trip
+    (guildjobs.muster_sale_steps): on the door's continent, outside an instance
+    and not told to hearth. Never the head or its family, and nobody once the
+    order may start."""
+    if decision.ready:
+        return frozenset()
+    away = {head, *(family_members or ()), *decision.hearths}
+    return frozenset(decision.here) - away
 
 
 def _format_log(
@@ -202,13 +286,16 @@ def _format_log(
     have: tuple[int, int, int],
     want: tuple[int, int, int],
     here: tuple,
+    by_stone: tuple,
     on_the_way: tuple,
     waits_portal: tuple,
     in_a_run: tuple,
     blocked: tuple,
+    no_totems: tuple = (),
+    totems_unread: tuple = (),
 ) -> str:
-    """One log line per pass naming here, on the way, waits for a portal,
-    in a run, and blocked."""
+    """One log line per pass naming here, by stone, on the way, waits for a
+    portal, in a run, and blocked."""
     state = "ready" if ready else "waiting"
     mins = max(0, int(elapsed // 60))
     blk = ", ".join(f"{n} ({r})" for n, r in blocked) or "none"
@@ -216,11 +303,32 @@ def _format_log(
         f"raid muster: {family} {keyword} ({mins}m): {state} "
         f"({have[0]}/{want[0]} seats, T {have[1]}/{want[1]}, H {have[2]}/{want[2]}); "
         f"here ({len(here)}): {', '.join(here) or 'none'}; "
+        f"by stone ({len(by_stone)}): {', '.join(by_stone) or 'none'}; "
         f"on the way ({len(on_the_way)}): {', '.join(on_the_way) or 'none'}; "
         f"waits for a portal ({len(waits_portal)}): {', '.join(waits_portal) or 'none'}; "
         f"in a run ({len(in_a_run)}): {', '.join(in_a_run) or 'none'}; "
         f"blocked ({len(blocked)}): {blk}"
+        + (f"; no healer without totems: {', '.join(no_totems)}" if no_totems else "")
+        + (f"; totems not read: {', '.join(totems_unread)}" if totems_unread else "")
     )
+
+
+def _stone_reachable(seats, here_seats, door_map: int, stone_stander: bool) -> list:
+    """Alive open-world seats on other continents reachable by meeting stone
+    once the module carries stone_stander='stone' and >=2 alive seats stand on
+    door_map to click the stone (#4874)."""
+    if not stone_stander or len(here_seats) < 2:
+        return []
+    return [
+        s
+        for s in seats
+        if s.online
+        and s.alive
+        and not s.in_run
+        and s.map_id is not None
+        and int(s.map_id) in OPEN_MAPS
+        and int(s.map_id) != door_map
+    ]
 
 
 def _partition_seats(seats, door_map: int) -> tuple:
@@ -270,9 +378,44 @@ def _pending_actions(
     leave_runs = tuple(
         s.name
         for s in in_a_run
-        if s.online and s.alive and not s.in_combat and s.name not in backed_l
+        if s.online
+        and s.alive
+        and not s.in_combat
+        and s.name not in backed_l
+        and s.map_id is not None
+        and int(s.map_id) in OPEN_MAPS
     )
     return hearths, leave_runs
+
+
+def off_dungeon(jobs_now: dict, in_a_run, elapsed: float, blocked=()) -> tuple:
+    """The family members whose dungeon job ends because the muster waits.
+
+    A person's order cancels the family's dungeon row, but the job stayed on
+    the roster, and the module opened the next run of it during the muster.
+    Outside, the job ends at once. While one of the family is inside, the run
+    has LEAVE_RUN_SECONDS to finish; after that the job ends too, and the
+    module walks the party out through the door. A member that is not seen
+    counts as inside: after a server restart it may be loading there.
+
+    Another raid's job, such as the Upper Spire's, ends only outside: left on,
+    its phase and its clock went over into this raid, and ended inside, the
+    module lets that raid go without walking anybody out."""
+    unseen = {name for name, why in blocked or () if why in UNSEEN}
+    inside = bool(set(jobs_now) & (set(in_a_run or ()) | unseen))
+    if inside and elapsed < LEAVE_RUN_SECONDS:
+        return ()
+    return tuple(
+        name
+        for name, job in jobs_now.items()
+        if jobs.is_dungeon_job(job) or (not inside and _another_raids(job))
+    )
+
+
+def _another_raids(job) -> bool:
+    """Whether `job` is a raid's that no muster gathers for (KEYWORDS)."""
+    own = {jobs.raid_job(keyword) for keyword in KEYWORDS}
+    return jobs.is_raid_job(job) and str(job).strip().lower() not in own
 
 
 def evaluate(
@@ -286,22 +429,25 @@ def evaluate(
     backed_off_leave=(),
     head: str = "",
     family_members=(),
+    stone_stander: bool = False,
 ) -> Decision:
     """Judge whether a queued Molten Core order may start FORM now (#4874)."""
     if keyword not in KEYWORDS or not door:
         return Decision(ready=True, why="")
     seats = tuple(seats or ())
     held = tuple(s.name for s in seats)
+    door_map = _door_map(door)
     here_seats, on_the_way_t, waits_portal_t, in_a_run, blocked_t = _partition_seats(
-        seats, _door_map(door)
+        seats, door_map
     )
+    by_stone_seats = _stone_reachable(seats, here_seats, door_map, stone_stander)
     here_names = tuple(s.name for s in here_seats)
+    by_stone_names = tuple(s.name for s in by_stone_seats)
     in_run_names = tuple(s.name for s in in_a_run)
-    have = _counts(here_seats)
-    want = LATE_QUORUM if elapsed >= QUORUM_FALLBACK_SECONDS else EARLY_QUORUM
-    ready = _meets(have, EARLY_QUORUM) or (
-        elapsed >= QUORUM_FALLBACK_SECONDS and _meets(have, LATE_QUORUM)
-    )
+    have = _counts((*here_seats, *by_stone_seats))
+    late_ok = elapsed >= QUORUM_FALLBACK_SECONDS or not in_a_run
+    want = LATE_QUORUM if late_ok else EARLY_QUORUM
+    ready = _meets(have, EARLY_QUORUM) or (late_ok and _meets(have, LATE_QUORUM))
     log_line = _format_log(
         family,
         keyword,
@@ -310,10 +456,13 @@ def evaluate(
         have,
         want,
         here_names,
+        by_stone_names,
         on_the_way_t,
         waits_portal_t,
         in_run_names,
         blocked_t,
+        tuple(s.name for s in seats if s.no_totems),
+        tuple(s.name for s in seats if s.totems_unread),
     )
     if ready:
         return Decision(
@@ -321,6 +470,7 @@ def evaluate(
             why="",
             held=held,
             here=here_names,
+            by_stone=by_stone_names,
             on_the_way=on_the_way_t,
             waits_portal=waits_portal_t,
             in_a_run=in_run_names,
@@ -338,8 +488,9 @@ def evaluate(
         family_members,
     )
     why = (
-        f"muster holds {keyword}: {have[0]}/{want[0]} on continent "
-        f"(T {have[1]}/{want[1]}, H {have[2]}/{want[2]}), "
+        f"muster holds {keyword}: {have[0]}/{want[0]} ready "
+        f"({len(here_names)} on continent, {len(by_stone_names)} by stone; "
+        f"T {have[1]}/{want[1]}, H {have[2]}/{want[2]}), "
         f"{len(on_the_way_t)} on the way, {len(waits_portal_t)} waits for a portal, "
         f"{len(in_run_names)} in a run, {len(blocked_t)} blocked"
     )
@@ -350,6 +501,7 @@ def evaluate(
         hearths=hearths,
         leave_runs=leave_runs,
         here=here_names,
+        by_stone=by_stone_names,
         on_the_way=on_the_way_t,
         waits_portal=waits_portal_t,
         in_a_run=in_run_names,

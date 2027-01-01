@@ -709,6 +709,23 @@ class TheLiveSequence(unittest.TestCase):
         asyncio.run(self.me._campaign_owns_travel({}, self.world.fams()))
         self.assertEqual("", self.me._cohort_town_slot("Zug").campaign)
 
+    def test_a_head_on_its_class_quest_trip_keeps_its_traveller(self):
+        # 4431: the family of a trip is not in the queue's pass, so its slot was
+        # free and the guild bank sent the head to a vault in the middle of it.
+        self.me.ns["TRIP_OWNS"] = "a class quest trip"
+        self.me.ns["_heads_on_trip"] = lambda: {"Zug": "Zug"}
+        self.assertTrue(self.clearance())
+        self.assertEqual(MAILBOX, self.world.column["Zug"])
+        self.clock.now = townslot.LEASE_SECONDS + 1.0
+        for _ in range(2):
+            asyncio.run(self.me._campaign_owns_travel({}, {}))
+            self.assertEqual("", self.world.column["Zug"], self.log.lines)
+            self.assertFalse(self.clearance())
+        self.me.ns["_heads_on_trip"] = dict
+        self.clock.now += 900.0  # one ground point rests as long before it is taken
+        asyncio.run(self.me._campaign_owns_travel({}, {}))
+        self.assertTrue(self.clearance())
+
     def test_an_individual_walk_goes_at_the_next_pass_however_often(self):
         # #4500: the mail pass aimed the leader past the slot, in the second the
         # queue sent the family in, and the run waited six minutes for it.
@@ -1172,15 +1189,15 @@ class AFamilyTheBagFloorReleasedIsNotWithheld(unittest.TestCase):
     AT_THE_FLOOR = {"Oz": 4, "Uzza": 2, "Zork": 7, "Zrog": 0, "Zug": 0}
     RELEASED = ("Uzza", "Zrog", "Zug")
 
-    def owns(self, floor_release, phase=""):
+    def owns(self, floor_release, phase="", keyword="ubrs", job="raid:ubrs"):
         world = FakeWorld(
             column="at:209:1190.3,840.6,8.9",
             free=self.AT_THE_FLOOR,
-            job="raid:ubrs",
+            job=job,
         )
         world.phase = TheStagingPhaseRead().phase(_Cursor([dict(phase=phase)]))
         world.pending = lambda: {
-            "Zug": [dict(keyword="ubrs", runs_wanted=1, status="active", id=1)]
+            "Zug": [dict(keyword=keyword, runs_wanted=1, status="active", id=1)]
         }
         me = _bridge_self(world, Clock(), _Log(), floor_release)
         _queue_pass(me, world)
@@ -1193,7 +1210,10 @@ class AFamilyTheBagFloorReleasedIsNotWithheld(unittest.TestCase):
         self.assertIn("raid:ubrs", self.owns(self.release))
 
     def test_a_family_nobody_released_is_still_withheld(self):
-        self.assertEqual("", self.owns(lambda names, free: free))
+        self.assertEqual(
+            "",
+            self.owns(lambda names, free: free, keyword="sm", job="dungeon:sm"),
+        )
 
     def test_full_bags_do_not_take_the_head_off_a_raid_at_the_door(self):
         # Read live 2026-12-21, Upper Spire order 343: in ASSEMBLE the raid head
@@ -1418,6 +1438,70 @@ class TheRaidersBehindTheHeadKeepTheirDoorAim(unittest.TestCase):
     def test_no_phase_is_read_for_an_ordinary_town_aim(self):
         _left, reads = self.sweep("ASSEMBLE", Ugga=self.MAIL)
         self.assertEqual([], reads)
+
+
+class ARaidOrderReleasesLeftOverMemberEconomyAims(unittest.TestCase):
+    """#2571: a standing raid order releases left-over economy aims on every
+    family member so the module can write the raid door's aim onto them."""
+
+    DOOR = "at:0:-7521.4,-1227.6,287.2"
+    MAIL = "at:0:-6687.0,-2187.0,244.0"
+
+    def _run_raid(self, columns, *, alone=None, keyword="ubrs", job="raid:ubrs"):
+        world = FakeWorld(column=columns.get("Zug", ""), job=job)
+        world.column.update(columns)
+        if alone:
+            world.alone_aims.update(alone)
+        clock = Clock()
+        log = _Log()
+        me = _bridge_self(world, clock, log)
+        pending = {"Zug": [dict(keyword=keyword, runs_wanted=1, status="active", id=1)]}
+        asyncio.run(me._campaign_owns_travel(pending, world.fams()))
+        return world
+
+    def test_left_over_banker_on_non_leader_is_released_while_door_and_trainer_stay(
+        self,
+    ):
+        world = self._run_raid(
+            {
+                "Zug": self.DOOR,
+                "Zork": "banker",
+                "Oz": self.DOOR,
+                "Uzza": "profession trainer",
+                "Zrog": "",
+            }
+        )
+        self.assertEqual("", world.column["Zork"])
+        self.assertEqual(self.DOOR, world.column["Zug"])
+        self.assertEqual(self.DOOR, world.column["Oz"])
+        self.assertEqual("profession trainer", world.column["Uzza"])
+        self.assertIn(("Zork", "banker"), world.releases)
+
+    def test_all_economy_keywords_named_vendor_and_alone_mailbox_are_released(self):
+        for aim in ("vendor", "banker", "repair", "auctioneer", "5594"):
+            with self.subTest(aim=aim):
+                world = self._run_raid({"Zug": self.DOOR, "Zork": aim})
+                self.assertEqual("", world.column["Zork"])
+                self.assertIn(("Zork", aim), world.releases)
+        world = self._run_raid(
+            {"Zug": self.DOOR, "Zork": self.MAIL},
+            alone={"Zork": self.MAIL},
+        )
+        self.assertEqual("", world.column["Zork"])
+        self.assertNotIn("Zork", world.alone_aims)
+
+    def test_leader_orphaned_banker_is_also_released_immediately_for_raid(self):
+        world = self._run_raid({"Zug": "banker", "Zork": self.DOOR})
+        self.assertEqual("", world.column["Zug"])
+        self.assertEqual(self.DOOR, world.column["Zork"])
+
+    def test_dungeon_campaign_does_not_release_non_leader_column_here(self):
+        world = self._run_raid(
+            {"Zug": "", "Zork": "banker"},
+            keyword="ragefire",
+            job="dungeon:ragefire",
+        )
+        self.assertEqual("banker", world.column["Zork"])
 
 
 if __name__ == "__main__":

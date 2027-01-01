@@ -630,8 +630,6 @@ def _singles(wearer, worn, carried, book) -> list:
     for group in sorted(set(SINGLE.values())):
         on = worn_in.get(group, [])
         old_row = on[0] if on else None
-        key = _KEY.get(_int((old_row or {}).get("inventory_type")), "")
-        old = value(old_row, wearer, key, book)
         best = None
         for row in carried_in.get(group, ()):
             if refusal(row, wearer):
@@ -639,7 +637,11 @@ def _singles(wearer, worn, carried, book) -> list:
             v = value(row, wearer, _KEY.get(_int(row.get("inventory_type")), ""), book)
             if best is None or _rank(v, row) > _rank(best[0], best[1]):
                 best = (v, row)
-        if best is not None and beats(best[0], old):
+        if best is None:
+            continue
+        key = _KEY.get(_int((old_row or {}).get("inventory_type")), "")
+        old = value(old_row, wearer, key, book)
+        if beats(best[0], old):
             out.append(
                 _equip(
                     best[1],
@@ -662,14 +664,16 @@ def _total(values) -> tuple:
 
 def _pair_pool(group, wearer, on, carried, book) -> list:
     """(value, row, worn) for the pieces worn in `group` and those that could
-    be, best first."""
-    pool = [(value(r, wearer, "", book), r, True) for r in on]
-    pool += [
+    be, best first; empty when nothing carried could be."""
+    pool = [
         (value(row, wearer, "", book), row, False)
         for row in carried
         if PAIRS.get(_int(row.get("inventory_type"))) == group
         and not refusal(row, wearer)
     ]
+    if not pool:
+        return []
+    pool = [(value(r, wearer, "", book), r, True) for r in on] + pool
     pool.sort(key=lambda t: _rank(t[0], t[1]), reverse=True)
     return pool
 
@@ -693,7 +697,10 @@ def _pairs(wearer, worn, carried, book) -> list:
     out = []
     for group in sorted(set(PAIRS.values())):
         on = [r for r in worn if WORN_GROUP.get(_int(r.get("equipment_slot"))) == group]
-        chosen = _best_two(_pair_pool(group, wearer, on, carried, book))
+        pool = _pair_pool(group, wearer, on, carried, book)
+        if not pool:
+            continue
+        chosen = _best_two(pool)
         old = _total(value(r, wearer, "", book) for r in on)
         new = _total(v for v, _row, _worn in chosen)
         if not beats(new, old):
@@ -757,6 +764,8 @@ class _HandPool:
     mains: list
     offs: list
     two_worn: bool
+    # Whether a carried piece is among them.
+    offered: bool
 
 
 def _hand_pool(wearer, main, off, carried) -> _HandPool:
@@ -773,11 +782,14 @@ def _hand_pool(wearer, main, off, carried) -> _HandPool:
         if _inv(r) in (SHIELD, OFF_HAND_WEAPON, HELD, ONE_HAND)
         and not refusal(r, wearer, off_hand=True)
     ]
+    offered = bool(twos or mains or offs)
     if main is not None:
         (twos if two_worn else mains).append(main)
     if off is not None:
         offs.append(off)
-    return _HandPool(twos=twos, mains=mains, offs=offs, two_worn=two_worn)
+    return _HandPool(
+        twos=twos, mains=mains, offs=offs, two_worn=two_worn, offered=offered
+    )
 
 
 def _same_piece(m, o) -> bool:
@@ -825,8 +837,10 @@ def _set_rank(entry) -> tuple:
 def _hands(wearer, worn, carried, book) -> list:
     main = _worn_in(worn, MAIN_HAND_SLOT)
     off = _worn_in(worn, OFF_HAND_SLOT)
-    old = _set_value(main, off, wearer, book)
     pool = _hand_pool(wearer, main, off, [r for r in carried if _inv(r) in HAND_TYPES])
+    if not pool.offered:
+        return []
+    old = _set_value(main, off, wearer, book)
     sets = _hand_sets(wearer, pool, book)
     if not sets:
         return []
@@ -872,6 +886,11 @@ def choose(wearer: Wearer, worn, carried, book=None) -> tuple:
     `gearscore.stats_from_row` reads and the usability columns `refusal`
     reads. Weapon rows come first within a member (the main hand before the
     off hand), so the core is asked in an order it can carry out.
+
+    Only a carried piece is ever picked, so a slot no usable carried piece
+    fits is left before anything worn there is valued. `wanted_by` asks this
+    for one piece and every guild member, and used to value each member's
+    whole outfit for it.
     """
     worn = list(worn or ())
     carried = [r for r in carried or () if _int(r.get("inventory_type"))]
@@ -879,6 +898,39 @@ def choose(wearer: Wearer, worn, carried, book=None) -> tuple:
     out += _singles(wearer, worn, carried, book)
     out += _pairs(wearer, worn, carried, book)
     return tuple(out)
+
+
+def bot_wears(row: dict, wearer: Wearer, worn, book=None) -> bool:
+    """Would the member's own bot put `row` on over what it wears now?
+
+    The bot has the last word at the dressing: a piece it does not settle on
+    stays in the bags, whatever `choose` says (#3731)."""
+    return drive_verdict(row, wearer, worn, book)[0] == DRIVE_WEAR
+
+
+def choose_settled(
+    wearer: Wearer, worn, carried, book=None, said: dict | None = None
+) -> tuple:
+    """`choose` among the pieces the member's bot would really put on.
+
+    A pick the bot declines makes way for the next best piece of its slot, so
+    it never stands in front of one the bot would wear. `said` keeps the bot's
+    word by item guid, for one member and what it wears in one pass."""
+    said = {} if said is None else said
+    rows = {
+        guid: r
+        for r in carried or ()
+        if said.get(guid := _int(r.get("item_guid"))) is not False
+    }
+    while True:
+        picks = choose(wearer, worn, list(rows.values()), book)
+        for guid in {_int(p.guid) for p in picks} - set(said):
+            said[guid] = bot_wears(rows[guid], wearer, worn, book)
+        declined = [p.guid for p in picks if not said[_int(p.guid)]]
+        if not declined:
+            return picks
+        for guid in declined:
+            del rows[_int(guid)]
 
 
 def _fire(row, book=None) -> int:
@@ -1073,15 +1125,18 @@ def _split_gear(gear_rows, wearers, keep_names) -> tuple:
     return worn, carried
 
 
-def wanted_by(row: dict, wearer_rows, worn_rows, book=None) -> tuple:
-    """The members whose own judge (`choose`) would put `row` on over what
-    they wear now, in name order (#2389).
+class Kept:
+    """What `wanted_by` found out over ONE read of the members and what they
+    wear. Its owner makes a new one with each read, so a change of gear is
+    seen as soon as the read shows it, and never answers over another read."""
 
-    `wearer_rows` are member rows for `wearer_from_row`; `worn_rows` are the
-    members' gear rows (`holder`, `equipment_slot`), of which only the worn
-    ones count. `row` is judged as the only piece each member carries, so the
-    answer is "an upgrade over what is worn", not "the best piece anywhere".
-    """
+    def __init__(self):
+        self.members: tuple | None = None
+        self.answers = gearscore.BoundedMemo(gearscore.MEMO_LIMIT)
+
+
+def _members(wearer_rows, worn_rows) -> tuple:
+    """({name: Wearer}, {name: worn rows}) of one read."""
     wearers = _wearers(
         wearer_rows, [str(r.get("name") or "") for r in wearer_rows or ()], ()
     )
@@ -1089,12 +1144,54 @@ def wanted_by(row: dict, wearer_rows, worn_rows, book=None) -> tuple:
     for gear_row in worn_rows or ():
         if _is_worn(gear_row):
             worn.setdefault(str(gear_row.get("holder") or ""), []).append(gear_row)
+    return wearers, worn
+
+
+def wanted_by(
+    row: dict,
+    wearer_rows,
+    worn_rows,
+    book=None,
+    kept: Kept | None = None,
+    settled: bool = False,
+) -> tuple:
+    """The members whose own judge (`choose`) would put `row` on over what
+    they wear now, in name order (#2389).
+
+    `wearer_rows` are member rows for `wearer_from_row`; `worn_rows` are the
+    members' gear rows (`holder`, `equipment_slot`), of which only the worn
+    ones count. `row` is judged as the only piece each member carries, so the
+    answer is "an upgrade over what is worn", not "the best piece anywhere".
+    With `settled` a member other than the piece's holder is left out when its
+    own bot has settled not to put the piece on (#3731): it would only lie in
+    that member's bags. An undecided bot still counts here, where a no may sell
+    the piece. The holder's bot is the caller's question.
+
+    `kept` belongs to exactly these member and worn rows and this book: the
+    same piece asked again over the same read is answered from it.
+    """
+    if kept is None:
+        return _wanted_by(row, _members(wearer_rows, worn_rows), book, settled)
+    if kept.members is None:
+        kept.members = _members(wearer_rows, worn_rows)
+    return kept.answers.get(
+        (_row_key(row), settled), lambda: _wanted_by(row, kept.members, book, settled)
+    )
+
+
+def _wanted_by(row: dict, members: tuple, book, settled: bool) -> tuple:
+    wearers, worn = members
     guid = _int(row.get("item_guid"))
     out = []
     for name in sorted(wearers):
         picks = choose(wearers[name], worn.get(name, ()), [row], book)
-        if any(e.guid == guid for e in picks):
-            out.append(name)
+        if not any(e.guid == guid for e in picks):
+            continue
+        if settled and name != str(row.get("holder") or ""):
+            said, _why = drive_verdict(row, wearers[name], worn.get(name, ()), book)
+            if said in (DRIVE_KEEP, DRIVE_REFUSED):
+                continue
+        out.append(name)
     return tuple(out)
 
 
@@ -1488,4 +1585,69 @@ def drive_verdicts(wearer_rows, gear_rows, names, book=None, *, by_guid=False) -
             if by_guid or verdicts.get(entry) != DRIVE_WEAR:
                 verdicts[entry] = verdict
         out[name] = verdicts
+    return out
+
+
+def _member_plan_verdicts(wearer: Wearer, on, bags, book) -> dict:
+    """{item_guid: verdict} for one judged member, matching `_scored_equips`
+    plus `waiting_on_skill`."""
+    chosen_guids = {e.guid for e in choose(wearer, on, bags, book)}
+    waiting_guids = {
+        _int(row.get("item_guid"))
+        for row, _skill in waiting_on_skill(wearer, on, bags, book)
+    }
+    verdicts: dict = {}
+    for row in bags:
+        guid = _int(row.get("item_guid"))
+        if not guid:
+            continue
+        if guid in waiting_guids:
+            verdicts[guid] = DRIVE_WEAR
+            continue
+        verdict, _why = drive_verdict(row, wearer, on, book)
+        if guid in chosen_guids and verdict == DRIVE_WEAR:
+            verdicts[guid] = DRIVE_WEAR
+        elif verdict == DRIVE_WEAR:
+            verdicts[guid] = DRIVE_KEEP
+        else:
+            verdicts[guid] = verdict
+    return verdicts
+
+
+def plan_verdicts(
+    wearer_rows,
+    gear_rows,
+    names,
+    *,
+    keep_names=(),
+    tanks=(),
+    book=None,
+) -> dict:
+    """{member: {item_guid: verdict}} matching the equip pass (`_scored_equips`)
+    for every member equipscore can judge (#3731).
+
+    Returns {} when `wearer_rows` or `gear_rows` is empty, and omits any member
+    whose class/role cannot be judged or whose scored gear rows were not read,
+    so the item plan falls back to item level only for unjudgeable members.
+    A carried piece gets DRIVE_WEAR only when `_scored_equips` would order it
+    (chosen as best per slot AND DRIVE_WEAR) or when `waiting_on_skill` holds
+    it for a weapon master.
+    """
+    if not wearer_rows or not gear_rows:
+        return {}
+    wearers = {
+        name: w
+        for name, w in _wearers(wearer_rows, names, tanks).items()
+        if w.role != statweights.UNKNOWN
+    }
+    if not wearers:
+        return {}
+    worn, carried = _split_gear(gear_rows, wearers, keep_names)
+    out: dict = {}
+    for name, wearer in wearers.items():
+        on = worn.get(name, ())
+        bags = carried.get(name, ())
+        if not on and not bags:
+            continue
+        out[name] = _member_plan_verdicts(wearer, on, bags, book)
     return out

@@ -41,6 +41,7 @@ import os
 from dataclasses import dataclass, field, replace
 
 import auction
+import bag_pressure
 import guildjobs
 import itemplan
 import itemplan_shadow
@@ -62,6 +63,14 @@ def bank_enabled(environ=None) -> bool:
     env = os.environ if environ is None else environ
     raw = str(env.get(ENV_BANK, "") or "").strip().lower()
     return raw not in ("off", "0", "false", "no")
+
+
+def seats_now(guild: str) -> frozenset:
+    """The approved seats of a guild outside its family's first group, by the
+    approved name alone."""
+    return frozenset(
+        s.name for group in raidteams.GROUPS.get(guild, ())[1:] for s in group
+    )
 
 
 def seat_names(guild: str) -> frozenset:
@@ -155,6 +164,24 @@ def carried_of(row) -> guildjobs.Carried:
     )
 
 
+# The free places a raid seat's sale trip aims for (#3731): a dungeon fills
+# itemplan_vendor.RELEASE_TARGET_FREE, and the seat was full again after one.
+SEAT_TARGET_FREE = 24
+
+
+def sale_pressure(names, free_slots) -> dict:
+    """name -> places its held sales still free (itemplan_vendor.pressure_for):
+    up to SEAT_TARGET_FREE for a raid seat."""
+    seats = _all_seat_names()
+    others = [n for n in names if n not in seats]
+    return {
+        **itemplan_vendor.pressure_for(others, free_slots, None),
+        **itemplan_vendor.pressure_for(
+            [n for n in names if n in seats], free_slots, None, SEAT_TARGET_FREE
+        ),
+    }
+
+
 def plan_for(
     names,
     family,
@@ -177,7 +204,16 @@ def plan_for(
     mine = [r for r in rows if str(r.get("holder")) in names]
     if not names or not mine:
         return SeatPlan()
-    extras = replace(extras, guild_free={}, guild_crafters=())
+    # A raid seat has no guild-bank deposit route, so the guild bank does not
+    # count against its full-banks surplus gear exit (#3731): under BAG_FLOOR
+    # with personal bank read and full is enough.
+    extras = replace(
+        extras,
+        guild_free={},
+        guild_crafters=(),
+        guild_bank_full=True,
+        seat_mode=True,
+    )
     report = itemplan_shadow.shadow(
         names,
         family,
@@ -198,7 +234,7 @@ def plan_for(
         pairs,
         keep_names=keep_names,
         held=[],
-        pressure=itemplan_vendor.pressure_for(names, free_slots, None),
+        pressure=sale_pressure(names, free_slots),
         only_kept=False,
     )
     sold: dict = {}
@@ -224,6 +260,8 @@ def plan_for(
             continue
         into = banked if d.route == itemplan.BANK_PERSONAL else destroyed
         into.setdefault(d.holder, []).append(carried_of(row))
+    if extras.destroy_starter:
+        _release_starters(mine, free_slots, keep_names, sold, banked, destroyed)
     auctions = auction_sales(report.plan, row_of, stacks, extras, names)
     lines = tuple(
         "%s %s: %d free slot(s), the plan sells %d stack(s), banks %d and destroys %d"
@@ -246,6 +284,42 @@ def plan_for(
         auctions,
         {k: frozenset(v) for k, v in free_to_go.items()},
     )
+
+
+def _release_starters(rows, free_slots, keep_names, sold, banked, destroyed) -> None:
+    """Move each grey quest starter of a raid seat under the bag floor to its
+    destroys (#3731).
+
+    The families' heads let these go already (`bag_pressure.destroy_candidates`
+    with `allow_starter`): an unpriced starter of a quest far below its holder's
+    level, that no quest in its log names. No vendor buys one and the seats'
+    banks are full of them, so in a seat's bags it held its place for good. The
+    caller asks only while the running module takes `allow:starter`."""
+    seats = _all_seat_names()
+    short = [
+        r
+        for r in rows
+        if r.get("grey_starter")
+        and str(r.get("holder")) in seats
+        and _int((free_slots or {}).get(str(r.get("holder"))), itemplan.BAG_FLOOR)
+        < itemplan.BAG_FLOOR
+    ]
+    row_of = {_int(r.get("item_guid")): r for r in short}
+    for go in bag_pressure.destroy_candidates(short, keep_names, allow_starter=True):
+        if not go.allow_starter:
+            continue
+        for plan in (sold, banked, destroyed):
+            plan[go.holder] = [
+                c for c in plan.get(go.holder, ()) if c.guid != go.item_guid
+            ]
+        flags = "allow:bound allow:starter" if go.allow_bound else "allow:starter"
+        destroyed[go.holder].append(
+            replace(carried_of(row_of[go.item_guid]), destroy_flags=flags)
+        )
+
+
+def _all_seat_names() -> frozenset:
+    return frozenset().union(*(seat_names(guild) for guild in raidteams.GROUPS))
 
 
 def auction_sales(plan, row_of, stacks, extras, names, environ=None) -> dict:
@@ -406,6 +480,27 @@ def attach_gifts(members, banked, bankers_for, cap, gifts=()) -> list:
     return out
 
 
+def attach_tools(members, banked, bankers_for, cap) -> list:
+    """The members, each with its own class tools that lie in its bank, as
+    (holder, item guid) pairs. The roster's own bank pass serves the family."""
+    guids: dict = {}
+    for name, guid in sorted(banked):
+        guids.setdefault(name, []).append(guid)
+    going = [m for m in members if m.name in guids and m.role != guildjobs.FAMILY]
+    spots = _spots_for(going, guids, bankers_for)
+    names = {m.name for m in going}
+    return [
+        replace(
+            m,
+            banked_tools=tuple(guids[m.name]),
+            banker=m.banker or nearest_banker(m, spots, cap),
+        )
+        if m.name in names
+        else m
+        for m in members
+    ]
+
+
 def attach_muster_fire(members, own_banked, bankers_for, cap) -> list:
     """Attach a mustering Molten Core seat's own banked fire-resistance guids
     when a banker is reachable on its way (within `cap` on its current map),
@@ -427,6 +522,61 @@ def attach_muster_fire(members, own_banked, bankers_for, cap) -> list:
         spot = nearest_banker(m, spots, cap)
         if spot is not None:
             m = replace(m, muster_fire_banked=tuple(guids[m.name]), banker=spot)
+        out.append(m)
+    return out
+
+
+def _keep_carried_herbs_out_of_bank(m):
+    """Keep carried starved herbs (>= STARVED_HERB_POST_MIN) out of plan_bank
+    so a stack withdrawn on pass 1 is posted on pass 2 rather than re-banked."""
+    if m.role == guildjobs.FAMILY or getattr(m, "raid_called", False):
+        return m
+    if not m.starved_herbs or not m.plan_bank:
+        return m
+    if (
+        guildjobs._starved_herb_total(m, m.starved_herbs)
+        < guildjobs.STARVED_HERB_POST_MIN
+    ):
+        return m
+    kept = tuple(c for c in m.plan_bank if int(c.entry) not in m.starved_herbs)
+    return replace(m, plan_bank=kept) if len(kept) != len(m.plan_bank) else m
+
+
+def _can_fetch_herbs(m, by_name, counts) -> bool:
+    return (
+        m.role != guildjobs.FAMILY
+        and m.name in by_name
+        and counts.get(m.name, 0) >= guildjobs.STARVED_HERB_POST_MIN
+        and guildjobs._in_capital(m)
+        and not getattr(m, "raid_called", False)
+    )
+
+
+def attach_herbs(members, banked_herbs, bankers_for, cap) -> list:
+    """Attach starved-herb personal-bank guids for off-roster members who are
+    already in a capital with a bank and hold at least STARVED_HERB_POST_MIN
+    starved herbs in bank (#2410 Slice 3b)."""
+    by_name: dict = {}
+    counts: dict = {}
+    for name, guid, count in sorted(banked_herbs or ()):
+        by_name.setdefault(str(name), []).append(int(guid))
+        counts[str(name)] = counts.get(str(name), 0) + int(count or 0)
+    going = [m for m in members if _can_fetch_herbs(m, by_name, counts)]
+    spots = _spots_for(going, by_name, bankers_for) if going else []
+    going_names = {m.name for m in going}
+    out = []
+    for m in members:
+        m = _keep_carried_herbs_out_of_bank(m)
+        if m.name not in going_names:
+            out.append(m)
+            continue
+        mine = set(by_name[m.name])
+        if any(int(c.guid) in mine for c in m.plan_bank):
+            kept = tuple(c for c in m.plan_bank if int(c.guid) not in mine)
+            m = replace(m, plan_bank=kept)
+        spot = m.banker or nearest_banker(m, spots, cap)
+        if spot is not None:
+            m = replace(m, banked_herbs=tuple(by_name[m.name]), banker=spot)
         out.append(m)
     return out
 
@@ -539,6 +689,16 @@ def _spots_for(members, planned, spots_for):
         {int(m.map_id) for m in members if m.name in planned and m.map_id is not None}
     )
     return spots_for(maps) if maps else ()
+
+
+def sale_plans(members, read, now, memo, environ=None):
+    """(name -> the stacks the plan sells, log lines) for the members
+    `bank_plans` serves, from the same plan and memo; nothing is read while the
+    vendor route is off (#1813)."""
+    if not itemplan_vendor.enabled(environ):
+        return {}, ()
+    plan, fresh = _planned(list(members), read, now, memo)
+    return dict(plan.sales), fresh.lines
 
 
 def bank_plans(members, read, bankers_for, cap, now, memo, environ=None):

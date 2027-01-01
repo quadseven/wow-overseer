@@ -474,6 +474,7 @@ class TheServer(unittest.TestCase):
                 "/api/decree",
                 "/api/director",
                 "/api/frame",
+                "/api/restart-notice",
                 "/api/spectate",
                 "/api/streamclient",
                 "/api/watch",

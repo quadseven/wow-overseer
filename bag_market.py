@@ -188,9 +188,10 @@ def smallest_worn(member: Member) -> int | None:
 
     None for an empty bag position: `bag_pressure.bag_purchases` fills that
     first, and the equip verb puts a new bag into the empty position rather
-    than in place of a small one.
+    than in place of a small one. None too when the server would take a quiver
+    off for the new bag.
     """
-    if not member.worn or len(member.worn) < member.positions:
+    if not member.worn or len(member.worn) < member.positions or member.quiver_next:
         return None
     return min(bag.slots for bag in member.worn)
 

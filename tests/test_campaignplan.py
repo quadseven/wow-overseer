@@ -14,7 +14,7 @@ import types
 import unittest
 from unittest import mock
 
-from test_campaign_queue import _load
+from test_campaign_queue import _load as _queue_load
 from test_jev_items import FakeJev
 
 import campaignplan  # noqa: E402
@@ -24,7 +24,16 @@ import dungeonpath  # noqa: E402
 import jev  # noqa: E402
 import jev_choices  # noqa: E402
 import jobs  # noqa: E402
+import guildrun  # noqa: E402
+import familycarry  # noqa: E402
 import priorities  # noqa: E402
+
+
+def _load(names, namespace):
+    namespace.setdefault("familycarry", familycarry)
+    namespace.setdefault("guildrun", guildrun)
+    return _queue_load(names, namespace)
+
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
@@ -1336,7 +1345,7 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                     "regrouping": False,
                 }
                 ns = _load(
-                    ["_idle_quest_pass", "_idle_quest_for"],
+                    ["_idle_quest_pass", "_idle_quest_for", "_idle_held_state"],
                     {
                         "asyncio": asyncio,
                         "campaignplan": campaignplan,
@@ -1379,6 +1388,7 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                 }
                 me = types.SimpleNamespace()
                 me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
+                me._idle_held_state = types.MethodType(ns["_idle_held_state"], me)
 
                 async def order_hold(_key, _head, case=case):
                     return ({"id": 24, "left_s": 900}, case["resting"])
@@ -1474,7 +1484,7 @@ class IdleQuestAtLevelCap(unittest.TestCase):
             "leader": {"name": "Jork", "job": "quest"},
         }
         ns = _load(
-            ["_idle_quest_pass", "_idle_quest_for"],
+            ["_idle_quest_pass", "_idle_quest_for", "_idle_held_state"],
             {
                 "asyncio": asyncio,
                 "campaignplan": campaignplan,
@@ -1503,6 +1513,7 @@ class IdleQuestAtLevelCap(unittest.TestCase):
         )
         me = types.SimpleNamespace()
         me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
+        me._idle_held_state = types.MethodType(ns["_idle_held_state"], me)
         wrote = asyncio.run(ns["_idle_quest_pass"](me, {}, {"Jug": fam}))
         self.assertFalse(wrote)
         self.assertEqual(queued_entries, [])
@@ -1532,7 +1543,7 @@ class IdleQuestAtLevelCap(unittest.TestCase):
         plans = {"Jork": reagentplan.Plan("Jork", 12053, True, 0, (short,))}
         writes = []
         ns = _load(
-            ["_idle_quest_pass", "_idle_quest_for"],
+            ["_idle_quest_pass", "_idle_quest_for", "_idle_held_state"],
             {
                 "asyncio": asyncio,
                 "campaignplan": campaignplan,
@@ -1566,6 +1577,7 @@ class IdleQuestAtLevelCap(unittest.TestCase):
         fam = {"names": ["Jork", "Jrog"], "leader": {"name": "Jork", "job": "quest"}}
         me = types.SimpleNamespace()
         me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
+        me._idle_held_state = types.MethodType(ns["_idle_held_state"], me)
         self.assertFalse(asyncio.run(ns["_idle_quest_pass"](me, {}, {"Jug": fam})))
         self.assertEqual(
             [

@@ -35,6 +35,22 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      the `failed_listings` judge for the count and shelves the recipe
      when the judge is absent or cannot answer, and a bound recipe never
      lists, so it never falls back.
+     A second exit from the shelf (full-banks gear fallback, itemplan rule R8,
+     #3731): when the holder is under `BAG_FLOOR` free carried slots and both
+     its personal bank and the guild bank were read as full, an uncommon piece
+     with a vendor price, or a soulbound rare piece with a vendor price, that
+     upgrades neither its holder nor (when tradable) any guildmate in reach
+     goes to the vendor. Never epics, never unbound rares, never a piece the
+     holder wears or would wear, never fire resistance gear the raid asks for,
+     never quest items, and never when any required fact was unread (HOLD
+     stays HOLD).
+     A third exit (gem/essence guild reserve and raid-seat lockboxes, #3731):
+     gems (class 3) with a vendor price and classic mithril/thorium essences
+     sell above a per-guild reserve (40 gems, 100 essences across bags and
+     banks) unless named by an open guild craft, the fire gear plan, raid
+     supplies, or a seat's quest; non-rogue raid-seat lockboxes with a vendor
+     price sell under `BAG_FLOOR` (8 free slots) with no mail. Both refuse
+     quality 3 and up, fire resistance, quest starters, and unread facts.
   3. Vendor only gray (quality 0) and junk.                           VENDOR
 
 `decide` is the whole policy: pure, rows in, a `Verdict` out. No MySQL, no
@@ -61,6 +77,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import bag_pressure
+import fireplan
+import raidsupply
 
 VENDOR = "VENDOR"
 UPGRADE = "UPGRADE"
@@ -73,6 +91,61 @@ ROUTES = (VENDOR, UPGRADE, BANK_OR_AUCTION, DISENCHANT, HOLD)
 POOR = 0
 COMMON = 1
 UNCOMMON = 2
+RARE = 3
+# Molten Core fire resistance gear entries: never vendored by full-banks exit.
+_FIRE_GEAR_ENTRIES = frozenset(g.entry for g in raidsupply.FIRE_GEAR)
+# Raid supplies and their crafting reagents: never counted as surplus.
+_RAID_SUPPLY_ENTRIES = frozenset(
+    {s.entry for s in raidsupply.SUPPLIES}
+    | {entry for s in raidsupply.SUPPLIES if s.make for entry, _n in s.make.reagents}
+)
+# Fire gear plan items, plans, crafted pieces, reagents, and turn-ins (#3731).
+FIRE_PLAN_ENTRIES = frozenset(
+    set(fireplan.ITEM_NAMES)
+    | {p.entry for p in fireplan.PLANS}
+    | {p.piece for p in fireplan.PLANS}
+    | {entry for p in fireplan.PLANS for entry, _n in p.reagents}
+    | {
+        entry
+        for _q, needs in (
+            fireplan.TURNINS + fireplan.NEUTRAL_TURNINS + (fireplan.FRIENDLY_TURNIN,)
+        )
+        for entry, _n in needs
+    }
+)
+# Per-guild unit reserves (bags + personal banks + guild bank) for Slice D (#3731).
+GEM_GUILD_RESERVE = 40
+ESSENCE_GUILD_RESERVE = 100
+# Mithril-age (40-50) and Thorium-age (50-60) elemental essences (#3731).
+# Elemental Fire (7068) stays in raidsupply.SUPPLIES; enchanting essences have
+# no vendor price and stay in craft_rhythm.
+CLASSIC_ESSENCE_ENTRIES = frozenset(
+    {
+        7075,  # Core of Earth
+        7076,  # Essence of Earth
+        7077,  # Heart of Fire
+        7078,  # Essence of Fire
+        7079,  # Globe of Water
+        7080,  # Essence of Water
+        7081,  # Breath of Wind
+        7082,  # Essence of Air
+        7972,  # Ichor of Undeath
+        10286,  # Heart of the Wild
+        12803,  # Living Essence
+        12808,  # Essence of Undeath
+    }
+)
+# Raid combat mana runes (own cooldown, not junk; #3731).
+DEMONIC_RUNE = 12662  # soulbound
+DARK_RUNE = 20520  # tradable
+MANA_RUNES = frozenset({DEMONIC_RUNE, DARK_RUNE})
+# Classes with no mana bar (Warrior, Rogue, Death Knight): can never use a
+# bound Demonic Rune.
+ZERO_MANA_CLASSES = frozenset({1, 4, 6})
+_GEM_CLASS = 3
+_TRADE_CLASS = 7
+_ROGUE_CLASS = 4
+_QUEST_CLASS = 12
 # item_template.class values the guild's trades and bags use: consumable,
 # container, gem, reagent, trade goods, recipe, quiver.
 _GUILD_USED_CLASSES = frozenset({0, 1, 3, 5, 7, 9, 11})
@@ -135,6 +208,16 @@ def _int(value):
         return None
 
 
+def guild_reserve_for_entry(item_class: int | None, entry: int | None) -> int:
+    """Per-guild unit reserve (bags + banks) for Slice D vendor surplus (#3731).
+    Returns 0 for entries outside the gem / classic-essence reserve rule."""
+    if item_class == _GEM_CLASS:
+        return GEM_GUILD_RESERVE
+    if item_class == _TRADE_CLASS and entry in CLASSIC_ESSENCE_ENTRIES:
+        return ESSENCE_GUILD_RESERVE
+    return 0
+
+
 def is_junk(row: dict) -> bool:
     """A gray item, or an item the game itself files as junk."""
     quality = _int(row.get("quality"))
@@ -144,6 +227,7 @@ def is_junk(row: dict) -> bool:
         quality == COMMON
         and _int(row.get("item_class")) == _JUNK_CLASS
         and _int(row.get("subclass")) == _JUNK_SUBCLASS
+        and (_int(row.get("lock_id")) or 0) <= 0
     )
 
 
@@ -201,15 +285,27 @@ def _is_class_book(row: dict) -> bool:
     )
 
 
-def _class_book_or_recipe_fallback(row: dict, failed_listings, surplus_class_book):
+def _class_book_or_recipe_fallback(
+    row: dict,
+    failed_listings,
+    surplus_class_book,
+    house_closed: bool = False,
+    recipe_learnable=None,
+):
     """Vendor fallback for a confirmed surplus class book or repeatedly unsold recipe."""
-    if _is_class_book(row) and surplus_class_book is not None:
-        if surplus_class_book(row):
+    if _is_class_book(row):
+        if surplus_class_book is not None and surplus_class_book(row):
             return Verdict(
                 VENDOR,
                 "surplus class book; every guild member of that class already knows it",
             )
-    return _recipe_vendor_fallback(row, failed_listings)
+        return None
+    return _recipe_vendor_fallback(
+        row,
+        failed_listings,
+        house_closed=house_closed,
+        recipe_learnable=recipe_learnable,
+    )
 
 
 def decide(
@@ -223,6 +319,15 @@ def decide(
     reach=None,
     surplus_class_book=None,
     surplus_green_gear=None,
+    grey_starter=None,
+    house_closed: bool = False,
+    recipe_learnable=None,
+    full_banks_gear=None,
+    guild_reserve_surplus=None,
+    seat_lockbox_sell=None,
+    mana_rune_sell=None,
+    seat_card_sell=None,
+    raiders=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -250,6 +355,8 @@ def decide(
     (`guildreach`): a piece is kept as an upgrade only for them, and one that
     upgrades only members out of reach is shelved, never sold or disenchanted
     for it. Without it every name counts.
+    `raiders(names)` is the part of `names` that raids, given for a raid seat:
+    while its bags and banks are full it keeps a piece only for them.
     """
     if "quest_needed" in row:
         # A quest in the holder's log names the item (the item is the quest's
@@ -270,11 +377,23 @@ def decide(
         return Verdict(HOLD, "its binding could not be read")
     if is_junk(row):
         return Verdict(VENDOR, "gray or junk")
+    if (
+        quality <= UNCOMMON
+        and (_int(row.get("sell_price")) or 0) == 0
+        and grey_starter is not None
+        and bool(grey_starter(row))
+    ):
+        return Verdict(VENDOR, "grey quest starter at level cap with no vendor price")
     equipment = _is_equipment(row)
     if (
         quality == COMMON
         and not equipment
         and _int(row.get("item_class")) != _RECIPE_CLASS
+        and guild_reserve_for_entry(
+            _int(row.get("item_class")),
+            _int(row.get("entry") or row.get("item_entry")),
+        )
+        == 0
     ):
         return Verdict(VENDOR, "a common item no guild rule claims", bankable=True)
     if equipment and (
@@ -296,6 +415,8 @@ def decide(
             copies,
             reach,
             surplus_green_gear,
+            full_banks_gear,
+            raiders,
         )
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
@@ -310,15 +431,136 @@ def decide(
         )
         if green is not None:
             return green
+        full_exit = _full_banks_gear_exit(
+            row,
+            quality,
+            full_banks_gear,
+            "surplus gear no guild class can wear",
+            auction_value=auction_value,
+            enchanters=enchanters,
+        )
+        if full_exit is not None:
+            return full_exit
     if _int(row.get("item_class")) == _RECIPE_CLASS:
         fallback = _class_book_or_recipe_fallback(
-            row, failed_listings, surplus_class_book
+            row,
+            failed_listings,
+            surplus_class_book,
+            house_closed=house_closed,
+            recipe_learnable=recipe_learnable,
         )
         if fallback is not None:
             return fallback
+    slice_d = _slice_d_vendor_exit(
+        row, quality, guild_reserve_surplus, seat_lockbox_sell, mana_rune_sell
+    )
+    if slice_d is not None:
+        return slice_d
+    if (
+        seat_card_sell is not None
+        and _seat_card_safe(row, quality)
+        and bool(seat_card_sell(row))
+    ):
+        return Verdict(VENDOR, "a Darkmoon card the guild has to spare (#3731)")
     if _int(row.get("item_class")) in _GUILD_USED_CLASSES:
         return _shelve(row, "the guild's trades use it", usable=True)
     return _shelve(row, "no guild member can use it", False, auction_value, enchanters)
+
+
+def _slice_d_common_guards(row: dict, quality: int) -> bool:
+    """Common hard guards for Slice D vendor exits (#3731): quality <= 2,
+    vendor price > 0, readable fire_res == 0, readable start_quest == 0."""
+    if quality > UNCOMMON or (_int(row.get("sell_price")) or 0) <= 0:
+        return False
+    fire_res = _int(row.get("fire_res"))
+    if fire_res is None or fire_res > 0:
+        return False
+    sq = _int(row.get("start_quest"))
+    return sq == 0
+
+
+def _guild_reserve_surplus_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is eligible for the gem/essence guild-reserve exit (#3731)."""
+    if not _slice_d_common_guards(row, quality):
+        return False
+    entry = _int(row.get("entry") or row.get("item_entry")) or 0
+    if guild_reserve_for_entry(_int(row.get("item_class")), entry) <= 0:
+        return False
+    return (
+        entry not in _FIRE_GEAR_ENTRIES
+        and entry not in FIRE_PLAN_ENTRIES
+        and entry not in _RAID_SUPPLY_ENTRIES
+        and entry not in MANA_RUNES
+    )
+
+
+def _mana_rune_sell_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is a mana rune eligible for a vendor exit (#3731):
+    bound Demonic Rune on a zero-mana class (Warrior/Rogue/DK), or tradable
+    Dark Rune when the judge confirms under-floor with no room anywhere."""
+    if not _slice_d_common_guards(row, quality):
+        return False
+    entry = _int(row.get("entry") or row.get("item_entry")) or 0
+    if entry not in MANA_RUNES:
+        return False
+    if entry == DEMONIC_RUNE:
+        holder_class = _int(row.get("holder_class"))
+        return holder_class in ZERO_MANA_CLASSES
+    return not is_bound(row)
+
+
+def _seat_lockbox_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is a non-rogue raid-seat lockbox eligible to vendor (#3731)."""
+    if not _slice_d_common_guards(row, quality):
+        return False
+    if (
+        _int(row.get("item_class")) != _JUNK_CLASS
+        or (_int(row.get("lock_id")) or 0) <= 0
+    ):
+        return False
+    holder_class = _int(row.get("holder_class"))
+    return holder_class is not None and holder_class != _ROGUE_CLASS
+
+
+def _seat_card_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is an unbound, priced Darkmoon card (#3731). Whether the
+    guild can spare it is the caller's judge to say."""
+    return (
+        quality <= RARE
+        and not is_bound(row)
+        and (_int(row.get("sell_price")) or 0) > 0
+        and _int(row.get("start_quest")) == 0
+        and bag_pressure.darkmoon_card(str(row.get("name") or "")) is not None
+    )
+
+
+def _slice_d_vendor_exit(
+    row: dict,
+    quality: int,
+    guild_reserve_surplus,
+    seat_lockbox_sell,
+    mana_rune_sell=None,
+) -> Verdict | None:
+    """Gem/essence guild-reserve, non-rogue lockbox, or mana-rune vendor exit (#3731)."""
+    if (
+        guild_reserve_surplus is not None
+        and _guild_reserve_surplus_safe(row, quality)
+        and bool(guild_reserve_surplus(row))
+    ):
+        return Verdict(VENDOR, "guild gem/essence stock above reserve (#3731)")
+    if (
+        seat_lockbox_sell is not None
+        and _seat_lockbox_safe(row, quality)
+        and bool(seat_lockbox_sell(row))
+    ):
+        return Verdict(VENDOR, "non-rogue raid seat lockbox under bag floor (#3731)")
+    if (
+        mana_rune_sell is not None
+        and _mana_rune_sell_safe(row, quality)
+        and bool(mana_rune_sell(row))
+    ):
+        return Verdict(VENDOR, "mana rune under bag floor with no use or room (#3731)")
+    return None
 
 
 def _surplus_green_gear_verdict(
@@ -350,6 +592,63 @@ def _surplus_green_gear_verdict(
     return None
 
 
+def _full_banks_gear_safe(row: dict, quality: int) -> bool:
+    """Whether `row` is eligible for the full-banks gear vendor exit (R8, #3731).
+
+    Allows only non-equipped, non-quest, non-fire-resistance green gear with a
+    price or soulbound blue gear with a price that the holder will not grow
+    into. Fails closed on missing/unread `fire_res` or `start_quest`.
+    """
+    if not _is_equipment(row) or row.get("equipment_slot") is not None:
+        return False
+    if quality >= EPIC or (_int(row.get("sell_price")) or 0) <= 0:
+        return False
+    if not (quality == UNCOMMON or (quality == RARE and is_bound(row))):
+        return False
+    if _int(row.get("item_class")) == _QUEST_CLASS:
+        return False
+    if "start_quest" in row:
+        sq = _int(row.get("start_quest"))
+        if sq is None or sq > 0:
+            return False
+    entry = _int(row.get("entry") or row.get("item_entry")) or 0
+    if entry in _FIRE_GEAR_ENTRIES:
+        return False
+    fire_res = _int(row.get("fire_res"))
+    if fire_res is None or fire_res > 0:
+        return False
+    return not _holder_grows_into(row)
+
+
+def _full_banks_gear_exit(
+    row: dict,
+    quality: int,
+    full_banks_gear,
+    why: str,
+    auction_value=None,
+    enchanters=None,
+) -> Verdict | None:
+    """Full-banks gear vendor exit when bags are under BAG_FLOOR and both
+    personal and guild banks were read as full (#3731)."""
+    if full_banks_gear is None or not _full_banks_gear_safe(row, quality):
+        return None
+    if not bool(full_banks_gear(row)):
+        return None
+    if not is_bound(row):
+        breaker = _truly_trash(row, auction_value, enchanters)
+        if breaker:
+            return Verdict(
+                DISENCHANT,
+                why
+                + "; worth under %d copper, so %s disenchants it"
+                % (TRASH_CEILING, breaker),
+            )
+    return Verdict(
+        VENDOR,
+        why + "; bags under floor and personal and guild banks are full (R8)",
+    )
+
+
 def _wearable_verdict(
     row: dict,
     quality: int,
@@ -359,22 +658,43 @@ def _wearable_verdict(
     copies=None,
     reach=None,
     surplus_green_gear=None,
+    full_banks_gear=None,
+    raiders=None,
 ) -> Verdict:
     """A piece some guild class could wear: an upgrade for somebody, or kept."""
     wanted = upgrade(row) if upgrade is not None else None
     if wanted is None:
         return Verdict(HOLD, "the guild's upgrade judge could not answer")
-    judges = (auction_value, enchanters, copies, surplus_green_gear)
+    # A FULL RAID SEAT KEEPS A PIECE FOR RAIDERS ONLY (#3731). Pieces for members
+    # who do not raid waited on a hand-over in seats that had no free place, and
+    # the seat's sale trips left them where they were.
+    if (
+        wanted
+        and raiders is not None
+        and full_banks_gear is not None
+        and _full_banks_gear_safe(row, quality)
+        and full_banks_gear(row)
+    ):
+        wanted = tuple(raiders(wanted))
+    judges = (auction_value, enchanters, copies, surplus_green_gear, full_banks_gear)
     verdict = _wanted_verdict(row, quality, wanted, *judges)
     near = tuple(wanted) if reach is None else tuple(reach(wanted))
     if verdict.route != UPGRADE or near == tuple(wanted):
         return verdict
     # KEPT ONLY FOR WHOM THE HAND-OVER REACHES (#2215). The piece was kept for
     # members no pass carries it to, so it is judged again without them. That
-    # opens the bank and the auction house only: a piece that was kept until
-    # now is neither sold nor broken down for it, which nobody could undo.
+    # opens the bank and the auction house only, unless the full-banks gear
+    # exit applies (holder under BAG_FLOOR, both banks read as full, not an
+    # upgrade for holder or any guildmate in reach, #3731).
     verdict = _wanted_verdict(row, quality, near, *judges)
     if verdict.route == UPGRADE:
+        return verdict
+    if (
+        not near
+        and row.get("holder") not in wanted
+        and verdict.route == VENDOR
+        and "personal and guild banks are full (R8)" in verdict.why
+    ):
         return verdict
     if verdict.route in (VENDOR, DISENCHANT):
         verdict = _shelve(row, "it upgrades only members out of reach", True)
@@ -389,6 +709,7 @@ def _wanted_verdict(
     enchanters,
     copies,
     surplus_green_gear=None,
+    full_banks_gear=None,
 ) -> Verdict:
     """The verdict for a piece `wanted` would put on over what they wear."""
     if wanted and is_bound(row):
@@ -398,13 +719,18 @@ def _wanted_verdict(
         wanted = tuple(name for name in wanted if holder and name == holder)
     if wanted and _is_further_copy(row, wanted, copies):
         rest = _unwanted_verdict(
-            row, quality, auction_value, enchanters, surplus_green_gear
+            row,
+            quality,
+            auction_value,
+            enchanters,
+            surplus_green_gear,
+            full_banks_gear,
         )
         return replace(rest, why="a further copy of a piece already kept; " + rest.why)
     if wanted:
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
     return _unwanted_verdict(
-        row, quality, auction_value, enchanters, surplus_green_gear
+        row, quality, auction_value, enchanters, surplus_green_gear, full_banks_gear
     )
 
 
@@ -445,6 +771,7 @@ def _unwanted_verdict(
     auction_value=None,
     enchanters=None,
     surplus_green_gear=None,
+    full_banks_gear=None,
 ) -> Verdict:
     """A piece some guild class could wear that upgrades nobody now."""
     if quality == COMMON:
@@ -466,6 +793,16 @@ def _unwanted_verdict(
     )
     if green is not None:
         return green
+    full_exit = _full_banks_gear_exit(
+        row,
+        quality,
+        full_banks_gear,
+        "surplus gear nobody in reach wears as an upgrade",
+        auction_value=auction_value,
+        enchanters=enchanters,
+    )
+    if full_exit is not None:
+        return full_exit
     return _shelve(
         row, "a guild member could use it later", True, auction_value, enchanters
     )
@@ -537,24 +874,46 @@ def _truly_trash(row: dict, auction_value, enchanters):
     return _breakable_by(row, skills)
 
 
-def _recipe_vendor_fallback(row: dict, failed_listings):
-    """The item plan's R9 exit, honored at the write gate (#3731).
+def _recipe_vendor_fallback(
+    row: dict,
+    failed_listings,
+    house_closed: bool = False,
+    recipe_learnable=None,
+):
+    """The item plan's R9 exit, honored at the write gate (#3731, #2605).
 
     The plan routes a recipe nobody in the guild can reach to the auction
     house and, after FAILED_LISTINGS_BEFORE_VENDOR listings came back
-    unsold, to SELL_VENDOR. This policy shelved every recipe as
-    BANK_OR_AUCTION, so that route could never be written and the recipe
-    filled the bags for ever. A bound recipe never lists, so it never
-    falls back; R9 lists only common or uncommon recipes, so a rare or
-    better one banks here (a raid recipe is never sold); a recipe with no
-    vendor price gains nothing at the counter; an unread count shelves
-    the recipe (fail closed).
+    unsold (or immediately when the auction house is closed and no guildmate
+    can learn it), to SELL_VENDOR. A bound recipe never lists, so it never
+    falls back; a rare or better recipe, class book, libram or raid-drop
+    recipe is never vendored here; a recipe with no vendor price gains
+    nothing at the counter; when the house is closed, a learnable or unread
+    guildmate check keeps the recipe (fail closed).
     """
-    if failed_listings is None or is_bound(row):
+    if is_bound(row):
         return None
     if (_int(row.get("quality")) or 0) > UNCOMMON:
         return None
     if (_int(row.get("sell_price")) or 0) <= 0:
+        return None
+    if _is_class_book(row) or str(row.get("name") or "").startswith("Libram of "):
+        return None
+    if (
+        _int(row.get("entry") or row.get("item_entry")) or 0
+    ) in raidsupply.DROP_RECIPES:
+        return None
+    if house_closed:
+        if recipe_learnable is None:
+            return None
+        learnable = recipe_learnable(row)
+        if learnable is None or learnable:
+            return None
+        return Verdict(
+            VENDOR,
+            "auction house is closed and no guildmate can learn it: recipe vendor fallback (R9)",
+        )
+    if failed_listings is None:
         return None
     failed = _int(failed_listings(row))
     if failed is None or failed < FAILED_LISTINGS_BEFORE_VENDOR:

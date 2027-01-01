@@ -144,6 +144,33 @@ class RosterActTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0].rule, "schema")
 
+    def test_a_hearth_says_a_word_the_module_takes(self):
+        d = doc()
+        who = d["cast"][0]["who"]
+        for text, wrong in (("use", 0), ("recall", 1), ("hearth", 1), ("use now", 1)):
+            order = {"who": who, "kind": "hearth", "text": text}
+            d["act"] = [{"at": "0s", "command": order}]
+            found = [f for f in errors(d) if f.path == "decree.act[0].command.text"]
+            self.assertEqual(len(found), wrong, text)
+
+    def test_an_act_may_not_name_a_family_the_cast_does_not_use(self):
+        # The judge finds members by the selector the cast used, so a cast of
+        # single names has nobody under `family:grug`.
+        d = doc()
+        d["cast"][0]["who"] = "Grug"
+        for who in ("family:grug", "guild:Bonkers:officer"):
+            for step in (
+                {"roster": {"who": who, "job": "quest"}},
+                {"command": {"who": who, "kind": "hearth", "text": "use"}},
+            ):
+                d["act"] = [{"at": "0s", **step}]
+                [kind] = step
+                paths = [f.path for f in errors(d)]
+                self.assertIn(f"decree.act[0].{kind}.who", paths, who)
+        d["cast"][0]["who"] = "family:grug"
+        d["act"] = [{"at": "0s", "roster": {"who": "family:grug", "job": "quest"}}]
+        self.assertEqual(errors(d), [])
+
     def test_roster_who_accepts_a_cast_family_head(self):
         d = doc()
         d["cast"][0]["who"] = "family:grug"
@@ -275,6 +302,22 @@ class CoordinatesTest(unittest.TestCase):
         d = doc()
         d["observe"][1]["sql"] = "SELECT guid FROM characters WHERE position_z < -100"
         self.assertIn("coordinates", rules(d))
+
+    def test_an_entry_condition_on_dungeon_runs_names_its_family(self):
+        d = doc()
+        run = "SELECT COUNT(*) FROM overseer_dungeon_run WHERE {}map_id = 230 AND started_at >= @t0"
+        d["observe"][0]["sql"] = run.format("")
+        self.assertIn("family", rules(d))
+        for named in ("family = 'Grug' AND ", "leader_name = 'Grug' AND "):
+            d["observe"][0]["sql"] = run.format(named)
+            self.assertNotIn("family", rules(d), named)
+
+    def test_a_check_may_forbid_a_run_of_any_family(self):
+        d = doc()
+        d["observe"][1]["sql"] = (
+            "SELECT id FROM overseer_dungeon_run WHERE map_id = 230 AND started_at >= @t0"
+        )
+        self.assertNotIn("family", rules(d))
 
     def test_anchor_forms_are_accepted(self):
         for anchor in (
@@ -858,6 +901,57 @@ class FreeSlotsLintTest(unittest.TestCase):
                     f for f in errors(d) if f.path == "decree.cast[0].set.free_slots"
                 ]
                 self.assertEqual(len(found), 1)
+
+
+class OffRosterTest(unittest.TestCase):
+    """`off_roster: true` on a cast entry: a quester as the live realm has it."""
+
+    def decree(self, who="Kellan", value=True, act=None):
+        d = doc()
+        d["cast"].append({"who": who, "off_roster": value, "set": {"alive": True}})
+        d["observe"].append(
+            {"name": "on", "role": "precondition", "when": "start", "online": "cast"}
+        )
+        d["act"] += act or []
+        return d
+
+    def paths(self, d):
+        return [f.path for f in errors(d)]
+
+    def test_a_named_character_may_stand_off_the_roster(self):
+        self.assertEqual(self.paths(self.decree()), [])
+
+    def test_it_is_true_or_absent(self):
+        for value in (False, "yes", 1):
+            with self.subTest(value=value):
+                self.assertIn(
+                    "decree.cast[1].off_roster", self.paths(self.decree(value=value))
+                )
+
+    def test_a_family_or_guild_cannot(self):
+        self.assertIn(
+            "decree.cast[1].off_roster", self.paths(self.decree(who="family:zug"))
+        )
+
+    def test_it_needs_the_cast_online_at_the_start(self):
+        d = self.decree()
+        d["observe"].pop()
+        self.assertIn("decree.cast[1].off_roster", self.paths(d))
+
+    def test_no_act_that_needs_a_roster_row_may_name_it(self):
+        for act in (
+            {"at": "0s", "quest_aim": {"who": "Kellan", "quest": 5}},
+            {"at": "0s", "roster": {"who": "Kellan", "job": "quest"}},
+            {"at": "0s", "roster": {"who": "cast[1]", "job": "quest"}},
+            {"at": "0s", "travel_guard": {"who": "Kellan", "enabled": True}},
+            {"at": "0s", "command": {"who": "Kellan", "kind": "job", "text": "quest"}},
+        ):
+            with self.subTest(act=act):
+                self.assertIn("decree.act[1]", self.paths(self.decree(act=[act])))
+
+    def test_the_same_acts_may_name_a_roster_member(self):
+        d = self.decree(act=[{"at": "1m", "roster": {"who": "Grug", "job": "quest"}}])
+        self.assertEqual(self.paths(d), [])
 
 
 class CliTest(unittest.TestCase):

@@ -307,11 +307,15 @@ def _gear_by_holder(gear_rows, bank_rows, keep_names, guilds, unjudged):
     return worn, carried, unjudged
 
 
-def _spoken_items(wearers, worn, carried, book):
+def _spoken_items(wearers, worn, carried, book, said):
     spoken: dict = {}
     for name, wearer in wearers.items():
-        picks = equipscore.choose(
-            wearer, worn.get(name, ()), carried.get(name, ()), book
+        picks = equipscore.choose_settled(
+            wearer,
+            worn.get(name, ()),
+            carried.get(name, ()),
+            book,
+            said.setdefault(name, {}),
         )
         spoken[name] = {_int(e.guid) for e in picks}
     return spoken
@@ -389,7 +393,7 @@ def _bar_notes(bars) -> tuple:
     )
 
 
-def _routes_for(wearers, guilds, worn, carried, pool, book, barred=frozenset()):
+def _routes_for(wearers, guilds, worn, carried, pool, book, barred, said):
     routes: list = []
     routed: set = set()
     for name in sorted(wearers):
@@ -399,11 +403,12 @@ def _routes_for(wearers, guilds, worn, carried, pool, book, barred=frozenset()):
         if not available:
             continue
         by_guid = {_int(r.get("item_guid")): r for r in available}
-        picks = equipscore.choose(
+        picks = equipscore.choose_settled(
             wearer,
             worn.get(name, ()),
             list(carried.get(name, ())) + available,
             book,
+            said.setdefault(name, {}),
         )
         for pick in picks:
             row = by_guid.get(_int(pick.guid))
@@ -465,10 +470,12 @@ def plan(
     bank = list(bank_rows or ())
     guilds, wearers, unjudged = _wearers(members, tanks)
     worn, carried, unjudged = _gear_by_holder(gear, bank, keep_names, guilds, unjudged)
-    spoken = _spoken_items(wearers, worn, carried, book)
+    # member -> {item guid: would its bot put the piece on}, asked once a pass.
+    said: dict = {}
+    spoken = _spoken_items(wearers, worn, carried, book, said)
     pool = _routing_pool(carried, wearers, spoken, frozenset(handed or ()))
     bars = _bars(barred, wearers, pool)
-    routes = _routes_for(wearers, guilds, worn, carried, pool, book, bars)
+    routes = _routes_for(wearers, guilds, worn, carried, pool, book, bars, said)
     return Report(
         routes=tuple(routes),
         members=len(guilds),

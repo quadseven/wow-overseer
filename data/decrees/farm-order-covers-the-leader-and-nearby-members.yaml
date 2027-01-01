@@ -5,26 +5,29 @@
 # Gazlowe in the Barrens and are grouped around Zug; Zrog starts in Elwynn Forest on map 0 and is put on
 # the quest job, so the family's jobs disagree. A named cast member is not part of `family:zug`, so Zrog
 # gets its own cast entry and its own roster step. The act waits for the cast to be online, because a job
-# row for a character who is not online is refused. Four backpack slots are freed for the four covered
-# members so a pick has somewhere to land.
+# row for a character who is not online is refused. Twelve backpack slots are freed for the four
+# covered members: the seeded pick takes one, and a farm order sends a family with 3 or fewer free slots
+# to town before any walk (GATHER_MIN_FREE_SLOTS in gatheraim.py), which is where four freed slots left it.
 # Scope: Copper Ore held by the four covered members at the end, none at the start. Zrog is left out of
 # the count because the order does not touch it. A skill-up alone is not asserted.
 # Each covered member starts with a Mining Pick, and a precondition checks one is held, so a missing
 # pick cannot hide the covered-member path.
 # Fix: wow-overseer pull 2480, judged on a main that also carries pull 3606 (gathering tools).
+# Run again once the seed holds the farming family (docs/EPHEMERAL.md): before it the family's own campaign
+# queue sent it to a town for its next dungeon, so an earlier verdict does not judge the fix.
 decree: v1
 id: farm-order-covers-the-leader-and-nearby-members
 proves:
   - repo: quadseven/wow-overseer
     issue: 2479
-    criterion: "Live: a farm order proceeds with a scattered family and a mining skill or Copper Ore moves."
+    criterion: "In a valid proving run, the farm order proceeds for the leader and nearby members while a scattered member has a different job, and at least one covered member gains Mining skill or Copper Ore; control fails and treatment passes."
 fix: {repo: quadseven/wow-overseer, commit: "19efd00facd29f248525241a7a03690c23e8aab3"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 1h
 cast:
   - who: family:zug
-    set: {alive: true, free_backpack_slots: 4, items: [{name: "Mining Pick", count: 1}], at: {creature: "Gazlowe"}}
+    set: {alive: true, free_backpack_slots: 12, items: [{name: "Mining Pick", count: 1}], at: {creature: "Gazlowe"}}
     ceiling: "Position, free backpack slots and one Mining Pick each, the tool the farm order needs"
   - who: Zrog
     set: {alive: true, at: {creature: "Marshal McBride"}}

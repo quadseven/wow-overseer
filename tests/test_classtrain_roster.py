@@ -2,9 +2,9 @@
 except a roster member holding a raid tank seat (#2361).
 
 The pass walks guild members off the roster to their class trainer; the
-families' own passes are supposed to train the roster, but no family
-pass walks a roster member to a class trainer, so a seated tank on the
-roster had no route at all. classtrain.trainee_rows is the pure filter
+families' own passes train the roster, and the family visit
+(test_family_class_visit.py) walks a capped follower only, so a seated
+tank on the roster had no route of its own. classtrain.trainee_rows is the pure filter
 bridge._fetch_trainees applies to the guild rows it read: a row is kept
 when its member is off the roster, or holds a tank seat under either
 name the seat may be found by.

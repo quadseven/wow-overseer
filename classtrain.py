@@ -91,6 +91,19 @@ TRANSIENT_RETRY_MINUTES = 10
 MALFORMED = "malformed walk-to-trainer command"
 UNSUPPORTED_SECONDS = 6 * 3600.0
 
+# A FAMILY MEMBER WALKS BY ITS OWN AIM (#4483). The module's training stop goes
+# where the leader goes, so a follower far from him never comes to a trainer.
+# Outside a run a member of an individual family may walk an aim of its own
+# (individual.py); under this one the module buys the class spells on arrival.
+# Its travel drive ends the walk after twenty minutes at the latest, and the
+# member goes back to its leader as after any errand.
+FAMILY_AIM = "class trainer"
+# The module's own bound for a training trip.
+FAMILY_TRIP_YARDS = 3000.0
+# After a visit that left as many spells waiting as before it, whatever the
+# reason (an older worldserver, a walk cut short), the member rests this long.
+FAMILY_MISS_SECONDS = 24 * 3600.0
+
 
 def _int(value, default=0) -> int:
     try:
@@ -414,9 +427,8 @@ def trainee_rows(rows, roster, seated_tanks) -> list:
 
     A roster (family) member's row is left out: the families' own passes
     fund and train them. The one exception is a roster member holding a
-    raid tank seat (#2361): no family pass walks a roster member to a
-    class trainer, so a seated tank joins this pass's rows like any
-    other member. `seated_tanks` carries every name a tank seat may be
+    raid tank seat (#2361): the family visit walks a capped follower
+    only, so a seated tank joins this pass's rows like any other member. `seated_tanks` carries every name a tank seat may be
     found under, approved or current.
     """
     roster = {str(n) for n in roster or ()}
@@ -426,6 +438,88 @@ def trainee_rows(rows, roster, seated_tanks) -> list:
         for r in rows or ()
         if str(r.get("name") or "") not in roster or str(r.get("name") or "") in seated
     ]
+
+
+@dataclass(frozen=True)
+class FamilyVisit:
+    """One family member sent to its class trainer on its own."""
+
+    name: str
+    waiting: int
+    yards: float
+    spot: tuple  # (map, x, y, z) of the trainer
+
+
+def family_visit(trainees, leader, rows, visits, trainer_spawns, wall):
+    """(FamilyVisit | None, notes): the one member of a family that goes now.
+
+    `rows` is name -> its snapshot and roster row, `visits` name -> (spells that
+    waited when it last set out, when that was). Only a member at the level cap
+    goes, never the leader, and nobody while a relative is still on such a walk.
+    The caller has asked already whether a run, a raid or a fight has the family.
+    """
+    if any(str(r.get("travel_npc") or "") == FAMILY_AIM for r in rows.values()):
+        return None, []
+    head = rows.get(leader)
+    if head is None:
+        return None, []
+    ready, notes = [], []
+    for t in trainees or ():
+        row = rows.get(t.name)
+        if (
+            t.name == leader
+            or row is None
+            or not t.online
+            or t.level < classic.MAX_LEVEL
+            or not t.due.affords(t.money)
+            or row.get("travel_npc")
+        ):
+            continue
+        waited, since = visits.get(t.name, (None, 0.0))
+        if waited is not None:
+            missed = t.due.count >= waited
+            rest = FAMILY_MISS_SECONDS if missed else COOLDOWN_MINUTES * 60.0
+            if wall - since < rest:
+                if missed:
+                    notes.append(
+                        "%s still has %d spell(s) waiting after its own visit and "
+                        "rests from the walk for a day" % (t.name, t.due.count)
+                    )
+                continue
+        if _int(row.get("map_id"), -1) != _int(head.get("map_id"), -2):
+            notes.append("%s waits: its leader is on another map" % t.name)
+            continue
+        near = _nearest_trainer(t, row, trainer_spawns)
+        if near is None:
+            notes.append(
+                "%s can pay for a spell, and its nearest class trainer teaches none "
+                "of them or is more than %d yards away" % (t.name, FAMILY_TRIP_YARDS)
+            )
+            continue
+        ready.append(FamilyVisit(t.name, t.due.count, *near))
+    return min(ready, key=lambda v: (-v.waiting, v.name), default=None), notes
+
+
+def _nearest_trainer(t, row, trainer_spawns):
+    """(yards, (map, x, y, z)) of the trainer the module would pick, the nearest
+    of the member's class on its map; None when it is past the trip's bound or
+    teaches nothing the member can buy now."""
+    here = guildroute.point_of(row.get("pos_x"), row.get("pos_y"), row.get("pos_z"))
+    map_id = _int(row.get("map_id"), -1)
+    if here is None:
+        return None
+    near = None
+    for spawn in _friendly(t.class_id, t.race_id, trainer_spawns):
+        at = guildroute.point_of(spawn.get("x"), spawn.get("y"), spawn.get("z"))
+        if at is None or _int(spawn.get("map"), -1) != map_id:
+            continue
+        yards = math.dist(here[:2], at[:2])
+        if near is None or yards < near[0]:
+            near = (yards, (map_id, *at), spawn.get("spells", frozenset()))
+    spells = payable(t.due, t.money)
+    if near is None or near[0] > FAMILY_TRIP_YARDS or not (spells and near[2] & spells):
+        return None
+    return near[:2]
 
 
 def trainees_from_rows(rows, dues) -> list:
@@ -683,6 +777,16 @@ def refused_here(rows, walkers, *, levels=None) -> dict:
     SPOT_YARDS or a new level frees the member."""
     spots = _refused_spots(rows, walkers, levels, _has_no_way)
     return {name: _int(result.get("map")) for name, result in spots.items()}
+
+
+def rode_up(result) -> bool:
+    """True when a class walk's result (its JSON text) says the gryphon took the
+    knight up to Acherus."""
+    try:
+        got = json.loads(result or "{}")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(got, dict) and got.get("outcome") == "aboard"
 
 
 def _is_gryphon_refusal(result: dict) -> bool:

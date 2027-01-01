@@ -1064,7 +1064,7 @@ def role_of(member: guildrun.Member) -> str:
     """The seat a member plays by its tree, gated as guildrun gates it."""
     if member.plays(guildrun.TANK) and guildrun.tank_ready(member):
         return TANK
-    if member.plays(guildrun.HEALER) and guildrun.covered(member):
+    if guildrun.may_heal(member) and guildrun.covered(member):
         return HEALER
     return DPS
 
@@ -1082,7 +1082,7 @@ def can_take(member: guildrun.Member, seat: str, door=None) -> bool:
     if seat == TANK:
         return member.plays(guildrun.TANK) and guildrun.tank_ready(member)
     if seat == HEALER:
-        return member.plays(guildrun.HEALER) and guildrun.covered(member)
+        return guildrun.may_heal(member) and guildrun.covered(member)
     return True
 
 
@@ -1090,7 +1090,8 @@ def seatable(member: guildrun.Member) -> bool:
     """Can this member sit in any seat at all: the tank or healer seat its
     tree plays (role_of), or a damage seat when its tree is not a tank or
     healer tree (guildrun.Member.deals_damage). A Protection warrior without a
-    shield plays a tank and takes no damage seat, so it sits out."""
+    shield plays a tank and takes no damage seat, so it sits out, and so does a
+    healer whose class takes no healer seat (guildrun.may_heal)."""
     return role_of(member) != DPS or member.deals_damage()
 
 
@@ -1541,6 +1542,8 @@ class Pass:
     form: Formation | None = None
     notes: tuple = ()
     reasons: tuple = ()  # (ask id, reason) the reason column to write
+    # guild -> (asks no healer answered, the queued healers who could)
+    healers_short: dict = field(default_factory=dict)
 
 
 def _past(when, now) -> bool:
@@ -1745,6 +1748,9 @@ class _Board:
     # for one of these doors came to nothing within
     # ASK_REPEAT_COOLDOWN_MINUTES, so the member is not offered it again yet.
     recent_doors: set = field(default_factory=set)
+    # (member, door keyword) pairs barred for 6h after a run-wipe step-down
+    # (#2422): none of those members asks, answers, or forms that same wing.
+    wipe_barred_doors: frozenset = field(default_factory=frozenset)
     # Daily fire-gear ask caps (#4750): per-guild count and per-seat set in 24h.
     fire_asks_today: collections.Counter = field(default_factory=collections.Counter)
     fire_askers_today: set = field(default_factory=set)
@@ -1762,6 +1768,9 @@ class _Board:
     # without deadlocking when every tank is in a queue (#4863).
     all_mates: tuple = ()
     releasable_tanks: frozenset = frozenset()
+    # Molten Core seats held for a class quest except for the dungeon(s) that
+    # their own class quest needs (#4431): name -> frozenset of door keywords.
+    class_quest_doors: dict = field(default_factory=dict)
 
     @property
     def free(self) -> dict:
@@ -1770,6 +1779,10 @@ class _Board:
     def passing(self, name: str) -> bool:
         """Held for a moment only (combat): waited out, not closed over."""
         return self.held.get(name, "offline") in PASSING
+
+    def blocked_for_door(self, name: str, keyword: str) -> bool:
+        allowed = self.class_quest_doors.get(name)
+        return allowed is not None and keyword not in allowed
 
     def current(self, ask: Ask) -> list:
         return [a for a in self.by_ask.get(ask.id, []) if a.id not in self.gone]
@@ -1833,7 +1846,7 @@ def _ending(board: _Board, ask: Ask) -> tuple | None:
     asker_gone = ask.asker not in board.free_mates and (
         asker_held not in PASSING and asker_held != ON_A_GUILD_JOB
     )
-    if door is None or asker_gone:
+    if door is None or asker_gone or board.blocked_for_door(ask.asker, ask.target):
         return "cancel", ""
     return None
 
@@ -1850,7 +1863,8 @@ def _close(board: _Board, live: list) -> tuple:
             withdraw += [
                 a.id
                 for a in yeses
-                if a.member not in board.free_mates and not board.passing(a.member)
+                if (a.member not in board.free_mates and not board.passing(a.member))
+                or board.blocked_for_door(a.member, ask.target)
             ]
             continue
         how, line = ending
@@ -1868,10 +1882,24 @@ def _form(board: _Board, still: list, can_form: bool) -> tuple:
     form, filled = None, []
     free = board.free
     for ask in still:
+        if (ask.asker, ask.target) in board.wipe_barred_doors or board.blocked_for_door(
+            ask.asker, ask.target
+        ):
+            continue
         door = board.doors[ask.target]
         holders = _fragment_holders(board, door)
         faction = board.factions.get(ask.guild, "")
-        seated = seat(ask, board.current(ask), free, door, faction, holders)
+        eligible = (
+            {
+                n: m
+                for n, m in free.items()
+                if (n, ask.target) not in board.wipe_barred_doors
+                and not board.blocked_for_door(n, ask.target)
+            }
+            if board.wipe_barred_doors or board.class_quest_doors
+            else free
+        )
+        seated = seat(ask, board.current(ask), eligible, door, faction, holders)
         if seated is None:
             continue
         if not can_form or form is not None:
@@ -1962,7 +1990,14 @@ def _candidates(board: _Board, ask: Ask, open_seats: list, spoken: set) -> list:
     )
     options = []
     for name, mate in board.free_mates.items():
-        if mate.member.guild != ask.guild or name in spoken or name in before:
+        if (
+            mate.member.guild != ask.guild
+            or name in spoken
+            or name in before
+            or board.blocked_for_door(name, door.keyword)
+        ):
+            continue
+        if (name, ask.target) in board.wipe_barred_doors:
             continue
         stance, value, need = stance_of(
             mate, door, asker_level, faction, board.needs.get(name, [])
@@ -2050,6 +2085,55 @@ def _with_opener_pick(board: _Board, ask: Ask, options: list, picks: list) -> li
         if role == DPS and name not in holders:
             return picks[:i] + [opener] + picks[i + 1 :]
     return picks + [opener]
+
+
+def _could_heal(board: _Board, ask: Ask, releasable) -> set:
+    """The members of `releasable` who would answer `ask` as its healer if they
+    were free: of its guild, fit for its door, and not asked before."""
+    door = board.doors[ask.target]
+    faction = board.factions.get(ask.guild, "")
+    asker_level = board.free_mates[ask.asker].member.level
+    before = {a.member for a in board.by_ask.get(ask.id, [])}
+    out = set()
+    for mate in board.all_mates:
+        name = mate.name
+        if (
+            name not in releasable
+            or name in before
+            or mate.member.guild != ask.guild
+            or (name, ask.target) in board.wipe_barred_doors
+            or board.blocked_for_door(name, door.keyword)
+            or not can_take(mate.member, HEALER, door)
+        ):
+            continue
+        stance, value, _need = stance_of(
+            mate, door, asker_level, faction, board.needs.get(name, [])
+        )
+        if stance and worth(mate, door, value, board.entrances) > 0:
+            out.add(name)
+    return out
+
+
+def _healers_short(board: _Board, still: list, replies: list, releasable) -> dict:
+    """guild -> (count, names): the live asks no healer has answered, this
+    pass's answers counted, and the healers in a waiting battleground queue
+    (`releasable`) who could answer one. An ask none of them fits counts for
+    nothing: nobody leaves a queue for a door it cannot heal."""
+    answered = {r.ask_id for r in replies if r.role == HEALER}
+    counts: collections.Counter = collections.Counter()
+    names: dict = {}
+    for ask in still:
+        if (
+            ask.id in answered
+            or ask.asker not in board.free_mates
+            or HEALER not in _open_seats(ask, board.current(ask))
+        ):
+            continue
+        could = _could_heal(board, ask, releasable)
+        if could:
+            counts[ask.guild] += 1
+            names.setdefault(ask.guild, set()).update(could)
+    return {g: (n, frozenset(names[g])) for g, n in counts.items()}
 
 
 def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
@@ -2814,6 +2898,9 @@ def plan_pass(
     releasable_tanks=frozenset(),
     fire_asks_today=None,
     fire_askers_today=frozenset(),
+    wipe_barred_doors=frozenset(),
+    class_quest_doors=None,
+    releasable_healers=frozenset(),
 ) -> Pass:
     """One pass of the social layer.
 
@@ -2836,6 +2923,8 @@ def plan_pass(
               up, an asker asks first for a door dropping one (#893)
     door_runs guildrun.guild_doors: no member asks for a door resting for its
               guild while a party of its level has another (#4457)
+    releasable_healers healers held only by a waiting battleground queue: an
+              ask no healer answers names those who could (Pass.healers_short)
 
     In order: asks that end now close, a full ask forms, the asks still short
     draw yeses, and members with a need ask.
@@ -2853,11 +2942,13 @@ def plan_pass(
         lent,
         recipes,
     )
+    board.class_quest_doors = dict(class_quest_doors or {})
     live = [a for a in asks if a.state in LIVE_ASKS and a.kind == KIND_DUNGEON]
     expire, cancel, withdraw, still = _close(board, live)
     # The bars read the asks as this pass leaves them, not as they were read.
     asks = _as_closed(asks, expire, cancel)
-    board.recent_doors = _recent_doors(asks, now)
+    board.wipe_barred_doors = frozenset(wipe_barred_doors or ())
+    board.recent_doors = _recent_doors(asks, now) | set(board.wipe_barred_doors)
     board.said = guildsaid.lately(answers, now)
     board.gone = set(withdraw)
     board.door_runs = dict(door_runs or {})
@@ -2886,6 +2977,7 @@ def plan_pass(
         replies=tuple(replies),
         form=form,
         notes=notes,
+        healers_short=_healers_short(board, still, replies, releasable_healers),
     )
 
 
@@ -2966,3 +3058,34 @@ def census(mates: list, held: dict) -> str:
             % (guild, len(names), free, "; held: " + detail if detail else "")
         )
     return " | ".join(out) or "no guild member was read"
+
+
+def healer_census(mates: list, held: dict, queued=()) -> str:
+    """Per guild, each member who may heal a group and what holds it. The
+    census counts reasons over the whole guild, so an ask that ended for want
+    of a healer alone was not explained by it."""
+    out = []
+    for guild in sorted({m.member.guild for m in mates}):
+        names = sorted(
+            m.name
+            for m in mates
+            if m.member.guild == guild and role_of(m.member) == HEALER
+        )
+        if names:
+            out.append(
+                "%s: %s"
+                % (
+                    guild,
+                    ", ".join(
+                        "%s %s"
+                        % (
+                            n,
+                            "waits in a battleground queue"
+                            if n in held and n in queued
+                            else held.get(n, "free"),
+                        )
+                        for n in names
+                    ),
+                )
+            )
+    return " | ".join(out)

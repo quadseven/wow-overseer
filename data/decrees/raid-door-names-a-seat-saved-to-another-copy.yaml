@@ -13,13 +13,15 @@
 # Molten Core lineup. Og alone is bound (permanent) to an arranged Molten Core instance; the head and the
 # other three have no Molten Core save, so the raid's copy is a new one and Og's is another copy. A named
 # cast member is taken out of `family:grug`, so Og has its own cast entry, its own seat entry and its own
-# roster step. The quorum is lowered to four seats with no tank or healer floor so the four eligible
-# seats can pass the door in both images (the image without the quorum ignores the keys); the repair floor
+# roster step. The copy is only a lock on Og (`lock: true`): nobody fights in it, so the judge asks for
+# that lock and not for a credited boss. The quorum is lowered to four seats with no tank or healer floor so the four eligible
+# seats can pass the door; the repair floor
 # is zero so no repair walk holds the order.
 #
-# Why the control fails: the control image reads no saves, so it writes neither row, at the ENTER change
-# or ever. The treatment writes both, naming Og. A run that never reaches ENTER is INVALID by the end
-# precondition, never a pass.
+# Why there is no control (`needs`): an image without the fix is older than mod-overseer #1545, and before
+# that a raid formed only when a game client was attached to its leader. No client runs here, so such an
+# image never comes to the door. The treatment writes both rows, naming Og. A run that never reaches ENTER
+# is INVALID by the end precondition, never a pass.
 #
 # The criterion is the issue's live box as written. Its first branch ("an ENTER or refusal row names the
 # mis-saved seats") is the one this decree arranges; the second (every seat counted) needs no mis-saved
@@ -33,6 +35,7 @@ id: raid-door-names-a-seat-saved-to-another-copy
 proves:
   - {repo: quadseven/mod-overseer, issue: 1458, criterion: "Live: an ENTER or refusal row names the mis-saved seats, or the raid enters with all seats counted."}
 fix: {repo: quadseven/mod-overseer, commit: "979846f5aa1269b4ff3d1ed5ca129d1fec66e95e"}
+needs: {repo: quadseven/mod-overseer, commit: "bcf003fe765247750174477df05ce36a5c293211", why: "before it a raid forms only when a game client is attached to its leader, and no client runs here"}
 world:
   class: lean
   image: follow-dev
@@ -53,7 +56,7 @@ cast:
     set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-staging}}
     ceiling: "nothing granted but position and a save to an arranged Molten Core copy"
 arrange:
-  - instance: {map: "Molten Core", as: mc, bind: Og}
+  - instance: {map: "Molten Core", as: mc, bind: Og, lock: true}
   - group: {members: [family:grug, Og], leader: Grug}
   - raid_seats: {family: Grug, keyword: moltencore, seats: [{who: family:grug, role: dps}, {who: Og, role: dps}]}
 act:
@@ -68,13 +71,10 @@ observe:
     role: precondition
     when: start
     online: cast
-  - name: og-alone-is-saved-to-the-arranged-copy
+  - name: og-is-saved-to-the-arranged-copy
     role: precondition
     when: start
-    sql: |
-      SELECT COUNT(*) FROM character_instance ci JOIN instance i ON i.id = ci.instance
-      WHERE ci.guid IN (@cast) AND i.map = 409 AND ci.guid = @Og AND ci.instance = @mc AND ci.permanent = 1
-    expect: {scalar: "= 1"}
+    lock: mc
   - name: no-other-seat-has-a-molten-core-save
     role: precondition
     when: start
@@ -111,12 +111,12 @@ observe:
       WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'enter_refused' AND created_at >= @t0
         AND detail = 'Og is saved to another copy and cannot enter this one'
     expect: {scalar: ">= 1"}
-  # The `_` in the LIKE stands for the module's semicolon: the world guard refuses any ';' in a query.
+  # The row also counts the encounters of the raid's own copy; this trial is about a lock and leaves that out.
   - name: the-enter-row-keeps-og-out-of-the-count
     role: check
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run_event
       WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'enter' AND created_at >= @t0
-        AND detail LIKE 'the raid enters its copy as is, with % of 10 encounters already credited_ kept out of the count: Og'
+        AND detail LIKE 'the raid enters its copy as is, with % kept out of the count: Og'
     expect: {scalar: ">= 1"}

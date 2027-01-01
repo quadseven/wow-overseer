@@ -11,7 +11,8 @@ Three verdicts, never two:
 The judge writes `overseer_command` rows for ordinary acts, named cast members'
 operator guards for `travel_guard`, at most one tagged Molten Core order in the
 world's campaign queue for `raid_order`, and one ConfigMap named
-`eph-result-<run-id>` in its own namespace. Database access goes through the
+`eph-result-<run-id>` in its own namespace. For a cast member with `off_roster`
+it deletes the login row and hold the seed wrote, and nothing else. Database access goes through the
 seed guard (loopback MySQL, ephemeral namespace, one marker row). The guard
 locks that row before reading the campaign queue and holds the lock through
 the write's commit or rollback. Every observation is re-checked as a single
@@ -32,7 +33,7 @@ import urllib.error
 import urllib.request
 from typing import ClassVar
 
-from . import acts, batchstore, dbschema, gamedata, guard, lint
+from . import acts, batchstore, dbschema, gamedata, guard, lint, raidrecord, worldlog
 from . import anchors as anchors_mod
 from .miniyaml import YamlError, loads
 from .seedrun import LIVE_SCHEMA_SQL, inputs_from_env
@@ -41,14 +42,14 @@ from .sqlgen import SeedError
 PASS, FAIL, INVALID = "PASS", "FAIL", "INVALID"
 POLL_SECONDS = 10
 CREDIT_DB, CREDIT_TABLE = "acore_characters", "log_encounter"
-_MASK_BOSSES = frozenset(
-    boss
-    for boss, (map_name, _) in gamedata.INSTANCE_ENCOUNTERS.items()
-    if map_name in gamedata.ENCOUNTER_MASK_MAPS
-)
 _DATA_SAVE_SQL = "SELECT data FROM instance WHERE id = @instance_id AND map = @map_id"
 _MASK_SAVE_SQL = (
     "SELECT completedEncounters FROM instance WHERE id = @instance_id AND map = @map_id"
+)
+_LOCK_SQL = (
+    "SELECT ci.guid FROM character_instance ci JOIN instance i ON i.id = ci.instance "
+    "WHERE ci.guid IN (@cast) AND ci.instance = @instance_id AND ci.permanent = 1 "
+    "AND i.map = @map_id"
 )
 QUERY_TIMEOUT_SECONDS = 30
 # The world's port opens before the family has logged in (measured: one to two
@@ -67,6 +68,12 @@ WRITE_RETRY_SECONDS = 300
 WRITE_BACKOFF_START = 2
 WRITE_BACKOFF_CAP = 30
 HTTP_TIMEOUT_SECONDS = 15
+# The module reads its roster every 5 seconds and goes by its last read until then
+# (ROSTER_POLL_MS); a slow world overshoots, so the first act waits several passes.
+ROSTER_PASS_SECONDS = 30
+STAYED_ONLINE = "off-roster-cast-stayed-online"
+CAST_AT_START = "cast-in-the-world-at-start"
+_CAST_ONLINE_SQL = "SELECT guid FROM characters WHERE guid IN (@cast) AND online = 1"
 SA_DIR = pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
 
@@ -124,6 +131,9 @@ class GuardedWorldDb:
 
     def write_quest_aim(self, target, quest):
         return self._g.write_quest_aim(target, quest)
+
+    def release_login(self, name):
+        return self._g.release_login(name)
 
 
 # -- expectations and rendering --------------------------------------------------
@@ -285,7 +295,7 @@ def _run_bound_problems(bare, maps, alias=None, sole=True):
 def _encounter_done(rows, boss):
     """Read the selected encounter slots from the pinned core's instance save."""
     map_name, slots = gamedata.INSTANCE_ENCOUNTERS[boss]
-    if map_name in gamedata.ENCOUNTER_MASK_MAPS:
+    if boss in gamedata.ENCOUNTER_MASK_BOSSES:
         return _encounter_mask_done(rows, map_name)
     if len(rows) != 1 or len(rows[0]) != 1 or not isinstance(rows[0][0], str):
         raise JudgeError(f"expected one {map_name} instance save")
@@ -345,6 +355,8 @@ class Judge:
     ):
         self.start_wait = start_wait
         self.start_waited = 0
+        self.start_absent = []
+        self._cast_look = {}
         self.t0 = None
         self.decree = decree
         self.world = world
@@ -396,6 +408,7 @@ class Judge:
             "t0": t0,
             "elapsed_s": int(elapsed),
             "start_wait_s": int(self.start_waited),
+            "start_absent": self.start_absent,
             "assertions": records,
             "acts": self.act_rows,
         }
@@ -423,15 +436,50 @@ class Judge:
                     return [
                         f"precondition {name}: {self._phrase(rec)} reading starting instance state"
                     ]
+        off_roster = self._off_roster()
+        if off_roster:
+            for name in off_roster:
+                try:
+                    self.world.release_login(name)
+                except guard.GuardError as exc:
+                    raise JudgeError(f"taking {name} off the roster: {exc}") from exc
+            self.sleep(ROSTER_PASS_SECONDS)
+            started = self.clock()
         self._window(steps, duration, started)
         for name, o in self.observes.items():
             if o.get("when") == "end" or "log" in o:
                 self._observe(name, started)
+        if off_roster:
+            self._observe_stayed_online()
         return self._invalid_reasons()
 
-    def _await_start(self, started):
-        """Poll the `start` preconditions until they hold, for at most `start_wait`.
+    def _off_roster(self):
+        """The cast members the decree wants off the roster, as a live quester is."""
+        off = {
+            i
+            for i, entry in enumerate(self.decree.get("cast") or [])
+            if entry.get("off_roster") is True
+        }
+        members = self.handoff.get("members") or []
+        return [m["name"] for m in members if m.get("cast_index") in off]
 
+    def _observe_stayed_online(self):
+        """Off the roster nothing logs a character in again, so a run in which one
+        left the world says nothing about the fix: INVALID, never a FAIL."""
+        self.rendered[STAYED_ONLINE] = render_sql(
+            _CAST_ONLINE_SQL, self.handoff["variables"]
+        )
+        rec = self._evaluate_cast_online(STAYED_ONLINE, {"role": "precondition"})
+        self.records[STAYED_ONLINE] = {**rec, "when": "end", "samples": 1}
+
+    def _await_start(self, started):
+        """Poll until the cast is in the world and the `start` preconditions hold,
+        for at most `start_wait`.
+
+        The cast is waited for whether or not the decree asks: the module refuses
+        an order to a character who is not in the world and never asks again, so
+        an order seconds too early leaves a whole run without its job. When a
+        member never comes the run ends INVALID with the name.
         Nothing is recorded and no order is given while waiting: a look that
         fails (violated, timed out, errored) is simply "not yet". When the wait
         ends, held or not, the normal single start sampling follows and decides:
@@ -443,22 +491,39 @@ class Judge:
             for n, o in self.observes.items()
             if o.get("when") == "start" and o.get("role") == "precondition"
         ]
-        if names and self.start_wait > 0:
+        cast = bool(self.handoff.get("members"))
+        if (names or cast) and self.start_wait > 0:
             waiting_from = self.clock()
             while True:
-                if all(self._evaluate(n)["status"] == "held" for n in names):
+                self.start_absent = self._absent_cast() if cast else []
+                if not self.start_absent and all(
+                    self._evaluate(n)["status"] == "held" for n in names
+                ):
                     break
                 waited = self.clock() - waiting_from
                 if waited >= self.start_wait:
                     break
                 self.sleep(min(self.poll, self.start_wait - waited))
             self.start_waited = self.clock() - waiting_from
+            asked = any("online" in o for o in self.observes.values())
+            if self.start_absent and not asked:
+                self.records[CAST_AT_START] = {**self._cast_look, "samples": 1}
             started = self.clock()
             self.t0 = self.world.db_now()
             self.rendered = self._render(
                 self.observes, {**self.handoff["variables"], "t0": self.t0}
             )
         return started
+
+    def _absent_cast(self):
+        """The cast members not in the world now; all of them when the look fails."""
+        self.rendered[CAST_AT_START] = render_sql(
+            _CAST_ONLINE_SQL, self.handoff["variables"]
+        )
+        rec = self._evaluate_cast_online(CAST_AT_START, {"role": "precondition"})
+        self._cast_look = rec
+        everybody = [m["name"] for m in self.handoff["members"]]
+        return rec.get("missing_members", everybody)
 
     @staticmethod
     def _unheld_precondition(r):
@@ -484,10 +549,7 @@ class Judge:
             if "sql" in o:
                 sql = render_sql(o["sql"], variables)
             elif o.get("online") == "cast":
-                sql = render_sql(
-                    "SELECT guid FROM characters WHERE guid IN (@cast) AND online = 1",
-                    variables,
-                )
+                sql = render_sql(_CAST_ONLINE_SQL, variables)
             elif "encounter" in o:
                 source = lint.encounter_instance(self.decree, o)
                 if source is None:
@@ -502,13 +564,15 @@ class Judge:
                     )
                 sql = render_sql(
                     _MASK_SAVE_SQL
-                    if o["encounter"]["boss"] in _MASK_BOSSES
+                    if o["encounter"]["boss"] in gamedata.ENCOUNTER_MASK_BOSSES
                     else _DATA_SAVE_SQL,
                     {
                         "instance_id": instance_id,
                         "map_id": map_id,
                     },
                 )
+            elif "lock" in o:
+                sql = self._render_lock(name, o, variables)
             else:
                 continue
             problems = dbschema.check_select(sql, self.schema)
@@ -516,6 +580,40 @@ class Judge:
                 raise JudgeError(f"observation {name}: " + "; ".join(problems))
             rendered[name] = sql
         return rendered
+
+    def _bound_guids(self, observation):
+        """The guids of the cast members the observed lock is bound to."""
+        found = lint.lock_instance(self.decree, observation)
+        if found is None:
+            return set()
+        members = self.handoff.get("members") or []
+        return {int(m["guid"]) for m in members if m.get("who") == found[2]}
+
+    def _render_lock(self, name, observation, variables):
+        found = lint.lock_instance(self.decree, observation)
+        guids = self._bound_guids(observation)
+        if not guids:
+            raise JudgeError(f"observation {name}: needs a cast-bound lock")
+        alias, map_id, _ = found
+        instance_id = variables.get(alias)
+        if type(instance_id) is not int or instance_id <= 0:
+            raise JudgeError(
+                f"observation {name}: needs a positive instance ID for the lock {alias}"
+            )
+        return render_sql(
+            _LOCK_SQL,
+            {
+                "cast": ", ".join(map(str, sorted(guids))),
+                "instance_id": instance_id,
+                "map_id": map_id,
+            },
+        )
+
+    def _lock_holds(self, observation, rows):
+        """Held only when exactly the bound members hold this very lock."""
+        want = self._bound_guids(observation)
+        have = {int(row[0]) for row in rows}
+        return have == want, f"saved={len(have & want)}/{len(want)}"
 
     def _window(self, steps, duration, started):
         """The measured window: fire due acts, sample continuous observations."""
@@ -601,6 +699,8 @@ class Judge:
         ]
         if not instances:
             return []
+        if any("lock" in instance for instance in instances):
+            return self._lock_reasons()
         maps = {
             gamedata.INSTANCE_MAPS[instance["map"]]
             for instance in instances
@@ -634,6 +734,16 @@ class Judge:
                 "run-scoped log_encounter precondition must hold"
             )
         ]
+
+    def _lock_reasons(self):
+        """A trial about a lock owes the lock where another owes a boss.
+
+        Every arranged instance is a lock, its own start precondition held, and
+        no condition speaks of a fight. A lock that did not hold is reported by
+        its own precondition.
+        """
+        problems = lint.lock_problems(self.decree)
+        return [f"no lock evidence: {'; '.join(problems)}"] if problems else []
 
     def _credit_shape_problems(self, obs, maps, rendered):
         """Why this observation could hold without a credit earned in this run."""
@@ -843,16 +953,19 @@ class Judge:
         rec["when"] = o["when"]
         rec["sql"] = self.rendered[name]
         encounter = o.get("encounter")
-        rec["expect"] = (
-            {"encounter": f"{encounter['boss']} DONE"} if encounter else o["expect"]
-        )
+        lock = "lock" in o
+        if encounter:
+            rec["expect"] = {"encounter": f"{encounter['boss']} DONE"}
+        else:
+            rec["expect"] = {"lock": o["lock"]} if lock else o["expect"]
         try:
             rows = self.world.select(rec["sql"])
-            held, observed = (
-                _encounter_done(rows, encounter["boss"])
-                if encounter
-                else expectation_holds(o["expect"], rows)
-            )
+            if encounter:
+                held, observed = _encounter_done(rows, encounter["boss"])
+            elif lock:
+                held, observed = self._lock_holds(o, rows)
+            else:
+                held, observed = expectation_holds(o["expect"], rows)
             rec["status"] = "held" if held else "violated"
             rec["observed"] = observed
             rec["sample"] = _sample(rows)
@@ -943,7 +1056,7 @@ def result_configmap(result, namespace):
 
 
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
-_NAME = re.compile(r"^eph-result-[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
+_NAME = re.compile(r"^eph-(?:result|raid)-[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
 
 
 def urllib_http(ca_path=None):
@@ -964,7 +1077,7 @@ def urllib_http(ca_path=None):
 
 
 class ConfigMapStore:
-    """Creates the result ConfigMap, and nothing else, in the world's own namespace."""
+    """Creates the run's result, log and raid ConfigMaps, and nothing else, in the world's own namespace."""
 
     def __init__(
         self,
@@ -1020,7 +1133,8 @@ class ConfigMapStore:
         meta = cm.get("metadata", {})
         if cm.get("kind") != "ConfigMap" or not _NAME.match(str(meta.get("name", ""))):
             raise JudgeError(
-                "the judge writes a ConfigMap named eph-result-<run-id> only"
+                "the judge writes a ConfigMap named eph-result-<run-id> "
+                "or eph-raid-<run-id> only"
             )
         if meta.get("namespace") != self.namespace:
             raise JudgeError("the judge writes into its own namespace only")
@@ -1138,29 +1252,60 @@ def run(
         out(f"INVALID: {'; '.join(result['reasons'])}")
         out(encode_result(result))
         return 2
+    raids = []
     try:
         raw = pathlib.Path(decree_path).read_bytes()
     except OSError as exc:
         result = _invalid("", env, "", f"decree unreadable: {exc}")
     else:
         sha = hashlib.sha256(raw).hexdigest()
+        anchors_path = anchors_path or anchors_mod.path_for(decree_path)
         result = _judge(
-            raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path
-        )
+            raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path,
+            on_raid=raids.append,
+        )  # fmt: skip
     out(
         f"{result['verdict']}: {result['decree'] or decree_path} "
         + "; ".join(result["reasons"])
     )
+    cm = result_configmap(result, ns)
     try:
-        store.write(result_configmap(result, ns))
+        store.write(cm)
     except JudgeError as exc:
         out(f"harness error: result not written: {exc}")
         out(encode_result(result))
         return 2
+    for raid in filter(None, raids):
+        try:
+            store.write(raidrecord.configmap(raid, ns))
+        except JudgeError as exc:
+            out(f"raid record not kept: {exc}")
+    if result["verdict"] != PASS:
+        paths = {worldlog.SERVER: log_path, worldlog.BRIDGE: bridge_log_path}
+        logs = worldlog.configmap(cm, result["run_id"], paths, out)
+        try:
+            if logs:
+                store.write(logs)
+        except JudgeError as exc:
+            out(f"log not kept: {exc}")
     return 0
 
 
-def _judge(raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path=None):
+def _raid_of(world, result):
+    """The raid record of this run (#5041), or None. It never moves a verdict."""
+    if not result["t0"]:
+        return None
+    try:
+        return raidrecord.read(world, result["run_id"], result["t0"], result["decree"])
+    except Exception as exc:  # noqa: BLE001 - a page's record is not a verdict
+        print(f"raid record not made: {exc!r}")
+        return None
+
+
+def _judge(
+    raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_path=None,
+    on_raid=None,
+):  # fmt: skip
     try:
         decree = loads(raw.decode("utf-8"))
         anchors_doc = loads(
@@ -1203,13 +1348,17 @@ def _judge(raw, sha, env, connect, log_path, clock, anchors_path, bridge_log_pat
         live = dbschema.Schema.from_rows(g.query(LIVE_SCHEMA_SQL))
         g.use_schema(live)
         g.set_query_timeout(QUERY_TIMEOUT_SECONDS)
-        return Judge(
-            decree, GuardedWorldDb(g, live), handoff,
+        world = GuardedWorldDb(g, live)
+        result = Judge(
+            decree, world, handoff,
             log_text=log_reader(decree, log_path, bridge_log_path),
             clock=clock.monotonic, sleep=clock.sleep,
             run_id=env.get("EPH_RUN_ID", ""), sha=sha, arm=env.get("EPH_ARM", ""),
             schema=live, start_wait=start_wait_from_env(env),
         ).run()  # fmt: skip
+        if on_raid:
+            on_raid(_raid_of(world, result))
+        return result
     except Exception as exc:  # noqa: BLE001 - a broken world is INVALID, never a verdict on the fix
         return _invalid(decree_id, env, sha, f"the world could not be judged: {exc!r}")
     finally:

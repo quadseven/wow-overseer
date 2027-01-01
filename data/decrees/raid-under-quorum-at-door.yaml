@@ -5,6 +5,7 @@ id: raid-under-quorum-at-door
 proves:
   - {repo: quadseven/mod-overseer, issue: 1457, criterion: "a five-seat Molten Core order ends for want of quorum at the door and emits no ENTER event"}
 fix: {repo: quadseven/mod-overseer, commit: "9d25f1d0a8bcf1bb96984d37273ac3bcff0d6d80"}
+needs: {repo: quadseven/mod-overseer, commit: "bcf003fe765247750174477df05ce36a5c293211", why: "before it a raid forms only when a game client is attached to its leader, and no client runs here"}
 world:
   class: lean
   image: follow-dev
