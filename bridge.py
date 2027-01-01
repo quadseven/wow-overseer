@@ -27264,7 +27264,7 @@ class Bridge(discord.Client):
             self._quester_judged[m.name] = questers.judged_stalls(
                 judged, retry_stalls, plan.broken, held, m.quest_log)
             # Leftovers are destroyed first: no walk, and a slot back at once.
-            # A healer's drink goes ahead of both: its group waits for it.
+            # A drink goes ahead of both: without one it cannot rest between fights.
             sale = drinks.get(m.name)
             if sale is None and m.name in full:
                 sale = await asyncio.to_thread(
@@ -62972,16 +62972,16 @@ def _fetch_quester_rations(names: list) -> tuple:
 
 
 async def _quester_drink_steps(members, busy, cap) -> dict:
-    """name -> the step that buys a drink, for the healers among the questers
-    that carry none (questers.drink_step). A failed read buys nothing and never
+    """name -> the step that buys a drink, for the questers of a class that
+    drinks that are short of it (questers.drink_step). A failed read buys nothing and never
     stops the questers' pass."""
-    healers = [m for m in members if m.name not in busy and questers.may_buy_drink(m)]
-    if not healers:
+    buyers = [m for m in members if m.name not in busy and questers.may_buy_drink(m)]
+    if not buyers:
         return {}
     try:
         rations, recent = await asyncio.to_thread(
-            _fetch_quester_rations, [m.name for m in healers])
-        dry = [m for m in healers if rations.get(m.name, (0, 1))[1] <= 0]
+            _fetch_quester_rations, [m.name for m in buyers])
+        dry = [m for m in buyers if questers.short_of_drink(rations.get(m.name))]
         out = {}
         for m in dry:
             offer = await asyncio.to_thread(
@@ -62993,7 +62993,7 @@ async def _quester_drink_steps(members, busy, cap) -> dict:
                 log.info("questers: %s", why)
         return out
     except pymysql.err.MySQLError:
-        log.exception("questers: the healers' drink could not be judged; none is "
+        log.exception("questers: the questers' drink could not be judged; none is "
                       "bought this pass")
         return {}
 
