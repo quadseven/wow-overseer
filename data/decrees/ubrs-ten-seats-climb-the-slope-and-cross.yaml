@@ -6,6 +6,7 @@
 #
 # They start at the spawn of a sentry at the slope's foot. Nobody starts inside: no copy of the Spire is
 # arranged. Every seat is level 60 in the template, so nothing is granted. What happens inside is not judged.
+# Every seat also starts with free backpack room, so the raid bag step does not send a seat to a vendor.
 # Forecast, so that it can be wrong. Control: ENTER is reached and nobody crosses. Treatment: all ten cross. Read
 # the first two minutes of ENTER in the kept log on both sides.
 # A raid that never reaches ENTER fails here, for the slope is part of what is asked.
@@ -41,19 +42,19 @@ cast:
     set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
     ceiling: "nothing granted but position"
   - who: Fancyhair
-    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
     ceiling: "nothing granted but position"
   - who: Groovymon
-    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
     ceiling: "nothing granted but position"
   - who: Bigzug
-    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
     ceiling: "nothing granted but position"
   - who: Coom
-    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
     ceiling: "nothing granted but position"
   - who: Gnarlytusk
-    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
     ceiling: "nothing granted but position"
 arrange:
   - group: {members: [Jug, Jrog, Oj, Ujja, Jork, Fancyhair, Groovymon, Bigzug, Coom, Gnarlytusk], leader: Jug}
