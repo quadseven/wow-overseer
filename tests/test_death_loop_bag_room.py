@@ -23,7 +23,10 @@ town.
 
 import unittest
 
+import bag_upgrade
+import guildbags
 import guildjobs
+from test_guildbags_wear import row
 from test_guildjobs_death_loop_resume import (
     CAP,
     at_home,
@@ -124,6 +127,88 @@ class TotemsWhereNoWayOutIsLeft(unittest.TestCase):
     def test_one_trip_per_rest(self):
         tried = guildjobs.Recent(NAME, guildjobs.SEAT_BANK_ACTION, 5, "error")
         self.assertIsNone(self.found((*self.SPENT, tried))[0])
+
+
+class RoomBeforeTheTotemsWhereNoWayOutIsLeft(unittest.TestCase):
+    """The totem trip takes them out into free slots. A held member with full bags
+    had none and was never offered its bag loop, nor the bags in its own pack."""
+
+    SPENT = TotemsWhereNoWayOutIsLeft.SPENT
+    SALE = guildjobs.Carried(guid=31, entry=1031, name="tusk", quality=0, sell_price=9)
+
+    def found(self, recent=(), spares=(10, 8), **over):
+        """The pass's step for a member whose `spares` lie empty in its pack."""
+        facts = dict(
+            rewarded=frozenset(), free_slots=0, bag_slots=16, banker=BANKER, level=60,
+            banked_tools=(4,), plan_sales=(self.SALE,), carried=(self.SALE,),
+        )  # fmt: skip
+        m = member(NAME, **{**facts, **over})
+        rows = [
+            row(NAME, 50 + n, size, 0, 24 + n, 100 + size)
+            for n, size in enumerate(spares)
+        ]
+        (held,) = bag_upgrade.members_from_rows(
+            rows, [NAME], backpack_used={NAME: 16 - m.free_slots}
+        )
+        recent = (*self.SPENT, *recent)
+        return guildjobs.death_loop_first(
+            m, loop_of(), world(), recent, CAP, bag=guildbags.wear(m, held, recent)
+        )
+
+    @staticmethod
+    def done(action, status="applied"):
+        return guildjobs.Recent(NAME, action, 5, status)
+
+    def test_the_bag_then_the_sale_then_the_totems_one_a_pass(self):
+        step = self.found()[0]
+        self.assertEqual(guildjobs.BAG_ACTION, step.action)
+        self.assertEqual(["e Hitem:110:0"], [r.command for r in step.rows])
+        self.assertIsNone(step.walk)
+        # The other bag waits for the bag step's rest, and the sale goes on.
+        worn = self.done(guildjobs.BAG_ACTION)
+        step = self.found((worn,), spares=(8,))[0]
+        self.assertEqual(guildjobs.SEAT_SELL_ACTION, step.action)
+        sold = self.done(guildjobs.SEAT_SELL_ACTION, "delivered")
+        step = self.found((worn, sold), spares=(8,), free_slots=3)[0]
+        self.assertEqual(["withdraw guid:4"], [r.command for r in step.rows])
+
+    def test_with_room_made_by_the_bags_the_totems_come_next(self):
+        worn = self.done(guildjobs.BAG_ACTION)
+        step = self.found((worn,), spares=(), free_slots=20)[0]
+        self.assertEqual(["withdraw guid:4"], [r.command for r in step.rows])
+
+    def test_a_deposit_makes_room_only_where_the_totems_have_none(self):
+        facts = dict(spares=(), plan_sales=(), carried=(), plan_bank=(carried(7),))
+        step = self.found(**facts)[0]
+        self.assertEqual(["deposit guid:7"], [r.command for r in step.rows])
+        step = self.found(free_slots=2, **facts)[0]
+        self.assertEqual(["withdraw guid:4"], [r.command for r in step.rows])
+
+    def test_a_seat_called_to_its_raid_is_left_alone(self):
+        self.assertIsNone(self.found(raid_called=True)[0])
+
+    def test_a_bag_still_to_be_bought_is_not_asked_here(self):
+        walk = guildjobs.guildcorps.Row("job", "walk-to-vendor item:4497", "", "x")
+        buy = guildjobs.guildcorps.Step(
+            NAME, guildjobs.BAG_ACTION, 4497, "buys", walk=walk
+        )
+        m = member(NAME, rewarded=frozenset(), free_slots=8, level=60)
+        found = guildjobs.death_loop_first(
+            m, loop_of(), world(), self.SPENT, CAP, bag=guildbags.Recovery(buy)
+        )
+        self.assertIsNone(found[0])
+
+    def test_the_whole_plan_hands_the_bag_to_the_held_member(self):
+        row_ = guildjobs.guildcorps.Row("bot", "e Hitem:110:0", "", "x")
+        wear = guildjobs.guildcorps.Step(
+            NAME, guildjobs.BAG_ACTION, 110, "puts it on", rows=(row_,)
+        )
+        m = member(NAME, rewarded=frozenset(), free_slots=0, bag_slots=16, level=60)
+        result = guildjobs.plan(
+            [m], recent=self.SPENT, leveling=world(), cap=CAP,
+            loops={NAME: loop_of()}, bags={NAME: guildbags.Recovery(wear)},
+        )  # fmt: skip
+        self.assertEqual([wear], list(result.steps))
 
 
 if __name__ == "__main__":

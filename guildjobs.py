@@ -10266,6 +10266,7 @@ def _loop_first(
     mates,
     looping,
     avoided_zones,
+    bag=None,
 ):
     """A death loop's way out first (death_loop_first), then the prevention
     intervention for a member at risk of one (death_risk_first, #2591), or
@@ -10283,6 +10284,7 @@ def _loop_first(
         mates=mates,
         looping=looping,
         avoided_zones=avoided_zones,
+        bag=bag,
     )
     if found is not None:
         return found
@@ -10300,6 +10302,7 @@ def _loop_first(
             mates=mates,
             looping=looping,
             avoided_zones=avoided_zones,
+            bag=bag,
         )
     return None
 
@@ -10447,6 +10450,7 @@ def _member_step(
         mates,
         looping,
         avoided_zones,
+        bag=bag,
     )
     if found is not None:
         return found
@@ -11751,6 +11755,7 @@ def death_risk_first(
     looping=(),
     *,
     avoided_zones=(),
+    bag=None,
 ):
     """(the member's step as _member_step returns it), or None: the
     prevention intervention for a member at risk of a death loop (#2591),
@@ -11777,6 +11782,7 @@ def death_risk_first(
         mates=mates,
         looping=looping,
         avoided_zones=avoided_zones,
+        bag=bag,
     )
     if found is None:
         return None
@@ -11794,6 +11800,24 @@ def _goes_by_class_quest(m, note, recent) -> bool:
     return held and not class_yield(m, recent)
 
 
+def _room_on_held_ground(m, bag, kept, recent, cap):
+    """Bag room for a member held on death ground with no way out, or None: a
+    bag it carries is put on, which asks no walk, else its bag loop.
+
+    Held there it was offered food and the trip for its totems only. With full
+    bags that trip has no slot to take them out into, so it kept dying without
+    them while empty bags lay in its pack. A bag still to be bought is left to
+    the ordinary rung, and a seat called to its raid is left alone."""
+    if m.raid_called or _walk_in_flight(m.name, recent):
+        return None
+    step = bag.step if bag is not None else None
+    if step is not None and not step.walk and step.rows[0].kind == "bot":
+        worn = _bag_first(m, bag, recent, None)
+        if worn is not None:
+            return worn
+    return seat_loop_first(m, kept, recent, cap)
+
+
 def death_loop_first(
     m,
     loop,
@@ -11808,6 +11832,7 @@ def death_loop_first(
     looping=(),
     *,
     avoided_zones=(),
+    bag=None,
 ):
     """(the member's step as _member_step returns it), or None: the way out of
     the ground a member keeps dying in, ahead of every quest.
@@ -11918,7 +11943,11 @@ def death_loop_first(
     # NO WAY OUT, BUT ITS TOTEMS LIE IN ITS BANK (#3844): a shaman without them
     # casts nothing in any fight, so it dies here until it has them, and the walk
     # to a banker leads it to a town.
-    step = tools_before_quest(m, recent, cap)
+    # The trip needs a free slot, so room is made first (_room_on_held_ground). Only
+    # a deposit waits for it: both go to the banker, and one visit rests the other.
+    step = _room_on_held_ground(m, bag, kept, recent, cap)
+    if step is None or step.action == SEAT_BANK_ACTION:
+        step = tools_before_quest(m, recent, cap) or step
     if step is not None:
         return step, step.said, note, ""
     line = _death_loop_no_escape_line(
