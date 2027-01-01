@@ -26,8 +26,8 @@ walks and a crossing included, and the family's queue waits for it.
   bound   work_minutes() from the head's landing, WALL_MINUTES from the start: a slow
           ship ends no trip a step before its hand-in, and a road that fails cannot
           eat the family's day. HOME_MINUTES of the wall are kept for the way home.
-          One trip that handed a quest in for a head in KEPT_SECONDS, TRIPS_PER_DAY
-          starts a day.
+          One trip that handed a quest in for a head in KEPT_SECONDS, or
+          FRUITLESS_TRIPS that landed and handed in none; TRIPS_PER_DAY starts a day.
   before  a head that is due goes before the planner's next dungeon: the queue starts
           none, and no town errand begins when the errand alone would keep it. One
           clock for both, a memo row of KIND_HELD a family: past RESERVE_MINUTES from
@@ -68,6 +68,9 @@ HEARTH_AGAIN_SECONDS = 240.0
 TRIPS_PER_DAY = 2
 DAY_SECONDS = 86400.0
 KEPT_SECONDS = 7 * DAY_SECONDS
+# The landed trips with nothing handed in that KEPT_SECONDS allow a head: each one
+# keeps its family from its runs for up to WALL_MINUTES.
+FRUITLESS_TRIPS = 3
 RESERVE_MINUTES = 90
 # How long one judgement of who is due stands: a pass that stopped holds nobody.
 DUE_SECONDS = 1800.0
@@ -236,8 +239,13 @@ def _count_refusal(head: Head, trips, now: float) -> str:
     if under_way is not None:
         return "%s of its family is on a trip" % under_way.name
     own = [t for t in trips or () if t.name == head.name]
-    if any(t.gained and now - t.began < KEPT_SECONDS for t in own):
+    week = [t for t in own if now - t.began < KEPT_SECONDS]
+    if any(t.gained for t in week):
         return "made its trip, which is read before the next"
+    if sum(1 for t in week if t.landed) >= FRUITLESS_TRIPS:
+        return "landed on %d trips in 7 days and handed in nothing: it rests" % (
+            FRUITLESS_TRIPS
+        )
     made = sum(1 for t in own if now - t.began < DAY_SECONDS)
     if made >= TRIPS_PER_DAY:
         return "started %d trips in 24 hours, the most a day" % made

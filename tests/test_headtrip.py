@@ -68,6 +68,22 @@ class Start(unittest.TestCase):
         self.assertEqual(self.why(head(), [one]), "")
         self.assertIn("the most a day", self.why(head(), [one, two]))
 
+    def test_the_third_landed_trip_that_handed_in_nothing_is_the_last_of_the_week(self):
+        def landed(days, **over):
+            began = {"ago": days * 24 * 60, "landed": NOW - days * 86400 + 60}
+            return trip(**{**began, "ended": NOW, **over})
+
+        week = [landed(1), landed(3), landed(6)]
+        self.assertIn("on 3 trips in 7 days", self.why(head(), week))
+        self.assertIsNone(ht.due([head()], week, NOW, free=("Zug",)).get("Zug"))
+        for name, other in (
+            ("the first is seven days old", landed(7)),
+            ("one never landed", landed(6, landed=0.0)),
+            ("one was another head's", landed(6, name="Grug", family="Grug")),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.why(head(), [*week[:2], other]), "")
+
     def test_a_trip_that_never_landed_is_tried_twice_a_day(self):
         two = [trip(ago=300, ended=NOW), trip(ago=600, ended=NOW)]
         self.assertIn("the most a day", self.why(head(), two))
