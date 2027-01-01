@@ -181,6 +181,7 @@ class Walk:
     retryable_refusal: bool = False
     nearer: float = 0.0  # the yards it brought the seat nearer the stone
     ended: float = 0.0  # seconds since its row last changed
+    stays: bool = False  # it holds the seat at the stone on arrival
 
     @property
     def came_nearer(self) -> bool:
@@ -251,6 +252,29 @@ def walk_command(stone) -> str:
 def release_command(stone) -> str:
     """The same walk without a stay: arriving at once lets the seat go."""
     return stone.command
+
+
+def stays(command, status, since: float) -> bool:
+    """Whether a walk row holds its seat at the stone, or will on arrival. The
+    row that lets it go (release_command) carries no stay."""
+    if " stay:" not in str(command or ""):
+        return False
+    return status in ("pending", "claimed", "verifying") or (
+        status == "applied" and since < STAY_SECONDS
+    )
+
+
+def held(seats, stone, walks) -> frozenset:
+    """The seats a walk holds at the stone, or is still bringing there to be
+    held, by the rows alone: a new process of the bridge remembers nobody."""
+    found = set()
+    for seat in seats:
+        walk = walks.get(seat.name)
+        if walk is None or not walk.stays:
+            continue
+        if walk.open or yards(seat, stone) <= AT_STONE_YARDS:
+            found.add(seat.name)
+    return frozenset(found)
 
 
 def is_stone_walk(command) -> bool:
