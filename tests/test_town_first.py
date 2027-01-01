@@ -22,8 +22,10 @@ Pinned here, running bridge._drive_dungeon for real against fakes:
 
 import ast
 import contextlib
+import copy
 import pathlib
 import unittest
+from unittest import mock
 
 import bag_pressure
 import jobs
@@ -31,6 +33,13 @@ import jobs
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
 )
+# Parse the bridge once; _function selects from this cached list instead of
+# re-parsing the full source for every extracted function.
+_BRIDGE_FUNCTIONS = [
+    node
+    for node in ast.walk(ast.parse(BRIDGE))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+]
 
 NAMES = ["Grug", "Bork", "Og", "Grog", "Ugga"]
 ZF = "dungeon:zulfarrak"
@@ -39,11 +48,11 @@ MEASURED = {"Grug": 9, "Bork": 3, "Og": 11, "Grog": 6, "Ugga": 2}
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
-            node.name == name
-        ):
-            return node
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
+            # A fresh copy per caller, as a per-call parse gave, so no test
+            # shares a mutable node with another.
+            return copy.deepcopy(node)
     raise AssertionError("%s not found in bridge.py" % name)
 
 
@@ -376,6 +385,19 @@ class TheFamilyLeavesTownWhenNothingWaits(unittest.TestCase):
         self.assertLess(
             body.index("_leave_town_when_done("), body.index("if not pending:")
         )
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each extracted function."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_campaign_queue_once")
+            second = _function("_campaign_queue_once")
+        self.assertEqual("_campaign_queue_once", first.name)
+        self.assertIsNot(first, second)
 
 
 if __name__ == "__main__":
