@@ -80,11 +80,13 @@ _CLEARED = (
     "AND e.kind = 'cleared' AND e.created_at >= q.started_at"
 )
 
-# Whether the raid went in at all: the module writes one ENTER phase row.
+# Whether the raid went in at all: the module writes its HOLD row when the head stands
+# inside. ENTER says only that the raid goes to its door. One that never got through
+# stood in ENTER until the night's ceiling, and read as gone in it rested a day.
 _ENTERED = (
     "EXISTS(SELECT 1 FROM overseer_dungeon_run_event i WHERE "
     "i.family = q.family COLLATE utf8mb4_unicode_ci "
-    "AND i.kind = 'phase' AND i.phase = 'ENTER' "
+    "AND i.kind = 'phase' AND i.phase = 'HOLD' "
     "AND i.created_at >= q.started_at "
     "AND i.created_at <= q.finished_at) AS entered, "
 )

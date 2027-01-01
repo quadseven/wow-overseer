@@ -638,7 +638,10 @@ class ARaidThatNeverWentInTriesAgainSoon(unittest.TestCase):
 
     def test_the_read_looks_for_an_entry_inside_the_order_alone(self):
         sql = " ".join(spirerun.LAST_SQL.split())
-        self.assertIn("i.kind = 'phase' AND i.phase = 'ENTER'", sql)
+        # HOLD is written when the head stands inside. ENTER only says that the raid
+        # goes to its door, and one can stand before it until the night's ceiling.
+        self.assertIn("i.kind = 'phase' AND i.phase = 'HOLD'", sql)
+        self.assertNotIn("i.phase = 'ENTER'", sql)
         self.assertIn("i.created_at >= q.started_at", sql)
         self.assertIn("i.created_at <= q.finished_at) AS entered", sql)
 
