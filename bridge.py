@@ -30818,7 +30818,24 @@ class Bridge(discord.Client):
         wait more than once: a stop between two flights reads as a landing."""
         log.info("guild jobs: %s is in the air (walk row %d); waiting for its "
                  "landing (%d/%d)", step.holder, row_id, ask, IN_FLIGHT_REASKS)
-        return await self._wait_landing(step.holder, until)
+        return await self._lands_uncalled(step.holder, until)
+
+    async def _lands_uncalled(self, name: str, *until) -> bool:
+        """_wait_landing, and False too when a raid called `name` in that time:
+        its step would lead a raider away while the raid gathers. A seat called
+        before the wait goes on: its step was planned for it, its own fire
+        pieces. The order is read afresh."""
+        before = _raid_ferry_called(self)
+        if not await self._wait_landing(name, *until):
+            return False
+        if name in before:
+            return True
+        await self._hold_called_raid_seats()
+        if name not in _raid_ferry_called(self):
+            return True
+        log.info("guild jobs: %s was called to a raid while it flew; its step ends",
+                 name)
+        return False
 
     async def _wait_landing(self, name: str, until: float | None = None) -> bool:
         """Wait until `name` is off its flight path (LANDED_READINGS); False
@@ -30891,7 +30908,7 @@ class Bridge(discord.Client):
                     return
             land_by = time.monotonic() + LANDING_WAIT_SECONDS
             if step.lands_first and not walk_id and (
-                not await self._wait_landing(step.holder)
+                not await self._lands_uncalled(step.holder)
             ):
                 return
             if step.walk is not None:
