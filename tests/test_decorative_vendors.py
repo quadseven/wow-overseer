@@ -12,11 +12,14 @@ away), and the member was left out of its next vendor aim.
 
 import ast
 import pathlib
+import re
 import unittest
+from unittest import mock
 
 import towntrip
 
 BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
+_LINE_PATTERN = re.compile(r"(.*?(?:\r\n|\n|\r|$))")
 
 # The queries that answer "where is a vendor counter" for a member or an errand.
 COUNTER_QUERIES = (
@@ -41,8 +44,22 @@ NOT_COUNTERS = {
 }
 
 
-def _queries():
+def _segment(lines, node):
+    """The source slice of `node`, read from lines already split once."""
+    if node.end_lineno is None or node.end_col_offset is None:
+        return None
+    lineno = node.lineno - 1
+    end_lineno = node.end_lineno - 1
+    if end_lineno == lineno:
+        return lines[lineno].encode()[node.col_offset : node.end_col_offset].decode()
+    first = lines[lineno].encode()[node.col_offset :].decode()
+    last = lines[end_lineno].encode()[: node.end_col_offset].decode()
+    return "".join([first, *lines[lineno + 1 : end_lineno], last])
+
+
+def _collect_queries():
     text = BRIDGE.read_text(encoding="utf-8")
+    lines = [match[0] for match in _LINE_PATTERN.finditer(text)]
     out = {}
     for node in ast.parse(text).body:
         if (
@@ -50,8 +67,18 @@ def _queries():
             and isinstance(node.targets[0], ast.Name)
             and node.targets[0].id.endswith("_SQL")
         ):
-            out[node.targets[0].id] = ast.get_source_segment(text, node)
+            out[node.targets[0].id] = _segment(lines, node)
     return out
+
+
+# Parse the bridge and split its lines once at import; _queries returns the
+# cached query source map instead of rebuilding it on every sweep.
+_QUERIES = _collect_queries()
+
+
+def _queries():
+    """The cached query assignments read from one parse of bridge.py."""
+    return _QUERIES
 
 
 class ThePedestalsAreNotCounters(unittest.TestCase):
@@ -84,6 +111,19 @@ class ThePedestalsAreNotCounters(unittest.TestCase):
                     "%s reads vendor-flag spawns without REAL_SPAWN_SQL; add it "
                     "or list the query in NOT_COUNTERS with a reason" % name,
                 )
+
+
+class TheSourceIsReadOnce(unittest.TestCase):
+    """The bridge source is parsed and split once, not again for every sweep."""
+
+    def test_queries_reuse_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _queries()
+            second = _queries()
+        self.assertIs(first, second)
+        self.assertIn("_NEAREST_VENDOR_READING_SQL", first)
 
 
 if __name__ == "__main__":
