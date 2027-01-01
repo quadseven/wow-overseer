@@ -110,6 +110,7 @@ import headtrip
 import taughtspells
 import classparty
 import classhunt
+import classkept
 import classquest
 import classwindow
 import steps as classquest_steps
@@ -5367,6 +5368,16 @@ def _memo_job(write, *args) -> None:
         log.exception("bridge memo: a clock memo write failed")
 
 
+def _class_store(kind: str) -> classkept.Store:
+    """The memo store for one of the class quest books a restart must not empty
+    (classkept.py), written through the memo writer like the clocks below."""
+    return classkept.Store(
+        kind, lambda k: _memo_read(k),
+        lambda *a: _MEMO_WRITER.submit(_memo_job, _memo_upsert, *a),
+        lambda *a: _MEMO_WRITER.submit(_memo_job, _memo_delete, *a),
+        lambda: time.time())
+
+
 def _stored_strand_watch() -> holdclock.SplitWatch:
     """The strand hearth's watch, holding the split clocks the last process left.
 
@@ -5677,8 +5688,75 @@ def _floor_relief_common_gear(names, at_floor, rows, equip_rows, worn, bank_keep
 
 
 # (holder, item guid) -> when the relief first saw the piece on a member at the
-# floor. Process memory: a restart starts the wait again.
+# floor, on the monotonic clock.
 _FLOOR_WAIT_SINCE: dict = {}
+# The clocks above in the memo store, one row a member, so a restart does not
+# start a half-hour wait again: the bridge restarts about once an hour, and
+# two members with 110 such pieces and no free slot sold none of them (#4485).
+# Clocks go back for an hour after they were stored; an unchanged set of
+# pieces is stored again only after ten minutes.
+FLOOR_WAIT_MEMO = "bag_floor_wait"
+FLOOR_WAIT_MEMO_SECONDS = 3600.0
+FLOOR_WAIT_RENEW_SECONDS = 600.0
+# holder -> (item guids, wall time) as last sent to the store or read from it.
+_FLOOR_WAIT_STORED: dict[str, tuple] = {}
+
+
+def _store_floor_waits(names) -> None:
+    """Send the clocks of these members to the store when their pieces changed,
+    or after FLOOR_WAIT_RENEW_SECONDS of unchanged ones. A member with none
+    left loses its row, once. The rows are written on the memo writer's
+    thread."""
+    wall, now = time.time(), time.monotonic()
+    clocks: dict = {}
+    for (holder, guid), since in list(_FLOOR_WAIT_SINCE.items()):
+        if holder in names:
+            clocks.setdefault(holder, {})[str(guid)] = wall - (now - since)
+    for name in map(str, names):
+        mine = clocks.get(name)
+        guids, at = _FLOOR_WAIT_STORED.get(name, (None, 0.0))
+        if not mine:
+            if guids is not None:
+                _FLOOR_WAIT_STORED.pop(name, None)
+                _MEMO_WRITER.submit(_memo_job, _memo_delete, FLOOR_WAIT_MEMO, name)
+            continue
+        if guids == set(mine) and wall - at < FLOOR_WAIT_RENEW_SECONDS:
+            continue
+        _FLOOR_WAIT_STORED[name] = (set(mine), wall)
+        _MEMO_WRITER.submit(_memo_job, _memo_upsert, FLOOR_WAIT_MEMO, name,
+                            mine, wall, wall + FLOOR_WAIT_MEMO_SECONDS)
+
+
+def _restore_floor_waits() -> None:
+    """The clocks the store still holds: `_memo_read` leaves out a row past its
+    `expires`, and answers {} for a store it cannot read. Blocking.
+
+    The time the bridge was away counts, as it does for a bag hold: a restart
+    does not empty a bag, and the next pass drops the clock of a piece that
+    left. on_ready runs this again on a reconnect; a clock this process
+    already has stays."""
+    wall, now = time.time(), time.monotonic()
+    restored = {}
+    for name, (value, at) in _memo_read(FLOOR_WAIT_MEMO).items():
+        if name in _FLOOR_WAIT_STORED:
+            continue
+        try:
+            if not value or any(type(t) not in (int, float) for t in value.values()):
+                raise ValueError("no clocks")
+            clocks = {int(guid): float(since) for guid, since in value.items()}
+        except (AttributeError, TypeError, ValueError):
+            log.error("bridge memo: the %s memo for %s holds no clocks; the row "
+                      "is deleted", FLOOR_WAIT_MEMO, name)
+            _memo_delete(FLOOR_WAIT_MEMO, name)
+            continue
+        for guid, since in clocks.items():
+            _FLOOR_WAIT_SINCE.setdefault(
+                (name, guid), now - max(0.0, wall - since))
+        _FLOOR_WAIT_STORED[name] = ({str(guid) for guid in clocks}, at)
+        restored[name] = len(clocks)
+    if restored:
+        log.info("bridge memo: restored how long pieces have waited at the bag "
+                 "floor for %d member(s): %s", len(restored), restored)
 
 
 def _floor_waited(names, at_floor, gear_rows) -> dict:
@@ -5688,13 +5766,18 @@ def _floor_waited(names, at_floor, gear_rows) -> dict:
     GUILDMATE_UPGRADE_WAIT_SECONDS, at zero free slots as well as at one to
     three. A full bag does not open that sale. Nothing told the policy how
     long the piece had waited. A member that leaves the floor, or a piece that
-    leaves its bags, loses its clock."""
+    leaves its bags, loses its clock; a bridge restart takes none."""
     now = time.monotonic()
     carried = {(str(r["holder"]), int(r["item_guid"])) for r in gear_rows
                if str(r["holder"]) in at_floor}
     for key in [k for k in _FLOOR_WAIT_SINCE if k[0] in names and k not in carried]:
         del _FLOOR_WAIT_SINCE[key]
-    return {key[1]: now - _FLOOR_WAIT_SINCE.setdefault(key, now) for key in carried}
+    waited = {key[1]: now - _FLOOR_WAIT_SINCE.setdefault(key, now) for key in carried}
+    # Looked up: the relief tests load this function in isolation.
+    store = globals().get("_store_floor_waits")
+    if store is not None:
+        store(names)
+    return waited
 
 
 def _carried_floor_sales(sales, at_floor, bank_keeps) -> tuple:
@@ -7345,38 +7428,98 @@ def _mustering_raid_seats() -> frozenset:
     return frozenset().union(*_RAID_MUSTER_HELD.values())
 
 
+def _open_family_run_names() -> set | None:
+    """Everybody in a family's dungeon run that is not over, guests included.
+    None when the runs could not be read: unknown is not "in no run"."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT members FROM overseer_dungeon_run WHERE state <> 'ended'"
+            )
+            rows = list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        log.warning("raid muster: the families' runs could not be read (%s); "
+                    "nobody inside is sent home", exc.args[:1])
+        return None
+    return {name.strip() for r in rows
+            for name in str(r["members"] or "").split(",") if name.strip()}
+
+
+# Its own statement: _FAMILY_POSITION_SQL has no health, combat or group, and a
+# seat read through it counts as dead.
+_MUSTER_SNAPSHOT_SQL = (
+    "SELECT name, map_id, pos_x, pos_y, health, in_combat, group_leader "
+    "FROM overseer_snapshot "
+    "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
+)
+
+
+def _fetch_muster_snapshots(names: list) -> dict:
+    """name -> its fresh snapshot row, for _raid_muster_seats. Blocking."""
+    if not names:
+        return {}
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_MUSTER_SNAPSHOT_SQL % ",".join(["%s"] * len(names)), names)
+        return {str(row["name"]): dict(row) for row in cur.fetchall()}
+
+
+# Everybody in the group the raid's head stands in, itself included.
+_HEAD_GROUP_SQL = (
+    "SELECT m.name FROM overseer_snapshot h JOIN overseer_snapshot m "
+    "ON m.group_leader = h.group_leader "
+    "WHERE h.name = %s AND h.group_leader <> 0 "
+    "AND h.updated_at > NOW() - INTERVAL 60 SECOND "
+    "AND m.updated_at > NOW() - INTERVAL 60 SECOND"
+)
+
+
+def _left_inside_of_forming_raid(family: str, keyword: str, lineup) -> tuple:
+    """The people whose stay inside an instance keeps the raid of `family` from
+    forming (raidmuster.left_inside, #4874). Asked only while the raid stands in
+    FORM; what cannot be read sends nobody."""
+    try:
+        head, followers = _fetch_raid_family(family)
+        if not head or _active_raid_phase(head) != "FORM":
+            return ()
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_HEAD_GROUP_SQL, (head,))
+            group = {str(r["name"]) for r in cur.fetchall()}
+        seats = _raid_muster_seats([], sorted(group | set(lineup)))
+        backed_off = _hearth_backed_off_names(
+            [s.name for s in seats], raidhearth.SOURCE,
+            guildrun.REGROUP_MOVING_BACKOFF_SECONDS)
+        return raidmuster.left_inside(
+            seats, {head, *followers}, set(lineup), raidrun.MAPS.get(keyword),
+            backed_off)
+    except Exception:
+        log.exception("raid hearth: %s to %s: who is left inside could not be "
+                      "read; the next pass tries again", family, keyword)
+        return ()
+
+
 def _raid_muster_seats(seats: list, names: list) -> list:
     """Build raidmuster.Seat rows for every planned seat from live reads."""
     seat_names = sorted({str(seat[2]) for seat in seats} | set(names))
     roles = {str(seat[2]): str(seat[4]) for seat in seats}
-    positions = _fetch_positions(seat_names)
+    positions = _fetch_muster_snapshots(seat_names)
     reads = _movement_reads(seat_names)
     binds = reads.get("binds") or {}
-    hearthed = reads.get("hearthed") or {}
-    stone_facts = hearthcast_data.read_from(_connect, seat_names, log)
+    stones = {m.name: m for m in hearthcast.members(
+        seat_names, positions, binds, reads.get("hearthed"),
+        hearthcast_data.read_from(_connect, seat_names, log))}
     in_runs = set(_active_guild_run_names())
+    in_family_runs = _open_family_run_names()
     out = []
     for name in seat_names:
         at = positions.get(name) or {}
         bind = binds.get(name)
-        facts = stone_facts.get(name) or {}
         online = bool(at)
-        alive = int(at.get("health") or 0) > 0 if online else False
-        in_combat = bool(at.get("in_combat")) if online else False
-        has_stone = bool(facts.get("has_stone", True))
-        hearth_ready = (
-            not hearthcast._cooldown_reason(
-                hearthcast.Member(
-                    name=name,
-                    at=at,
-                    bind=bind,
-                    hearthed=hearthed.get(name),
-                    has_stone=has_stone,
-                )
-            )
-            if online
-            else False
-        )
+        # The pulse knows a released ghost, whose health is 1.
+        alive = online and stones[name].alive is not False and int(at["health"] or 0) > 0
+        in_combat = online and bool(at["in_combat"])
+        # A stone or a cooldown that was not read is no stone to use.
+        has_stone = bool(stones[name].stone)
+        hearth_ready = online and not hearthcast._cooldown_reason(stones[name])
         out.append(
             raidmuster.Seat(
                 name=name,
@@ -7391,7 +7534,8 @@ def _raid_muster_seats(seats: list, names: list) -> list:
                 home_x=bind.x if bind is not None else None,
                 home_y=bind.y if bind is not None else None,
                 in_run=name in in_runs,
-                grouped=bool(at.get("group_leader")),
+                in_family_run=in_family_runs is None or name in in_family_runs,
+                grouped=online and bool(at["group_leader"]),
                 has_stone=has_stone,
                 hearth_ready=hearth_ready,
             )
@@ -7437,10 +7581,10 @@ def _muster_elapsed(family: str, queue_id: int) -> float:
     the 45m/90m clock (#4874)."""
     subject = raidmuster.memo_subject(family, queue_id)
     wall_now = time.time()
-    memos = _memo_read(raidmuster.MEMO_KIND) or {}
-    started_at, elapsed, should_write = raidmuster.elapsed_since(
-        memos.get(subject), wall_now
-    )
+    # Strict: a read that failed must not start the clock anew.
+    stored, _since = _memo_read(raidmuster.MEMO_KIND, strict=True).get(
+        subject, (None, 0.0))
+    started_at, elapsed, should_write = raidmuster.elapsed_since(stored, wall_now)
     if should_write:
         _memo_upsert(
             raidmuster.MEMO_KIND,
@@ -7454,6 +7598,49 @@ def _muster_elapsed(family: str, queue_id: int) -> float:
             started_at + raidmuster.MEMO_TTL_SECONDS,
         )
     return elapsed
+
+
+def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float) -> None:
+    """Take the family off its dungeon job while its raid's muster waits
+    (raidmuster.off_dungeon, #4874). What fails here holds no muster back."""
+    try:
+        off = raidmuster.off_dungeon(
+            _jobs_of(names), decision.in_a_run, elapsed, decision.blocked)
+        for name in off:
+            _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
+    except Exception:
+        log.exception("raid muster: %s: the dungeon job could not be ended; "
+                      "the next pass tries again", campaignqueue._family(family))
+        return
+    if off:
+        log.info("raid muster: %s: the run job of %s ends, the raid gathers",
+                 campaignqueue._family(family), ", ".join(off))
+
+
+# family -> the (name, aim) pairs its muster has handed back.
+_RAID_MUSTER_ENDED: dict = {}
+
+
+def _muster_ends_walks(family: str, names: list) -> None:
+    """Hand back the town walks the raid's family is on when its muster begins
+    (#4874); _economy_aim_hold lets no new one start. Each aim once: a walk that
+    is not the economy's may be written again and is then left alone. The walk
+    to the raid's own attunement stays. What fails here holds no muster back."""
+    if family in _ATTUNE_WALKS:
+        return
+    ended = _RAID_MUSTER_ENDED.setdefault(family, set())
+    try:
+        for name in sorted(names):
+            aim = _current_travel_npc(name)
+            if not aim or (name, aim) in ended or not _is_economy_aim(aim):
+                continue
+            if _release_trade_errand(name, aim):
+                ended.add((name, aim))
+                log.info("raid muster: %s: %s's walk to %r ends, the raid gathers",
+                         campaignqueue._family(family), name, aim)
+    except Exception:
+        log.exception("raid muster: %s: a walk could not be handed back; the "
+                      "next pass tries again", campaignqueue._family(family))
 
 
 def _raid_muster_wait(cur, keyword: str, family: str, names: list,
@@ -7503,6 +7690,8 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         log.info("%s", decision.log_line)
     if decision.ready:
         return ""
+    _muster_ends_dungeon(family, names, decision, elapsed)
+    _muster_ends_walks(family, names)
     by_name = {s.name: s for s in muster_seats}
     for name in decision.hearths:
         _insert_hearth(name, raidmuster.SOURCE)
@@ -7600,6 +7789,7 @@ def _raid_stone_forget(under_way) -> None:
         looked = _RAID_MUSTER_WAIT.get(family, (0.0, -math.inf))[1]
         if now - looked > raidmuster.STALE_SECONDS:
             _RAID_MUSTER_HELD.pop(family, None)
+            _RAID_MUSTER_ENDED.pop(family, None)
 
 
 def _raid_stone_orders() -> list:
@@ -7688,11 +7878,21 @@ def _raid_muster_clear(family: str, keyword: str, queue_id: int = 0) -> None:
     _RAID_MUSTER_HELD.pop(family, None)
     _RAID_MUSTER_SALES.pop(family, None)
     _RAID_MUSTER_WAIT.pop(family, None)
+    _RAID_MUSTER_ENDED.pop(family, None)
     if keyword in raidmuster.KEYWORDS:
         _memo_delete(raidmuster.MEMO_KIND, raidmuster.memo_subject(family, queue_id))
 
 
-_RAID_BAG_WAIT_SINCE: dict = {}
+# "name,name" of a family -> when its bridge-owned raid order first waited for
+# bag room (_raid_bag_wait). In the memo store, so a restart does not begin the
+# 45 minutes again; a row ends a quarter of an hour past them, so an order that
+# went away while it waited does not shorten a later one.
+RAID_BAG_WAIT_MEMO_SECONDS = bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS + 900
+_RAID_BAG_WAIT_SINCE: dict = _ClockMemo(
+    "raid_bag_wait", "raid order bag wait",
+    lambda start, offset: float(start) + offset,
+    lambda value, offset: float(value) - offset, float,
+    RAID_BAG_WAIT_MEMO_SECONDS)
 
 
 def _raid_bag_wait(
@@ -7705,7 +7905,7 @@ def _raid_bag_wait(
     """
     if order_source != spirerun.SOURCE:
         return ""
-    key = tuple(sorted(names))
+    key = ",".join(sorted(names))
     hold_stuck = globals().get("_bag_hold_stuck")
     free_slots, _stuck = _campaign_bags(
         names,
@@ -7716,7 +7916,9 @@ def _raid_bag_wait(
         _RAID_BAG_WAIT_SINCE.pop(key, None)
         return ""
     now = time.monotonic()
-    since = _RAID_BAG_WAIT_SINCE.setdefault(key, now)
+    since = _RAID_BAG_WAIT_SINCE.get(key)
+    if since is None:  # assigned, not setdefault: that is what stores it
+        since = _RAID_BAG_WAIT_SINCE[key] = now
     if now - since >= bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS:
         _RAID_BAG_WAIT_SINCE.pop(key, None)
         return ""
@@ -10510,8 +10712,12 @@ def _economy_aim_hold(claimant: str, name: str, inside=None) -> str:
         return ""
     if inside is None:
         inside = name in _members_inside_instance([name])
+    # A raid that gathers holds its seats (#4874). Looked up: the errand tests
+    # load this function alone.
+    mustering = name in globals().get("_mustering_raid_seats", frozenset)()
     verdict = errandgate.decide(
-        time.monotonic(), _ERRAND_RECALLED.get(name), claimant, bool(inside))
+        time.monotonic(), _ERRAND_RECALLED.get(name), claimant, bool(inside),
+        mustering)
     said = verdict.said(name, claimant)
     if _ERRAND_HOLD_SAID.get((name, claimant)) != verdict.reason:
         _ERRAND_HOLD_SAID[(name, claimant)] = verdict.reason
@@ -11196,6 +11402,13 @@ def _train_hearth_reads(names: list) -> tuple:
             ready = {name: home[name] for name in candidates & facts.stones
                      if name not in facts.cooldowns and facts.alive.get(name)}
     return binds, hearthed, ready
+
+
+# Leader -> when its errand was last kept for a sale (_sells_before_leaving).
+# One kept errand per visit. Not stored: a restart allows one sale more, which
+# costs nothing.
+_SOLD_BEFORE_LEAVING: dict = {}
+SOLD_BEFORE_LEAVING_SECONDS = 600.0
 
 
 def _movement_reads(names: list) -> dict:
@@ -14253,8 +14466,10 @@ class Bridge(discord.Client):
         self._guild_social_names: set = set()
         # Each member's class quest hunt clock (classquest.Hunts) and the
         # class quests it asks guild chat for help with (classask.py).
-        self._class_hunts = classquest.Hunts()
-        self._class_use_streaks = classuse.RefusalStreaks()
+        # Both are kept over a restart (classkept.py).
+        self._class_hunts = classkept.Hunts(_class_store(classkept.HUNT_KIND))
+        self._class_use_streaks = classkept.RefusalStreaks(
+            _class_store(classkept.STREAK_KIND))
         self._class_helps: tuple = ()
         # cohort key -> its last job pass's helps and class quest holds, which
         # _keep_class_plan folds into _class_helps and _classquest_held.
@@ -14538,8 +14753,10 @@ class Bridge(discord.Client):
             await asyncio.to_thread(owing.restore)
         await asyncio.to_thread(_restore_bag_holds)
         await asyncio.to_thread(_restore_floor_whys)
+        await asyncio.to_thread(_restore_floor_waits)
         await asyncio.to_thread(_restore_vendor_counts)
         await asyncio.to_thread(_TOWN_ERRAND_RELEASED.restore)
+        await asyncio.to_thread(_RAID_BAG_WAIT_SINCE.restore)
         # The stall and borrow clocks a deploy must not restart (#817).
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
@@ -14547,9 +14764,10 @@ class Bridge(discord.Client):
                      "_sale_hold_since",
                      "_attune_hold_since", "_class_roads", "_class_hold_since", "_leader_stands",
                      "_still_hold_since", "_attune_since", "_hydraxian_since",
-                     "_post_died", "_slot_pauses", "_slot_waits", "_level_skip"):
-            # A _ClockMemo; anything else (a test's plain dict) has nothing
-            # to restore.
+                     "_post_died", "_slot_pauses", "_slot_waits", "_level_skip",
+                     "_class_hunts", "_class_use_streaks"):
+            # A _ClockMemo or a book of classkept.py; anything else (a test's
+            # plain dict) has nothing to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
             if restore is not None:
                 await asyncio.to_thread(restore)
@@ -24489,8 +24707,11 @@ class Bridge(discord.Client):
                 now=now,
                 stone=stone,
                 stone_held=_RAID_STONE_HELD.get(family, ()),
+                walks=await asyncio.to_thread(_active_raid_phase, head) == "ASSEMBLE",
             )
-            all_go = list(dict.fromkeys((*go, *stuck_go)))
+            left = await asyncio.to_thread(
+                _left_inside_of_forming_raid, family, keyword, names)
+            all_go = list(dict.fromkeys((*go, *stuck_go, *left)))
             for name in all_go:
                 await asyncio.to_thread(_insert_hearth, name, raidhearth.SOURCE)
             sent += len(all_go)
@@ -29721,8 +29942,15 @@ class Bridge(discord.Client):
         # Every raid seat is read beside them, also one on another job: it may
         # get a bag, for `handovers` is asked with all of `seats`.
         names = list(chosen) + [m.name for m in seats if m.name not in chosen]
+        rows = await asyncio.to_thread(_fetch_bag_state, names)
+        try:
+            backpack_used = await asyncio.to_thread(_fetch_backpack_used, names)
+        except (OSError, pymysql.err.MySQLError) as exc:
+            log.warning("guild bags: the backpack read failed (%s); every "
+                        "backpack counts as full this pass", exc)
+            backpack_used = None
         containers = bag_upgrade.members_from_rows(
-            await asyncio.to_thread(_fetch_bag_state, names), names)
+            rows, names, backpack_used=backpack_used)
         vendors = {}
         for member in members:
             vendors[member.name] = bag_pressure.bag_vendors_from_rows(
@@ -29736,7 +29964,7 @@ class Bridge(discord.Client):
             posts = guildbags.handovers(
                 seats, containers, in_post, busy, recent, cap)
         # A seat's own bag step comes before the bags it hands on.
-        steps = {**posts, **steps}
+        steps = {**posts, **steps, **guildbags.wears(seats, containers, busy, recent)}
         # Why a seat without any bag still gets none is said uncapped (#3731).
         bagless = tuple(
             m.name + end for m in members if guildbags.without_a_bag(m)
@@ -38462,11 +38690,57 @@ class Bridge(discord.Client):
         await self._movement_record(key, judgment)
         if leader_only and judgment.carried_out != jev_movement.HEARTH_LEADER:
             return
+        if (judgment.carried_out == jev_movement.DROP_ERRAND
+                and await self._sells_before_leaving(key, facts, names, now)):
+            return
         if judgment.carried_out:
             await self._carry_out_movement(key, facts, judgment,
                                            self._travel_slot_of(key))
             self._movement_seen[key]["acted"] = now
             jev_movement.note_cast(stands, facts, judgment, now)
+
+    async def _sells_before_leaving(self, key: str, facts, names: list,
+                                    now: float) -> bool:
+        """Whether the vendor errand is kept this once, its sale pass run now.
+
+        THE SALE PASS COMES ROUND EVERY FEW MINUTES (#4485). A leader that had
+        just reached the counter was told to drop the errand for deaths some
+        minutes old, and was led off seconds before that pass, so nothing was
+        sold and the bags withheld every dungeon. The pass runs here instead,
+        and the next ask (jev_movement.ASK_SECONDS) may drop the errand. Not in
+        a fight and not for the dead; a raid order never reaches this.
+        """
+        leader = facts.where.leader
+        lead = facts.where.lead_body
+        if (facts.claimant != "economy" or facts.errand != "vendor"
+                or lead is None or lead.dead or lead.in_combat
+                or now - _SOLD_BEFORE_LEAVING.get(leader, -1e9)
+                < SOLD_BEFORE_LEAVING_SECONDS):
+            return False
+        try:
+            free = await asyncio.to_thread(_fetch_free_slots, [leader])
+            if not _at_floor([leader], free):
+                return False
+            town = await asyncio.to_thread(_fetch_town, leader)
+            if not await asyncio.to_thread(_leader_at_sell_counter, leader, town):
+                return False
+            # No await between this look and the mark, so two passes that ask
+            # at once sell once; the second keeps the errand for that sale.
+            if (now - _SOLD_BEFORE_LEAVING.get(leader, -1e9)
+                    < SOLD_BEFORE_LEAVING_SECONDS):
+                return True
+            _SOLD_BEFORE_LEAVING[leader] = now
+            log.info("movement: %s stands at a vendor with full bags; the sale "
+                     "pass runs now and the errand stands until the next ask",
+                     leader)
+            await self._vendor_once(
+                None if key == self._activity_own_key
+                else townslot.Cohort(key, leader, tuple(names)))
+        except Exception:
+            log.exception("movement: the sale before %s leaves the vendor "
+                          "failed; the errand is dropped", leader)
+            return False
+        return True
 
     async def _movement_facts(self, key: str, names: list, leader: str):
         """jev_movement.Facts for one family, or None without a picture."""
@@ -57543,8 +57817,8 @@ def _fetch_backpack_used(names: list) -> dict:
 
 # Every container the family owns and where it sits. `used` is how many items
 # are inside it, for the worn bags. ITEM_CLASS_CONTAINER is 1; quivers and
-# ammo pouches are a different class and would not take ordinary loot, so
-# they are not bags for this purpose. The bank ranges come back too and are
+# ammo pouches are class 11 and would not take ordinary loot, so they are not
+# bags for this purpose, but a worn one fills a bag position (#3731). The bank ranges come back too and are
 # set aside in bag_upgrade.members_from_rows, where the rule can be tested.
 _BAG_STATE_SQL = (
     "SELECT c.name AS holder, ii.guid AS guid, it.name AS name, "
@@ -57553,6 +57827,7 @@ _BAG_STATE_SQL = (
     # The entry the equip verb names and the subclass that says whether the
     # bag is a general one (bag_upgrade.self_equips, #88).
     "       ii.itemEntry AS entry, it.subclass AS subclass, "
+    "       it.class AS item_class, "
     "       ii.flags AS instance_flags, it.bonding AS bonding "
     "FROM character_inventory ci "
     "JOIN characters c                  ON c.guid = ci.guid "
@@ -57560,7 +57835,7 @@ _BAG_STATE_SQL = (
     "JOIN acore_world.item_template it  ON it.entry = ii.itemEntry "
     "LEFT JOIN (SELECT bag, COUNT(*) AS n FROM character_inventory "
     "           WHERE bag <> 0 GROUP BY bag) fill ON fill.bag = ii.guid "
-    "WHERE c.name IN (%s) AND it.class = 1 AND it.ContainerSlots > 0"
+    "WHERE c.name IN (%s) AND it.class IN (1, 11) AND it.ContainerSlots > 0"
 )
 
 

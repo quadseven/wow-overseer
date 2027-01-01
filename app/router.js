@@ -170,6 +170,18 @@ export function resolve(route) {
     if (p.length > 2) return { view: "notfound", section: "", params: {} };
     return { view: "nextmap", section: "", params: {} };
   }
+  if (top === "next" && p[1] === "clips") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextclips", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "chat") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextchat", section: "", params: {} };
+  }
+  if (top === "next" && p[1] === "council") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextcouncil", section: "", params: {} };
+  }
   return { view: "notfound", section: "", params: {} };
 }
 

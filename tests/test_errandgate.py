@@ -37,6 +37,14 @@ class TheVerdict(unittest.TestCase):
         self.assertFalse(gate.decide(1000.0 + COOLDOWN - 1, 1000.0, "forge").allow)
         self.assertTrue(gate.decide(1000.0 + COOLDOWN, 1000.0, "forge").allow)
 
+    def test_a_member_a_raid_gathers_is_held(self):
+        got = gate.decide(500.0, None, "guild fund", mustering=True)
+        self.assertFalse(got.allow)
+        self.assertEqual(gate.MUSTERING, got.reason)
+        self.assertIn("gathered for a raid", got.said("Mog", "guild fund"))
+        # What is not the economy's goes on, the raid's own attunement first.
+        self.assertTrue(gate.decide(500.0, None, "attunement", mustering=True).allow)
+
     def test_every_economy_claimant_is_held_alike(self):
         for claimant in sorted(gate.ECONOMY_CLAIMANTS):
             got = gate.decide(1060.0, 1000.0, claimant)

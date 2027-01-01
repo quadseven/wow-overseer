@@ -25,8 +25,15 @@ SIDES = {
 }
 
 
-def book(quest):
-    race, dust, (guid, x, y), _option = SIDES[quest]
+def stones(*quests):
+    return [
+        spawn(guid, STONE, x, y, "Moonkin Stone", KALIMDOR)
+        for guid, x, y in (SIDES[quest][2] for quest in quests)
+    ]
+
+
+def book(quest, stands=None):
+    race, dust, (_guid, x, y), _option = SIDES[quest]
     ender = dict(spawn(77, 3033, x + 900.0, y, "Druid Trainer", KALIMDOR))
     row = qrow(
         quest,
@@ -39,14 +46,13 @@ def book(quest):
         reward=FORM,
         display=FORM,
     )
-    stone = spawn(guid, STONE, x, y, "Moonkin Stone", KALIMDOR)
     return classquest.build(
         [row],
         [giver(quest, end, ender) for end in ("start", "end")],
         [],
         [],
         focus_rows=[{"focus": 943, "entry": STONE}],
-        object_rows=[stone],
+        object_rows=stones(*(stands or (quest,))),
     )
 
 
@@ -82,6 +88,21 @@ class TheStep(unittest.TestCase):
                         % (option, quest),
                     ],
                 )
+
+    def test_the_other_sides_stone_is_never_used_however_near(self):
+        """Each dust calls Lunaclaw to one place, so the nearer stone is no use."""
+        for quest, other in ((6001, 6002), (6002, 6001)):
+            with self.subTest(quest=quest):
+                _race, _dust, (_guid, x, y), _option = SIDES[other]
+                beside = seat(quest, x=x + 5.0, y=y)
+                step = guildjobs.class_step(
+                    beside, book(quest, (6001, 6002)), (), 20000.0
+                )[0]
+                own = SIDES[quest][2][0]
+                self.assertIn("gameobject:%d " % own, step.walk.command)
+                gone, blocked = classquest.next_move(book(quest, (other,)), beside)
+                self.assertTrue(gone is None or gone.spot is None)
+                self.assertTrue(blocked)
 
     def test_full_bags_are_no_reason_to_sell_first(self):
         step = step_of(6002, free_slots=0)

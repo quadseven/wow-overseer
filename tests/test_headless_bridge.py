@@ -179,8 +179,10 @@ def _start_harness():
         "_guild_run_last_formed_at": lambda: None,
         "_restore_bag_holds": lambda: None,
         "_restore_floor_whys": lambda: None,
+        "_restore_floor_waits": lambda: None,
         "_restore_vendor_counts": lambda: None,
         "_TOWN_ERRAND_RELEASED": types.SimpleNamespace(restore=lambda: None),
+        "_RAID_BAG_WAIT_SINCE": types.SimpleNamespace(restore=lambda: None),
     }
     for store in set(re.findall(r"_ensure_\w+_(?:store|index)", src)):
         ns[store] = lambda store=store: ensured.append(store)

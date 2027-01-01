@@ -12,11 +12,14 @@ holds the start before `overseer_raid_seat` and `raid:moltencore` are written:
   1. All 40 planned seats are held as called from minute 0 (no new guild run,
      ask, battleground queue, ferry away, class trip, or far walk).
   2. Active dungeon runs finish undisturbed for LEAVE_RUN_SECONDS (45 min);
-     after that, seats still inside leave the way a player leaves (`leave-group`
-     alone so the exit does not break a hearth cast; the next pass hearths or
-     ferries them outside), never in combat.
+     after that, a seat its run still holds outside the instance leaves the
+     group (`leave-group`; the next pass hearths or ferries it), never in
+     combat. A seat inside is not asked: the module refuses `leave-group` in an
+     instance, and the run ends by itself. The family's own dungeon job ends
+     with the muster (off_dungeon).
   3. Off-continent seats outside an instance travel at once: `raidhearth` when
      bound on the door's continent, and `raidferry` from Kalimdor and map 530.
+     A guest left inside an instance that no run holds uses its own stone too.
   4. The order starts as soon as EARLY_QUORUM (34 seats, 3 tanks, 9 healers)
      stand on the door's continent outside an instance, or after
      QUORUM_FALLBACK_SECONDS (90 min) with LATE_QUORUM (30 seats, 3 tanks, 8
@@ -36,6 +39,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import jobs
 import raidhearth
 import raidrun
 
@@ -45,7 +49,8 @@ MEMO_TTL_SECONDS = 24 * 3600
 KEYWORDS = frozenset({raidrun.MOLTEN_CORE})
 
 # Seats in an active dungeon run finish undisturbed for 45 minutes; after that,
-# non-combat seats still inside leave the party (and hearth on a later pass).
+# non-combat seats held by a run outside its instance leave the party, and a
+# family inside loses its dungeon job, so the module walks it out by the door.
 LEAVE_RUN_SECONDS = 45 * 60
 # After 90 minutes, the muster drops from EARLY_QUORUM (34/3/9) to
 # raidrun.FIRST_KILL_QUORUM (30/3/8).
@@ -60,6 +65,8 @@ DK_START_MAP = 609
 # Drop the held set of a cancelled/gone order after 5 minutes (passes run every
 # minute).
 STALE_SECONDS = 5 * 60
+# Why a seat that no fresh row places is blocked (_classify_seat).
+UNSEEN = ("offline", "position unread")
 
 
 @dataclass(frozen=True)
@@ -78,6 +85,10 @@ class Seat:
     home_x: float | None = None
     home_y: float | None = None
     in_run: bool = False
+    # A family's run that is not over holds this seat, or that is not known.
+    # Not part of in_run: such a row can outlast its people's way out, and they
+    # count as here.
+    in_family_run: bool = False
     grouped: bool = False
     has_stone: bool = True
     hearth_ready: bool = True
@@ -135,9 +146,9 @@ def _classify_seat(s: Seat, door_map: int) -> tuple[str, str]:
     """Return (bucket, reason) for one seat: 'here', 'on_the_way',
     'waits_portal', 'in_a_run', or 'blocked'."""
     if not s.online:
-        return "blocked", "offline"
+        return "blocked", UNSEEN[0]
     if s.map_id is None:
-        return "blocked", "position unread"
+        return "blocked", UNSEEN[1]
     here_map = int(s.map_id)
     if here_map == DK_START_MAP:
         return "blocked", "death-knight start map"
@@ -162,13 +173,18 @@ def _should_hearth(
     head: str,
     family_set: set,
 ) -> bool:
-    """Whether an open-world mustering seat should cast its hearthstone now
-    using raidhearth's own distance and head-first rules."""
+    """Whether a mustering seat should cast its hearthstone now using
+    raidhearth's own distance and head-first rules. In an instance only a
+    guest that no run holds does; the module walks the family out itself."""
     if not (s.online and s.alive and not s.in_combat):
         return False
     if s.name in backed_off or not s.has_stone or not s.hearth_ready:
         return False
-    if s.map_id is None or int(s.map_id) not in OPEN_MAPS or s.in_run:
+    if s.map_id is None or s.in_run:
+        return False
+    if int(s.map_id) not in OPEN_MAPS and (
+        s.in_family_run or s.name == head or s.name in family_set
+    ):
         return False
     if s.home_map is None or int(s.home_map) != _door_map(door):
         return False
@@ -182,6 +198,32 @@ def _should_hearth(
         if walk - left < raidhearth.SAVES_YARDS:
             return False
     return True
+
+
+def left_inside(seats, family, lineup, raid_map, backed_off=()) -> tuple:
+    """Who takes its own stone out of an instance so that a raid can form.
+
+    The module forms no raid while its head is in a dungeon finder group, and
+    that group lasts as long as a guest of it stays inside. `seats` are the
+    raid's lineup and the head's group. The family is the module's to walk out,
+    and a seat that an open run holds leaves with that run. A lineup seat inside
+    the raid's own instance stays: a raid writes no open run, and it may be
+    forming again around the people it already has there."""
+    return tuple(
+        s.name
+        for s in seats
+        if s.map_id is not None
+        and int(s.map_id) not in OPEN_MAPS
+        and s.name not in family
+        and not (s.name in lineup and int(s.map_id) == raid_map)
+        and not (s.in_run or s.in_family_run)
+        and s.online
+        and s.alive
+        and not s.in_combat
+        and s.has_stone
+        and s.hearth_ready
+        and s.name not in backed_off
+    )
 
 
 def _counts(here_seats) -> tuple[int, int, int]:
@@ -302,9 +344,44 @@ def _pending_actions(
     leave_runs = tuple(
         s.name
         for s in in_a_run
-        if s.online and s.alive and not s.in_combat and s.name not in backed_l
+        if s.online
+        and s.alive
+        and not s.in_combat
+        and s.name not in backed_l
+        and s.map_id is not None
+        and int(s.map_id) in OPEN_MAPS
     )
     return hearths, leave_runs
+
+
+def off_dungeon(jobs_now: dict, in_a_run, elapsed: float, blocked=()) -> tuple:
+    """The family members whose dungeon job ends because the muster waits.
+
+    A person's order cancels the family's dungeon row, but the job stayed on
+    the roster, and the module opened the next run of it during the muster.
+    Outside, the job ends at once. While one of the family is inside, the run
+    has LEAVE_RUN_SECONDS to finish; after that the job ends too, and the
+    module walks the party out through the door. A member that is not seen
+    counts as inside: after a server restart it may be loading there.
+
+    Another raid's job, such as the Upper Spire's, ends only outside: left on,
+    its phase and its clock went over into this raid, and ended inside, the
+    module lets that raid go without walking anybody out."""
+    unseen = {name for name, why in blocked or () if why in UNSEEN}
+    inside = bool(set(jobs_now) & (set(in_a_run or ()) | unseen))
+    if inside and elapsed < LEAVE_RUN_SECONDS:
+        return ()
+    return tuple(
+        name
+        for name, job in jobs_now.items()
+        if jobs.is_dungeon_job(job) or (not inside and _another_raids(job))
+    )
+
+
+def _another_raids(job) -> bool:
+    """Whether `job` is a raid's that no muster gathers for (KEYWORDS)."""
+    own = {jobs.raid_job(keyword) for keyword in KEYWORDS}
+    return jobs.is_raid_job(job) and str(job).strip().lower() not in own
 
 
 def evaluate(

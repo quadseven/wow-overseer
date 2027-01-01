@@ -69,6 +69,7 @@ class TheBridgeAsksIt(unittest.IsolatedAsyncioTestCase):
 
         with (
             mock.patch.object(bridge, "_fetch_bag_state", return_value=[]) as read,
+            mock.patch.object(bridge, "_fetch_backpack_used", return_value={}),
             mock.patch.object(bridge, "_fetch_bag_vendors", return_value=offers),
         ):
             steps = await bridge.Bridge._job_bag_steps(

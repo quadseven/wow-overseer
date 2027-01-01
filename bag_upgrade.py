@@ -254,6 +254,18 @@ class Member:
     # Free backpack slots, 0 when unread. Moves out of a worn bag and incoming
     # upgrades both need actual storage before the equip pass can act.
     backpack_free: int = 0
+    # Worn quivers and ammo pouches. Their places are not in `positions`: they
+    # hold arrows, so they are never empty places nor bags to improve.
+    quivers: tuple = ()
+
+    @property
+    def quiver_next(self) -> bool:
+        """Would the server take a quiver off to put a bag on? It replaces the
+        smallest of all four places, the last on a tie, once none is empty."""
+        if not self.quivers or len(self.worn) < self.positions:
+            return False
+        first = min(self.worn + self.quivers, key=lambda b: (b.slots, -b.position))
+        return first in self.quivers
 
 
 @dataclass(frozen=True)
@@ -348,6 +360,7 @@ def _family_bag_upgrades(members, spares, taken, settling):
     for member in sorted(members, key=lambda m: m.name):
         if (
             member.name in settling
+            or member.quiver_next
             or len(member.worn) != member.positions
             or not member.worn
         ):
@@ -479,11 +492,15 @@ def _nameable_spares(member):
 
 
 def safe_self_equip_spares(member):
-    """Return (spare, displaced bag) pairs safe for the equip verb."""
+    """Return (spare, displaced bag) pairs safe for the equip verb.
+
+    The verb names an entry and the server takes the first carried copy of it,
+    so only that copy is offered, and not from inside the bag it would replace
+    (#3731)."""
     spares = _nameable_spares(member)
     if member.positions - len(member.worn) > 0:
         return [(bag, None) for bag in spares]
-    if not member.worn:
+    if not member.worn or member.quiver_next:
         return []
     size, target = _smallest_worn(member.worn)
     return [
@@ -492,6 +509,7 @@ def safe_self_equip_spares(member):
         if bag.slots > size
         and bag.slots >= target.used
         and not (bag.inside and bag.inside == target.guid)
+        and _found_before(member, bag) is None
     ]
 
 
@@ -549,6 +567,8 @@ def move_out_spare(member):
     """
     if member.positions - len(member.worn) > 0 or not member.worn:
         return None
+    if member.quiver_next:
+        return None
     size, target = _smallest_worn(member.worn)
     if not _room_ahead_of(member, target):
         return None
@@ -567,7 +587,14 @@ def move_out_spare(member):
 
 def _refusal_reason(member, bag, target):
     """Why the equip verb cannot put `bag` on in place of `target`."""
+    if member.quiver_next:
+        return "the server would take the quiver off for it"
     if not (bag.inside and bag.inside == target.guid):
+        if bag.entry > 0 and bag.guid > 0:
+            return (
+                "another carried %s is found first, inside the bag it would "
+                "replace, and no free slot comes before that bag" % bag.name
+            )
         return "its item id was not read"
     if _room_ahead_of(member, target) and _found_before(member, bag):
         return (
@@ -764,6 +791,10 @@ BAG_POSITIONS = range(19, 23)
 BACKPACK_POSITIONS = range(23, 39)
 
 
+# item_template.class of a bag; a quiver or an ammo pouch is 11.
+CONTAINER = 1
+
+
 def _worn_guids(rows, by_name) -> dict:
     """holder -> the guids of the bags that holder wears."""
     worn = {}
@@ -802,7 +833,7 @@ def members_from_rows(rows, names, positions=len(BAG_POSITIONS), backpack_used=N
     `backpack_used` maps holder to items in the backpack, a holder missing
     from it having none; without it every backpack counts as full.
     """
-    by_name = {name: {"worn": [], "carried": []} for name in names}
+    by_name = {name: {"worn": [], "carried": [], "quivers": []} for name in names}
     worn_guids = _worn_guids(rows, by_name)
     for row in rows:
         holder = row["holder"]
@@ -810,6 +841,10 @@ def members_from_rows(rows, names, positions=len(BAG_POSITIONS), backpack_used=N
             continue
         container, slot = int(row["bag"]), int(row["slot"])
         bag = _bag_from_row(row)
+        if int(row.get("item_class") or CONTAINER) != CONTAINER:
+            if container == 0 and slot in BAG_POSITIONS:
+                by_name[holder]["quivers"].append(bag)
+            continue
         if container == 0 and slot in BAG_POSITIONS:
             by_name[holder]["worn"].append(bag)
         elif (
@@ -819,10 +854,11 @@ def members_from_rows(rows, names, positions=len(BAG_POSITIONS), backpack_used=N
     return [
         Member(
             name,
-            positions,
+            positions - len(by_name[name]["quivers"]),
             worn=tuple(sorted(by_name[name]["worn"], key=lambda b: b.guid)),
             carried=tuple(sorted(by_name[name]["carried"], key=lambda b: b.guid)),
             backpack_free=_backpack_free(backpack_used, name),
+            quivers=tuple(by_name[name]["quivers"]),
         )
         for name in sorted(by_name)
     ]

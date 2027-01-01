@@ -1,0 +1,20 @@
+/* The Council preview in the approved Stitch layout: a transcript of framed
+   lines and a framed consensus. Repo tokens only, phone first: one column
+   that wraps inside a 375px phone, and 44px touch targets. */
+.nextcouncil { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 77.5rem; width: 100%; }
+.nextcouncil p, .nextcouncil li, .nextcouncil span { min-width: 0; overflow-wrap: anywhere; }
+.ncou-chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ncou-chip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-full); background: var(--color-surface); color: inherit; text-decoration: none; font-weight: 600; }
+.ncou-chip--on { background: var(--color-surface-low); color: var(--color-accent-300); box-shadow: inset 0 0 0 1px var(--color-accent-300); }
+.ncou-head { display: flex; gap: var(--space-3); align-items: center; justify-content: space-between; min-width: 0; min-height: 44px; }
+.ncou-head h3 { margin: 0; font-size: var(--fs-3); }
+.ncou-faction { flex: none; padding: 0 var(--space-2); border: 1px solid var(--color-line); border-radius: var(--radius-full); background: var(--color-surface-low); color: var(--color-accent-300); font-size: var(--fs-1); line-height: 1.6; font-weight: 600; }
+.ncou-items { display: flex; flex-direction: column; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.ncou-line { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-surface); }
+.ncou-who { font-weight: 600; color: var(--color-accent-300); }
+.ncou-text { font-size: var(--fs-2); line-height: 1.45; }
+.ncou-consensus { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-surface-low); }
+.ncou-label { margin: 0; font-family: var(--font-mono); font-size: var(--fs-1); letter-spacing: 0.04em; color: var(--color-accent-300); }
+.ncou-decision { margin: 0; font-size: var(--fs-2); font-weight: 600; line-height: 1.45; }
+.ncou-meta, .ncou-note { color: var(--color-muted); margin: 4px 0 0; font-size: var(--fs-1); line-height: 1.5; }
+.ncou-notice { margin: 0; padding: 10px 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--warn-line); }

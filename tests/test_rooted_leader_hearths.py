@@ -195,6 +195,7 @@ class Realm:
                 "_movement_due",
                 "_movement_for",
                 "_movement_facts",
+                "_sells_before_leaving",
                 "_movement_record",
                 "_carry_out_movement",
             ],
@@ -232,6 +233,7 @@ class Realm:
             "_movement_due",
             "_movement_for",
             "_movement_facts",
+            "_sells_before_leaving",
             "_movement_record",
             "_carry_out_movement",
         ):

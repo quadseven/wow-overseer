@@ -117,7 +117,7 @@ class WhichRaids(unittest.TestCase):
 
 
 class TheBridge(unittest.TestCase):
-    def run_pass(self, where, keyword="ubrs"):
+    def run_pass(self, where, keyword="ubrs", left=()):
         names = frozenset({"Head", "Healer"})
         wrote = []
         facts = types.SimpleNamespace(
@@ -132,6 +132,8 @@ class TheBridge(unittest.TestCase):
                 _movement_reads=lambda asked: reads,
                 _hearth_backed_off_names=lambda *a: set(),
                 _fetch_raid_family=lambda family: ("Head", {"Healer"}),
+                _active_raid_phase=lambda head: "ASSEMBLE",
+                _left_inside_of_forming_raid=lambda *asked: left,
                 _insert_hearth=lambda name, source: wrote.append((name, source)),
             ),
             mock.patch.object(bridge.hearthcast_data, "read_from", lambda *a: facts),
@@ -159,6 +161,12 @@ class TheBridge(unittest.TestCase):
     def test_a_follower_waits_for_as_long_as_its_head_stays_away(self):
         stuck = {"Head": at(429, 0.0, 0.0), "Healer": FAR}
         self.assertEqual([self.run_pass(stuck) for _ in range(2)], [[], []])
+
+    def test_who_keeps_the_raid_from_forming_goes_home_in_the_same_pass(self):
+        there = {"Head": at(0, TOWN.x, TOWN.y), "Healer": at(0, TOWN.x, TOWN.y)}
+        self.assertEqual(
+            self.run_pass(there, left=("Guest",)), [("Guest", "raid-hearth")]
+        )
 
     def test_a_raid_with_no_known_door_moves_nobody(self):
         self.assertEqual(self.run_pass({"Head": FAR, "Healer": FAR}, "nowhere"), [])
@@ -363,6 +371,22 @@ class StuckRaidFamilyMemberRule3b(unittest.TestCase):
                 )
                 self.assertEqual((go2, notices2), ([], []))
 
+    def test_who_stands_while_nobody_walks_is_not_stuck(self):
+        """A raid that could not form sent its seats away from the mountain:
+        ten minutes in one place counted as stuck."""
+        state = rh.StuckOrderState()
+        hunter = seat("Hunter", where=self.STUCK_SPOT, bind=TOWN)
+
+        def step(now, walks):
+            return rh.plan_stuck(
+                state, [hunter], DOOR, HEAD, FOLLOWERS, now=now, walks=walks
+            )[0]
+
+        self.assertEqual([step(t, False) for t in (0.0, 600.0, 7200.0)], [[]] * 3)
+        # The walk begins: its ten minutes count from here.
+        self.assertEqual([step(t, True) for t in (7260.0, 7859.0)], [[]] * 2)
+        self.assertEqual(step(7860.0, True), ["Hunter"])
+
     def test_stone_stander_never_stuck_and_clock_restarts_when_let_go(self):
         """A family member standing at the meeting stone (or in _RAID_STONE_HELD)
         stays 20m with no hearth; 390y off on a ledge gets one hearth after 10m."""
@@ -407,6 +431,7 @@ class StuckRaidFamilyMemberRule3b(unittest.TestCase):
         self.assertEqual(go, ["Hunter"])
 
     def test_bridge_hearths_stuck_family_member_once_and_resets_on_new_order(self):
+        phase = ["FORM"]
         owner = types.SimpleNamespace()
         names = frozenset({"Head", "Hunter"})
         where = {"Head": at(0, DOOR["x"], DOOR["y"]), "Hunter": self.STUCK_SPOT}
@@ -429,11 +454,18 @@ class StuckRaidFamilyMemberRule3b(unittest.TestCase):
                 _movement_reads=lambda asked: reads,
                 _hearth_backed_off_names=lambda *a: set(),
                 _fetch_raid_family=lambda family: ("Head", {"Hunter"}),
+                _active_raid_phase=lambda head: phase[0],
+                _left_inside_of_forming_raid=lambda *asked: (),
                 _insert_hearth=lambda name, source: wrote.append((name, source)),
             ),
             mock.patch.object(bridge.hearthcast_data, "read_from", lambda *a: facts),
             mock.patch.object(bridge.time, "monotonic", lambda: clock[0]),
         ):
+            # In FORM nobody walks to the door, so nobody is stuck.
+            for now in (-1800.0, -600.0):
+                clock[0] = now
+                asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
+            phase[0], clock[0] = "ASSEMBLE", 0.0
             asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
             self.assertEqual(wrote, [])
             clock[0] = 600.0

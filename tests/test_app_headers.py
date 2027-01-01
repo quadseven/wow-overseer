@@ -54,9 +54,10 @@ globalThis.document = {
 };
 """
 
-# All 29 routed surfaces across the 20 routed view modules in app/router.js
+# All 36 routed surfaces across the 26 routed dashboard view modules in app/router.js
 # (notfound.js is the fallback view, tested separately). nextserver is the
-# #/next/server preview from #4125, not a nav section.
+# #/next/server preview from #4125, not a nav section; nextclips/nextchat/nextcouncil
+# are the #4126 previews beside the production surfaces.
 SURFACES = [
     ("now", "#/now"),
     ("family", "#/now/family/grug"),
@@ -87,6 +88,9 @@ SURFACES = [
     ("nexteconomy", "#/next/economy/cave"),
     ("nextloot", "#/next/loot"),
     ("nextmap", "#/next/map"),
+    ("nextclips", "#/next/clips"),
+    ("nextchat", "#/next/chat"),
+    ("nextcouncil", "#/next/council"),
     ("gaming", "#/gaming"),
     ("operator", "#/operator"),
     ("nextserver", "#/next/server"),
@@ -834,6 +838,120 @@ def _populated_reads():
                 "freshest_seconds": 5,
             },
         },
+        "/api/v3/clips?limit=30": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"clips": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "clips": [
+                    {
+                        "id": 101,
+                        "at": "2026-12-13T11:55:00Z",
+                        "kind": "loot",
+                        "character": "Grug",
+                        "view_owner": "Grug",
+                        "subject": "Azure Blade",
+                        "url": "/clips/clip-101.mp4",
+                    }
+                ],
+                "empty": "No clips have been saved yet.",
+                "page": {
+                    "limit": 30,
+                    "returned": 1,
+                    "next_cursor": None,
+                    "more_in_window": False,
+                    "source_limit": 200,
+                    "source_clips": 1,
+                    "source_at_limit": False,
+                },
+            },
+        },
+        "/api/v3/chat?channel=guild&guild=cave&limit=50&hours=24": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"chat": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "channel": "guild",
+                "guild": "Cave",
+                "order": "newest first",
+                "markup": "stripped",
+                "lines": [
+                    {
+                        "id": 101,
+                        "speaker": "Grug",
+                        "channel": "guild",
+                        "text": "Hello the guild.",
+                        "at": "2026-12-13T11:55:00Z",
+                    }
+                ],
+                "page": {
+                    "limit": 50,
+                    "hours": 24,
+                    "returned": 1,
+                    "raw_scanned": 1,
+                    "addon_dropped": 0,
+                    "older_raw_rows": False,
+                    "next_cursor": None,
+                },
+            },
+        },
+        "/api/v3/council?family=Grug": {
+            "generated_at": 1700000000,
+            "version": "x",
+            "partial": False,
+            "sources": {"council": {"state": "ok", "checked_at": 1700000000}},
+            "unknowns": [],
+            "data": {
+                "family": "Grug",
+                "families": ["Grug", "Zug"],
+                "title": "Grug's family, Horde",
+                "faction": "Horde",
+                "members": ["Grug", "Bork"],
+                "holds_council": True,
+                "state": "sitting",
+                "note": "",
+                "quiet": "",
+                "undecided": "",
+                "sitting": {
+                    "lines": [
+                        {
+                            "who": "Grug",
+                            "hue": "gold",
+                            "text": "We should raid.",
+                            "at": "2026-12-13T11:55:00Z",
+                            "thought_id": 1,
+                        }
+                    ],
+                    "spoke": ["Grug"],
+                    "first_thought_id": 1,
+                    "last_thought_id": 1,
+                    "may_be_cut": False,
+                },
+                "consensus": {
+                    "label": "DECIDED BY THE COUNCIL",
+                    "decision": "Run Molten Core.",
+                    "beneficiary": "Grug",
+                    "kind": "raid",
+                    "proposer": "Grug",
+                    "spoke": 2,
+                    "speakers": ["Grug", "Bork"],
+                    "silent": [],
+                    "family": 2,
+                    "who_line": "Grug proposed; Bork spoke.",
+                    "when_line": "5m ago",
+                    "in_effect": True,
+                    "next_line": "Muster at eight.",
+                    "sitting": [],
+                    "older": [],
+                    "at": "2026-12-13T11:55:00Z",
+                },
+                "source": {"rows": 1, "limit": 2000, "at_limit": False},
+            },
+        },
     }
 
 
@@ -1052,7 +1170,7 @@ class HeaderStructureContract(unittest.TestCase):
         views = _routed_views()
         # Acceptance criterion (#748): all routed dashboard views (+ notfound)
         # import and call pageHead from app/ui.js instead of hand-rolling headers.
-        self.assertEqual(len(views), 24, views)
+        self.assertEqual(len(views), 27, views)
         for view in views:
             src = (VIEWS / f"{view}.js").read_text(encoding="utf-8")
             self.assertRegex(
@@ -1080,8 +1198,8 @@ class HeaderStructureContract(unittest.TestCase):
         shutil.which("node"), "node is needed to run the app's modules"
     )
     def test_surface_matrix_covers_every_dashboard_view(self):
-        # Acceptance criterion (#748): every routed dashboard view, 33 routed surfaces.
-        self.assertEqual(len(SURFACES), 33)
+        # Acceptance criterion (#748): every routed dashboard view, 36 routed surfaces.
+        self.assertEqual(len(SURFACES), 36)
         covered_views = {view for view, _ in SURFACES}
         expected_views = set(_routed_views()) - {"notfound"}
         self.assertEqual(covered_views, expected_views)

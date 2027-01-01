@@ -182,9 +182,15 @@ def plan_stuck(
     now: float = 0.0,
     stone=None,
     stone_held=(),
+    walks: bool = True,
 ) -> tuple:
     """(names to hearth now, [(name, reason)] to log once) for stuck raid family
-    members under Rule 3b (#2571)."""
+    members under Rule 3b (#2571). While the raid does not walk (`walks`) nobody
+    is stuck on the way, and the ten minutes begin with the walk (#4874)."""
+    if not walks:
+        for book in (state.progress, state.last_aim, state.releases):
+            book.clear()
+        return [], []
     family_set = ({head} if head else set()) | set(family or ())
     go, notices = [], []
     for member in members or ():
