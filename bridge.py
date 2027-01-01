@@ -32794,6 +32794,11 @@ class Bridge(discord.Client):
             if walking is not None and await asyncio.to_thread(
                     walking, slot, leader, now, label):
                 return
+            # AN OPERATOR HOLD THAT NAMES THE ERRAND STARTS NONE (#2466). Looked
+            # up: the adapter tests run this method on a stand-in bridge.
+            errand_held = getattr(self, "_errand_held", None)
+            if errand_held is not None and await errand_held(leader):
+                return
             state = await self._town_errand_start(
                 state, names, leader, in_run, now, label)
             _TOWN_ERRANDS[key] = state
@@ -38674,6 +38679,12 @@ class Bridge(discord.Client):
                 log.info("%s", operatorhold.line(
                     writer, campaignqueue._family(key), hold))
         return out
+
+    async def _errand_held(self, leader: str) -> bool:
+        """Whether an operator hold lets the family of `leader` start no town
+        errand (operatorhold.ERRAND)."""
+        family = await asyncio.to_thread(_cohort_of, leader) or ""
+        return bool(await self._operator_held({family}, operatorhold.ERRAND))
 
     def _activity_holds(self, key=None) -> str:
         """The activity whose interlude holds family `key`'s job, or "".
@@ -56395,19 +56406,23 @@ _RAID_AT_WORK_SQL = (
 class _TripFacts:
     """What the trips are judged by: member -> family, member -> job, family ->
     minutes since its last run, and the families with a raid at work or ordered
-    (_raid_ordered) or with a person's order waiting."""
+    (_raid_ordered), with a person's order waiting, or kept at the operator's job
+    by a hold that names operatorhold.ERRAND (`kept`: no trip starts, one under way
+    goes on)."""
 
     family_of: dict
     job_of: dict
     idle: dict
     raids: frozenset
     persons: frozenset
+    kept: frozenset = frozenset()
 
 
 def _head_trip_facts() -> _TripFacts:
     roster = _fetch_queue_roster()
     family_of = {str(r["name"]): str(r.get("family") or "") for r in roster}
     job_of = {str(r["name"]): str(r.get("job") or "").strip().lower() for r in roster}
+    holds = operatorhold.read(_fetch_operator_holds())
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(headtrip.LAST_RUN_SQL)
         last = {str(r["leader_name"]): float(r["idle"]) for r in cur.fetchall()
@@ -56428,7 +56443,9 @@ def _head_trip_facts() -> _TripFacts:
         {f: last.get(f, math.inf) for f in family_of.values() if f},
         frozenset(family_of[n] for n in seated if family_of.get(n))
         | _raid_ordered(queue),
-        frozenset(persons))
+        frozenset(persons),
+        frozenset(f for f in family_of.values()
+                  if operatorhold.held(holds, f, operatorhold.ERRAND)))
 
 
 def _raid_ordered(queue) -> frozenset:
@@ -56632,7 +56649,7 @@ def _judge_due_heads(every, read, need, ground, now, free, on) -> None:
     _read_head_trip_held()
     _HEAD_TRIP_DUE = headtrip.due(
         _trip_heads(every.values(), read, need, ground), _HEAD_TRIPS, now,
-        read.raids, read.persons, free) if on else {}
+        read.raids, read.persons | read.kept, free) if on else {}
 
 
 def _start_head_trips(members, read, need, ground, now, holds, away) -> None:
@@ -56642,7 +56659,8 @@ def _start_head_trips(members, read, need, ground, now, holds, away) -> None:
     heads = _trip_heads(members, read, need, ground)
     begun, refused = headtrip.start(
         [h for h in heads if h.family not in away], _HEAD_TRIPS, now,
-        {m.name: m.quests_done for m in members}, read.raids, read.persons)
+        {m.name: m.quests_done for m in members}, read.raids,
+        read.persons | read.kept)
     refused.update((h.name, "waits for a family member on its class quest walk")
                    for h in heads if h.family in away)
     for trip in begun:

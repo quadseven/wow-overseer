@@ -137,6 +137,26 @@ class Trips(unittest.TestCase):
                 self.assertEqual(run([head()]), {"Zug": False})
                 self.assertEqual(out.rows, {})
 
+    def test_an_operator_hold_that_names_the_errand_starts_none(self):
+        """A farm order lost its leader to a trip two minutes after the farm walk
+        began, and the trip stood the farm pass down for as long as it lasted."""
+
+        def hold(scope, family="Zug"):
+            row = {"family": family, "reason": "by hand", "scope": scope, "live": 1}
+            return mock.patch.object(bridge, "_fetch_operator_holds", lambda: [row])
+
+        for scope, family in (("farm,errand", "Zug"), ("all", "Zug"), ("errand", "*")):
+            with self.subTest(scope), realm() as out, hold(scope, family):
+                self.assertEqual(run([head()]), {"Zug": False})
+                self.assertEqual((out.rows, out.jobs), ({}, []))
+                self.assertEqual(bridge._HEAD_TRIP_DUE, {})
+        for scope, family in (("", "Zug"), ("farm", "Zug"), ("errand", "Stranger")):
+            with self.subTest(scope), realm() as out, hold(scope, family):
+                self.assertEqual(run([head()]), {"Zug": True})
+        with realm(row(1)) as out, hold("errand"):
+            self.assertEqual(run([head()]), {"Zug": True})
+            self.assertEqual(out.rows, row(1))
+
     def test_the_raid_of_another_family_and_our_own_waiting_order_hold_nothing(self):
         with realm(muster=frozenset({"Stranger"})):
             self.assertEqual(run([head()]), {"Zug": True})

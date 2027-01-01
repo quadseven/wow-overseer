@@ -13,7 +13,8 @@ walks and a crossing included, and the family's queue waits for it.
           FREE_SLOTS free: a quest that hands an item to a full bag is a trip for
           nothing.
   when    the family IDLE_MINUTES without a run, no raid mustering or inside, no
-          order of a person waiting, one trip a family.
+          order of a person waiting, no operator hold that names `errand`
+          (operatorhold.py), one trip a family.
   out     mod-overseer refuses cross-to-map to a member of a family with a dungeon
           job or `town run` (InAFamilyCampaign), so the family goes on `quest`
           first and the head steps when that is read back. Its followers come after
