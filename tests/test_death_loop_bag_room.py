@@ -92,5 +92,39 @@ class TheBagRoomAfterTheHearth(unittest.TestCase):
         self.assertEqual(found[0].action, "hearth")
 
 
+class TotemsWhereNoWayOutIsLeft(unittest.TestCase):
+    """A shaman with its totems in the bank casts nothing, so it keeps dying where
+    it stands. With no escape left it goes for them (#3844)."""
+
+    # Its hearth and its level walk are both spent.
+    SPENT = (hearthed(8), guildjobs.Recent(NAME, "level", 8, "applied"))
+
+    def found(self, recent, banked=(4, 9), **over):
+        facts = dict(
+            rewarded=frozenset(), free_slots=8, bag_slots=46, banker=BANKER, level=60
+        )
+        m = member(NAME, banked_tools=banked, **{**facts, **over})
+        return first(m, recent)
+
+    def test_it_goes_to_the_banker_for_them(self):
+        step = self.found(self.SPENT)[0]
+        self.assertEqual(guildjobs.SEAT_BANK_ACTION, step.action)
+        self.assertEqual(
+            ["withdraw guid:4", "withdraw guid:9"], [r.command for r in step.rows]
+        )
+
+    def test_a_way_out_still_comes_first(self):
+        self.assertEqual("hearth", self.found(())[0].action)
+
+    def test_without_any_banked_it_is_held_as_before(self):
+        step, said = self.found(self.SPENT, banked=())[:2]
+        self.assertIsNone(step)
+        self.assertIn("plans no quest in", said)
+
+    def test_one_trip_per_rest(self):
+        tried = guildjobs.Recent(NAME, guildjobs.SEAT_BANK_ACTION, 5, "error")
+        self.assertIsNone(self.found((*self.SPENT, tried))[0])
+
+
 if __name__ == "__main__":
     unittest.main()
