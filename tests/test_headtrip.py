@@ -49,6 +49,7 @@ class Start(unittest.TestCase):
             ({"idle_minutes": 29.0}, "29 minutes ago"),
             ({"idle_minutes": None}, "not read"),
             ({"follows": True}, "follows its leader"),
+            ({"ground": "Zug keeps dying in The Barrens"}, "waits: Zug keeps dying"),
         ):
             with self.subTest(over):
                 self.assertIn(word, self.why(head(**over)))
@@ -56,10 +57,16 @@ class Start(unittest.TestCase):
         self.assertIn("person's order", self.why(head(), person=True))
 
     def test_one_trip_that_landed_is_read_before_the_next(self):
-        done = trip(ago=6 * 24 * 60, ended=NOW, landed=NOW - 6 * 86400)
+        made = {"ended": NOW, "gained": frozenset({1719})}
+        done = trip(ago=6 * 24 * 60, landed=NOW - 6 * 86400, **made)
         self.assertIn("read before", self.why(head(), [done]))
-        old = trip(ago=7 * 24 * 60, ended=NOW, landed=NOW - 7 * 86400)
+        old = trip(ago=7 * 24 * 60, landed=NOW - 7 * 86400, **made)
         self.assertEqual(self.why(head(), [old]), "")
+
+    def test_a_landed_trip_that_handed_in_nothing_is_tried_twice_a_day(self):
+        one, two = (trip(ago=m, ended=NOW, landed=NOW - 60) for m in (300, 600))
+        self.assertEqual(self.why(head(), [one]), "")
+        self.assertIn("the most a day", self.why(head(), [one, two]))
 
     def test_a_trip_that_never_landed_is_tried_twice_a_day(self):
         two = [trip(ago=300, ended=NOW), trip(ago=600, ended=NOW)]
@@ -108,6 +115,7 @@ class First(unittest.TestCase):
             head(need=ht.NONE),
             head(need=ht.UNREAD),
             head(follows=True),
+            head(ground="Zug keeps dying in The Barrens"),
         ):
             with self.subTest(h=h):
                 self.assertIsNone(self.due(h))
@@ -116,8 +124,10 @@ class First(unittest.TestCase):
     def test_one_start_a_day_holds_the_queue_and_a_landed_trip_a_week(self):
         self.assertIsNone(self.due(head(), [trip(ago=1439, ended=NOW)]))
         self.assertIsNotNone(self.due(head(), [trip(ago=1440, ended=NOW)]))
-        landed = trip(ago=1440, ended=NOW, landed=NOW - 86000)
-        self.assertIsNone(self.due(head(), [landed]))
+        landed = {"ago": 1440, "ended": NOW, "landed": NOW - 86000}
+        self.assertIsNotNone(self.due(head(), [trip(**landed)]))
+        made = trip(**landed, gained=frozenset({1719}))
+        self.assertIsNone(self.due(head(), [made]))
 
     def test_only_the_overseers_own_dungeons_wait(self):
         own = {"overseer:%s" % w for w in ("planner", "jev", "stepdown", "idle-quest")}
@@ -219,7 +229,7 @@ class TheWay(unittest.TestCase):
         for kw in ({}, {"in_run": True}):
             t, stone = ht.judge(out, NOW, **kw)
             self.assertEqual((t.ended, stone), (NOW, False))
-        self.assertIn("not back: Zug", ht.end_line(t, ()))
+        self.assertIn("not back: Zug", ht.end_line(ht.closed(t, ())))
 
 
 class Kept(unittest.TestCase):
@@ -234,6 +244,7 @@ class Kept(unittest.TestCase):
                 away=frozenset({"Oz"}),
                 ended=NOW,
                 why="x",
+                gained=frozenset({1719}),
             ),
         ):
             row = {t.subject: (json.loads(json.dumps(t.value())), t.began)}
@@ -241,9 +252,9 @@ class Kept(unittest.TestCase):
 
     def test_the_end_line_names_what_was_handed_in(self):
         t = trip(ago=50, done=frozenset({1718}), ended=NOW, why="done")
-        self.assertIn("50 minutes", ht.end_line(t, {1718, 1719}))
-        self.assertIn("handed in: 1719;", ht.end_line(t, {1718, 1719}))
-        self.assertIn("handed in: none;", ht.end_line(t, {1718}))
+        self.assertIn("50 minutes", ht.end_line(ht.closed(t, {1718, 1719})))
+        self.assertIn("handed in: 1719;", ht.end_line(ht.closed(t, {1718, 1719})))
+        self.assertIn("handed in: none;", ht.end_line(ht.closed(t, {1718})))
         self.assertIn("at most 150 minutes", ht.start_line(t))
 
 

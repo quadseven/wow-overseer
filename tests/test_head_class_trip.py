@@ -46,6 +46,7 @@ def realm(
     raid=None,
     parked=(),
     judged=True,
+    ground="",
 ):
     """The bridge with its reads replaced; yields what it wrote: the memo rows, the
     job orders and the hearthstone orders."""
@@ -90,6 +91,7 @@ def realm(
         mock.patch.object(bridge, "_job_orders", order),
         mock.patch.object(bridge, "_mustering_raid_seats", return_value=muster),
         mock.patch.object(guildjobs, "class_move_need", return_value=need),
+        mock.patch.object(guildjobs, "class_trip_hold", return_value=ground),
         mock.patch.object(bridge.time, "time", return_value=NOW),
         mock.patch.dict("os.environ", environ or {}),
     ):
@@ -190,7 +192,7 @@ class Trips(unittest.TestCase):
             with self.assertLogs(bridge.log, "INFO") as said:
                 run([head(quests_done=frozenset({1718, 1719}))])
             self.assertEqual(len(out.stones), 1)
-            self.assertEqual(only(out)["ended"], NOW)
+            self.assertEqual((only(out)["ended"], only(out)["gained"]), (NOW, [1719]))
             self.assertIn("handed in: 1719", "\n".join(said.output))
 
     def test_a_kept_trip_that_cannot_be_written_sends_no_stone(self):
@@ -230,6 +232,27 @@ class Trips(unittest.TestCase):
             ):
                 self.assertEqual(run([head()]), {"Zug": False})
             self.assertEqual(out.rows, {})
+
+    def test_ground_the_head_keeps_dying_on_starts_none_and_ends_none(self):
+        for memos, steps in ((None, False), (row(10), True)):
+            with realm(memos, ground="Zug keeps dying in The Barrens") as out:
+                self.assertEqual(run([head()]), {"Zug": steps})
+                self.assertEqual(out.rows, memos or {})
+                self.assertIsNone(bridge._HEAD_TRIP_DUE.get("Zug"))
+
+    def test_ground_that_cannot_be_judged_starts_none(self):
+        broken = mock.Mock(side_effect=KeyError("spot"))
+        with realm() as out, self.assertLogs(bridge.log, "WARNING"):
+            with mock.patch.object(guildjobs, "class_trip_hold", broken):
+                self.assertEqual(run([head()]), {"Zug": False})
+            self.assertEqual(out.rows, {})
+
+    def test_the_ground_is_asked_with_the_passs_own_judgement(self):
+        loop, facts = object(), {"death_loops": {}, "death_avoided": {"Zug": {17}}}
+        facts["death_loops"]["Zug"] = loop
+        with mock.patch.object(guildjobs, "class_trip_hold", return_value="") as asked:
+            bridge._class_trip_hold(head(), object(), (), facts)
+        self.assertEqual(asked.call_args.args[3:], (loop, {17}))
 
     def test_a_head_that_cannot_be_judged_starts_none_and_ends_none(self):
         broken = mock.Mock(side_effect=KeyError("spot"))

@@ -19,10 +19,12 @@ built as the bridge reads them.
 import ast
 import pathlib
 import unittest
+from dataclasses import replace
 
 import classquest
 import deathloop
 import guildjobs
+import places
 from test_classquest import book as class_book
 from test_classquest import class_plan, class_steps, qrow, who
 from test_classquest_crossing import eastern
@@ -210,6 +212,52 @@ class TheGround(unittest.TestCase):
         self.assertEqual(
             guildjobs._death_ground_hold(knight(), cross, None, {STABLES_ZONE}), ""
         )
+
+
+class ATripAsksBeforeItSails(unittest.TestCase):
+    """A head's trip sailed for The Affray and met the hold on the far shore: a
+    crossing carries no spot, so nothing had asked for the quest's own ground."""
+
+    BARRENS, STRANGLETHORN = 17, 33
+    EAST = dict(map_id=0, x=2300.0, y=400.0, zone_id=85, level=60)
+
+    def hold(self, zones, loop=None, **over):
+        m = member(**{**self.EAST, "quest_log": {1719: 3}, **over})
+        return guildjobs.class_trip_hold(m, affray_book([GRATE]), (), loop, zones)
+
+    def test_the_ground_across_the_sea_is_asked_for(self):
+        m = member(**self.EAST, quest_log={1719: 3})
+        move, _blocked = classquest.next_move(affray_book([GRATE]), m)
+        self.assertEqual((move.kind, move.to_map), (classquest.CROSS, 1))
+        self.assertIn("no walk to it", self.hold({self.BARRENS}))
+        self.assertEqual(self.hold({self.STRANGLETHORN}), "")
+        self.assertEqual(self.hold(()), "")
+
+    def test_the_giver_is_asked_for_before_the_take(self):
+        self.assertIn("no walk to it", self.hold({self.BARRENS}, quest_log={}))
+
+    def test_one_open_spot_is_enough(self):
+        far = {**GRATE, "guid": 1, "x": 1600.0, "y": -4400.0}
+        m = member(**self.EAST, quest_log={1719: 3})
+        self.assertNotEqual(places.zone_id_at(1, far["x"], far["y"]), self.BARRENS)
+        book = affray_book([GRATE])
+        quest = book.quests[1719]
+        spots = (*quest.fields, replace(quest.fields[0], x=far["x"], y=far["y"]))
+        book.quests[1719] = replace(quest, fields=spots)
+        self.assertEqual(
+            guildjobs.class_trip_hold(m, book, (), None, {self.BARRENS}), ""
+        )
+
+    def test_the_step_on_the_near_shore_is_held_as_the_walk_is(self):
+        here = dict(map_id=1, x=-1600.0, y=-4300.0, zone_id=17)
+        self.assertIn("no walk to it", self.hold({self.BARRENS}, **here))
+        self.assertEqual(self.hold({self.STRANGLETHORN}, **here), "")
+
+    def test_the_line_names_the_quests_zone_and_not_the_loops(self):
+        loop = replace(loop_of("Zug"), zone=self.STRANGLETHORN, map_id=0)
+        note = self.hold({self.BARRENS, self.STRANGLETHORN}, loop)
+        self.assertIn("keeps dying in The Barrens,", note)
+        self.assertNotIn("Stranglethorn", note)
 
 
 class AMoveWithNoSpot(unittest.TestCase):

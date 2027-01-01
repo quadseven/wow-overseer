@@ -56366,9 +56366,10 @@ def _step_head_trips(facts, idle_members, holds) -> list:
     # class walk of its own (classwindow.py), and nothing waits for it meanwhile.
     away = {read.family_of.get(t.name) for t in _class_trips_now(read.family_of)}
     free = {n for n in free if read.family_of.get(n) not in away}
-    _judge_due_heads(every, read, need, now, free, on)
+    ground = {n: _class_trip_hold(every[n], book, recent, facts) for n in need}
+    _judge_due_heads(every, read, need, ground, now, free, on)
     if on:
-        _start_head_trips(idle_members, read, need, now, holds, away)
+        _start_head_trips(idle_members, read, need, ground, now, holds, away)
     ready = {t.name for t in headtrip.live(_HEAD_TRIPS, now).values()
              if not t.back and _family_on_quest(t, read)}
     return [dataclasses.replace(m, class_trip=True) if m.name in ready else m
@@ -56382,6 +56383,8 @@ def _move_head_trip(trip, now, where, member, *, need, **facts) -> None:
         at, now, need=need, minutes=headtrip.work_minutes(), **facts)
     if after == trip:
         return
+    if after.ended:
+        after = headtrip.closed(after, member.quests_done)
     # Kept before the order, so a failed write sends no second stone a pass.
     _keep_head_trip(after)
     for line in lines:
@@ -56391,7 +56394,7 @@ def _move_head_trip(trip, now, where, member, *, need, **facts) -> None:
     if stone:
         _insert_hearth(trip.name, headtrip.KIND)
     if after.ended:
-        log.info("%s", headtrip.end_line(after, member.quests_done))
+        log.info("%s", headtrip.end_line(after))
 
 
 def _family_on_quest(trip, read) -> bool:
@@ -56422,7 +56425,20 @@ def _class_move_need(m, book, recent) -> str:
         return headtrip.UNREAD
 
 
-def _trip_heads(members, read, need) -> list:
+def _class_trip_hold(m, book, recent, facts) -> str:
+    """guildjobs.class_trip_hold by this pass's judgement of the deaths. Ground that
+    could not be judged starts no trip."""
+    try:
+        return guildjobs.class_trip_hold(
+            m, book, recent, (facts.get("death_loops") or {}).get(m.name),
+            (facts.get("death_avoided") or {}).get(m.name, ()))
+    except Exception:
+        log.warning("head class trip: the ground of %s's class quest could not be "
+                    "judged", m.name, exc_info=True)
+        return "its class quest's ground could not be judged"
+
+
+def _trip_heads(members, read, need, ground) -> list:
     """The headtrip.Head of each of `members` that is judged for a trip."""
     seats = {s.name: s.seat for guild in raidteams.GROUPS
              for s in raidteams.seats(guild)}
@@ -56430,25 +56446,26 @@ def _trip_heads(members, read, need) -> list:
         headtrip.Head(
             m.name, read.family_of[m.name], int(m.level), m.free_slots,
             m.name in seats, seats.get(m.name) == raidroles.SEAT_TANK, need[m.name],
-            read.idle.get(read.family_of[m.name]), bool(m.follows), m.map_id)
+            read.idle.get(read.family_of[m.name]), bool(m.follows), m.map_id,
+            ground.get(m.name, ""))
         for m in members if m.name in need and read.family_of.get(m.name)
     ]
 
 
-def _judge_due_heads(every, read, need, now, free, on) -> None:
+def _judge_due_heads(every, read, need, ground, now, free, on) -> None:
     """Note which heads go before their family's next planned dungeon."""
     global _HEAD_TRIP_DUE
     _read_head_trip_held()
     _HEAD_TRIP_DUE = headtrip.due(
-        _trip_heads(every.values(), read, need), _HEAD_TRIPS, now,
+        _trip_heads(every.values(), read, need, ground), _HEAD_TRIPS, now,
         read.raids, read.persons, free) if on else {}
 
 
-def _start_head_trips(members, read, need, now, holds, away) -> None:
+def _start_head_trips(members, read, need, ground, now, holds, away) -> None:
     """Start what headtrip.start allows among the idle family `members`. `holds` says
     why a head that is not among them is not idle, `away` the families with a member
     on a class quest walk."""
-    heads = _trip_heads(members, read, need)
+    heads = _trip_heads(members, read, need, ground)
     begun, refused = headtrip.start(
         [h for h in heads if h.family not in away], _HEAD_TRIPS, now,
         {m.name: m.quests_done for m in members}, read.raids, read.persons)
