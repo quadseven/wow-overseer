@@ -40,6 +40,14 @@ MANIFEST = {
     "src/Ai/Raid/MC/MCTriggers.h": None,
     "src/Ai/Raid/MC/MCActions.h": None,
     "src/Bot/PlayerbotAI.cpp": [(3356, 3384), (4436, 4522)],
+    # The guild chat series (0027 to 0030, #1642).
+    "src/Util/BroadcastHelper.cpp": None,
+    "src/Util/BroadcastHelper.h": None,
+    "src/Bot/Cmd/ChatHelper.cpp": [(1, 30), (636, 665)],
+    "src/PlayerbotAIConfig.cpp": [(310, 335)],
+    "src/PlayerbotAIConfig.h": [(195, 215)],
+    "src/Ai/Base/Actions/SayAction.cpp": [(1, 30), (245, 316)],
+    "conf/playerbots.conf.dist": [(2620, 2660)],
 }
 EXCERPT_GAP = "// (pinned lines {start}-{end} are not vendored)\n"
 

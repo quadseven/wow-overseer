@@ -1,0 +1,61 @@
+Subject: [PATCH] the spec role reads as plain spec and class words
+
+WHY THIS PATCH EXISTS
+
+ChatHelper::FormatClass(player, spec) wrapped the talent-point counts in
+|h and |cff fragments with no link head (issue 1642). A client renders a
+stray |h as nothing and the colours in game, but a channel that cannot
+render a spec link - the relayed guild feed - showed the numbers of a spec
+wrapped in separate colour escapes with the link head missing. The method
+has no channel capability or complete spec-link input, so plain spec and
+class words are the safe output for every caller: "holy paladin", not a
+fragmenting half-link.
+
+WHAT IT DOES
+
+FormatClass(player, spec) returns the plain spec name and the plain class
+name. The talent-tab lookup and the AiFactory include go with the markup.
+
+WHEN THIS PATCH SHOULD BE DELETED
+
+When the fork's ChatHelper::FormatClass emits a whole spec link or plain
+words on its own (the same slice as the fork's open plain-spec change).
+
+
+diff --git a/src/Bot/Cmd/ChatHelper.cpp b/src/Bot/Cmd/ChatHelper.cpp
+index c4739c5..eb57279 100644
+--- a/src/Bot/Cmd/ChatHelper.cpp
++++ b/src/Bot/Cmd/ChatHelper.cpp
+@@ -5,7 +5,6 @@
+  */
+ 
+ #include "ChatHelper.h"
+-#include "AiFactory.h"
+ #include "Common.h"
+ #include "DBCStores.h"
+ #include "ItemTemplate.h"
+@@ -642,20 +641,10 @@ std::string const ChatHelper::FormatClass(Player* player, int8 spec)
+ {
+     uint8 cls = player->getClass();
+ 
+-    std::ostringstream out;
+-    out << specs[cls][spec] << " (";
+-
+-    std::map<uint8, uint32> tabs = AiFactory::GetPlayerSpecTabs(player);
+-    uint32 c0 = tabs[0];
+-    uint32 c1 = tabs[1];
+-    uint32 c2 = tabs[2];
+-
+-    out << (c0 ? "|h|cff00ff00" : "") << c0 << "|h|cffffffff/";
+-    out << (c1 ? "|h|cff00ff00" : "") << c1 << "|h|cffffffff/";
+-    out << (c2 ? "|h|cff00ff00" : "") << c2 << "|h|cffffffff";
+-
+-    out << ")|r " << classes[cls];
+-    return out.str();
++    // Plain words: the markup here was link fragments with no link head,
++    // and channels that cannot render a spec link showed raw colour spans
++    // instead of the role (#1642).
++    return specs[cls][spec] + " " + classes[cls];
+ }
+ 
+ std::string const ChatHelper::FormatClass(uint8 cls) { return classes[cls]; }

@@ -1,0 +1,132 @@
+Subject: [PATCH] suggest_faction names a faction the speaker is really still grinding
+
+WHY THIS PATCH EXISTS
+
+BroadcastSuggestGrindReputation chose %faction from the level-allowed faction
+list and %rep_level from three fixed words, both at random (issue 1642). Its
+suggest_faction lines claimed a reputation grind the speaker may not have: a
+fresh bot could call for Cenarion Expedition grinding while exalted with it,
+or name "revered" while hostile. The caller's level gate is the only real
+signal the line carried.
+
+WHAT IT DOES
+
+The pick reads the speaker's own reputation rows (ReputationMgr::GetStateList,
+the same source the reputation tell action reads). A candidate is a visible
+faction from the caller's list that the speaker is genuinely still below
+exalted with, and the line names the standing the speaker is actually
+climbing toward (RepRankName, the words the tell action prints). A speaker
+with no candidate does not broadcast.
+
+WHEN THIS PATCH SHOULD BE DELETED
+
+When BroadcastSuggestGrindReputation in the fork grounds its faction and
+standing in the speaker's reputation itself.
+
+
+diff --git a/src/Util/BroadcastHelper.cpp b/src/Util/BroadcastHelper.cpp
+index e005aab..32ec044 100644
+--- a/src/Util/BroadcastHelper.cpp
++++ b/src/Util/BroadcastHelper.cpp
+@@ -9,9 +9,43 @@
+ #include "Channel.h"
+ #include "Playerbots.h"
+ #include "ServerFacade.h"
++#include "ReputationMgr.h"
++#include "SharedDefines.h"
++
++#include <algorithm>
+ 
+ BroadcastHelper::BroadcastHelper() {}
+ 
++namespace
++{
++    // The words the reputation tell action prints for each standing, so a
++    // suggest names the rank the speaker is actually climbing toward (#1642).
++    char const* RepRankName(ReputationRank rank)
++    {
++        switch (rank)
++        {
++            case REP_HATED:
++                return "hated";
++            case REP_HOSTILE:
++                return "hostile";
++            case REP_UNFRIENDLY:
++                return "unfriendly";
++            case REP_NEUTRAL:
++                return "neutral";
++            case REP_FRIENDLY:
++                return "friendly";
++            case REP_HONORED:
++                return "honored";
++            case REP_REVERED:
++                return "revered";
++            case REP_EXALTED:
++                return "exalted";
++            default:
++                return "unknown";
++        }
++    }
++}
++
+ uint8 BroadcastHelper::GetLocale()
+ {
+     uint8 locale = sWorld->GetDefaultDbcLocale();
+@@ -768,7 +802,7 @@ bool BroadcastHelper::BroadcastSuggestGrindMaterials(PlayerbotAI* botAI, std::st
+     return false;
+ }
+ 
+-bool BroadcastHelper::BroadcastSuggestGrindReputation(PlayerbotAI* botAI, std::vector<std::string> levels, std::vector<std::string> allowedFactions, Player* bot)
++bool BroadcastHelper::BroadcastSuggestGrindReputation(PlayerbotAI* botAI, std::vector<std::string> /*levels*/, std::vector<std::string> allowedFactions, Player* bot)
+ {
+     if (!sPlayerbotAIConfig.EnableBroadcasts)
+         return false;
+@@ -777,13 +811,45 @@ bool BroadcastHelper::BroadcastSuggestGrindReputation(PlayerbotAI* botAI, std::v
+ 
+         std::map<std::string, std::string> placeholders;
+         placeholders["%my_role"] = ChatHelper::FormatClass(bot, AiFactory::GetPlayerSpecTab(bot));
+-        placeholders["%rep_level"] = levels[urand(0, 2)];
++
++        // Ground the suggestion in the speaker's own standing (#1642): the
++        // faction comes from the speaker's reputation rows and must be one it
++        // is genuinely still below exalted with, named with the standing it
++        // is climbing toward. No such faction, no broadcast.
++        ReputationMgr& repMgr = bot->GetReputationMgr();
++        std::vector<std::pair<std::string, std::string>> grounded;
++        for (auto const& itr : repMgr.GetStateList())
++        {
++            FactionState const& state = itr.second;
++            if (!(state.Flags & FACTION_FLAG_VISIBLE))
++                continue;
++
++            FactionEntry const* entry = sFactionStore.LookupEntry(state.ID);
++            if (!entry)
++                continue;
++
++            std::string const name = entry->name[0];
++            if (std::find(allowedFactions.begin(), allowedFactions.end(), name) == allowedFactions.end())
++                continue;
++
++            ReputationRank rank = repMgr.GetRank(entry);
++            if (rank >= REP_EXALTED)
++                continue;
++
++            grounded.emplace_back(name, RepRankName(ReputationRank(rank + 1)));
++        }
++
++        if (grounded.empty())
++            return false;
++
++        size_t pick = urand(0, grounded.size() - 1);
++        placeholders["%rep_level"] = grounded[pick].second;
++
+         std::ostringstream rnd; rnd << urand(1, 5) << "K";
+         placeholders["%rndK"] = rnd.str();
+ 
+         std::ostringstream itemout;
+-        //itemout << "|c004040b0" << allowedFactions[urand(0, allowedFactions.size() - 1)] << "|r";
+-        itemout << allowedFactions[urand(0, allowedFactions.size() - 1)];
++        itemout << grounded[pick].first;
+         placeholders["%faction"] = itemout.str();
+ 
+         placeholders["%my_class"] = botAI->GetChatHelper()->FormatClass(bot->getClass());
