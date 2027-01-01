@@ -70,6 +70,9 @@ class _World(unittest.TestCase):
             mock.patch.object(bridge, "_raid_ferry_busy", return_value={"Ana", "Di"}),
             mock.patch.object(bridge, "_raid_stone_active_walks", return_value={}),
             mock.patch.object(
+                bridge, "_raid_stone_hearthing", return_value=frozenset(), create=True
+            ),
+            mock.patch.object(
                 bridge, "_active_raid_phase", side_effect=lambda head: self.phase
             ),
             mock.patch.object(
@@ -321,6 +324,22 @@ class TheRaidIsSummoned(_World):
         self.phase = "ENTER"
         self.once()
         self.assertEqual(bridge._raid_stone_called("Zed"), frozenset())
+
+    def test_a_seat_about_to_hearth_is_summoned_once_that_is_over(self):
+        leaving = mock.Mock(return_value={"Zed"})
+        with mock.patch.object(bridge, "_raid_stone_hearthing", leaving, create=True):
+            self.assertTrue(self.once())
+            self.assertEqual(self.rows, [("Ana", "summon", "use Lil", "Bo")])
+            # The pair waits for it: nobody at the stone is let go meanwhile.
+            self.arrive("Lil")
+            self.assertFalse(self.once())
+            self.assertEqual(len(self.rows), 1)
+            self.assertEqual(bridge._RAID_STONE_HELD["Zed"], {"Ana", "Bo"})
+            leaving.return_value = frozenset()
+            self.assertTrue(self.once())
+        self.assertEqual(self.rows[1:], [("Ana", "summon", "use Zed", "Bo")])
+        # Only those the stone may still bring are looked up.
+        self.assertEqual(leaving.call_args_list[0].args, ({"Zed", "Lil"},))
 
     def test_who_has_spent_its_tries_is_called_no_more(self):
         spent = stonegather.Ask(stonegather.MAX_TRIES, 1.0)

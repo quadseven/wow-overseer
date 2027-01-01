@@ -118,6 +118,12 @@ PASSING = (
 MAX_WAITS = 10
 # A summon ends within the module's own ceiling for one row.
 ROW_SECONDS = 150.0
+# A hearth refused for moving is still cast by the hold the module placed for it:
+# within 45 seconds the cast begins, and 15 later the seat is at its inn (#2571).
+HEARTH_OWED_SECONDS = 60.0
+# An open hearth row older than this was left behind: most end within 41 seconds.
+HEARTH_OPEN_SECONDS = 90.0
+HEARTH_MOVING = "character is moving"
 
 _ROLE_ORDER = {"tank": 1, "healer": 2}
 
@@ -355,6 +361,26 @@ def _result_body(result) -> dict:
         except ValueError:
             return {}
     return result if isinstance(result, dict) else {}
+
+
+def hearthing(rows) -> frozenset:
+    """Who is about to leave by its own hearthstone: its newest row is still
+    open, or was refused for moving and the module's hold owes the cast (#2571).
+    A summon beside that cast brings the seat to the stone, and the cast then
+    takes it away again. `rows` are hearth rows, the oldest first."""
+    newest = {row["name"]: row for row in rows}
+    return frozenset(name for name, row in newest.items() if _hearth_to_come(row))
+
+
+def _hearth_to_come(row: dict) -> bool:
+    if row["status"] in ("pending", "claimed", "verifying"):
+        return float(row["age"]) < HEARTH_OPEN_SECONDS
+    return (
+        row["status"] == "error"
+        and HEARTH_MOVING in (row.get("detail") or "")
+        and _result_body(row.get("result")).get("hold_applied") is True
+        and float(row["since"]) < HEARTH_OWED_SECONDS
+    )
 
 
 def raid_group(seats) -> int:
@@ -640,13 +666,15 @@ def summon(
     door=None,
     stalled: frozenset | set = (),
     faults: dict | None = None,
+    leaving: frozenset | set = (),
 ) -> Summon | None:
     """The next seat to summon, or None when there is nobody or no pair.
 
     The leader comes as soon as STANDING_FOR_HEAD stand at the stone, since the
     raid ends its approach when the leader stays away; else tanks, healers and
     the rest come before. A seat that could not come is asked again after every
-    other seat had its turn. `asked` is name -> Ask, `faults` name -> Fault.
+    other seat had its turn. `asked` is name -> Ask, `faults` name -> Fault, `leaving`
+    who is about to use its own hearthstone (hearthing): it is asked afterwards.
     """
     off = off_stone(seats, faults)
     pair_now = clickers(seats, stone, allow_family=allow_family, off=off)
@@ -665,6 +693,7 @@ def summon(
         if (
             not seat.alive
             or seat.in_combat
+            or seat.name in leaving
             or not _far(seat, stone, inside_map, door=door, stalled=stalled)
         ):
             continue
