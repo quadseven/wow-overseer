@@ -52,6 +52,15 @@ class WhatThePlanBanksStaysBanked(unittest.TestCase):
         self.assertEqual([21], withdrawn(rows, **vault))
         self.assertEqual([], withdrawn(rows, plan_stays={21}, **vault))
 
+    def test_what_the_guild_holds_enough_of_is_not_carried_to_the_vault(self):
+        # The deposit side keeps it out of the vault, so the next visit would
+        # put the fetched stack straight back. The other gem still goes.
+        rows = [banked_row(21, 40, **GEM), banked_row(22, 41, **GEM)]
+        vault = {"guild": guild()}
+        self.assertEqual([21, 22], withdrawn(rows, **vault))
+        enough = {9021: "the guild holds 40 against a target of 10"}
+        self.assertEqual([22], withdrawn(rows, over_target=enough, **vault))
+
     def test_only_the_named_stack_stays(self):
         rows = [banked_row(21, 40, **ROBE), banked_row(22, 41, **ROBE)]
         self.assertEqual([22], withdrawn(rows, spare={21, 22}, plan_stays={21}))

@@ -1514,6 +1514,10 @@ def _relocatable(holding, storage) -> bool:
         or holding.guid in storage.routed
         or holding.guid in storage.spare
         or holding.guid in storage.plan_stays
+        # The deposit side keeps what the guild holds enough of out of the
+        # vault (`_plan_deposits`), so a fetch for the vault is undone by the
+        # next visit (#4710).
+        or holding.template_id in storage.over_target
     ):
         return False
     placed = storage.policy.get(holding.guid)
