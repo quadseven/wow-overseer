@@ -18722,6 +18722,8 @@ class Bridge(discord.Client):
         asked = {name: stonegather.Ask(tries, now - at, waits)
                  for name, (tries, waits, at) in book["seats"].items()}
         walks = await asyncio.to_thread(_raid_stone_active_walks)
+        if await self._raid_stone_entry(family, seats, stone, book, walks):
+            return False
         stalled = stonegather.stalled_seats(
             seats, book.setdefault("pos", {}), now, walks)
         door = await asyncio.to_thread(_raid_door, inside)
@@ -18835,14 +18837,42 @@ class Bridge(discord.Client):
         return await self._await_corps_answer(
             row_id, stonegather.ROW_SECONDS) or {}
 
-    async def _raid_stone_release(self, family: str, stone, book: dict) -> None:
-        """Let the pair go, once an order: the raid walks them to the door."""
+    async def _raid_stone_entry(self, family: str, seats, stone, book: dict,
+                                walks: dict) -> bool:
+        """True while the raid goes in: its pair is let go, and nobody is taken
+        from the door for a click. A raid that nobody got in with gathers again,
+        so its order may have a pair at the stone once more (#2571). Who spent
+        its tries has spent them for the whole order."""
+        head = next((seat.name for seat in seats if seat.head), "")
+        phase = await asyncio.to_thread(_active_raid_phase, head) if head else ""
+        if phase == "ENTER":
+            book["entered"] = True
+            there = set(stonegather.clickers(seats, stone, allow_family=True))
+            there.update(name for name, walk in walks.items() if walk.open)
+            await self._raid_stone_release(family, stone, book, only=there)
+            return True
+        if phase == "ASSEMBLE" and book.pop("entered", False):
+            book["released"] = False
+            book.pop("walk_tries", None)
+            book.pop("walk_pending", None)
+            log.info("raid stone: %s: nobody got in, the raid gathers again; who "
+                     "is far from the door may be summoned",
+                     campaignqueue._family(family))
+        return False
+
+    async def _raid_stone_release(self, family: str, stone, book: dict, *,
+                                  only: set | None = None) -> None:
+        """Let the pair go, once a gathering: the raid walks them to the door.
+        The row that frees a seat is a walk to the stone, so one that is not in
+        `only` gets none."""
         if book["released"]:
             return
         book["released"] = True
         _RAID_STONE_GATHERING.discard(family)
         pair = sorted(_RAID_STONE_HELD.pop(family, ()))
         for name in pair:
+            if only is not None and name not in only:
+                continue
             await asyncio.to_thread(_insert_corps_row, name, guildcorps.Row(
                 "job", stonegather.release_command(stone), "", stonegather.SOURCE))
         self._raid_stone_hold()
