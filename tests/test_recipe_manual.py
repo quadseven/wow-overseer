@@ -16,16 +16,36 @@ expectation comes from the protocol, not from the code under test.
 """
 
 import ast
+import copy
 import pathlib
 import sys
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import recipemanual  # noqa: E402
 
 BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
+
+
+# Parse the bridge once; _module_node and _reconcile_ns select from this
+# cached tree instead of re-parsing the full source for every lookup.
+def _bridge_nodes(tree):
+    nodes = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            nodes.setdefault(node.name, node)
+        elif isinstance(node, ast.Assign):
+            target = getattr(node.targets[0], "id", None)
+            if target is not None:
+                nodes.setdefault(target, node)
+    return nodes
+
+
+_BRIDGE_TREE = ast.parse(BRIDGE.read_text(encoding="utf-8"))
+_BRIDGE_NODES = _bridge_nodes(_BRIDGE_TREE)
 
 
 def row(character, **kw):
@@ -92,16 +112,12 @@ class _Conn(_Cursor):
 
 def _module_node(name):
     """The module-level def or assignment `name`, lifted out of bridge.py."""
-    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-        if (
-            isinstance(node, ast.Assign)
-            and getattr(node.targets[0], "id", None) == name
-        ):
-            return node
-    raise AssertionError("bridge.py has no module-level def or assign " + name)
+    node = _BRIDGE_NODES.get(name)
+    if node is None:
+        raise AssertionError("bridge.py has no module-level def or assign " + name)
+    # A fresh copy per caller, as a per-call parse gave, so no test shares a
+    # mutable node with another.
+    return copy.deepcopy(node)
 
 
 def _fact_ns(scripts=()):
@@ -529,14 +545,17 @@ def _reconcile_ns(rows_fault):
     read replaced by one that raises `rows_fault`."""
     import asyncio
 
-    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
     bridge_cls = next(
-        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Bridge"
-    )
-    method = next(
         n
-        for n in bridge_cls.body
-        if getattr(n, "name", "") == "_reconcile_recipe_manuals"
+        for n in _BRIDGE_TREE.body
+        if isinstance(n, ast.ClassDef) and n.name == "Bridge"
+    )
+    method = copy.deepcopy(
+        next(
+            n
+            for n in bridge_cls.body
+            if getattr(n, "name", "") == "_reconcile_recipe_manuals"
+        )
     )
 
     def _rows():
@@ -591,6 +610,19 @@ class TheReconcileDegradesOnlyTheMissingSchema(unittest.TestCase):
     def test_a_bug_rises(self):
         with self.assertRaises(TypeError):
             self.run_pass(TypeError("bad"))
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each module-level lookup."""
+
+    def test_module_node_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _module_node("_MANUAL_FACT_READS")
+            second = _module_node("_MANUAL_FACT_READS")
+        self.assertEqual("_MANUAL_FACT_READS", first.targets[0].id)
+        self.assertIsNot(first, second)
 
 
 if __name__ == "__main__":
