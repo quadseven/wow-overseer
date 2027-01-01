@@ -7376,6 +7376,33 @@ def _raid_stone_active_walks() -> dict:
         return _raid_stone_walks(cur)
 
 
+_RAID_STONE_HEARTHS_SQL = (
+    "SELECT target_name AS name, status, detail, result, "
+    "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
+    "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS since "
+    "FROM overseer_command WHERE kind = 'hearth' "
+    "AND created_at > NOW() - INTERVAL 3 MINUTE "
+    "AND target_name IN ({holes}) ORDER BY id"
+)
+
+
+def _raid_stone_hearthing(names) -> frozenset:
+    """Who of `names` is about to use its own hearthstone, whoever asked for it
+    (stonegather.hearthing). ADVISORY: an unreadable table names nobody."""
+    names = sorted(names)
+    if not names:
+        return frozenset()
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_RAID_STONE_HEARTHS_SQL.format(
+                holes=",".join(["%s"] * len(names))), tuple(names))
+            return stonegather.hearthing(list(cur.fetchall()))
+    except pymysql.err.MySQLError as exc:
+        log.warning("raid stone: the newest hearth rows could not be read (%s); "
+                    "nobody is waited for", exc.args[:1])
+        return frozenset()
+
+
 _RAID_MUSTER_WAIT: dict = {}
 _RAID_MUSTER_HELD: dict = {}
 # family -> (raidmuster.may_sell, the door, seconds since the muster began, the
@@ -18822,6 +18849,8 @@ class Bridge(discord.Client):
         _RAID_STONE_CALLED[family] = (stonegather.called(
             seats, stone, inside, asked, allow_family=allow_family, door=door,
             stalled=stalled, faults=faults), time.monotonic())
+        leaving = await asyncio.to_thread(
+            _raid_stone_hearthing, _RAID_STONE_CALLED[family][0])
         step = stonegather.summon(
             seats,
             stone,
@@ -18831,6 +18860,7 @@ class Bridge(discord.Client):
             door=door,
             stalled=stalled,
             faults=faults,
+            leaving=leaving,
         )
         if step is None:
             if (not book["released"]
