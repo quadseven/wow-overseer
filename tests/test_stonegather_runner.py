@@ -493,6 +493,14 @@ class TheRaidIsSummoned(_World):
         self.assertTrue(self.once())
         self.assertEqual(self.rows, [("Ana", "summon", "use Lil", "Bo")])
 
+    def test_the_entry_of_a_run_that_was_cut_off_leaves_the_next_forming_its_pair(self):
+        self.astray()
+        for self.phase in ("ENTER", "FORM"):
+            self.once()
+        self.assertEqual(
+            [row[:2] for row in self.rows], [("Ana", "job"), ("Bo", "job")]
+        )
+
     def test_it_stays_released_when_all_stand_at_the_door_again(self):
         self.astray()
         self.arrive("Lil")
