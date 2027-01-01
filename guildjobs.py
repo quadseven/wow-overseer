@@ -12251,12 +12251,15 @@ def _class_spot(move) -> Spot:
     if (
         not near
         and move.kind == classquest.USE
-        and move.use.verb
-        in (
-            classquest.USE_OBJECT,
-            classquest.USE_HERE,
-            classquest.FLY_EYE,
-            classquest.TALK,
+        and (
+            move.use.beside
+            or move.use.verb
+            in (
+                classquest.USE_OBJECT,
+                classquest.USE_HERE,
+                classquest.FLY_EYE,
+                classquest.TALK,
+            )
         )
     ):
         near = int(classquest.USE_NEAR)

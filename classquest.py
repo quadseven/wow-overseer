@@ -374,6 +374,13 @@ OWN_FOCUS = {15208: 48565, 15710: 13477}
 # Its quest fails half an hour after the take, so the fetch, the use and the
 # hand-in are one step.
 ENDPOINT_USE_ITEMS = {15877}
+# USED BESIDE ITS CREATURE, NOT ON IT (#1447). The spell of some items finds its
+# creature itself (questworld.USE_ITEMS_SQL, `seeks`), and the module refuses to use
+# one on a creature: "that item has no spell that takes a creature target". The
+# member walks up to the creature and uses it there (USE_HERE). Switched on for the
+# Symbol of Life alone until its first credit is seen; the other items the world
+# marks so are looked at one by one.
+SEEKING_ITEMS = frozenset({6866})
 
 # GROUND A SCRIPT WATCHES. Two class quest objectives appear only
 # when a member stands at one place, so no spawn row holds them and the book
@@ -1086,6 +1093,8 @@ class Use:
     # TALK: the spawn that takes the quest once it is heard. An item used where
     # the quest ends (ENDPOINT_USE_ITEMS), and its fetch: that place.
     ender: Spawn | None = None
+    # USE_ITEM: used beside the creature, whose spell finds it (SEEKING_ITEMS).
+    beside: bool = False
 
 
 @dataclass(frozen=True)
@@ -1501,6 +1510,13 @@ def _targets(rows, key="item", value="target") -> dict:
     return {k: tuple(sorted(v - {0})) for k, v in out.items()}
 
 
+def _spot_items(rows) -> frozenset:
+    """The items used beside their creature: the world marks them (`seeks`) and
+    SEEKING_ITEMS lets them."""
+    marked = {_int(r.get("item")) for r in rows or () if _int(r.get("seeks"))}
+    return frozenset(marked & SEEKING_ITEMS)
+
+
 def _focus_targets(rows) -> dict:
     """item entry -> the spell-focus gameobject entries (FOCUS_OBJECTS_SQL rows
     carry the focus; FOCUS_ITEMS says which item works at which)."""
@@ -1587,10 +1603,12 @@ def _chest_fetch(item, aims):
     return Use(USE_OBJECT, item, 1, found, spots)
 
 
-def _item_use(item, provided, aims):
+def _item_use(item, provided, aims, counted=frozenset()):
     """The Use of one item the member uses: beside a spell-focus gameobject
     (USE_HERE), or on a creature (USE_ITEM); None when it has no target. An
-    item the take does not hand over carries the chest it is fetched from."""
+    item the take does not hand over carries the chest it is fetched from.
+    `counted` are the creatures the quest counts: an item used beside its creature
+    goes to one of them when it serves several quests."""
     item_aims, _chests, creature_spawns, object_spawns = aims[:4]
     focus = aims[4] if len(aims) > 4 else {}
     handed = item in provided
@@ -1605,8 +1623,11 @@ def _item_use(item, provided, aims):
         return Use(USE_HERE, item, 1, foci, spots, handed, fetch)
     targets = item_aims.get(item, ())
     if targets:
+        beside = len(aims) > 6 and item in aims[6]
+        if beside:
+            targets = tuple(t for t in targets if t in counted) or targets
         spots = tuple(s for t in targets for s in creature_spawns.get(t, ()))
-        return Use(USE_ITEM, item, 1, targets, spots, handed, fetch)
+        return Use(USE_ITEM, item, 1, targets, spots, handed, fetch, beside=beside)
     return None
 
 
@@ -1629,17 +1650,19 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
 
     `aims` is (item -> creature entries, item -> chest entries, spawns by
     creature entry, spawns by gameobject entry, item -> spell-focus
-    gameobject entries, creature -> its summoners and rank). `provided` holds
-    what the take hands over and what that holds (HELD_SQL)."""
+    gameobject entries, creature -> its summoners and rank, the items used beside
+    their creature). `provided` holds what the take hands over and what that holds
+    (HELD_SQL)."""
     _item_aims, chests, creature_spawns, object_spawns = aims[:4]
     out = []
     required = [i for i, _n in items]
+    counted = frozenset(e for e, _n in _pairs(r, "npc", "npc_count", 4, True))
     for item in dict.fromkeys([*provided, *_sources(r), *required]):
         if item in ENDPOINT_USE_ITEMS:
             fetch = None if item in provided else _chest_fetch(item, aims)
             out.append(Use(USE_HERE, item, 1, (), (), item in provided, fetch))
             continue
-        use = _item_use(item, provided, aims)
+        use = _item_use(item, provided, aims, counted)
         if use is not None:
             out.append(use)
     for item, count in items:
@@ -1880,6 +1903,7 @@ def build(
         _spawns_by_entry(object_rows),
         _focus_targets(focus_rows),
         _summoners(summon_rows),
+        _spot_items(use_rows),
     )
     held = _held(held_rows)
     quests = {}
@@ -3313,7 +3337,8 @@ def _use_move(member, quest: Quest, use: Use, why: str, tried) -> Move:
     elif use.verb == TALK:
         what = "speaks with"
     else:
-        what = "uses item %d on" % use.item if use.verb == USE_ITEM else "uses"
+        where = "beside" if use.beside else "on"
+        what = "uses item %d %s" % (use.item, where) if use.verb == USE_ITEM else "uses"
     said = "%s %s %s for %s" % (member.name, what, spot.name or "its target", why)
     return Move(USE, quest.id, quest.klass, spot, said, "", why, use=use)
 
@@ -3327,7 +3352,7 @@ def talk_command(quest) -> str:
 
 def use_command(use: Use, spot: Spawn) -> str:
     """The kind='quest' command row that does this use at `spot`."""
-    if use.verb == USE_HERE:
+    if use.verb == USE_HERE or use.beside:
         return "%s item:%d" % (USE_HERE, int(use.item))
     if use.verb == CAST_MAINHAND:
         return "%s spell:%d" % (CAST_MAINHAND, int(use.spell))
