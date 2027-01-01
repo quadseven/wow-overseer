@@ -905,7 +905,7 @@ class Member:
     # A family head on its class quest trip (headtrip.py): it makes the class step
     # of any raid seat, not only the one between two runs.
     class_trip: bool = False
-    # Completed quest -> personal bank stacks missing from the bags (#4400).
+    # Quest in the log -> personal bank stacks missing from the bags (#4400, #1447).
     quest_withdrawals: dict = field(default_factory=dict)
     quest_banker: classquest.Spawn | None = None
     # Friendly vendor Spots on the member's map, attached when a recent
@@ -14602,7 +14602,33 @@ def _no_walk_step(
     return class_room_step(m, move, book, recent, cap, kept, crafters, master)
 
 
-def _class_move(m, book, recent, hunts, now):
+def _bank_first(m, move, recent, cap) -> bool:
+    """Whether the banker comes before this class move, whose quest needs an item
+    that lies in the member's bank. A hand-in always waits for it. The work itself
+    waits only for a banker the member can go to: within `cap` and on no way that has
+    killed it. Dropping a quest whose item is banked and not lost waits for that way
+    to open again."""
+    if move.kind == classquest.TURN_IN:
+        return True
+    works = (classquest.HUNT, classquest.USE, classquest.ABANDON)
+    if m.quest_banker is None or move.kind not in works:
+        return False
+    visit = _bank_visit(m, move)
+    if not _near(m, visit.spot, cap):
+        return False
+    return move.kind == classquest.ABANDON or not deadly_way_note(m, visit, recent)
+
+
+def _bank_visit(m, move):
+    """The class move that goes to the banker first. A hunt or a use goes there as
+    the hand-in does: one way to a banker."""
+    said = "%s visits the bank for %s" % (m.name, move.why)
+    return replace(
+        move, kind=classquest.TURN_IN, spot=m.quest_banker, use=None, said=said
+    )
+
+
+def _class_move(m, book, recent, hunts, now, cap=guildroute.FAR_WALK_YARDS):
     """(move or None, blocked sentences): classquest.next_move, with a hunt
     that has stalled sent to another pack, or given up (HUNT_STALL_MINUTES).
 
@@ -14619,9 +14645,9 @@ def _class_move(m, book, recent, hunts, now):
     released = permanent_refused_quests(m, book, recent)
     move, blocked = classquest.next_move(book, m, avoid, off, released=released)
     # Choose the banker before the distance, danger and walk gates judge the route.
-    if move and move.kind == classquest.TURN_IN and m.quest_withdrawals.get(move.quest):
-        said = "%s visits the bank for %s" % (m.name, move.why)
-        return replace(move, spot=m.quest_banker, said=said), blocked
+    banked = move and m.quest_withdrawals.get(move.quest)
+    if banked and _bank_first(m, move, recent, cap):
+        return _bank_visit(m, move), blocked
     if not hunts or move is None or move.kind not in (classquest.HUNT, classquest.USE):
         return move, blocked
     loot_row = (
@@ -15174,7 +15200,7 @@ def class_step(
     if early is not None:
         return early
     m = with_recent_takes(m, recent)
-    move, blocked = _class_move(m, book, recent, hunts, now)
+    move, blocked = _class_move(m, book, recent, hunts, now, cap)
     note = "; ".join(blocked)
     if move is not None:
         held = _death_ground_hold(m, move, loop, avoid_zones)

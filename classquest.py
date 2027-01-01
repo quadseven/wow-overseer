@@ -2312,6 +2312,24 @@ def _source_blocker(quest: Quest) -> tuple:
     )
 
 
+def bank_items(quest: Quest, log) -> dict:
+    """item entry -> how many the member must carry for this quest in its `log`: what
+    the hand-in asks for and, while the quest is open, what its uses spend and what
+    no column names (questworld.UNNAMED_ITEMS). The refill of a sapta wants the one
+    the member owns already, since it may not own two, while the quest that drinks it
+    is in the log: after that the sapta would be fetched and banked in turn."""
+    out = dict(quest.items)
+    if quest.id == FIRE_SAPTA_QUEST and CALL_OF_FIRE_QUEST in log:
+        out[FIRE_SAPTA_ITEM] = 1
+    if int(log.get(quest.id, 0)) == STATUS_INCOMPLETE:
+        for item in questworld.UNNAMED_ITEMS.get(quest.id, ()):
+            out.setdefault(item, 1)
+        for use in quest.uses:
+            if use.item and use.verb in (USE_ITEM, USE_HERE):
+                out.setdefault(use.item, 1)
+    return out
+
+
 def unsourced_items(quest: Quest) -> tuple:
     """The (item, count) pairs of the quest's required items with no source at
     all: no creature drops it, no chest holds it, the take does not hand it
@@ -3444,6 +3462,9 @@ def handins(book: Book, member) -> list:
         if quest.klass != int(member.class_id) or qid in member.quests_done:
             continue
         if _status(member, qid) != STATUS_COMPLETE:
+            continue
+        if qid == FIRE_SAPTA_QUEST and member.count(FIRE_SAPTA_ITEM):
+            # The core refuses a second one: the sapta it has is drunk first.
             continue
         if qid == BANEHOLLOW_QUEST and TAINT_OF_SHADOW_SPELL in getattr(
             member, "auras", ()

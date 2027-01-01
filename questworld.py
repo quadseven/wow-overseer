@@ -22,6 +22,12 @@ from dataclasses import dataclass
 # `chance` is the percent a direct creature loot row gives the item, 0 where the
 # world does not say it per item (a reference group, a creature_questitem row,
 # a loot group row): 0 means unknown, never "never drops".
+# WHAT A QUEST NEEDS AND NO COLUMN OF IT NAMES: quest -> item entries. Call of Fire
+# (1526) is fought with a Fire Sapta drunk; only the repeatable quest that refills it
+# (1464) has it, as its reward. A character may own one, so a banked sapta makes the
+# refill refused for ever while the hunt waits for it (#1447).
+UNNAMED_ITEMS = {1526: (6636,)}
+
 DROP_SQL = (
     "SELECT l.Item AS item, c.entry AS entry, l.Chance AS chance "
     "FROM acore_world.creature_loot_template l "
