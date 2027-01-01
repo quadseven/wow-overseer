@@ -11964,6 +11964,20 @@ def _stands_at_home(name: str) -> bool:
         (row["home_map"], row["home_x"], row["home_y"], row["home_z"]))
 
 
+def _cannot_hearth_now(name: str) -> bool:
+    """Whether `name` is dead, a ghost (health 1) or in a fight, by the newest
+    snapshot. A member not read, or a failed read, is not held back."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT health, in_combat FROM overseer_snapshot "
+                        "WHERE name = %s", (name,))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError:
+        log.exception("hearth: whether %s is alive could not be read", name)
+        return False
+    return bool(row) and (int(row["health"]) <= 1 or bool(row["in_combat"]))
+
+
 def _insert_hearth(name: str, source: str = jev_movement.SOURCE) -> int:
     """One kind='hearth' row: the character uses its hearthstone. 0, and no
     row, when it is bound where it stands (_hearth_goes_nowhere)."""
@@ -31115,9 +31129,11 @@ class Bridge(discord.Client):
         change it (a fight, a move, a cast that never started); True when it
         went home. A `use` refused as moving is cast by the worldserver's own hold
         (guildjobs.hold_casts), so where the member stands is read before the
-        next ask, and it ends after guildjobs.MOVING_IN_A_ROW moves in a row. It
+        next ask, and it ends after guildjobs.MOVING_IN_A_ROW moves in a row. A
+        member that is dead or in a fight is not asked until it is not, or until the
+        last try; a wait counts as a try, so the step ends as soon as before. It
         is not asked at all while a walk of ours has the member."""
-        moving, own = 0, not guildjobs.is_recall_row(row.command)
+        moving, waited, own = 0, False, not guildjobs.is_recall_row(row.command)
         walk = await asyncio.to_thread(_own_walk_open, step.holder) if own else {}
         if walk:
             # The way out looks every minute: said once for each walk.
@@ -31125,6 +31141,16 @@ class Bridge(discord.Client):
                 step.holder, walk["id"], walk["command"])], (step.holder, walk["id"]))
             return False
         for attempt in range(1, guildjobs.RECALL_ATTEMPTS + 1):
+            # Dead or in a fight, an ask could only be refused. The last one is
+            # made all the same: the planner knows a tried hearth by its row.
+            if own and attempt < guildjobs.RECALL_ATTEMPTS and await asyncio.to_thread(
+                    _cannot_hearth_now, step.holder):
+                if not waited:
+                    log.info("guild jobs: %s's hearth waits: it is dead or in a fight",
+                             step.holder)
+                waited = True
+                await asyncio.sleep(guildjobs.RECALL_ASK_SECONDS)
+                continue
             row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
             if not row_id:
                 return False

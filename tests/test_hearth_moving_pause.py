@@ -25,9 +25,10 @@ CASTING = ("error", "character is already casting")
 HOME = ("applied", "")
 
 
-def asked(answers, command="use", home=(), slept=None, walk=None):
+def asked(answers, command="use", home=(), slept=None, walk=None, kept=()):
     """(went home, how many asks) of one hearth row met by `answers`. `home` is
-    what each look at where the member stands reads: elsewhere when it ends."""
+    what each look at where the member stands reads: elsewhere when it ends. `kept`
+    is whether it is dead or in a fight before each ask: free when it ends."""
     row = guildjobs.guildcorps.Row("hearth", command, "", "guildjobs:hearth:Pebble")
     step = guildjobs.guildcorps.Step("Pebble", "hearth", 0, "goes home", rows=(row,))
     queue, rows = list(answers), []
@@ -37,7 +38,7 @@ def asked(answers, command="use", home=(), slept=None, walk=None):
         return {"status": status, "detail": detail}
 
     this = types.SimpleNamespace(_await_corps_answer=answer)
-    looks = iter(home)
+    looks, holds = iter(home), iter(kept)
     nap = mock.AsyncMock(
         side_effect=lambda s: slept.append(s) if slept is not None else None
     )
@@ -47,6 +48,9 @@ def asked(answers, command="use", home=(), slept=None, walk=None):
         mock.patch.object(bridge.asyncio, "sleep", nap),
         mock.patch.object(bridge, "_stands_at_home", lambda name: next(looks, False)),
         mock.patch.object(bridge, "_own_walk_open", lambda name: walk or {}),
+        mock.patch.object(
+            bridge, "_cannot_hearth_now", lambda name: next(holds, False)
+        ),
     ):
         went = asyncio.run(bridge.Bridge._recall_row(this, step, row))
     return went, len(rows)
@@ -80,6 +84,52 @@ class TheHoldCastsTheStone(unittest.TestCase):
             cur.fetchone.return_value = got
             with mock.patch.object(bridge, "_connect", return_value=conn):
                 self.assertIs(want, bridge._stands_at_home("Pebble"))
+
+
+class DeadOrInAFight(unittest.TestCase):
+    def test_it_is_asked_once_when_the_fight_is_over(self):
+        slept = []
+        got = asked([HOME], kept=(True, True, False), slept=slept)
+        self.assertEqual((True, 1), got)
+        self.assertEqual([guildjobs.RECALL_ASK_SECONDS] * 2, slept)
+
+    def test_after_a_refusal_it_waits_for_the_end_of_the_fight(self):
+        self.assertEqual(
+            (True, 2), asked([FIGHT, HOME], kept=(False, True, True, False))
+        )
+
+    def test_the_last_try_always_asks_so_a_row_stands_for_the_hours_brake(self):
+        tries = guildjobs.RECALL_ATTEMPTS
+        for answer in (FIGHT, ("error", "character is dead")):
+            with self.subTest(answer=answer):
+                self.assertEqual((False, 1), asked([answer], kept=(True,) * tries))
+
+    def test_the_wait_is_said_once(self):
+        with self.assertLogs(bridge.log, "INFO") as said:
+            asked([HOME], kept=(True, True, True, False))
+        self.assertEqual(1, sum("waits" in line for line in said.output))
+
+    def test_the_knights_recall_is_asked_as_before(self):
+        self.assertEqual((True, 1), asked([HOME], command="recall", kept=(True,)))
+
+    def test_who_cannot_hearth(self):
+        for health, fights, want in (
+            (0, 0, True),
+            (1, 0, True),
+            (900, 1, True),
+            (900, 0, False),
+            (None, 0, False),
+        ):
+            conn = mock.MagicMock()
+            cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+            cur.fetchone.return_value = (
+                None if health is None else {"health": health, "in_combat": fights}
+            )
+            with (
+                self.subTest(health=health, fights=fights),
+                mock.patch.object(bridge, "_connect", return_value=conn),
+            ):
+                self.assertIs(want, bridge._cannot_hearth_now("Pebble"))
 
 
 class AWalkOfOursHasTheMember(unittest.TestCase):
