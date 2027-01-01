@@ -51,6 +51,13 @@ class SecondStoneDecree(unittest.TestCase):
         cls.anchors = anchors_mod.Anchors.load()
         cls.schema = dbschema.Schema.load()
 
+    def test_the_decree_proves_the_wow_overseer_trial_ticket_and_the_module_issue(self):
+        # The trial is queued from the wow-overseer ticket that carries the Proof line; the decree
+        # still proves the module issue the walk answers.
+        targets = {(p.get("repo"), p.get("issue")) for p in self.second["proves"]}
+        self.assertIn(("quadseven/wow-overseer", 5125), targets)
+        self.assertIn(("quadseven/mod-overseer", 2037), targets)
+
     def new_precondition(self):
         first_names = {o["name"] for o in self.first["observe"]}
         added = [o for o in self.second["observe"] if o["name"] not in first_names]
