@@ -1,0 +1,141 @@
+# Ten raiders stand at the foot of the slope below the Upper Spire's door and are ordered in: do they cross?
+#
+# Once the raid stood at the door and was told to enter, nobody crossed: the head's walk onto areatrigger 1468
+# was refused, its free roam led the raid down the slope again, and the raid never went back to gathering.
+# ubrs-ten-seat-run asks for the whole Spire; this asks for the slope and the door alone and ends there.
+#
+# They start at the spawn of a sentry at the slope's foot. Nobody starts inside: no copy of the Spire is
+# arranged. Every seat is level 60 in the template, so nothing is granted. What happens inside is not judged.
+# Forecast, so that it can be wrong. Control: ENTER is reached and nobody crosses. Treatment: all ten cross. Read
+# the first two minutes of ENTER in the kept log on both sides.
+# A raid that never reaches ENTER fails here, for the slope is part of what is asked.
+# The raid is a Horde family with five Horde guild seats, for its head carries no errand in the nightly copy.
+# The five are of another guild than the family. That such a raid forms is not proven by a run: if neither side
+# gets as far as gathering, that is the reason to look at first, and nothing is said about the road or the door.
+# The line "refuses to walk ... onto areatrigger 1468" is no check: a seat refused once tries again and may cross five
+# seconds later. Read it in the kept log when a seat is missing at the end.
+# One control and two treatment worlds, for places are few. Given up: a second control. If the one goes wrong by
+# mishap, the red side rests on one evening of the realm; the treatment's answer stands without it.
+decree: v1
+id: ubrs-ten-seats-climb-the-slope-and-cross
+proves:
+  - {repo: quadseven/mod-overseer, issue: 2058, criterion: "ten seats who stand at the foot of the slope below the Spire reach its door and all of them cross it"}
+fix: {repo: quadseven/mod-overseer, commit: "b26b269b9bd9b0676246202dfb031bec49a13527"}
+world: {class: lean, image: {candidate: {worldserver: "sha256:fd97d0cca32521c4d3a81459a5cf5ba881316480837e7d718afef771f78cdd0c", dbimport: "sha256:d8d923159cfa9750fc4b77c05424a6205c594715b854f0b1cdeda5ea32977fc9"}}, bridge: "off", random_bots: 0, config: {}}
+runs: {control: 1, treatment: 2}
+duration: 1h
+cast:
+  - who: Jug
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Jrog
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Oj
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Ujja
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Jork
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Fancyhair
+    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Groovymon
+    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Bigzug
+    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Coom
+    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+  - who: Gnarlytusk
+    set: {alive: true, health_pct: 100, at: {captured: spire-slope-foot}}
+    ceiling: "nothing granted but position"
+arrange:
+  - group: {members: [Jug, Jrog, Oj, Ujja, Jork, Fancyhair, Groovymon, Bigzug, Coom, Gnarlytusk], leader: Jug}
+  - raid_seats:
+      family: Jug
+      keyword: ubrs
+      seats:
+        - {who: Jug, role: tank}
+        - {who: Ujja, role: healer}
+        - {who: Groovymon, role: healer}
+        - {who: Jork, role: dps}
+        - {who: Jrog, role: dps}
+        - {who: Oj, role: dps}
+        - {who: Fancyhair, role: dps}
+        - {who: Bigzug, role: dps}
+        - {who: Coom, role: dps}
+        - {who: Gnarlytusk, role: dps}
+act:
+  # The run reads its order from the head; on the realm the whole family carries it. The five are cast by name, so
+  # each is named here too: `family:jug` finds nobody in a cast that does not use it.
+  - at: 0s
+    roster: {who: Jug, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Jrog, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Oj, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Ujja, job: "raid:ubrs"}
+  - at: 0s
+    roster: {who: Jork, job: "raid:ubrs"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  # An errand copied from the realm is ended by the bridge, and no bridge runs here: with one left over, the door's
+  # aim is refused for as long as the world lives, and the run would say nothing about the road or the door.
+  - name: nobody-carries-an-old-errand
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster
+      WHERE name IN (SELECT name FROM characters WHERE guid IN (@cast)) AND COALESCE(travel_npc, '') <> ''
+    expect: {scalar: "= 0"}
+  # The template holds a Spire line-up for each family, so the count names Jug's.
+  - name: ten-seats-were-written
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Jug' AND keyword = 'ubrs'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 10"}
+  - name: no-seat-starts-at-the-door-or-inside
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.areatrigger a ON a.entry = 1468
+      WHERE c.guid IN (@cast) AND c.map = a.map
+        AND POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2) + POW(c.position_z - a.z, 2) >= 3600
+    expect: {scalar: "= 10"}
+  - name: the-raid-reached-enter
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Jug' AND portal = 'ubrs' AND kind = 'phase' AND phase = 'ENTER' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-head-got-inside
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Jug' AND portal = 'ubrs' AND kind = 'phase' AND phase = 'HOLD' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  # A seat that died inside did cross, wherever its ghost stands at the end.
+  - name: all-ten-crossed
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters c WHERE c.guid IN (@cast) AND (c.map = 229 OR EXISTS (
+        SELECT 1 FROM overseer_death d
+        WHERE d.character_guid = c.guid AND d.map = 229 AND d.created_at >= @t0))
+    expect: {scalar: "= 10"}
