@@ -28065,10 +28065,14 @@ class Bridge(discord.Client):
         """One family guild's part of `_guild_post_once`."""
         rows = await asyncio.to_thread(_fetch_guild_post, names)
         letters = [x for x in map(guildpost.letter_from_row, rows) if x]
-        if not letters:
+        bare = await asyncio.to_thread(_fetch_guild_empty_post, names)
+        empties = {str(r["receiver"]): int(r["empty_letters"]) for r in bare}
+        full = {n for n, count in empties.items() if count >= guildpost.FULL_BOX}
+        if not letters and not full:
             return
-        online = {str(r["receiver"]) for r in rows if int(r.get("online") or 0)}
-        receivers = sorted({x.receiver for x in letters} & online)
+        online = {str(r["receiver"]) for r in [*rows, *bare]
+                  if int(r.get("online") or 0)}
+        receivers = sorted((full | {x.receiver for x in letters}) & online)
         free_slots = await asyncio.to_thread(_fetch_free_slots, receivers)
         busy = self._claims.guild_busy(self)
         sitting = await asyncio.to_thread(_sitting_out_to_walk, names)
@@ -28086,7 +28090,7 @@ class Bridge(discord.Client):
         needed = await asyncio.to_thread(_post_needed, letters, seats, free_slots)
         plan, notes = guildpost.visits(letters, online, busy, free_slots, roster,
                                        sitting, held, died, seats, needed,
-                                       await _names_flying(receivers))
+                                       await _names_flying(receivers), empties)
         log.info("%s %d letter(s) with items or gold wait for %d guild member(s) of %s's "
                  "guild; %d walk(s) this pass", guildpost.LOG_PREFIX, len(letters),
                  len({x.receiver for x in letters}), names[0] if names else "?",
@@ -49755,6 +49759,39 @@ _GUILD_POST_SQL = (
     "JOIN characters c2 ON c2.guid = gm2.guid WHERE c2.name IN ({names})) "
     "ORDER BY mail_id"
 )
+
+
+# The letters of the same guild that carry nothing: no item, no coin, nothing
+# owed. mailrun.empty_deletes judges each again at the mailbox (#4710).
+_GUILD_EMPTY_POST_SQL = (
+    "SELECT r.name AS receiver, MAX(presence.name IS NOT NULL) AS online, "  # noqa: S608 - the only joined part is a fixed clause; the names are bound
+    "COUNT(*) AS empty_letters "
+    "FROM mail m "
+    "JOIN characters r ON r.guid = m.receiver "
+    + v2_presence.snapshot_join("r", "presence")
+    + "JOIN guild_member gm ON gm.guid = r.guid "
+    "LEFT JOIN mail_items mi ON mi.mail_id = m.id "
+    "WHERE mi.mail_id IS NULL AND m.money = 0 AND m.cod = 0 "
+    "AND m.deliver_time <= UNIX_TIMESTAMP() "
+    "AND gm.guildid IN (SELECT gm2.guildid FROM guild_member gm2 "
+    "JOIN characters c2 ON c2.guid = gm2.guid WHERE c2.name IN ({names})) "
+    "GROUP BY r.name"
+)
+
+
+def _fetch_guild_empty_post(names: list) -> list:
+    """How many letters with nothing in them each guild member has."""
+    if not names:
+        return []
+    sql = _GUILD_EMPTY_POST_SQL.format(names=",".join(["%s"] * len(names)))
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(sql, list(names))  # noqa: S608 - placeholders from a COUNT
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return []
+            raise
+        return [dict(row) for row in cur.fetchall()]
 
 
 def _fetch_guild_post(names: list) -> list:

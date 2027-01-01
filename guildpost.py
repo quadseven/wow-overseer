@@ -217,12 +217,19 @@ class Visit:
     receiver: str
     takes: tuple
     waiting: int = 0
+    empty: int = 0
 
     def walk_command(self, cap=guildroute.MAIL_RUN_YARDS) -> str:
         return guildroute.mailbox_walk_command(cap)
 
     @property
     def said(self) -> str:
+        if not self.takes:
+            return "%s %s walks to a mailbox to throw %d empty letter(s) away" % (
+                LOG_PREFIX,
+                self.receiver,
+                self.empty,
+            )
         return "%s %s walks to a mailbox to take out %s (%d letter(s) waiting)" % (
             LOG_PREFIX,
             self.receiver,
@@ -257,7 +264,7 @@ def _seat_items(items, room, needed) -> list:
     return first + others[: max(0, room - SEAT_KEEPS_FREE - len(first))]
 
 
-def _visit_for(receiver, waiting, online, busy, free_slots, seats, needed):
+def _visit_for(receiver, waiting, online, busy, free_slots, seats, needed, empty=0):
     """(Visit or None, note) for one receiver with letters waiting."""
     if receiver not in online:
         return None, ""
@@ -277,6 +284,11 @@ def _visit_for(receiver, waiting, online, busy, free_slots, seats, needed):
         gold[:TAKES_PER_VISIT]
         + items[: max(0, min(limit, TAKES_PER_VISIT - len(gold)))]
     )
+    # A NEARLY FULL BOX IS EMPTIED WITHOUT A FREE PLACE (#4710): the empty
+    # letters count toward the hundred too, and throwing them away, which every
+    # visit does (bridge._delete_empty_letters), needs no room in the bags.
+    if not chosen and empty and len(waiting) + empty >= FULL_BOX:
+        return Visit(receiver, (), len(waiting), empty), ""
     if not chosen and room > 0:
         return None, "%s leaves %d letter(s) and keeps its bag slots" % (
             receiver,
@@ -288,7 +300,7 @@ def _visit_for(receiver, waiting, online, busy, free_slots, seats, needed):
             len(waiting),
         )
     takes = tuple(Take(x.receiver, x.mail_id, x.item_guid, x.name) for x in chosen)
-    return Visit(receiver, takes, len(waiting)), ""
+    return Visit(receiver, takes, len(waiting), empty), ""
 
 
 def visits(
@@ -303,6 +315,7 @@ def visits(
     seats=frozenset(),
     needed=frozenset(),
     flying=frozenset(),
+    empties=None,
 ):
     """(visits, notes): which guild members walk to take out their post.
 
@@ -329,12 +342,20 @@ def visits(
 
     `flying` holds the names on a flight path, whom the module refuses every
     walk: they wait and take none of the pass's walks.
+
+    `empties` maps a name to the letters in its box that carry nothing. They
+    count toward a nearly full box, and a box nearly full of them alone is
+    visited as well (#4710).
     """
     free_slots = free_slots or {}
+    empties = empties or {}
     online, busy = set(online or ()), set(busy or ())
     by_receiver = _waiting_by_receiver(
         letters, set(roster or ()) - set(sitting_out or ())
     )
+    for name, count in empties.items():
+        if count >= FULL_BOX and name not in set(roster or ()) - set(sitting_out or ()):
+            by_receiver.setdefault(name, [])
     # A MEMBER SITTING OUT TO CRAFT GOES FIRST. WALKS_PER_PASS is 3 and the
     # order was most letters first, so the master tailor with one letter of
     # cloth from the crew stood behind 23 guildmates (93 letters on wow-dev,
@@ -354,7 +375,7 @@ def visits(
         by_receiver,
         key=lambda n: (
             n not in crafters,
-            len(by_receiver[n]) < FULL_BOX,
+            len(by_receiver[n]) + empties.get(n, 0) < FULL_BOX,
             n not in waits_for,
             -len(by_receiver[n]),
             n,
@@ -375,7 +396,14 @@ def visits(
             notes.append("%s waits: on a flight path" % receiver)
             continue
         visit, note = _visit_for(
-            receiver, by_receiver[receiver], online, busy, free_slots, seats, needed
+            receiver,
+            by_receiver[receiver],
+            online,
+            busy,
+            free_slots,
+            seats,
+            needed,
+            empties.get(receiver, 0),
         )
         if visit is not None:
             out.append(visit)
