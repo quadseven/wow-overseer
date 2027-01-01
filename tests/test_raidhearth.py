@@ -193,8 +193,12 @@ class TheBridge(unittest.TestCase):
                 mock.patch.dict(
                     bridge._RAID_STONE_CALLED, {"Fam": (frozenset({called}), now)}
                 ),
+                self.assertLogs(bridge.log, "INFO") as said,
             ):
                 self.assertEqual(self.run_pass(where), wrote)
+            self.assertEqual(
+                "Healer (the_meeting_stone_calls_it)" in said.output[-1], not wrote
+            )
 
     def test_who_keeps_the_raid_from_forming_goes_home_in_the_same_pass(self):
         there = {"Head": at(0, TOWN.x, TOWN.y), "Healer": at(0, TOWN.x, TOWN.y)}
@@ -502,7 +506,12 @@ class StuckRaidFamilyMemberRule3b(unittest.TestCase):
             phase[0], clock[0] = "ASSEMBLE", 0.0
             asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
             self.assertEqual(wrote, [])
+            # Stuck for ten minutes, but the meeting stone calls it: it stays.
             clock[0] = 600.0
+            calls = {"Fam": (frozenset({"Hunter"}), 600.0)}
+            with mock.patch.dict(bridge._RAID_STONE_CALLED, calls, clear=True):
+                asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
+            self.assertEqual(wrote, [])
             asyncio.run(bridge.Bridge._hearth_called_raid_seats(owner))
             self.assertEqual(wrote, [("Hunter", "raid-hearth")])
             # Same order, 10 minutes later: does not hearth a second time.

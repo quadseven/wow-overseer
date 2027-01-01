@@ -24747,6 +24747,7 @@ class Bridge(discord.Client):
             # and its own cast then took it to its inn.
             called = await asyncio.to_thread(_raid_stone_called, family)
             go, held = raidhearth.plan(members, door, head, followers, backed_off)
+            held += [(name, raidhearth.STONE_CALLS) for name in go if name in called]
             go = [name for name in go if name not in called]
             stuck_state = stuck_books.setdefault(
                 (family, keyword), raidhearth.StuckOrderState())

@@ -42,6 +42,7 @@ INSIDE = "inside_an_instance"
 HEAD_FIRST = "waits_for_its_head"
 BACKING_OFF = "its_last_row_was_refused"
 IN_COMBAT = "in_combat"
+STONE_CALLS = "the_meeting_stone_calls_it"
 ALREADY_HEARTHED = "already_hearthed_this_order"
 
 SAY_ONCE_REASONS = frozenset(
