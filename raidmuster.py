@@ -67,6 +67,13 @@ DK_START_MAP = 609
 STALE_SECONDS = 5 * 60
 # Why a seat that no fresh row places is blocked (_classify_seat).
 UNSEEN = ("offline", "position unread")
+# A SHAMAN WITHOUT ITS TOTEMS HEALS NOBODY (#4874). The bot engine lays all its
+# totems again while two or more of the slots stand empty whose spell here it
+# knows, ahead of every heal; a totem item in the bank fills none. Each spell
+# with the totem category of the item it needs in the bags.
+TOTEM_SPELLS = {8071: 2, 3599: 4, 5394: 5, 10595: 3}  # earth, fire, water, air
+# A relic of this category stands for all four.
+EVERY_TOTEM = 21
 
 
 @dataclass(frozen=True)
@@ -92,6 +99,9 @@ class Seat:
     grouped: bool = False
     has_stone: bool = True
     hearth_ready: bool = True
+    # Not a healer to count on: a shaman whose totems are not in its bags
+    # (totemless), or a healer of whom that could not be read.
+    no_totems: bool = False
 
 
 @dataclass(frozen=True)
@@ -229,8 +239,22 @@ def left_inside(seats, family, lineup, raid_map, backed_off=()) -> tuple:
 def _counts(here_seats) -> tuple[int, int, int]:
     """(total, tanks, healers) among seats standing on the door's continent."""
     tanks = sum(1 for s in here_seats if s.role == "tank")
-    healers = sum(1 for s in here_seats if s.role == "healer")
+    healers = sum(1 for s in here_seats if s.role == "healer" and not s.no_totems)
     return len(here_seats), tanks, healers
+
+
+def totemless(known: dict, carried: dict) -> frozenset:
+    """The shamans of `known` that neither heal nor fight for want of totems: name ->
+    the spells of TOTEM_SPELLS it knows, name -> the categories it carries."""
+    out = set()
+    for name, spells in known.items():
+        has = carried.get(name, ())
+        missing = [
+            s for s in spells if s in TOTEM_SPELLS and TOTEM_SPELLS[s] not in has
+        ]
+        if EVERY_TOTEM not in has and len(missing) >= 2:
+            out.add(name)
+    return frozenset(out)
 
 
 def _meets(have: tuple[int, int, int], want: tuple[int, int, int]) -> bool:
@@ -261,6 +285,7 @@ def _format_log(
     waits_portal: tuple,
     in_a_run: tuple,
     blocked: tuple,
+    no_totems: tuple = (),
 ) -> str:
     """One log line per pass naming here, by stone, on the way, waits for a
     portal, in a run, and blocked."""
@@ -276,6 +301,7 @@ def _format_log(
         f"waits for a portal ({len(waits_portal)}): {', '.join(waits_portal) or 'none'}; "
         f"in a run ({len(in_a_run)}): {', '.join(in_a_run) or 'none'}; "
         f"blocked ({len(blocked)}): {blk}"
+        + (f"; no healer without totems: {', '.join(no_totems)}" if no_totems else "")
     )
 
 
@@ -427,6 +453,7 @@ def evaluate(
         waits_portal_t,
         in_run_names,
         blocked_t,
+        tuple(s.name for s in seats if s.no_totems),
     )
     if ready:
         return Decision(

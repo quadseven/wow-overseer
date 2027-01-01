@@ -197,6 +197,8 @@ class Realm:
         ("FROM overseer_dungeon_run ", _family_runs),
         ("FROM overseer_snapshot h JOIN", _head_group),
         ("AS home_map", _hearth_ends),
+        # No seat here is a shaman (test_muster_counts_no_totemless_healer.py).
+        ("c.class = 7", lambda *_: []),
         ("character_inventory", _carried),
         ("character_spell_cooldown", _cooling),
         ("character_homebind", _homes),
