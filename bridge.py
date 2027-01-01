@@ -7454,7 +7454,7 @@ def _open_family_run_names() -> set | None:
 # Its own statement: _FAMILY_POSITION_SQL has no health, combat or group, and a
 # seat read through it counts as dead.
 _MUSTER_SNAPSHOT_SQL = (
-    "SELECT name, map_id, pos_x, pos_y, health, in_combat, group_leader "
+    "SELECT name, class, map_id, pos_x, pos_y, health, in_combat, group_leader "
     "FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
@@ -7503,6 +7503,57 @@ def _left_inside_of_forming_raid(family: str, keyword: str, lineup) -> tuple:
         return ()
 
 
+# Both for shamans only (class 7): which of raidmuster.TOTEM_SPELLS each knows,
+# and the totem categories of what it wears or has in its bags, not the bank.
+_TOTEMS_KNOWN_SQL = (
+    "SELECT c.name, cs.spell AS fact FROM characters c "
+    "JOIN character_spell cs ON cs.guid = c.guid "
+    "WHERE c.class = 7 AND cs.spell IN ({facts}) AND c.name IN ({holes})"
+)
+_TOTEMS_CARRIED_SQL = (
+    "SELECT c.name, it.TotemCategory AS fact FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE c.class = 7 AND it.TotemCategory IN ({facts}) AND c.name IN ({holes}) "
+    "AND ((ci.bag = 0 AND ci.slot < 39) OR ci.bag IN ("
+    "SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+)
+
+
+def _muster_totemless(names) -> tuple:
+    """Of the shamans in `names`: who lacks its totems (raidmuster.totemless),
+    and of whom that could not be read. Neither is a healer to count on: the next
+    pass asks again, and a raid that went in does not come back for one."""
+    names = sorted(names)
+    if not names:
+        return frozenset(), frozenset()
+    spells = raidmuster.TOTEM_SPELLS
+    found = []
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            for sql, facts in (
+                (_TOTEMS_KNOWN_SQL, sorted(spells)),
+                (_TOTEMS_CARRIED_SQL,
+                 sorted({*spells.values(), raidmuster.EVERY_TOTEM})),
+            ):
+                cur.execute(
+                    sql.format(facts=",".join(["%s"] * len(facts)),
+                               holes=",".join(["%s"] * len(names))),
+                    (*facts, *names))
+                by_name: dict = {}
+                for row in cur.fetchall():
+                    by_name.setdefault(str(row["name"]), set()).add(int(row["fact"]))
+                found.append(by_name)
+    except pymysql.err.MySQLError as exc:
+        log.warning("raid muster: the healers' totems could not be read (%s); "
+                    "this pass counts none of %s", exc.args[:1],
+                    ", ".join(names))
+        return frozenset(), frozenset(names)
+    return raidmuster.totemless(*found), frozenset()
+
+
 def _raid_muster_seats(seats: list, names: list) -> list:
     """Build raidmuster.Seat rows for every planned seat from live reads."""
     seat_names = sorted({str(seat[2]) for seat in seats} | set(names))
@@ -7515,6 +7566,9 @@ def _raid_muster_seats(seats: list, names: list) -> list:
         hearthcast_data.read_from(_connect, seat_names, log))}
     in_runs = set(_active_guild_run_names())
     in_family_runs = _open_family_run_names()
+    totemless, totems_unread = _muster_totemless(
+        n for n, at in positions.items()
+        if roles.get(n) == "healer" and int(at["class"]) == raidmuster.SHAMAN)
     out = []
     for name in seat_names:
         at = positions.get(name) or {}
@@ -7544,6 +7598,8 @@ def _raid_muster_seats(seats: list, names: list) -> list:
                 grouped=online and bool(at["group_leader"]),
                 has_stone=has_stone,
                 hearth_ready=hearth_ready,
+                no_totems=name in totemless,
+                totems_unread=name in totems_unread,
             )
         )
     return out

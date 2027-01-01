@@ -197,6 +197,8 @@ class Realm:
         ("FROM overseer_dungeon_run ", _family_runs),
         ("FROM overseer_snapshot h JOIN", _head_group),
         ("AS home_map", _hearth_ends),
+        # No seat here is a shaman (test_muster_counts_no_totemless_healer.py).
+        ("c.class = 7", lambda *_: []),
         ("character_inventory", _carried),
         ("character_spell_cooldown", _cooling),
         ("character_homebind", _homes),
@@ -217,7 +219,13 @@ class Realm:
 
 
 def standing(map_id=0, **facts):
-    at = {"map_id": map_id, "pos_x": -7500.0, "pos_y": -1000.0, "health": 3000}
+    at = {
+        "class": 5,
+        "map_id": map_id,
+        "pos_x": -7500.0,
+        "pos_y": -1000.0,
+        "health": 3000,
+    }
     return {**at, "in_combat": 0, "group_leader": 0, **facts}
 
 
