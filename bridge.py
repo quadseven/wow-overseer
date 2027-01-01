@@ -7153,6 +7153,12 @@ _RAID_STONE_GATHERING: set = set()
 RAID_STONE_FAR_WALK_RESERVE = 2
 # "names" -> everybody another errand holds, as the loop last read it.
 _RAID_STONE_BUSY: dict = {}
+# family -> (names, when): whom the pair at its raid's stone may still bring
+# (stonegather.called), as the stone loop last saw it.
+_RAID_STONE_CALLED: dict = {}
+# The loop looks every few seconds and waits at most for one summon's answer, so
+# an older word is that of an order that is gone.
+_RAID_STONE_CALLED_SECONDS = stonegather.ROW_SECONDS + 60.0
 # A wait nobody looked at for this long belongs to an order that is gone.
 _RAID_STONE_STALE_SECONDS = 600.0
 
@@ -7770,6 +7776,12 @@ def _raid_stone_far_reserve() -> int:
 def _far_walks_ceiling() -> int:
     """Effective far walk ceiling for non-raid-stone walks (#2571)."""
     return max(0, FAR_WALKS_AT_ONCE - _raid_stone_far_reserve())
+
+
+def _raid_stone_called(family: str) -> frozenset:
+    """Whom the pair at this raid's stone may still bring, or nobody."""
+    names, at = _RAID_STONE_CALLED.get(family, (frozenset(), -math.inf))
+    return names if time.monotonic() - at <= _RAID_STONE_CALLED_SECONDS else frozenset()
 
 
 def _raid_stone_forget(under_way) -> None:
@@ -18723,17 +18735,23 @@ class Bridge(discord.Client):
                  for name, (tries, waits, at) in book["seats"].items()}
         walks = await asyncio.to_thread(_raid_stone_active_walks)
         if await self._raid_stone_entry(family, seats, stone, book, walks):
+            _RAID_STONE_CALLED.pop(family, None)
             return False
         stalled = stonegather.stalled_seats(
             seats, book.setdefault("pos", {}), now, walks)
         door = await asyncio.to_thread(_raid_door, inside)
         if stonegather.gathered(
                 seats, stone, inside, asked, door=door, stalled=stalled):
+            _RAID_STONE_CALLED.pop(family, None)
             await self._raid_stone_release(family, stone, book)
             return False
         if allow_family is None:
             allow_family = await asyncio.to_thread(_fetch_module_stone_stander)
         faults = book.setdefault("faults", {})
+        # Said before the summon is asked: the hearth pass runs beside it.
+        _RAID_STONE_CALLED[family] = (stonegather.called(
+            seats, stone, inside, asked, allow_family=allow_family, door=door,
+            stalled=stalled, faults=faults), time.monotonic())
         step = stonegather.summon(
             seats,
             stone,
@@ -24724,14 +24742,20 @@ class Bridge(discord.Client):
                 }
             members = hearthcast.members(
                 names, positions, reads["binds"], reads["hearthed"], facts)
+            # WHOM THE STONE CALLS USES NO STONE OF ITS OWN (#2571). A seat asked
+            # to hearth while it was being summoned stood at the meeting stone,
+            # and its own cast then took it to its inn.
+            called = await asyncio.to_thread(_raid_stone_called, family)
             go, held = raidhearth.plan(members, door, head, followers, backed_off)
+            held += [(name, raidhearth.STONE_CALLS) for name in go if name in called]
+            go = [name for name in go if name not in called]
             stuck_state = stuck_books.setdefault(
                 (family, keyword), raidhearth.StuckOrderState())
             stuck_state.hearthed.update(go)
             stone = await asyncio.to_thread(_raid_stone_now, keyword)
             stuck_go, stuck_notices = raidhearth.plan_stuck(
                 stuck_state,
-                members,
+                [m for m in members if m.name not in called],
                 door,
                 head,
                 followers,

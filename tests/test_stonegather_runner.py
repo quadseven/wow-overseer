@@ -78,6 +78,7 @@ class _World(unittest.TestCase):
             mock.patch.dict(bridge._RAID_STONE_BUSY, clear=True),
             mock.patch.dict(bridge._RAID_STONE_WAIT, clear=True),
             mock.patch.dict(bridge._RAID_STONE_HELD, clear=True),
+            mock.patch.dict(getattr(bridge, "_RAID_STONE_CALLED", {}), clear=True),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -287,6 +288,57 @@ class TheRaidIsSummoned(_World):
         go = "walk-to-spawn gameobject:700"
         self.assertEqual(self.rows, [("Ana", "job", go, ""), ("Bo", "job", go, "")])
         self.assertEqual(self.this._raid_ferry_names, set())
+
+    def test_it_says_whom_the_stone_may_still_bring_before_it_asks(self):
+        said = []
+
+        async def answer(row_id, seconds):
+            said.append(bridge._raid_stone_called("Zed"))
+            return {"status": "applied", "detail": "", "result": ""}
+
+        self.this._await_corps_answer = answer
+        self.assertTrue(self.once())
+        self.assertEqual(said, [{"Zed", "Lil"}])
+        self.arrive("Zed")
+        self.assertTrue(self.once())
+        self.assertEqual(said[1:], [{"Lil"}])
+        self.arrive("Lil")
+        self.once()
+        self.assertEqual(bridge._raid_stone_called("Zed"), frozenset())
+
+    def test_it_calls_nobody_without_a_pair_or_once_the_raid_goes_in(self):
+        self.once()
+        self.assertTrue(bridge._raid_stone_called("Zed"))
+        near = dict(self.seats)
+        for name, old in near.items():
+            if old.map_id == 0 and name != "Ana":
+                self.seats[name] = dataclasses.replace(old, x=3000.0)
+        self.once()
+        self.assertEqual(bridge._raid_stone_called("Zed"), frozenset())
+        self.seats = near
+        self.once()
+        self.assertTrue(bridge._raid_stone_called("Zed"))
+        self.phase = "ENTER"
+        self.once()
+        self.assertEqual(bridge._raid_stone_called("Zed"), frozenset())
+
+    def test_who_has_spent_its_tries_is_called_no_more(self):
+        spent = stonegather.Ask(stonegather.MAX_TRIES, 1.0)
+        fresh = stonegather.Ask(stonegather.MAX_TRIES - 1, 1.0)
+        for asked, called in (
+            ({"Zed": spent}, {"Lil"}),
+            ({"Zed": fresh}, {"Zed", "Lil"}),
+        ):
+            with self.subTest(asked):
+                self.assertEqual(
+                    stonegather.called(
+                        tuple(self.seats.values()),
+                        STONE,
+                        raidrun.MOLTEN_CORE_MAP,
+                        asked,
+                    ),
+                    called,
+                )
 
     def test_nobody_is_summoned_before_the_raid_stands(self):
         for name, old in self.seats.items():
