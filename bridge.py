@@ -27293,6 +27293,11 @@ class Bridge(discord.Client):
             for qid in questers.lifted_no_objectives(cat, m.name, ledger_reasons):
                 held.pop(qid, None)
                 ledger[(m.name, qid)] = questers.LEDGER_STALLED
+            # A giver-not-in-reach verdict for a quest whose giver spawns in the
+            # world (#4627) was a dead-giver window before #4731; take it again.
+            for qid in questers.lifted_giver_reach(cat, m.name, ledger_reasons):
+                held.pop(qid, None)
+                ledger[(m.name, qid)] = questers.LEDGER_STALLED
             known = questers.known_broken(m.name, held, ledger)
             plan = questers.plan(
                 cat, m, self._quester_clock, now, known, tried,

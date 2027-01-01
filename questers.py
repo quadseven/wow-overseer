@@ -54,7 +54,8 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
   3. take a quest in reach while the log has a free slot (questlog.LOG_SLOTS),
      the nearest quest giver first; a no-objectives verdict the ledger holds
      for a quest whose rows now name a creature, item, or object is lifted
-     (`lifted_no_objectives`, #4626);
+     (`lifted_no_objectives`, #4626); a giver-not-in-reach verdict whose
+     giver spawns in the world today (`lifted_giver_reach`, #4627);
   4. work a quest it holds: open the nearest chest that holds an item it still
      lacks (`chest_spots`, the module's `use-gameobject` row), or walk to the
      nearest objective spawn fewer than
@@ -825,6 +826,26 @@ def lifted_no_objectives(cat: Catalogue, name, reasons) -> frozenset:
         and not cat.facts[int(q)].scripted_event
         and _no_objectives_hold(reason)
         and _objective_now(cat.quest(int(q)))
+    )
+
+
+def lifted_giver_reach(cat: Catalogue, name, reasons) -> frozenset:
+    """The quests the ledger holds broken for this quester because no giver
+    was in reach (`questledger.BrokenKind.REFUSED_TAKE_NO_GIVER`) whose giver
+    has a spawn in the world today (#4627). Since #4731 a dead giver waits its
+    respawn instead of breaking the quest, so those stored rows are dead
+    windows and the quest is taken again. Quests whose giver has no spawn in
+    the world (`GIVER_MISSING` or empty `quest.starters`) and every other
+    refused-take or turn-in verdict stay held. `reasons` is the ledger reason
+    map keyed by (name, quest)."""
+    return frozenset(
+        int(q)
+        for (who, q), reason in (reasons or {}).items()
+        if who == name
+        and int(q) in cat.facts
+        and questledger.classify_reason(reason)
+        == questledger.BrokenKind.REFUSED_TAKE_NO_GIVER
+        and bool(cat.quest(int(q)) and cat.quest(int(q)).starters)
     )
 
 
