@@ -480,6 +480,27 @@ def attach_gifts(members, banked, bankers_for, cap, gifts=()) -> list:
     return out
 
 
+def attach_tools(members, banked, bankers_for, cap) -> list:
+    """The members, each with its own class tools that lie in its bank, as
+    (holder, item guid) pairs. The roster's own bank pass serves the family."""
+    guids: dict = {}
+    for name, guid in sorted(banked):
+        guids.setdefault(name, []).append(guid)
+    going = [m for m in members if m.name in guids and m.role != guildjobs.FAMILY]
+    spots = _spots_for(going, guids, bankers_for)
+    names = {m.name for m in going}
+    return [
+        replace(
+            m,
+            banked_tools=tuple(guids[m.name]),
+            banker=m.banker or nearest_banker(m, spots, cap),
+        )
+        if m.name in names
+        else m
+        for m in members
+    ]
+
+
 def attach_muster_fire(members, own_banked, bankers_for, cap) -> list:
     """Attach a mustering Molten Core seat's own banked fire-resistance guids
     when a banker is reachable on its way (within `cap` on its current map),
