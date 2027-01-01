@@ -219,7 +219,13 @@ class Realm:
 
 
 def standing(map_id=0, **facts):
-    at = {"map_id": map_id, "pos_x": -7500.0, "pos_y": -1000.0, "health": 3000}
+    at = {
+        "class": 5,
+        "map_id": map_id,
+        "pos_x": -7500.0,
+        "pos_y": -1000.0,
+        "health": 3000,
+    }
     return {**at, "in_combat": 0, "group_leader": 0, **facts}
 
 

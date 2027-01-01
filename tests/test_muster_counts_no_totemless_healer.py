@@ -68,12 +68,20 @@ class TheMusterCountsWhoHeals(unittest.TestCase):
         self.assertIn("34/34 ready", held.why)
         self.assertTrue(held.log_line.endswith("no healer without totems: Sha"))
 
+    def test_an_unread_one_is_not_said_to_lack_them(self):
+        held = self.judge(totems_unread=True)
+        self.assertFalse(held.ready)
+        self.assertIn("H 8/9", held.why)
+        self.assertTrue(held.log_line.endswith("; totems not read: Sha"))
+        self.assertNotIn("without totems", held.log_line)
+
 
 class _Bags(Realm):
     """A realm whose shamans and bags answer the two totem statements."""
 
     def __init__(self, names, *, bags=(), spells=(EARTH, AIR), shaman=True):
-        super().__init__({n: standing() for n in names})
+        cls = 7 if shaman else 5
+        super().__init__({n: standing(**{"class": cls}) for n in names})
         db = self.db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
         db.execute("ATTACH ':memory:' AS acore_world")
@@ -89,7 +97,7 @@ class _Bags(Realm):
         for guid, name in enumerate(names, 1):
             db.execute(
                 "INSERT INTO characters VALUES (?, ?, ?)",
-                (guid, name, 7 if shaman else 5),
+                (guid, name, cls),
             )
             db.executemany(
                 "INSERT INTO character_spell VALUES (?, ?)", [(guid, s) for s in spells]
@@ -138,16 +146,22 @@ class TheBridgeReadsTheBags(unittest.TestCase):
         self.assertTrue(self.totems(shaman=False))
         self.assertTrue(self.totems(role="dps"))
 
-    def test_who_could_not_be_read_is_no_healer_to_count_on(self):
-        realm = Realm({"Sha": standing(), "Dee": standing()})
+    def test_a_shaman_who_could_not_be_read_is_no_healer_and_said_so(self):
+        people = {"Sha": 7, "Pip": 5, "Dee": 7}
+        realm = Realm({n: standing(**{"class": c}) for n, c in people.items()})
         realm.fails = ("character_spell cs",)
-        seats = [(0, 0, "Sha", 0, "healer"), (0, 0, "Dee", 0, "dps")]
+        roles = {"Sha": "healer", "Pip": "healer", "Dee": "dps"}
+        rows = [(0, 0, name, 0, role) for name, role in roles.items()]
         with (
             mock.patch.object(bridge, "_connect", realm),
-            self.assertLogs(bridge.log, "WARNING"),
+            self.assertLogs(bridge.log, "WARNING") as said,
         ):
-            read = {s.name: s.no_totems for s in bridge._raid_muster_seats(seats, [])}
-        self.assertEqual(read, {"Sha": True, "Dee": False})
+            read = {s.name: s for s in bridge._raid_muster_seats(rows, [])}
+        # Only the healing shaman is unread: a healer of another class counts.
+        self.assertEqual([n for n, s in read.items() if s.totems_unread], ["Sha"])
+        self.assertEqual([n for n, s in read.items() if s.no_totems], [])
+        self.assertEqual([n for n, s in read.items() if s.heals], ["Pip"])
+        self.assertIn("counts none of Sha", said.output[0])
 
 
 if __name__ == "__main__":

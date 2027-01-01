@@ -71,6 +71,7 @@ UNSEEN = ("offline", "position unread")
 # totems again while two or more of the slots stand empty whose spell here it
 # knows, ahead of every heal; a totem item in the bank fills none. Each spell
 # with the totem category of the item it needs in the bags.
+SHAMAN = 7
 TOTEM_SPELLS = {8071: 2, 3599: 4, 5394: 5, 10595: 3}  # earth, fire, water, air
 # A relic of this category stands for all four.
 EVERY_TOTEM = 21
@@ -99,9 +100,14 @@ class Seat:
     grouped: bool = False
     has_stone: bool = True
     hearth_ready: bool = True
-    # Not a healer to count on: a shaman whose totems are not in its bags
-    # (totemless), or a healer of whom that could not be read.
+    # Neither is a healer to count on: a shaman whose totems are not in its bags
+    # (totemless), and one of whom that could not be read.
     no_totems: bool = False
+    totems_unread: bool = False
+
+    @property
+    def heals(self) -> bool:
+        return self.role == "healer" and not (self.no_totems or self.totems_unread)
 
 
 @dataclass(frozen=True)
@@ -239,7 +245,7 @@ def left_inside(seats, family, lineup, raid_map, backed_off=()) -> tuple:
 def _counts(here_seats) -> tuple[int, int, int]:
     """(total, tanks, healers) among seats standing on the door's continent."""
     tanks = sum(1 for s in here_seats if s.role == "tank")
-    healers = sum(1 for s in here_seats if s.role == "healer" and not s.no_totems)
+    healers = sum(1 for s in here_seats if s.heals)
     return len(here_seats), tanks, healers
 
 
@@ -286,6 +292,7 @@ def _format_log(
     in_a_run: tuple,
     blocked: tuple,
     no_totems: tuple = (),
+    totems_unread: tuple = (),
 ) -> str:
     """One log line per pass naming here, by stone, on the way, waits for a
     portal, in a run, and blocked."""
@@ -302,6 +309,7 @@ def _format_log(
         f"in a run ({len(in_a_run)}): {', '.join(in_a_run) or 'none'}; "
         f"blocked ({len(blocked)}): {blk}"
         + (f"; no healer without totems: {', '.join(no_totems)}" if no_totems else "")
+        + (f"; totems not read: {', '.join(totems_unread)}" if totems_unread else "")
     )
 
 
@@ -454,6 +462,7 @@ def evaluate(
         in_run_names,
         blocked_t,
         tuple(s.name for s in seats if s.no_totems),
+        tuple(s.name for s in seats if s.totems_unread),
     )
     if ready:
         return Decision(

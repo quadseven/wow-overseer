@@ -7454,7 +7454,7 @@ def _open_family_run_names() -> set | None:
 # Its own statement: _FAMILY_POSITION_SQL has no health, combat or group, and a
 # seat read through it counts as dead.
 _MUSTER_SNAPSHOT_SQL = (
-    "SELECT name, map_id, pos_x, pos_y, health, in_combat, group_leader "
+    "SELECT name, class, map_id, pos_x, pos_y, health, in_combat, group_leader "
     "FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
@@ -7522,13 +7522,13 @@ _TOTEMS_CARRIED_SQL = (
 )
 
 
-def _muster_totemless(names) -> frozenset:
-    """The healers of `names` no muster can count on (raidmuster.totemless).
-    What could not be read is nobody to count on either: the next pass asks
-    again, and a raid that went in does not come back for a healer."""
+def _muster_totemless(names) -> tuple:
+    """Of the shamans in `names`: who lacks its totems (raidmuster.totemless),
+    and of whom that could not be read. Neither is a healer to count on: the next
+    pass asks again, and a raid that went in does not come back for one."""
     names = sorted(names)
     if not names:
-        return frozenset()
+        return frozenset(), frozenset()
     spells = raidmuster.TOTEM_SPELLS
     found = []
     try:
@@ -7548,9 +7548,10 @@ def _muster_totemless(names) -> frozenset:
                 found.append(by_name)
     except pymysql.err.MySQLError as exc:
         log.warning("raid muster: the healers' totems could not be read (%s); "
-                    "this pass counts no healer", exc.args[:1])
-        return frozenset(names)
-    return raidmuster.totemless(*found)
+                    "this pass counts none of %s", exc.args[:1],
+                    ", ".join(names))
+        return frozenset(), frozenset(names)
+    return raidmuster.totemless(*found), frozenset()
 
 
 def _raid_muster_seats(seats: list, names: list) -> list:
@@ -7565,7 +7566,9 @@ def _raid_muster_seats(seats: list, names: list) -> list:
         hearthcast_data.read_from(_connect, seat_names, log))}
     in_runs = set(_active_guild_run_names())
     in_family_runs = _open_family_run_names()
-    totemless = _muster_totemless(n for n in seat_names if roles.get(n) == "healer")
+    totemless, totems_unread = _muster_totemless(
+        n for n, at in positions.items()
+        if roles.get(n) == "healer" and int(at["class"]) == raidmuster.SHAMAN)
     out = []
     for name in seat_names:
         at = positions.get(name) or {}
@@ -7596,6 +7599,7 @@ def _raid_muster_seats(seats: list, names: list) -> list:
                 has_stone=has_stone,
                 hearth_ready=hearth_ready,
                 no_totems=name in totemless,
+                totems_unread=name in totems_unread,
             )
         )
     return out
