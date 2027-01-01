@@ -126,6 +126,7 @@ class WhoWalksFirst(unittest.TestCase):
             mock.patch.multiple(
                 bridge,
                 _fetch_guild_post=lambda names: rows,
+                _fetch_guild_empty_post=lambda names: [],
                 _fetch_free_slots=lambda names: {"Bo": 9},
                 _sitting_out_to_walk=lambda names: set(),
                 _names_flying=fly,
