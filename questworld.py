@@ -290,9 +290,17 @@ TRAINED_SQL = (
 # member hunted the furbolg it should resurrect until the hunt stalled and it
 # asked the guild for help (#781). A spell with no such row (a self cast, a
 # spell focus, a corpse nearby) is not a use-item-on.
+# `seeks`: the spell finds that creature itself, by an implicit target row (source
+# type 13) over the same entry. It is used beside the creature and takes none.
 USE_ITEMS_SQL = (
     "SELECT it.entry AS item, CASE c.ConditionTypeOrReference "
-    "WHEN 31 THEN c.ConditionValue2 ELSE c.ConditionValue1 END AS target "
+    "WHEN 31 THEN c.ConditionValue2 ELSE c.ConditionValue1 END AS target, "
+    "EXISTS(SELECT 1 FROM acore_world.conditions s "
+    "WHERE s.SourceTypeOrReferenceId = 13 AND s.SourceEntry = it.spellid_1 "
+    "AND s.ConditionTypeOrReference = 31 AND s.ConditionValue1 = 3 "
+    "AND s.NegativeCondition = 0 "
+    "AND c.ConditionTypeOrReference = 29 "
+    "AND s.ConditionValue2 = c.ConditionValue1) AS seeks "
     "FROM acore_world.item_template it "
     "JOIN acore_world.conditions c ON c.SourceTypeOrReferenceId = 17 "
     "AND c.SourceEntry = it.spellid_1 AND c.NegativeCondition = 0 "

@@ -1136,6 +1136,13 @@ SYMBOL_CONDITIONS = [
     (17, 8593, 29, 0, 6172, 40, 0, 0),
     (17, 8593, 29, 0, 6177, 40, 0, 0),
 ]
+# The spell looks for its creature itself: implicit target rows (type 13) over
+# the same entries. No Taming Rod has one.
+SYMBOL_SEEKS = [
+    (13, 8593, 31, 0, 3, FURBOLG, 0, 0),
+    (13, 8593, 31, 0, 3, 6172, 0, 0),
+    (13, 8593, 31, 0, 3, 6177, 0, 0),
+]
 ROD_CONDITIONS = [(17, 19548, 31, 1, 3, 3099, 0, 0)]
 
 
@@ -1146,7 +1153,7 @@ def use_rows(conditions, items=(SYMBOL, ROD)):
     return [dict(r) for r in con.execute(sql)]
 
 
-def redemption_book(rows):
+def redemption_book(rows, more_spawns=()):
     return classquest.build(
         quest_rows=[
             qrow(
@@ -1181,7 +1188,8 @@ def redemption_book(rows):
                 -12205.1,
                 "Young Furbolg Shaman",
                 OUTLAND,
-            )
+            ),
+            *more_spawns,
         ],
         loot_rows=[],
         use_rows=rows,
@@ -1225,14 +1233,53 @@ class TheSymbolOfLife(unittest.TestCase):
         self.assertEqual(rows, [])
 
     def test_redemption_resurrects_the_furbolg_instead_of_hunting_it(self):
-        book = redemption_book(use_rows(SYMBOL_CONDITIONS))
+        # The module refuses "use-item-on" for it: "that item has no spell that
+        # takes a creature target", at no distance from the furbolg.
+        book = redemption_book(use_rows(SYMBOL_CONDITIONS + SYMBOL_SEEKS))
         move, blocked = classquest.next_move(book, paladin())
         self.assertEqual(blocked, [])
         self.assertEqual(move.kind, classquest.USE)
+        self.assertEqual(move.spot.entry, FURBOLG)
+        self.assertEqual(
+            classquest.use_command(move.use, move.spot), "use-item-here item:6866"
+        )
+
+    def test_the_world_says_which_spell_seeks_its_creature_itself(self):
+        rows = use_rows(SYMBOL_CONDITIONS + SYMBOL_SEEKS + ROD_CONDITIONS)
+        self.assertEqual(
+            {(r["item"], bool(r["seeks"])) for r in rows},
+            {(SYMBOL, True), (ROD, False)},
+        )
+
+    def test_without_the_worlds_word_it_is_used_on_the_creature(self):
+        book = redemption_book(use_rows(SYMBOL_CONDITIONS))
+        move, _blocked = classquest.next_move(book, paladin())
         self.assertEqual(
             classquest.use_command(move.use, move.spot),
             "use-item-on creature:17542 item:6866",
         )
+
+    def test_another_item_that_seeks_is_still_used_on_its_creature(self):
+        # Switched on for the Symbol of Life alone until its first credit is seen.
+        near = [(17, 19548, 29, 0, 3099, 40, 0, 0)]
+        rows = use_rows(near + [(13, 19548, 31, 0, 3, 3099, 0, 0)])
+        self.assertTrue(rows[0]["seeks"])
+        self.assertEqual(classquest._spot_items(rows), frozenset())
+
+    def test_it_goes_to_the_creature_its_quest_counts(self):
+        # Narm Faulk (6177) serves the dwarf's quest. He stood nearer, and a
+        # draenei was sent to him, where no credit for 9600 can come.
+        near = spawn(24474, 6177, -2401.0, -12101.0, "Narm Faulk", OUTLAND)
+        book = redemption_book(use_rows(SYMBOL_CONDITIONS + SYMBOL_SEEKS), [near])
+        move, _blocked = classquest.next_move(book, paladin())
+        self.assertEqual(move.spot.entry, FURBOLG)
+
+    def test_the_walk_to_it_ends_beside_it(self):
+        book = redemption_book(use_rows(SYMBOL_CONDITIONS + SYMBOL_SEEKS))
+        move, _blocked = classquest.next_move(book, paladin())
+        spot = guildjobs._class_spot(move)
+        self.assertEqual(spot.kind, "creature")
+        self.assertEqual(spot.near, int(classquest.USE_NEAR))
 
     def test_redemption_is_no_group_and_asks_nobody(self):
         book = redemption_book(use_rows(SYMBOL_CONDITIONS))
