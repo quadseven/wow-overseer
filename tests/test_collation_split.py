@@ -44,6 +44,7 @@ import ast
 import pathlib
 import re
 import unittest
+from unittest import mock
 
 PACKAGE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = PACKAGE / "bridge.py"
@@ -530,7 +531,7 @@ def _sources() -> list:
     return [p for p in sorted(PACKAGE.rglob("*.py")) if "tests" not in p.parts]
 
 
-def _statements() -> list:
+def _scan_statements() -> list:
     """(path, lineno, sql) for every SQL string literal the scripts execute.
 
     Implicitly concatenated literals arrive already joined - `ast` folds them
@@ -550,6 +551,16 @@ def _statements() -> list:
             if _LOOKS_LIKE_SQL.search(text) or " JOIN " in text.upper():
                 out.append((path, node.lineno, text))
     return out
+
+
+# Scan the shipped sources once at import; the sweeps read the same cached
+# statements instead of rebuilding them on every call.
+_STATEMENTS = _scan_statements()
+
+
+def _statements() -> list:
+    """The cached statements of the shipped sources."""
+    return _STATEMENTS
 
 
 def _aliases(sql: str) -> dict:
@@ -859,6 +870,19 @@ class TheReasonIsWrittenWhereAJoinAuthorWillReadIt(unittest.TestCase):
         head = src[: src.index("def _errand_traveller() -> str:")]
         block = head[head.rindex("# THE overseer_") :]
         self.assertIn("characters.name is utf8mb4_bin", block)
+
+
+class TheSourcesAreScannedOnce(unittest.TestCase):
+    """The shipped sources are scanned once, not again for every sweep."""
+
+    def test_statements_reuse_without_reparsing_sources(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("source re-parsed")
+        ):
+            first = _statements()
+            second = _statements()
+        self.assertIs(first, second)
+        self.assertGreater(len(first), 40)
 
 
 if __name__ == "__main__":
