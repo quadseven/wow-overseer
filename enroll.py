@@ -1,6 +1,6 @@
 """How a character that already exists becomes a row in `overseer_roster`.
 
-THE TABLE HAS NEVER HAD A WRITER THAT COULD ADD SOMEBODY NEW (infra#4241).
+THE TABLE HAS NEVER HAD A WRITER THAT COULD ADD SOMEBODY NEW (tracker-cd953381).
 `bridge._ensure_roster` is one `INSERT IGNORE INTO overseer_roster (name, note)`
 over `OVERSEER_NOTABLE_NAMES`, so it can only ever re-assert the five rows that
 are already there; `tools/seed_roster.py` prints the same two columns for a
@@ -20,7 +20,7 @@ belongs to another cohort. And it refuses the whole enrollment, not merely a
 candidate, when the world cannot yet tell two cohorts apart - see THE TWO
 GATES below, which is the part of this file worth reading first.
 
-PURE, LIKE `townslot` AND `bonkers`, FOR THE SAME REASON (infra#2597). Every
+PURE, LIKE `townslot` AND `bonkers`, FOR THE SAME REASON (tracker-f9005601). Every
 fact comes in as an argument and a plan comes out; the adapter
 (`tools/enroll_cohort.py`) reads the world and executes. That split is what
 lets the stdlib suite run the real statements against a real two-cohort table
@@ -43,13 +43,13 @@ HORDE_RACES = frozenset(_HORDE_RACES)
 # same shape `core._NAME_RE` applies to anything that reaches SQL.
 _NAME_RE = re.compile(r"^[A-Za-z]{2,12}$")
 
-# `overseer_roster.family` is VARCHAR(24), sized in mod-overseer#506 to hold
+# `overseer_roster.family` is VARCHAR(24), sized in tracker-f8b83909 to hold
 # either a character name (12) or a guild name (24, GUILD_NAME_MAX). A cohort
 # key longer than the column is ERROR 1406, which MySQL raises rather than
-# truncating - a refused INSERT, not a short one (infra#429).
+# truncating - a refused INSERT, not a short one (tracker-ad997525).
 MAX_COHORT = 24
 
-# ENROLL A HANDFUL, NOT A GUILD. infra#4241's own test plan says to enroll a
+# ENROLL A HANDFUL, NOT A GUILD. tracker-cd953381's own test plan says to enroll a
 # small number first, and the reason is in the two gates below: the module half
 # of the control plane still reads every enabled row as one party, so the blast
 # radius of getting this wrong scales with the batch. The cap is a refusal
@@ -80,12 +80,12 @@ ROSTER_DEFAULTS: dict[str, object] = {
     # Operator-facing, and it names the ticket rather than the cohort: the
     # cohort is in `family`, and a note that repeated it would be a second
     # place for it to disagree. VARCHAR(255), so this is nowhere near the cap.
-    "note": "enrolled cohort member (infra#4241)",
+    "note": "enrolled cohort member (tracker-cd953381)",
     # NOBODY LEADS A COHORT THIS PROCESS CANNOT CHOOSE A LEADER FOR.
     # `bridge._mark_party_leader` writes `lead = IF(name = %s, 1, 0)` scoped to
     # the HEAD'S cohort, and the head comes from `bonds.head_of_family()`,
     # which is `max()` over a hardcoded Python dict of Cave's five. A second
-    # cohort has no entry in it (infra#4221's audit, finding 3b), so nothing in
+    # cohort has no entry in it (tracker-e91e0b06's audit, finding 3b), so nothing in
     # this codebase can choose, revise or clear a `lead` flag outside Cave. A
     # row enrolled with `lead = 1` would therefore be a leader no pass can ever
     # unset, and mod-overseer's KeepRosterGrouped enforces whatever it last
@@ -101,14 +101,14 @@ ROSTER_DEFAULTS: dict[str, object] = {
     # traveller is ever aimed, an aimed follower carries `new rpg` at relevance
     # 3.0-11.0 against follow's 1.0 and free-roams its own quest log, and
     # aiming five at once scattered the family across 937 yards and killed one
-    # of them (infra#2812). An enrolled cohort has no traveller at all, so 0 is
+    # of them (tracker-1ab73de6). An enrolled cohort has no traveller at all, so 0 is
     # the only aim that is true.
     "drive_quest": 0,
     # THE TRAVEL COLUMN ITSELF, AND IT MUST ARRIVE EMPTY. `townslot` arbitrates
     # exactly this string, and `townslot._reconcile` turns any value it does
     # not recognise into `Holder(claimant="", since=now)` - an ORPHAN on the
     # 1200s lease, with the clock starting again. Enrolling a non-empty aim
-    # would manufacture orphans the ledger cannot out-wait (infra#4194), for
+    # would manufacture orphans the ledger cannot out-wait (tracker-56c3254c), for
     # errands nobody issued.
     "travel_npc": "",
     # PERMISSION, NOT AN INSTRUCTION, and an empty one. `seed_roster.py`:
@@ -144,7 +144,7 @@ ROSTER_DEFAULTS: dict[str, object] = {
     # is 30. The column's own comment says the coordinator "asks whether done
     # >= wanted before it begins one", so a row created at 30 is a row that has
     # asked for thirty dungeon runs. An enrolled cohort has no party, no leader
-    # and no campaign, and infra#4221's audit recorded that the writer of
+    # and no campaign, and tracker-e91e0b06's audit recorded that the writer of
     # `dungeon_runs_done` lives in mod-overseer and "is written to EVERY
     # enabled roster row alike" - unscoped, on the module side, which no PR in
     # that epic touched. So a row left at 30 both asks for a campaign nobody
@@ -364,7 +364,7 @@ def verdict(candidate: Candidate, cohort: str, faction: str = "horde") -> str:
         return NOT_HORDE
     if candidate.guild_id:
         # A guild is the thing this cohort is being assembled to found
-        # (infra#4239), and a character that is already in one cannot sign a
+        # (tracker-255e9212), and a character that is already in one cannot sign a
         # charter for another.
         return IN_A_GUILD
     if candidate.cohort == cohort:
@@ -396,19 +396,19 @@ def plan(
     entire rather than a row of it.
 
     `has_family_column` is whether `overseer_roster` has the `family` column
-    that mod-overseer#506 added. Every cohort-scoped statement in `bridge.py`
+    that tracker-f8b83909 added. Every cohort-scoped statement in `bridge.py`
     resolves its scope through `_cohort_of`, which catches MySQL 1054 and
     returns None, and every caller then emits the table-wide statement it
     emitted before the scoping work existed. That degradation is correct with
     one cohort and catastrophic with two: it is exactly the set of bugs
-    infra#4232, #4235 and #4236 fixed, re-armed. Enrolling into a world without
+    tracker-015ccb2e, #4235 and #4236 fixed, re-armed. Enrolling into a world without
     the column does not produce a scoped system, it produces the unscoped one
     with a second cohort in it.
 
     `module_reads_family` is the half that is easy to forget. The BRIDGE has
     been cohort-aware for a while; `mod_overseer.cpp` was not. It carried about
     twenty `SELECT ... FROM overseer_roster WHERE enabled = 1` reads and no query
-    in it named `family` - mod-overseer#506 shipped the column with no reader,
+    in it named `family` - tracker-f8b83909 shipped the column with no reader,
     deliberately and in as many words. `KeepRosterGrouped` was one of those
     reads: it took every enabled row, ordered by `lead`, and kept them in one
     permanent party, so a second cohort's rows enrolled into such a world were
@@ -416,7 +416,7 @@ def plan(
     every poll - which for a Horde cohort and an Alliance family is a party the
     core will not form, attempted for ever.
 
-    mod-overseer#550-#553 changed that for the parts that matter to a cohort
+    tracker-e97edb41-#553 changed that for the parts that matter to a cohort
     that has to be PLAYED: parties form per family, the quest drive runs once
     per family, and the one-campaign machinery (home binds, town trips, dungeon
     runs, guild founding) reads exactly one family and cannot be handed another
