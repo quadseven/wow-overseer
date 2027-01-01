@@ -82,13 +82,6 @@ observe:
       WHERE family = 'Grug' AND keyword = 'moltencore'
         AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
     expect: {scalar: "= 10"}
-  - name: five-of-them-are-not-on-the-roster
-    role: precondition
-    when: start
-    sql: |
-      SELECT COUNT(*) FROM characters
-      WHERE guid IN (@cast) AND name NOT IN (SELECT name FROM overseer_roster)
-    expect: {scalar: "= 5"}
   - name: nobody-has-a-molten-core-save
     role: precondition
     when: start

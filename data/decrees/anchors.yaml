@@ -156,3 +156,11 @@ anchors:
     z: 1327.52
     o: -1.07685
     provenance: {source: acore_characters.characters, ref: "guid 1403 (Bluk)", observed: "2026-12-09", note: "where the ticket's own idle level 53 draenei shaman stood in Darnassus when quadseven/mod-overseer#1813 was filed"}
+  spire-slope-foot:
+    map: 0
+    zone: 0
+    x: -7579.89
+    y: -1280.52
+    z: 245.605
+    o: 3.12414
+    provenance: {source: acore_world.creature, ref: "guid 3334 (Scarshield Sentry)", observed: "2027-01-01", note: "the foot of the slope that leads up to the Upper Blackrock Spire door"}

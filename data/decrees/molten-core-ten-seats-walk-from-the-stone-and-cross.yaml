@@ -1,0 +1,154 @@
+# Ten raiders stand at the Blackrock Mountain meeting stone and are ordered into Molten Core: do they walk down
+# to Lothos Riftwaker, and do they cross?
+#
+# The meeting stone is where the bridge summons a raid's far seats. From it the road goes down past a wall's
+# corner and the tip of a hole, where a walker's next step was refused (mod-overseer issue 2000), to the
+# staging point. From there the last step onto areatrigger 3529 is shorter than what a bot counts as arrived,
+# so a raid whose seats only follow their head can stand at the landing and never cross.
+#
+# molten-core-ten-seats-cross-the-door starts eight of its ten at the staging point, so it does not ask for the
+# road. Here nobody starts there and nobody starts inside: no copy of Molten Core is arranged.
+#
+# The quorum is all ten, with no tank or healer floor, so the raid goes in only when everybody came down; a forty
+# goes in with thirty. Ten show the road and the door, not the crowd of forty on them. The repair floor is zero so
+# that no repair walk holds it. The guild seats have no fire gear and may die inside;
+# a death there counts as crossed. Read each crossing from the kept log too.
+#
+# A raid that never reaches ENTER fails here, for the road is what is asked.
+# Forecast, so that it can be wrong. Control: the raid does not come down, its walkers are refused at the wall's
+# corner; then this side says nothing about the door. Should it come down all the same, it stands at the landing
+# in ENTER and nobody crosses. Treatment: all ten come down and cross. Read the first two minutes of ENTER in the
+# kept log on both sides: once one seat is inside, the others come after it by another rule.
+# The raid is a Horde family with five Horde guild seats, for its head carries no errand in the nightly copy.
+# The five are of another guild than the family. That such a raid forms is not proven by a run: if neither side
+# gets as far as gathering, that is the reason to look at first, and nothing is said about the road or the door.
+# The line "refuses to walk ... onto areatrigger 3529" is no check: a seat refused once tries again and may cross five
+# seconds later. Read it in the kept log when a seat is missing at the end.
+# A step of the road refused for a wall is a check; if it is the only red one, read the log before the verdict.
+# One control and two treatment worlds, for places are few. Given up: a second control. Here it could only show the
+# corner once more; that nobody crosses the door without the mend is on record from an earlier world.
+decree: v1
+id: molten-core-ten-seats-walk-from-the-stone-and-cross
+proves:
+  - {repo: quadseven/mod-overseer, issue: 2037, criterion: "the raid's head and nine seats walk from the mountain's meeting stone to the staging point with zero liquid magma deaths and cross the door"}
+fix: {repo: quadseven/mod-overseer, commit: "b26b269b9bd9b0676246202dfb031bec49a13527"}
+world:
+  class: lean
+  image: {candidate: {worldserver: "sha256:fd97d0cca32521c4d3a81459a5cf5ba881316480837e7d718afef771f78cdd0c", dbimport: "sha256:d8d923159cfa9750fc4b77c05424a6205c594715b854f0b1cdeda5ea32977fc9"}}
+  bridge: "off"
+  random_bots: 0
+  config:
+    Overseer.Raid.QuorumSeats: 10
+    Overseer.Raid.QuorumTanks: 0
+    Overseer.Raid.QuorumHealers: 0
+    Overseer.Raid.RepairFloorPct: 0
+runs: {control: 1, treatment: 2}
+duration: 1h
+cast:
+  - who: family:jug
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Bigzug
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Gnarlytusk
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Fancyhair
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Coom
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Groovymon
+    set: {alive: true, health_pct: 100, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+arrange:
+  - group: {members: [family:jug, Bigzug, Gnarlytusk, Fancyhair, Coom, Groovymon], leader: Jug}
+  - raid_seats:
+      family: Jug
+      keyword: moltencore
+      seats:
+        - {who: family:jug, role: dps}
+        - {who: Bigzug, role: dps}
+        - {who: Gnarlytusk, role: dps}
+        - {who: Fancyhair, role: dps}
+        - {who: Coom, role: dps}
+        - {who: Groovymon, role: dps}
+act:
+  - at: 0s
+    roster: {who: family:jug, job: "raid:moltencore"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  # An errand copied from the realm is ended by the bridge, and no bridge runs here: with one left over, the door's
+  # aim is refused for as long as the world lives, and the run would say nothing about the road or the door.
+  - name: nobody-carries-an-old-errand
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster
+      WHERE name IN (SELECT name FROM characters WHERE guid IN (@cast)) AND COALESCE(travel_npc, '') <> ''
+    expect: {scalar: "= 0"}
+  - name: ten-seats-are-the-whole-lineup
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Jug' AND keyword = 'moltencore'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 10"}
+  - name: nobody-has-a-molten-core-save
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_instance ci JOIN instance i ON i.id = ci.instance
+      WHERE ci.guid IN (@cast) AND i.map = 409
+    expect: {scalar: "= 0"}
+  - name: everybody-starts-off-the-staging-point
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.creature k ON k.map = c.map
+      JOIN acore_world.creature_template t ON t.entry = k.id
+      WHERE c.guid IN (@cast) AND t.name = 'Lothos Riftwaker'
+        AND SQRT(POW(c.position_x - k.position_x, 2) + POW(c.position_y - k.position_y, 2)) > 100
+    expect: {scalar: "= 10"}
+  - name: the-raid-came-down-and-reached-enter
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Jug' AND portal = 'moltencore' AND kind = 'phase' AND phase = 'ENTER' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-head-is-inside
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Jug' AND portal = 'moltencore' AND kind = 'phase' AND phase = 'HOLD' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  # A seat that died inside did cross, wherever its ghost stands at the end.
+  - name: all-ten-crossed
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters c WHERE c.guid IN (@cast) AND (c.map = 409 OR EXISTS (
+        SELECT 1 FROM overseer_death d
+        WHERE d.character_guid = c.guid AND d.map = 409 AND d.created_at >= @t0))
+    expect: {scalar: "= 10"}
+  - name: nobody-died-in-magma-outside
+    role: check
+    when: continuous
+    sql: |
+      SELECT character_name, created_at FROM overseer_death
+      WHERE created_at >= @t0 AND liquid_type = 'magma' AND map = 0
+    expect: {rows: 0}
+  - name: no-step-of-the-road-was-refused-for-a-wall
+    role: check
+    log:
+      pattern: "has a Molten Core walkway route from .* has something in the way at eye height"
+      expect: {at_most: 0}
