@@ -211,6 +211,11 @@ class GuildCooldownTest(Compiled):
     def test_a_refused_send_does_not_start_a_window(self):
         self.assert_seen({"refused_send": "0", "after_refused_send": "1"})
 
+    def test_a_refusal_is_logged_once_until_a_line_goes_out(self):
+        self.assert_seen(
+            {"refusals_logged": "1", "refusals_logged_after_a_sent_line": "2"}
+        )
+
     def test_a_second_caller_during_the_send_is_held(self):
         # The review's blocking race: check and stamp were two steps.
         self.assert_seen({"second_caller_mid_send": "1"})

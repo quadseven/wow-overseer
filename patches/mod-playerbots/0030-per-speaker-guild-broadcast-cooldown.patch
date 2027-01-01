@@ -19,6 +19,11 @@ option Playerbots.BroadcastGuildCooldownSeconds, default 300 (seconds; 0
 disables the hold). A held global chance line still goes to the other
 channels of its list.
 
+A refused line (no guild, no right to speak in guild chat, a script's veto) is
+logged at debug level once per speaker and reason, until a line of that
+speaker goes out. A speaker without the right to speak is refused at every
+event, so a line for each refusal would flood the log.
+
 The speaker map stays bounded: past 1024 speakers, taking a window first
 drops those whose window has passed, under the same mutex. A running window
 is never dropped. With the option at 0 the map is emptied.
@@ -91,7 +96,7 @@ index 5e89efa..967e60e 100644
      uint32 BroadcastChanceLootingItemPoor;
      uint32 BroadcastChanceLootingItemNormal;
 diff --git a/src/Util/BroadcastHelper.cpp b/src/Util/BroadcastHelper.cpp
-index 9f69855..2cc24b9 100644
+index 26fdc15..6faf678 100644
 --- a/src/Util/BroadcastHelper.cpp
 +++ b/src/Util/BroadcastHelper.cpp
 @@ -14,6 +14,8 @@
@@ -103,7 +108,7 @@ index 9f69855..2cc24b9 100644
  
  BroadcastHelper::BroadcastHelper() {}
  
-@@ -47,6 +49,74 @@ namespace
+@@ -47,6 +49,111 @@ namespace
      }
  }
  
@@ -118,6 +123,10 @@ index 9f69855..2cc24b9 100644
 +    // Past this many speakers, passed windows are dropped before a new one is
 +    // taken. Running windows stay, however many there are.
 +    size_t const GUILD_BROADCAST_PRUNE_ABOVE = 1024;
++    // Why each speaker's last guild line was refused. A speaker without the
++    // right to speak is refused at every event, so a refusal is logged once
++    // per speaker and reason, until a line of that speaker goes out.
++    std::unordered_map<ObjectGuid, std::string> refusedGuildBroadcast;
 +
 +    // Takes the speaker's window: the check and the stamp are one step, so a
 +    // second caller that arrives while the line is being sent is held.
@@ -160,25 +169,58 @@ index 9f69855..2cc24b9 100644
 +        std::lock_guard<std::mutex> guard(guildBroadcastMutex);
 +        lastGuildBroadcast.erase(bot->GetGUID());
 +    }
++
++    void NoteGuildBroadcastSent(Player* bot)
++    {
++        std::lock_guard<std::mutex> guard(guildBroadcastMutex);
++        refusedGuildBroadcast.erase(bot->GetGUID());
++    }
++
++    void NoteGuildBroadcastRefused(Player* bot, std::string const& message)
++    {
++        std::string const reason = message.empty() ? "the line is empty"
++            : !bot->GetGuildId() ? "the speaker has no guild"
++            : "the rank may not speak in guild chat, or a script refused the line";
++        {
++            std::lock_guard<std::mutex> guard(guildBroadcastMutex);
++            if (refusedGuildBroadcast.size() > GUILD_BROADCAST_PRUNE_ABOVE)
++                refusedGuildBroadcast.clear();
++
++            std::string& noted = refusedGuildBroadcast[bot->GetGUID()];
++            if (noted == reason)
++                return;
++
++            noted = reason;
++        }
++
++        LOG_DEBUG("playerbots", "Guild broadcast of {} was not sent: {}", bot->GetName(), reason);
++    }
 +}
 +
 +bool BroadcastHelper::SayGuildBroadcast(PlayerbotAI* botAI, std::string const& message)
 +{
 +    Player* bot = botAI->GetBot();
++    if (!bot)
++        return false;
++
 +    if (!ClaimGuildBroadcast(bot))
 +        return false;
 +
 +    if (botAI->SayToGuild(message))
++    {
++        NoteGuildBroadcastSent(bot);
 +        return true;
++    }
 +
 +    ReleaseGuildBroadcast(bot);
++    NoteGuildBroadcastRefused(bot, message);
 +    return false;
 +}
 +
  uint8 BroadcastHelper::GetLocale()
  {
      uint8 locale = sWorld->GetDefaultDbcLocale();
-@@ -122,7 +192,7 @@ bool BroadcastHelper::BroadcastToChannelWithGlobalChance(PlayerbotAI* botAI, std
+@@ -122,7 +229,7 @@ bool BroadcastHelper::BroadcastToChannelWithGlobalChance(PlayerbotAI* botAI, std
              {
                  if (roll <= chance
                      && broadcastRoll <= sPlayerbotAIConfig.BroadcastToGuildGlobalChance
@@ -187,7 +229,7 @@ index 9f69855..2cc24b9 100644
                  {
                      return true;
                  }
-@@ -660,7 +730,7 @@ bool BroadcastHelper::BroadcastGuildMemberPromotion(PlayerbotAI* botAI, Player*
+@@ -660,7 +767,7 @@ bool BroadcastHelper::BroadcastGuildMemberPromotion(PlayerbotAI* botAI, Player*
          placeholders["%other_race"] = botAI->GetChatHelper()->FormatRace(player->getRace());
          placeholders["%other_level"] = std::to_string(player->GetLevel());
  
@@ -196,7 +238,7 @@ index 9f69855..2cc24b9 100644
      }
  
      return false;
-@@ -676,7 +746,7 @@ bool BroadcastHelper::BroadcastGuildMemberDemotion(PlayerbotAI* botAI, Player* /
+@@ -676,7 +783,7 @@ bool BroadcastHelper::BroadcastGuildMemberDemotion(PlayerbotAI* botAI, Player* /
          placeholders["%other_race"] = botAI->GetChatHelper()->FormatRace(player->getRace());
          placeholders["%other_level"] = std::to_string(player->GetLevel());
  
@@ -205,7 +247,7 @@ index 9f69855..2cc24b9 100644
      }
  
      return false;
-@@ -698,11 +768,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
+@@ -698,11 +805,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
      {
          if (urand(0, 3))
          {
@@ -219,7 +261,7 @@ index 9f69855..2cc24b9 100644
          }
      }
      else
-@@ -710,11 +780,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
+@@ -710,11 +817,11 @@ bool BroadcastHelper::BroadcastGuildGroupOrRaidInvite(PlayerbotAI* botAI, Player
          //(bot->GetTeam() == ALLIANCE ? LANG_COMMON : LANG_ORCISH)
          if (urand(0, 3))
          {

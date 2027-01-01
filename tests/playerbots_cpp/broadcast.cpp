@@ -28,6 +28,10 @@ using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
 using ObjectGuid = uint64;
 
+// The debug lines a refused broadcast writes, counted.
+static int g_debug_lines = 0;
+#define LOG_DEBUG(...) (++g_debug_lines)
+
 #include "BroadcastHelper.h"
 
 // The clock the cooldown reads, in seconds.
@@ -399,6 +403,19 @@ static void cooldown()
     report("refused_send", mute.guild());
     mute.ai.mayGuildChat = true;
     report("after_refused_send", mute.guild());
+
+    Speaker silent(7);
+    silent.ai.mayGuildChat = false;
+    g_debug_lines = 0;
+    silent.guild();
+    silent.guild();
+    report("refusals_logged", std::to_string(g_debug_lines));
+    silent.ai.mayGuildChat = true;
+    silent.guild();
+    g_time += 300;
+    silent.ai.mayGuildChat = false;
+    silent.guild();
+    report("refusals_logged_after_a_sent_line", std::to_string(g_debug_lines));
 
     Speaker twice(5);
     g_sent.clear();
