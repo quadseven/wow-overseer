@@ -37,7 +37,11 @@ class TheFault(unittest.TestCase):
                 "the ground between the second clicker and the summoner does not hold",
                 "Bo",
             ),
+            # It was told to stand and the module still reads it as moving.
+            ("summoner is moving", "Ana"),
+            ("the second clicker is moving", "Bo"),
             ("the character to summon is in flight", ""),
+            ("the character to summon is moving", ""),
             ("", ""),
             (None, ""),
         ):
@@ -166,6 +170,19 @@ class TheBridge(_World):
     def test_the_summoned_seat_loses_neither_a_try_nor_its_turn(self):
         self.step()
         self.assertEqual(self.book["seats"], {})
+
+    def test_a_clicker_read_as_moving_costs_the_summoned_seat_nothing(self):
+        """One summoner stood still and read as moving: each far seat in turn
+        lost its four tries to it."""
+        self.this.detail = "summoner is moving"
+        self.seats["Di"] = raid(seat("Di", -20))[0]
+        (first,) = self.step()
+        self.assertEqual(self.book["seats"], {})
+        self.this.detail = ""
+        (again,) = self.step()
+        self.assertEqual(first[0], "Ana")
+        self.assertNotIn("Ana", (again[0], again[3]))
+        self.assertEqual(again[2], first[2])
 
     def test_two_people_in_reach_and_a_refusal_go_on_with_the_third(self):
         self.seats["Di"] = raid(seat("Di", -20))[0]
