@@ -6,6 +6,7 @@ there, until its time was over.
 """
 
 import asyncio
+import time
 import types
 import unittest
 from unittest import mock
@@ -161,6 +162,39 @@ class TheBridge(unittest.TestCase):
     def test_a_follower_waits_for_as_long_as_its_head_stays_away(self):
         stuck = {"Head": at(429, 0.0, 0.0), "Healer": FAR}
         self.assertEqual([self.run_pass(stuck) for _ in range(2)], [[], []])
+
+    def test_whom_the_meeting_stone_calls_uses_no_stone_of_its_own(self):
+        where, now = {"Head": FAR, "Healer": FAR}, time.monotonic()
+        old = now - bridge._RAID_STONE_CALLED_SECONDS - 1
+        home = [("Head", "raid-hearth")]
+        for called, wrote in (
+            ({"Fam": (frozenset({"Head"}), now)}, []),
+            ({"Fam": (frozenset(), now)}, home),
+            # Its head still counts as away, so the follower waits for it.
+            ({"Fam": (frozenset({"Head", "Healer"}), now)}, []),
+            ({"Other": (frozenset({"Head"}), now)}, home),
+            ({"Fam": (frozenset({"Head"}), old)}, home),
+        ):
+            with (
+                self.subTest(called),
+                mock.patch.dict(bridge._RAID_STONE_CALLED, called, clear=True),
+            ):
+                self.assertEqual(self.run_pass(where), wrote)
+
+    def test_only_the_called_seat_keeps_its_stone(self):
+        where = {"Head": at(0, TOWN.x, TOWN.y), "Healer": FAR}
+        now = time.monotonic()
+        for called, wrote in (
+            ("Head", [("Healer", "raid-hearth")]),
+            ("Healer", []),
+        ):
+            with (
+                self.subTest(called),
+                mock.patch.dict(
+                    bridge._RAID_STONE_CALLED, {"Fam": (frozenset({called}), now)}
+                ),
+            ):
+                self.assertEqual(self.run_pass(where), wrote)
 
     def test_who_keeps_the_raid_from_forming_goes_home_in_the_same_pass(self):
         there = {"Head": at(0, TOWN.x, TOWN.y), "Healer": at(0, TOWN.x, TOWN.y)}

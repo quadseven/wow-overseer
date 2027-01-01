@@ -598,6 +598,38 @@ def _far(
     return yards(seat, door) > STALLED_DOOR_YARDS
 
 
+def called(
+    seats,
+    stone,
+    inside_map: int,
+    asked: dict,
+    *,
+    allow_family: bool = False,
+    door=None,
+    stalled: frozenset | set = (),
+    faults: dict | None = None,
+) -> frozenset:
+    """Whom the pair at the stone may still bring: empty without a pair, and
+    without who has spent its tries. Such a seat uses no hearthstone of its own
+    (#2571): cast beside a summon, it takes the seat away from the stone again."""
+    there = clickers(
+        seats, stone, allow_family=allow_family, off=off_stone(seats, faults)
+    )
+    if len(there) < 2:
+        return frozenset()
+    raid = {seat.name: seat.group for seat in seats}[there[0]]
+    return frozenset(
+        seat.name
+        for seat in seats
+        # The stone brings members of the clicker's raid and nobody else.
+        if raid
+        and seat.group == raid
+        and seat.alive
+        and not (seat.name in asked and asked[seat.name].spent)
+        and _far(seat, stone, inside_map, door=door, stalled=stalled)
+    )
+
+
 def summon(
     seats,
     stone,
