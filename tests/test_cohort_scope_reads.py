@@ -63,13 +63,15 @@ import ast
 import re
 import sqlite3
 import unittest
+from unittest import mock
 
 from test_cohort_scope import (
     CAVE,
     OTHER,
     _assigned,
-    _bridge_source,
+    _bridge_tree,
     _evaluate,
+    _function,
     _function_code,
     _sqlite,
     _statement,
@@ -125,7 +127,7 @@ def _module_constant(name: str):
     one. Same principle though: read it rather than restate it, so a change to
     the constant reaches these tests instead of being shadowed by a copy.
     """
-    for node in ast.parse(_bridge_source()).body:
+    for node in _bridge_tree().body:
         if isinstance(node, ast.Assign) and any(
             getattr(t, "id", "") == name for t in node.targets
         ):
@@ -811,6 +813,23 @@ class TheCohortKeyIsReadOffTheRowAndNeverHardcoded(unittest.TestCase):
             code = _function_code(name)
             self.assertNotIn("_cohort_of", code, name)
             self.assertNotIn("family = ", code, name)
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each lookup."""
+
+    def test_helpers_select_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_family_of")
+            second = _function("_family_of")
+            code = _function_code("_family_of")
+            constant = _module_constant("_ERRAND_HOLDERS_SQL")
+        self.assertEqual("_family_of", first.name)
+        self.assertIsNot(first, second)
+        self.assertTrue(code)
+        self.assertIn("overseer_roster", constant)
 
 
 if __name__ == "__main__":
