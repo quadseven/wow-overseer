@@ -9,9 +9,11 @@ Every test here runs on fakes; none touches a database.
 
 import ast
 import asyncio
+import copy
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 from test_decree_order import FakeConn, FakeCursor  # noqa: F401
 
@@ -27,6 +29,13 @@ import townslot  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
+# Parse the bridge once; _function selects from this cached list instead of
+# re-parsing the full source for every extracted function.
+_BRIDGE_FUNCTIONS = [
+    node
+    for node in ast.walk(ast.parse(BRIDGE))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+]
 
 HORDE = townslot.Cohort(
     key="Zug", leader="Zug", names=("Oz", "Uzza", "Zork", "Zrog", "Zug")
@@ -35,12 +44,11 @@ BOLT, LINEN, THREAD = 2996, 2589, 2320
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
+            # A fresh copy per caller, as a per-call parse gave, so no test
+            # shares a mutable node with another.
+            return copy.deepcopy(node)
     raise AssertionError("%s not found in bridge.py" % name)
 
 
@@ -455,6 +463,19 @@ class TheWalksUseTheFamilysOwnLeaderAndSlot(unittest.TestCase):
         self.assertIn('cohort=getattr(cohort, "key", None)', walk)
         yielded = ast.get_source_segment(BRIDGE, _function("_yield_gather_aim"))
         self.assertIn("self._cohort_town_slot(cohort).holder", yielded)
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each extracted function."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_family_of")
+            second = _function("_family_of")
+        self.assertEqual("_family_of", first.name)
+        self.assertIsNot(first, second)
 
 
 if __name__ == "__main__":
