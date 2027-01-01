@@ -1,8 +1,8 @@
-"""A quester who heals its party buys its own drink (#2422).
+"""A quester of a class that drinks buys its own drink (#2422).
 
 The guild jobs pass buys the members' food and drink and drives no quester; the
-questers' pass bought none. A quester who heals the guild's dungeon groups went
-into every one of them with nothing to drink.
+questers' pass bought none. At first only the healers among them did, and only
+at their last cup: a walk that could not start then left them dry for hours.
 """
 
 import unittest
@@ -21,6 +21,7 @@ HEALER = "Mirra"
 FIGHTER = next(
     q.name for party in raidteams.QUESTERS.values() for q in party if q.role != "healer"
 )
+WARRIOR, MAGE, WARLOCK = 1, 8, 9
 INN = (
     dict(
         vendor=295,
@@ -53,16 +54,29 @@ class TheDrinkStep(unittest.TestCase):
         self.assertTrue(got.walk.command.startswith("walk-to-vendor item:159"))
         self.assertEqual({r.kind for r in got.rows}, {"buy"})
 
+    def test_a_caster_that_heals_nobody_buys_too(self):
+        for class_id in (MAGE, WARLOCK):
+            caster = quester(
+                FIGHTER, level=60, money=50000, free_slots=4, class_id=class_id
+            )
+            self.assertEqual(step(caster).action, restsupply.ACTION)
+
+    def test_it_buys_before_the_last_drink_is_gone(self):
+        low = restsupply.LOW_UNITS
+        self.assertEqual(step(rations=(20, low - 1)).action, restsupply.ACTION)
+        self.assertIsNone(step(rations=(20, low)))
+        self.assertFalse(questers.short_of_drink((20, low)))
+
     def test_nothing_is_bought(self):
         tried = guildjobs.Recent(
             name=HEALER, action=restsupply.ACTION, age_minutes=5, status="applied"
         )
         for why, kw in {
-            "it carries drink": dict(rations=(0, 1)),
+            "it carries enough drink": dict(rations=(0, 5)),
             "its rations are unread": dict(rations=None),
             "no vendor was read": dict(offer=()),
             "it just bought": dict(recent=[tried]),
-            "it is no healer": dict(member=quester(FIGHTER, level=60, money=50000)),
+            "its class does not drink": dict(member=mirra(class_id=WARRIOR)),
             "its purse is unread": dict(member=mirra(money=None)),
             "it fights": dict(member=mirra(in_combat=True)),
             "it is dead": dict(member=mirra(alive=False)),
@@ -104,8 +118,12 @@ class ThroughTheBridge(unittest.TestCase):
     def test_a_healer_with_drink_makes_its_move(self):
         self.assertNotIn(restsupply.ACTION, self.go(mirra(), (20, 5))[0])
 
+    def test_the_pass_starts_it_for_a_caster_with_a_little_drink(self):
+        mage = quester(FIGHTER, level=60, money=50000, free_slots=4, class_id=MAGE)
+        self.assertEqual(self.go(mage, (20, 2))[0], [restsupply.ACTION])
+
     def test_no_rations_are_read_for_a_party_without_a_buyer(self):
-        _, read = self.go(quester(FIGHTER, level=60, money=50000))
+        _, read = self.go(mirra(class_id=WARRIOR))
         read.assert_not_called()
 
     def test_a_failed_read_does_not_stop_the_pass(self):

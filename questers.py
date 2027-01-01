@@ -211,8 +211,6 @@ import classic
 import bag_pressure
 import classquest
 import questworld
-import raidroles
-import raidteams
 import restsupply
 import retrygate
 import guildcorps
@@ -4361,11 +4359,11 @@ def _seller(member, carried, worn) -> guildjobs.Member:
 
 
 def may_buy_drink(member) -> bool:
-    """Whether a drink could be bought for this quester now: one whose part in
-    its party is the healer's (raidteams.QUESTERS), in the world, alive, out of
-    combat and placed, with a free bag slot and a purse that was read."""
+    """Whether a drink could be bought for this quester now: one of a class that
+    drinks, in the world, alive, out of combat and placed, with a free bag slot
+    and a purse that was read."""
     return bool(
-        member.name in healer_names()
+        int(member.class_id) in restsupply.MANA_CLASS_IDS
         and member.online
         and member.alive
         and not member.in_combat
@@ -4375,30 +4373,27 @@ def may_buy_drink(member) -> bool:
     )
 
 
-def healer_names() -> frozenset:
-    """The questers who heal their party."""
-    return frozenset(
-        q.name
-        for party in raidteams.QUESTERS.values()
-        for q in party
-        if q.role == raidroles.SEAT_HEALER
-    )
+def short_of_drink(rations) -> bool:
+    """Whether `rations`, (food units, drink units) or None when unread, hold
+    less drink than a guild member keeps (restsupply.LOW_UNITS)."""
+    return rations is not None and int(rations[1]) < restsupply.LOW_UNITS
 
 
 def drink_step(member, rations, offer, recent, cap):
-    """(the guildcorps.Step that sends a healer with no drink to a vendor, or
+    """(the guildcorps.Step that sends a quester short of drink to a vendor, or
     None; why not).
 
     The guild jobs pass buys the guild members' food and drink and drives no
     quester, and the questers' pass bought none, so a quester who heals the
-    guild's dungeon groups went into every one of them dry. The step is the
-    members' own (guildjobs.supply_step, with its cooldown). `rations` is (food
+    guild's dungeon groups went into every one of them dry. Every class that
+    drinks is asked, and while some is left: a walk that starts at the last cup
+    is a dry hour. The step is the members' own (guildjobs.supply_step, with its cooldown). `rations` is (food
     units, drink units), None when unread.
 
     IT SELLS NOTHING. The members' step makes room by their sale, which knows
     nothing of the items a quester keeps for its quests, so the buyer is shown
     with no stacks and full bags wait for the questers' own sale (sell_step)."""
-    if rations is None or int(rations[1]) > 0 or not may_buy_drink(member):
+    if not short_of_drink(rations) or not may_buy_drink(member):
         return None, ""
     buyer = replace(
         _seller(member, (), None),
