@@ -659,6 +659,15 @@ class SubmitTest(Base):
         delta = [d for d in rec["fidelity_deltas"] if "baseline keys dropped" in d]
         self.assertNotIn("HeadlessRoster", delta[0])
 
+    def test_both_arms_get_the_client_rule_that_the_decree_sets(self):
+        decree = CHECKED.replace("config: {}", "config: {Overseer.RequireClient: 1}")
+        self.dist(OLD, "Overseer.RequireClient", "Overseer.Raid.RequireHeadClient")
+        self.submit(decree, **CONTROL)
+        for suffix in ("-c1", "-t1"):
+            with self.subTest(arm=suffix):
+                keys = confmerge.parse(self._conf(suffix))
+                self.assertEqual(str(keys["Overseer.RequireClient"]), "1")
+
     def test_an_unreadable_dist_refuses_and_names_the_pin(self):
         del self.fake_gh.answers[
             (

@@ -949,6 +949,25 @@ class OffRosterTest(unittest.TestCase):
             with self.subTest(act=act):
                 self.assertIn("decree.act[1]", self.paths(self.decree(act=[act])))
 
+    def test_the_client_rule_of_the_live_realm_may_be_set(self):
+        d = self.decree()
+        d["world"]["config"] = {"Overseer.RequireClient": 1}
+        self.assertEqual(self.paths(d), [])
+
+    def test_no_other_baseline_key_or_value_may_be_set(self):
+        for key, value in (
+            ("Overseer.RequireClient", 0),
+            ("Overseer.RequireClient", True),
+            ("Overseer.RequireClient", "1"),
+            ("Overseer.RequireClient", 2),
+            ("Overseer.Raid.RequireHeadClient", 1),
+            ("Playerbots.MinRandomBots", 1),
+        ):
+            d = self.decree()
+            d["world"]["config"] = {key: value}
+            with self.subTest(key=key, value=value):
+                self.assertIn(f"decree.world.config.{key}", self.paths(d))
+
     def test_it_may_be_renamed(self):
         d = self.decree(
             act=[

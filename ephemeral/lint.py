@@ -390,7 +390,9 @@ def _world_config(lint, doc, cfg):
         p = f"decree.world.config.{k}"
         if not _CONFIG_KEY.match(str(k)):
             lint.err(p, "schema", "not a config key name")
-        elif k in gamedata.BASELINE_CONFIG_KEYS:
+        elif k in gamedata.BASELINE_CONFIG_KEYS and not (
+            _is_int(v) and v == gamedata.LIVE_RULE_CONFIG.get(k)
+        ):
             lint.err(
                 p, "config", "owned by the world baseline; a decree may not set it"
             )
