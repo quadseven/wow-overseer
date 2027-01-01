@@ -5503,8 +5503,8 @@ def _supply_first(
     m, offer, recent, cap, kept=None, book=None, crafters=None, master=""
 ):
     """A member with no food or drink buys some before any other job but the
-    class quest and the stood-still hearth: a member that cannot rest between
-    fights dies in them (restsupply.py). With no bag room for the buy it makes
+    stood-still hearth, and once before its class quest (ration_before_quest):
+    a member that cannot rest between fights dies in them (restsupply.py). With no bag room for the buy it makes
     room through the existing bag-room step or holds the walk with the reason
     (buy_room_short, #4615)."""
     if not offer or not m.online or not m.alive or m.in_combat:
@@ -6402,6 +6402,30 @@ def seat_sale_before_quest(m, classes, kept, recent, cap):
     if len(step.rows) < SEAT_DUE_MIN_SALES or bridge_hold(m, step, recent) is not None:
         return None
     return step if works_class_quest(m, classes, recent) else None
+
+
+def ration_before_quest(m, supply, inputs):
+    """The food or drink a member with none of it buys once before its next
+    class quest step, or None (#2422).
+
+    The class quest is the first rung and food stands below it, so a member on
+    a class quest of several days went without for several days, and a member
+    that cannot rest between fights dies in them. Only for a member that owes a
+    class quest: any other reaches its food rung as before. A full bag, an
+    empty purse, no vendor in reach or a raid that calls leaves the quest
+    first, and after a try the supply cooldown gives it its turn (a walk refused
+    in passing, for a fight or a flight, comes back sooner: supply_walk_passed)."""
+    if m.raid_called or not restsupply.empty(m):
+        return None
+    if m.free_slots is None or int(m.free_slots) <= 0:
+        return None
+    if inputs.classes is None or not _owes_class_quest(
+        m, inputs.classes, inputs.recent, inputs.hunts, inputs.now
+    ):
+        return None
+    return _supply_first(
+        m, supply, inputs.recent, inputs.cap, inputs.kept, inputs.classes
+    )[0]
 
 
 def _seat_bank_step(m, cap):
@@ -7922,6 +7946,27 @@ def _sale_first(member, inputs, state):
     step = seat_sale_before_quest(
         member, inputs.classes, inputs.kept, inputs.recent, inputs.cap
     )
+    return _with_a_turn(member, step, inputs, state)
+
+
+def _ration_first(member, inputs, state):
+    """ration_before_quest's step while the guild has a turn for it this pass,
+    else None: a member without a turn goes on with its class quest."""
+    offer = _offer_for(inputs.supply, member.name)
+    step = ration_before_quest(member, offer, inputs)
+    return _with_a_turn(member, step, inputs, state)
+
+
+def _trip_before_quest(member, inputs, state):
+    """The one trip a member makes ahead of its class quest this pass, or None."""
+    return _sale_first(member, inputs, state) or _ration_first(member, inputs, state)
+
+
+def _with_a_turn(member, step, inputs, state):
+    """`step` when its guild has a turn left for it this pass and nothing holds
+    it, else None. Asked before a rung ahead of the class quest answers: the
+    commit gives no second step to a member whose refused step was no class
+    quest's (below_class_instead), so it would stand with neither."""
     if step is None:
         return None
     started, allowance = _allowance(
@@ -7982,7 +8027,7 @@ def _roster_member_step(member, inputs, state, class_waits=False):
         class_reagents=_offer_for(inputs.class_reagents, member.name),
         spell_reagents=inputs.spell_reagents,
         class_waits=class_waits,
-        sale_first=None if class_waits else _sale_first(member, inputs, state),
+        sale_first=None if class_waits else _trip_before_quest(member, inputs, state),
     )
 
 
@@ -9849,7 +9894,7 @@ def _quest_first(
     inputs ride on so the class step holds out of the loop's ground the way
     the level walk beside it already does. A seat whose class work cannot
     start may level before the pet or hearth. `class_waits` leaves the class
-    quest out (_member_step). A `sale_first` (seat_sale_before_quest) is
+    quest out (_member_step). A `sale_first` (_trip_before_quest) is
     returned ahead of them all."""
     if sale_first is not None:
         return (sale_first, sale_first.said, "", ""), ""
@@ -10276,8 +10321,9 @@ def _member_step(
     sale_first=None,
 ):
     """A death loop's way out of its zone first (death_loop_first, #1464),
-    then the one sale trip of a raid seat with full bags (`sale_first`,
-    seat_sale_before_quest, #3731), then a class quest, then a hunter's first pet, then a hearth out of a
+    then the one trip ahead of the class quest (`sale_first`): the sale of a
+    raid seat with full bags (seat_sale_before_quest, #3731), or the food or
+    drink of a member that has none (ration_before_quest, #2422), then a class quest, then a hunter's first pet, then a hearth out of a
     spot it cannot leave, then the boat off the isle for a member that has
     outgrown it (isle_crossing_first, #2047), then room in the bags for an upgrade the world
     cannot put on without it (_room_first, #1088), then an owned or paid bag
@@ -10300,7 +10346,9 @@ def _member_step(
     passes it needs. A member held on a class quest is also kept out of the
     guild's dungeon asks (the bridge's mid_job set).
 
-    The one exception is a class step that keeps failing (class_stall_hold):
+    Two exceptions. A member with nothing to eat or drink buys some once before
+    its next class step (ration_before_quest). And a class step that keeps
+    failing (class_stall_hold):
     while its hold lasts, the member's level walk out of an outgrown zone goes
     ahead of it, when the guild has a level walk left this pass (`level_room`)
     and the member has a walk to make. Otherwise the class step is first, as
