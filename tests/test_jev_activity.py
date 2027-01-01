@@ -10,9 +10,11 @@ database or the API.
 
 import ast
 import asyncio
+import copy
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 from test_campaign_queue import FakeWorld, _q, _queue_pass
 
@@ -28,6 +30,13 @@ from test_jev_items import FakeJev  # noqa: E402
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
 SERVER = (HERE / "map_server.py").read_text(encoding="utf-8")
+# Parse the bridge once; _function selects from this cached list instead of
+# re-parsing the full source for every extracted function.
+_BRIDGE_FUNCTIONS = [
+    node
+    for node in ast.walk(ast.parse(BRIDGE))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+]
 
 ROOMY = {"Zug": 20, "Oz": 20, "Uzza": 20, "Zork": 20, "Zrog": 20}
 # Room to loot, and too little to go fishing with (jev_activity.fishing_members).
@@ -456,12 +465,11 @@ class JevChooses(unittest.TestCase):
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
+            # A fresh copy per caller, as a per-call parse gave, so no test
+            # shares a mutable node with another.
+            return copy.deepcopy(node)
     raise AssertionError("%s not found in bridge.py" % name)
 
 
@@ -985,3 +993,16 @@ class SellOverACampaignNeedsMore(unittest.TestCase):
     def test_other_overrides_keep_the_kinds_floor(self):
         j = ask(facts(), FakeJev(picks={"activity": ja.QUEST}, confidence=0.7))
         self.assertEqual(j.carried_out, ja.QUEST)
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each extracted function."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_family_of")
+            second = _function("_family_of")
+        self.assertEqual("_family_of", first.name)
+        self.assertIsNot(first, second)
