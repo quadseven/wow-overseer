@@ -11915,6 +11915,12 @@ def death_loop_first(
         )
     if step is not None:
         return step, doing, note, ""
+    # NO WAY OUT, BUT ITS TOTEMS LIE IN ITS BANK (#3844): a shaman without them
+    # casts nothing in any fight, so it dies here until it has them, and the walk
+    # to a banker leads it to a town.
+    step = tools_before_quest(m, recent, cap)
+    if step is not None:
+        return step, step.said, note, ""
     line = _death_loop_no_escape_line(
         m, loop, leveling, recent, campaign, note, avoided_zones=avoided_zones
     )
