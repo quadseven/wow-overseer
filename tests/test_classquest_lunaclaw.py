@@ -108,6 +108,12 @@ class TheStep(unittest.TestCase):
         step = step_of(6002, free_slots=0)
         self.assertEqual(step.rows[0].command, "use-item-here item:15710")
 
+    def test_a_druid_already_at_the_stone_has_a_walk_back_too(self):
+        """The walk back is what holds it there for the spirit."""
+        _race, _dust, (guid, x, _y), _option = SIDES[6002]
+        step = step_of(6002, x=x)
+        self.assertIn("gameobject:%d" % guid, step.walk.command)
+
     def test_a_spent_dust_is_taken_again(self):
         step = step_of(6002, carried=())
         self.assertEqual([r.command for r in step.rows], ["abandon quest:6002"])
@@ -136,6 +142,7 @@ class TheSpirit(unittest.TestCase):
     def run_it(self, answers, used=True):
         step = step_of(6002)
         self.asked, self.walked, clock = [], 0, [1000.0]
+        self.back, self.out = [], step.walk.command
         loop = self.loop = object.__new__(bridge.Bridge)
         loop._class_hunts = classquest.Hunts()
         loop._class_use_streaks = classuse.RefusalStreaks()
@@ -150,6 +157,7 @@ class TheSpirit(unittest.TestCase):
 
         async def rewalk(step, cap):
             self.walked += 1
+            self.back.append(step.walk.command)
             return True
 
         async def sleep(seconds):
@@ -178,6 +186,15 @@ class TheSpirit(unittest.TestCase):
         talk = "talk creature:12144 menu:3862 option:1 quest:6002"
         self.assertEqual((self.asked, self.walked), ([talk] * 4, 3))
         self.assertEqual(self.failures(), {})
+
+    def test_the_walk_back_holds_the_member_until_the_next_ask(self):
+        """Let go on arrival, its own play took it away from a spirit in sight."""
+        self.run_it([self.GONE, self.HEARD])
+        self.assertEqual(self.back, [self.out + " stay:40"] * 2)
+        self.assertNotIn("stay:", self.out)
+        self.assertGreater(
+            classuse.SPIRIT_STAY_SECONDS, 3 * classuse.SPIRIT_WAIT_SECONDS
+        )
 
     def test_a_use_that_did_not_go_is_followed_by_no_talk(self):
         self.run_it([self.HEARD], used=False)

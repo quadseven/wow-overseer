@@ -106,6 +106,11 @@ TALK_LIMIT = 3
 # the talk is asked every few seconds for this long, fight included.
 SPIRIT_SECONDS = 300.0
 SPIRIT_WAIT_SECONDS = 10.0
+# On arrival the walk back lets the member go, and its own play had it 158 yards
+# off half a minute later, with the spirit standing there. The walk back therefore
+# asks for a stay past the next ask and the walk up to the spirit; each new walk
+# takes the stay over.
+SPIRIT_STAY_SECONDS = 40
 # The module's words while it takes a member up to a creature that is near but
 # out of a dialogue's reach: on its way, so no failed talk.
 WALKS_UP = "walking up to the quest creature"
@@ -159,6 +164,11 @@ def is_use_row(command) -> bool:
         classquest.FLY_EYE,
         classquest.TALK,
     )
+
+
+def spirit_walk(command) -> str:
+    """The walk row back to where the spirit rises, held there on arrival."""
+    return "%s stay:%d" % (command, SPIRIT_STAY_SECONDS)
 
 
 def walks_up(answer) -> bool:

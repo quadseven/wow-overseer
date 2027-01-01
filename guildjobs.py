@@ -15970,7 +15970,8 @@ def _stands_at(m, move, spot) -> bool:
 def _use_step(m, move, spot, cap):
     """The walk to the target and the quest row that uses the item or object
     there (classquest.USE_ITEM, USE_OBJECT). A member already beside the target
-    writes the row with no walk."""
+    writes the row with no walk, unless the use calls a spirit: the walk back is
+    what holds the member there until it rises (Bridge._hear_the_spirit)."""
     row = guildcorps.Row(
         "quest",
         classquest.use_command(move.use, move.spot),
@@ -15978,7 +15979,8 @@ def _use_step(m, move, spot, cap):
         source_for(classquest.ACTION, m.name),
     )
     walk = None
-    if not _use_in_reach(m, move, spot):
+    calls = move.use.verb == classquest.USE_HERE and move.use.quest
+    if calls or not _use_in_reach(m, move, spot):
         walk = guildcorps.Row(
             "job",
             spot.command + _cap_word(cap),
