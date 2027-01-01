@@ -313,7 +313,7 @@ class TheWaitForTheLanding(unittest.TestCase):
             (replace(walk_step(), lands_first=True), 3, 0),
             (replace(walk_step(), action="quester-sell"), 2, 0),
             (replace(walk_step(), action="sell"), 2, 0),
-            (walk_step(), 0, 2),
+            (walk_step(), 2, 0),
         ):
             with self.subTest(action=step.action, lands_first=step.lands_first):
                 b = runner()
