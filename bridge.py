@@ -55987,10 +55987,11 @@ def _fetch_job_facts(family_names: list) -> dict:
     return facts
 
 
-def _class_withdrawals(inventory, quest) -> tuple:
-    """Personal bank stacks that cover the hand-in deficit, largest first."""
+def _class_withdrawals(inventory, quest, log) -> tuple:
+    """Personal bank stacks that cover what the quest still needs carried
+    (classquest.bank_items), largest first."""
     fetch = []
-    for entry, needed in quest.items:
+    for entry, needed in classquest.bank_items(quest, log).items():
         missing = needed - sum(h.count for h in inventory.carried if h.template_id == entry)
         stacks = (h for h in inventory.banked if h.template_id == entry)
         for stack in sorted(stacks, key=lambda h: (-h.count, h.guid)):
@@ -56001,9 +56002,13 @@ def _class_withdrawals(inventory, quest) -> tuple:
     return tuple(fetch[:bank.VISIT_LIMIT])
 
 
+_CLASS_BANK_STATUSES = (classquest.STATUS_COMPLETE, classquest.STATUS_INCOMPLETE)
+
+
 def _class_bank_visits(facts, book):
-    """Check personal banks only for completed class quests with deliveries.
-    The log credits banked items but CanRewardQuest checks the bags (#4400)."""
+    """Check personal banks for what the class quests in the log need carried: the
+    log credits banked items but CanRewardQuest checks the bags (#4400), and an
+    item that is used or drunk does its work from the bags alone (#1447)."""
     if not book:
         return
     groups = ("members", "class_candidates", "family_members")
@@ -56011,10 +56016,10 @@ def _class_bank_visits(facts, book):
     online = {m.name: m for key in groups for m in facts.get(key, ()) if m.online}
     for m in online.values():
         for qid, status in (m.quest_log or {}).items():
-            if status != classquest.STATUS_COMPLETE or qid in m.quests_done:
+            if status not in _CLASS_BANK_STATUSES or qid in m.quests_done:
                 continue
             quest = book.quest(qid)
-            if quest and quest.items:
+            if quest and classquest.bank_items(quest, m.quest_log):
                 deliveries.setdefault(m.name, []).append(quest)
     if not deliveries:
         return
@@ -56023,7 +56028,8 @@ def _class_bank_visits(facts, book):
     visits = {}
     for inventory in inventories:
         needed = {q.id: ids for q in deliveries[inventory.name]
-                  if (ids := _class_withdrawals(inventory, q))}
+                  if (ids := _class_withdrawals(
+                      inventory, q, online[inventory.name].quest_log))}
         if needed:
             visits[inventory.name] = needed
     if not visits:

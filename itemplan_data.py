@@ -40,6 +40,7 @@ import auction
 import bankforecast
 import gearscore
 import itemplan
+import questworld
 
 # --- item template: binding and gear facts -----------------------------------
 
@@ -351,6 +352,8 @@ def quest_needs(quest_rows, template_rows) -> dict:
         seen.add(quest)
         for entry, count in templates.get(quest, {}).items():
             needs[entry] = needs.get(entry, 0) + count
+        for entry in questworld.UNNAMED_ITEMS.get(quest, ()):
+            needs.setdefault(entry, 1)
     return needs
 
 
