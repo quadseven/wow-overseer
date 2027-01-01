@@ -18,9 +18,11 @@ Every test runs on fakes; none touches a database.
 
 import ast
 import asyncio
+import copy
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 from test_decree_order import FakeConn, FakeCursor  # noqa: F401
 
@@ -33,6 +35,13 @@ import townslot  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
+# Parse the bridge once; _function selects from this cached list instead of
+# re-parsing the full source for every extracted function.
+_BRIDGE_FUNCTIONS = [
+    node
+    for node in ast.walk(ast.parse(BRIDGE))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+]
 
 ALLIANCE = ["Bork", "Grog", "Grug", "Og", "Ugga"]
 HORDE = townslot.Cohort(
@@ -41,12 +50,11 @@ HORDE = townslot.Cohort(
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
+            # A fresh copy per caller, as a per-call parse gave, so no test
+            # shares a mutable node with another.
+            return copy.deepcopy(node)
     raise AssertionError("%s not found in bridge.py" % name)
 
 
@@ -759,6 +767,19 @@ class TheMailPassDoesNotReWalkALeaderAlreadyAtTheBox(unittest.TestCase):
         # holder arrives after cycle two and cycle three claims.
         _, me, _ = self.run_mail({"Zug"}, arrivals=(None, "Uzza"))
         self.assertEqual([0, 0, 1], self.claims_by_cycle)
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each extracted function."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_family_of")
+            second = _function("_family_of")
+        self.assertEqual("_family_of", first.name)
+        self.assertIsNot(first, second)
 
 
 if __name__ == "__main__":
