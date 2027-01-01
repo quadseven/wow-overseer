@@ -134,7 +134,7 @@
   "overseer_loot_council": ["id","council_key","kind","family","source","map","item_entry","item_name","item_quality","candidates","heuristic","heuristic_why","status","recipient","reason","decided_by","given_to","item_guid","outcome","opened_at","decided_at","given_at"],
   "overseer_naturalized": ["guid","part","name","done_at"],
   "overseer_now_step": ["id","subject","scope","kind","doing","waiting","occurrences","first_seen","last_seen"],
-  "overseer_operator_hold": ["family","reason","expires_at","source","updated_at"],
+  "overseer_operator_hold": ["family","reason","expires_at","source","updated_at","scope"],
   "overseer_order": ["id","channel_id","author","text","kind","rows_written","created_at"],
   "overseer_quest_ledger": ["quest","guid","character_name","state","first_taken","finished","reason","ticket","updated_at"],
   "overseer_raid_seat": ["family","keyword","name","subgroup","role","duty","written_at"],

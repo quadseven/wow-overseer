@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import gamedata, lint
-from .sqlgen import FARM_HOLD_NOTE, Builder, NowPlus, SeedError
+from .sqlgen import FARM_HOLD_NOTE, FARM_HOLD_SCOPE, Builder, NowPlus, SeedError
 
 BACKPACK_SLOTS = range(23, 39)  # INVENTORY_SLOT_ITEM_START .. END
 # The grey vendor junk `free_slots` fills with: the stack the bag-floor
@@ -192,8 +192,10 @@ class Compiler:
 
         The template carries the family's own campaign queue. Its pass hearths
         the family to a town for its next dungeon within minutes of the start,
-        so no farm trial could stand at a node. The hold stops the queue and
-        leaves the farm pass running (operatorhold.py).
+        so no farm trial could stand at a node. The hold stops the queue, the
+        town errand and the head's class quest trip, and leaves the farm pass
+        running (operatorhold.py). A control older than a word of its scope
+        passes over it, so the errand's cause goes as well (_empty_mailboxes).
         """
         cast = self.decree["cast"]
         families = set()
@@ -207,11 +209,40 @@ class Compiler:
             if job == "farm" and who.startswith("family:"):
                 families.add(who.split(":", 1)[1].lower())
         for family in sorted(families):
-            self.plan.statements.append(self.b.family_hold(family, FARM_HOLD_NOTE))
-            self.plan.notes.append(
-                f"family {family} is held from its campaign queue, council, activity "
-                "and level route, so nothing but the farm order moves it"
+            self.plan.statements.append(
+                self.b.family_hold(family, FARM_HOLD_NOTE, FARM_HOLD_SCOPE)
             )
+            self.plan.notes.append(
+                f"family {family} is held from its campaign queue, council, activity, "
+                "level route, town errand and class quest trip, so nothing but the "
+                "farm order moves it"
+            )
+            self._empty_mailboxes(family)
+
+    def _empty_mailboxes(self, family):
+        """Delete the letters of one family, with the items in them.
+
+        A letter that holds bought gear sends the whole family to a mailbox, on
+        another continent, and the farm order never runs (#2466). That goes for
+        the control as well, which then fails for the errand and not for what
+        its ticket names. The world's own copy only, as in _free_backpack."""
+        rows = [
+            row for guid, _, _ in self.r.family(family) for row in self.r.mail(guid)
+        ]
+        letters = sorted({mail for mail, _ in rows})
+        if not letters:
+            return
+        items = sorted({item for _, item in rows if item is not None})
+        if items:
+            self.plan.statements.append(
+                self.b.delete("mail_items", {"item_guid": items})
+            )
+            self.plan.statements.append(self.b.delete("item_instance", {"guid": items}))
+        self.plan.statements.append(self.b.delete("mail", {"id": letters}))
+        self.plan.notes.append(
+            f"family {family} starts with empty mailboxes: {len(letters)} letter(s) "
+            f"and {len(items)} item(s) deleted"
+        )
 
     def _roster_logins(self, cast, by_entry):
         """Put each named cast member who is off the roster on it, so it logs in.

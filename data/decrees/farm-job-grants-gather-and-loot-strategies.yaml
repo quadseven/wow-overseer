@@ -18,6 +18,10 @@
 # Fix: wow-overseer pull 3606.
 # Run again once the seed holds the farming family (docs/EPHEMERAL.md): before it the family's own campaign
 # queue sent it to a town for its next dungeon, so an earlier verdict does not judge the fix.
+# Before a control is believed, its bridge log is read: no member on `town run` within the hour, or the
+# run is thrown away. The town errand for a letter with bought gear once took the family to another
+# continent in both arms; the seed empties its mailboxes and a check at the start says so, and the hold
+# that names the errand is read only by a bridge that knows the word (docs/EPHEMERAL.md).
 decree: v1
 id: farm-job-grants-gather-and-loot-strategies
 proves:
@@ -42,6 +46,12 @@ observe:
     role: precondition
     when: start
     online: cast
+  - name: nobody-has-mail
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM mail WHERE receiver IN (@cast)
+    expect: {scalar: "= 0"}
   - name: the-family-starts-in-the-barrens
     role: precondition
     when: start

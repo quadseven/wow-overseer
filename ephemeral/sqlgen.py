@@ -34,6 +34,10 @@ ROSTER_LOGIN_NOTE = "ephemeral cast login"
 HOLD_TABLE = "overseer_operator_hold"
 HOLD_SOURCE = "ephemeral seed"
 FARM_HOLD_NOTE = "ephemeral farm order"
+# What a farm order's hold forbids: operatorhold.DEFAULT_SCOPE, which a scope
+# replaces, and operatorhold.ERRAND. Written out, for the seed runs without the
+# bridge's modules; a test holds the two together.
+FARM_HOLD_SCOPE = "queue,council,activity,levelroute,gearrouting,lending,errand"
 _SAFE_STRING = re.compile(r"^[A-Za-z0-9 _.,:\-]*$")
 _STRING = re.compile(r"'(?:[^'\\]|'')*'")
 _BACKTICKED = re.compile(r"`([^`]*)`")
@@ -184,9 +188,11 @@ class Builder:
         """
         return self.family_hold(name, ROSTER_LOGIN_NOTE)
 
-    def family_hold(self, family, reason):
-        """An operator hold with the default scope on one family, in both arms."""
+    def family_hold(self, family, reason, scope=""):
+        """An operator hold on one family, in both arms; no `scope` is the default."""
         row = {"family": family, "reason": reason, "source": HOLD_SOURCE}
+        if scope:
+            row["scope"] = scope
         return self.insert(HOLD_TABLE, row, replace=True)
 
     def delete(self, table, where):

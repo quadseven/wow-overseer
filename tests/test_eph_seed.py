@@ -65,6 +65,7 @@ class FakeResolver(resolve.Resolver):
         self.worn = {}
         self.flags = {}
         self.disabled = set()
+        self.letters = {}
 
     def characters(self, name):
         return [(self.chars[name], name)] if name in self.chars else []
@@ -125,6 +126,9 @@ class FakeResolver(resolve.Resolver):
 
     def worn_general_bags(self, guid):
         return self.worn.get(guid, [])
+
+    def mail(self, guid):
+        return self.letters.get(guid, [])
 
     def max_item_guid(self):
         return 1000
@@ -1770,7 +1774,7 @@ class CompileTest(unittest.TestCase):
             [s for s in sql_of(compile_(d)) if "overseer_operator_hold" in s]
         )
 
-    def farm_holds(self, *orders):
+    def farm_holds(self, *orders, resolver=None):
         d = doc()
         d["cast"] = [
             {"who": "family:zug", "set": {"alive": True}},
@@ -1779,7 +1783,7 @@ class CompileTest(unittest.TestCase):
         d["act"] = [
             {"at": "0s", "roster": {"who": who, "job": job}} for who, job in orders
         ]
-        plan = compile_(d)
+        plan = compile_(d, resolver)
         return plan, [s for s in sql_of(plan) if "overseer_operator_hold" in s]
 
     def test_a_family_ordered_to_farm_is_held_from_its_own_campaign_queue(self):
@@ -1791,8 +1795,9 @@ class CompileTest(unittest.TestCase):
                     holds,
                     [
                         "REPLACE INTO `acore_characters`.`overseer_operator_hold` "
-                        "(`family`, `reason`, `source`) VALUES ('zug', "
-                        "'ephemeral farm order', 'ephemeral seed')"
+                        "(`family`, `reason`, `source`, `scope`) VALUES ('zug', "
+                        "'ephemeral farm order', 'ephemeral seed', "
+                        "'queue,council,activity,levelroute,gearrouting,lending,errand')"
                     ],
                 )
                 self.assertTrue(verify_statement(holds[0], SCHEMA))
@@ -1814,9 +1819,65 @@ class CompileTest(unittest.TestCase):
                 self.assertEqual(self.farm_holds(("family:zug", job))[1], [])
 
     def test_the_farm_hold_stops_the_queue_and_not_the_farm_pass(self):
-        hold = operatorhold.read([{"family": "zug", "reason": "x", "live": 1}])
+        scope = sqlgen.FARM_HOLD_SCOPE
+        hold = operatorhold.read(
+            [{"family": "zug", "reason": "x", "scope": scope, "live": 1}]
+        )
         self.assertIsNotNone(operatorhold.held(hold, "Zug", "queue"))
         self.assertIsNone(operatorhold.held(hold, "Zug", "farm"))
+
+    def test_the_farm_hold_is_the_default_one_and_the_errand(self):
+        """A scope replaces the default, so each of its words is named here."""
+        self.assertEqual(
+            set(sqlgen.FARM_HOLD_SCOPE.split(",")),
+            {*operatorhold.DEFAULT_SCOPE, operatorhold.ERRAND},
+        )
+
+    def mailboxes(self):
+        """Uzza (4) and Zork (3) are family zug; Grug (1) is another's."""
+        r = FakeResolver()
+        r.letters = {4: [(70, 501), (70, 502), (71, None)], 3: [(72, 503)]}
+        r.letters[1] = [(80, 601)]
+        return r
+
+    def deletes(self, plan):
+        return [s for s in sql_of(plan) if s.startswith("DELETE") and "mail" in s]
+
+    def test_a_family_ordered_to_farm_starts_with_empty_mailboxes(self):
+        """Bought gear in a letter sent it to a mailbox on another continent, in
+        an arm whose bridge knows no hold for that too (#2466)."""
+        plan, _ = self.farm_holds(
+            ("family:zug", "farm:mining"), resolver=self.mailboxes()
+        )
+        got = [s for s in sql_of(plan) if s.startswith("DELETE")]
+        self.assertEqual(
+            got,
+            [
+                "DELETE FROM `acore_characters`.`mail_items` "
+                "WHERE `item_guid` IN (501, 502, 503)",
+                "DELETE FROM `acore_characters`.`item_instance` "
+                "WHERE `guid` IN (501, 502, 503)",
+                "DELETE FROM `acore_characters`.`mail` WHERE `id` IN (70, 71, 72)",
+            ],
+        )
+        for sql in got:
+            self.assertTrue(verify_statement(sql, SCHEMA))
+        self.assertTrue(any("3 letter(s) and 3 item(s)" in n for n in plan.notes))
+
+    def test_letters_without_items_and_empty_mailboxes(self):
+        r = FakeResolver()
+        order = ("family:zug", "farm:mining")
+        self.assertEqual(self.deletes(self.farm_holds(order, resolver=r)[0]), [])
+        r.letters = {4: [(71, None)]}
+        self.assertEqual(
+            self.deletes(self.farm_holds(order, resolver=r)[0]),
+            ["DELETE FROM `acore_characters`.`mail` WHERE `id` IN (71)"],
+        )
+
+    def test_any_other_order_leaves_the_mail(self):
+        for job in ("quest", "dungeon:blackrock-depths"):
+            plan, _ = self.farm_holds(("family:zug", job), resolver=self.mailboxes())
+            self.assertEqual(self.deletes(plan), [])
 
     def test_a_family_member_or_selector_adds_no_roster_row(self):
         d = doc()

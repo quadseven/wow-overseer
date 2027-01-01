@@ -56,6 +56,11 @@ QUERIES = {
         "WHERE b.guid = %s AND b.bag = 0 AND b.slot BETWEEN 19 AND 22 "
         "AND it.class = 1 AND it.subclass = 0 ORDER BY b.slot, ci.slot"
     ),
+    "mail": (
+        "SELECT m.id, i.item_guid FROM acore_characters.mail m "
+        "LEFT JOIN acore_characters.mail_items i ON i.mail_id = m.id "
+        "WHERE m.receiver = %s ORDER BY m.id, i.item_guid"
+    ),
     "max_item_guid": "SELECT COALESCE(MAX(guid), 0) FROM acore_characters.item_instance",
     "max_instance_id": "SELECT COALESCE(MAX(id), 0) FROM acore_characters.instance",
     "max_group_guid": "SELECT COALESCE(MAX(guid), 0) FROM acore_characters.`groups`",
@@ -125,6 +130,11 @@ class Resolver:
     def worn_general_bags(self, guid):
         """[(bag item guid, ContainerSlots, {used slots})] for the worn
         general bags, lowest bag position first."""
+        raise NotImplementedError
+
+    def mail(self, guid):
+        """[(mail id, item guid or None)] of the letters in the character's
+        mailbox: one row for each item in a letter, one for a letter with none."""
         raise NotImplementedError
 
     def max_item_guid(self):
@@ -223,6 +233,9 @@ class SqlResolver(Resolver):
             if slot is not None:
                 bags[-1][2].add(slot)
         return bags
+
+    def mail(self, guid):
+        return [tuple(r) for r in self._q("mail", guid)]
 
     def max_item_guid(self):
         return self._q("max_item_guid")[0][0]
