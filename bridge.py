@@ -18842,7 +18842,9 @@ class Bridge(discord.Client):
         """True while the raid goes in: its pair is let go, and nobody is taken
         from the door for a click. A raid that gathers again after that may have
         a pair at the stone once more (#2571). Who spent its tries has spent them
-        for the whole order."""
+        for the whole order. The book needs no lock: _raid_stone_loop is its one
+        task, and each pass is awaited before the next. _raid_stone_once makes
+        every book with `released`."""
         head = next((seat.name for seat in seats if seat.head), "")
         phase = await asyncio.to_thread(_active_raid_phase, head) if head else ""
         if phase == "ENTER":
