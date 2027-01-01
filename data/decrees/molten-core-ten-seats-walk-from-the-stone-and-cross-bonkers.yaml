@@ -41,6 +41,7 @@ decree: v1
 id: molten-core-ten-seats-walk-from-the-stone-and-cross-bonkers
 proves:
   - {repo: quadseven/mod-overseer, issue: 2037, criterion: "the raid's head and nine seats walk from the mountain's meeting stone to the staging point with zero liquid magma deaths and cross the door"}
+  - {repo: quadseven/wow-overseer, issue: 5125, criterion: "ten seats walk from the stone and cross Molten Core's door in a trial world"}
 fix: {repo: quadseven/mod-overseer, commit: "b26b269b9bd9b0676246202dfb031bec49a13527"}
 world:
   class: lean
