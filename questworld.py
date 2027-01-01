@@ -298,6 +298,17 @@ TRAINED_SQL = (
 # spell focus, a corpse nearby) is not a use-item-on.
 # `seeks`: the spell finds that creature itself, by an implicit target row (source
 # type 13) over the same entry. It is used beside the creature and takes none.
+# Some such spells have the implicit row alone (the blood elf paladin's two vessels),
+# and the world has many more of them, so these are read for SEEKING_ITEMS only.
+#
+# USED BESIDE ITS CREATURE, NOT ON IT (#1447): the items let in. The module refuses
+# to use one on a creature: "that item has no spell that takes a creature target".
+# The others the world marks `seeks` are looked at one by one. The statement below
+# names them as literals; a test holds the two equal.
+#   6866   Symbol of Life, the paladin's Redemption of three races
+#   24157  Shimmering Vessel, Claiming the Light (9684)
+#   24184  Filled Shimmering Vessel, Redeeming the Dead (9685)
+SEEKING_ITEMS = frozenset({6866, 24157, 24184})
 USE_ITEMS_SQL = (
     "SELECT it.entry AS item, CASE c.ConditionTypeOrReference "
     "WHEN 31 THEN c.ConditionValue2 ELSE c.ConditionValue1 END AS target, "
@@ -313,7 +324,14 @@ USE_ITEMS_SQL = (
     "AND ((c.ConditionTypeOrReference = 31 AND c.ConditionValue1 = 3 "
     "AND c.ConditionTarget = 1) OR (c.ConditionTypeOrReference = 29 "
     "AND c.ConditionTarget = 0 AND c.ConditionValue3 = 0)) "
-    "WHERE it.spelltrigger_1 = 0 AND it.entry IN ({items})"
+    "WHERE it.spelltrigger_1 = 0 AND it.entry IN ({items}) "
+    "UNION SELECT it.entry, s.ConditionValue2, 1 "
+    "FROM acore_world.item_template it "
+    "JOIN acore_world.conditions s ON s.SourceTypeOrReferenceId = 13 "
+    "AND s.SourceEntry = it.spellid_1 AND s.NegativeCondition = 0 "
+    "AND s.ConditionTypeOrReference = 31 AND s.ConditionValue1 = 3 "
+    "WHERE it.spelltrigger_1 = 0 AND it.entry IN ({items}) "
+    "AND it.entry IN (6866, 24157, 24184)"
 )
 
 # The spell-focus gameobjects (type 8) of the foci the caller names.

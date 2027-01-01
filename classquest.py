@@ -374,13 +374,8 @@ OWN_FOCUS = {15208: 48565, 15710: 13477}
 # Its quest fails half an hour after the take, so the fetch, the use and the
 # hand-in are one step.
 ENDPOINT_USE_ITEMS = {15877}
-# USED BESIDE ITS CREATURE, NOT ON IT (#1447). The spell of some items finds its
-# creature itself (questworld.USE_ITEMS_SQL, `seeks`), and the module refuses to use
-# one on a creature: "that item has no spell that takes a creature target". The
-# member walks up to the creature and uses it there (USE_HERE). Switched on for the
-# Symbol of Life alone until its first credit is seen; the other items the world
-# marks so are looked at one by one.
-SEEKING_ITEMS = frozenset({6866})
+# The items used beside their creature, which their spell finds (#1447).
+SEEKING_ITEMS = questworld.SEEKING_ITEMS
 
 # GROUND A SCRIPT WATCHES. Two class quest objectives appear only
 # when a member stands at one place, so no spawn row holds them and the book
@@ -1608,7 +1603,8 @@ def _item_use(item, provided, aims, counted=frozenset()):
     (USE_HERE), or on a creature (USE_ITEM); None when it has no target. An
     item the take does not hand over carries the chest it is fetched from.
     `counted` are the creatures the quest counts: an item used beside its creature
-    goes to one of them when it serves several quests."""
+    goes to one of them when it serves several quests, and is not spent at any when
+    the quest counts none of them."""
     item_aims, _chests, creature_spawns, object_spawns = aims[:4]
     focus = aims[4] if len(aims) > 4 else {}
     handed = item in provided
@@ -1624,8 +1620,10 @@ def _item_use(item, provided, aims, counted=frozenset()):
     targets = item_aims.get(item, ())
     if targets:
         beside = len(aims) > 6 and item in aims[6]
-        if beside:
-            targets = tuple(t for t in targets if t in counted) or targets
+        if beside and len(targets) > 1:
+            targets = tuple(t for t in targets if t in counted)
+            if not targets:
+                return None
         spots = tuple(s for t in targets for s in creature_spawns.get(t, ()))
         return Use(USE_ITEM, item, 1, targets, spots, handed, fetch, beside=beside)
     return None
@@ -2333,11 +2331,11 @@ def bank_items(quest: Quest, log) -> dict:
 def unsourced_items(quest: Quest) -> tuple:
     """The (item, count) pairs of the quest's required items with no source at
     all: no creature drops it, no chest holds it, the take does not hand it
-    over, and no use makes it. An item made by using another beside a forge is
-    no unmet source."""
+    over, and no use makes it. An item made by using another beside a forge, or
+    beside the creature its spell finds, is no unmet source."""
     chested = {u.item for u in quest.uses if u.verb == USE_OBJECT and u.item}
     given = set(quest.provided) | set(quest.held)
-    made = any(u.verb == USE_HERE for u in quest.uses)
+    made = any(u.verb == USE_HERE or u.beside for u in quest.uses)
     return tuple(
         (i, n)
         for i, n in quest.items
@@ -2439,7 +2437,7 @@ def _pending_use(quest: Quest, member):
     for use in quest.uses:
         if use.verb == USE_OBJECT and use.item and member.count(use.item) >= use.count:
             continue
-        if use.verb == USE_HERE and _made_here(quest, use, member):
+        if (use.verb == USE_HERE or use.beside) and _made_here(quest, use, member):
             continue
         if use.fetch is not None and not member.carries(use.item):
             return use.fetch
@@ -2448,7 +2446,7 @@ def _pending_use(quest: Quest, member):
 
 
 def _made_here(quest: Quest, use: Use, member) -> bool:
-    """True when a USE_HERE has done its work: the member carries every item it
+    """True when a use on the spot has done its work: the member carries every item it
     makes, the quest's required items other than the one it uses. A use whose
     item is the quest's only required item makes nothing to carry (a Binding's
     choker summons a demon to kill), so it is never done while the quest is
