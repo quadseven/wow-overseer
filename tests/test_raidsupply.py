@@ -13,6 +13,7 @@ import asyncio
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 import auction
 import farmassign as fa
@@ -1126,14 +1127,21 @@ class TheBridgePass(unittest.TestCase):
         )
 
 
+_BRIDGE_TREE = ast.parse(BRIDGE)
+_BRIDGE_FUNCTIONS = tuple(
+    node
+    for node in ast.walk(_BRIDGE_TREE)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+)
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree; _functions selects from it."""
+    return _BRIDGE_TREE
+
+
 def _functions(names):
-    tree = ast.parse(BRIDGE)
-    found = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name in names
-    ]
+    found = [node for node in _BRIDGE_FUNCTIONS if node.name in names]
     return ast.Module(body=found, type_ignores=[])
 
 
@@ -1993,6 +2001,19 @@ class BufferReagentsAndDrink(unittest.TestCase):
         self.assertEqual(got["seat_reagents"]["Oz"][powder], 7)
         self.assertEqual(got["seat_drink"]["Uzza"], 12)
         self.assertEqual(got["known_spells"]["Oz"], {23028})
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again on each helper call."""
+
+    def test_functions_select_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _functions(("_raid_supply_market",))
+            second = _functions(("_raid_supply_market",))
+        self.assertEqual("_raid_supply_market", first.body[0].name)
+        self.assertIsNot(first, second)
 
 
 if __name__ == "__main__":
