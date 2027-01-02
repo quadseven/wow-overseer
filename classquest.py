@@ -3711,6 +3711,19 @@ class Hunt:
     loot_row: int = 0
 
 
+def _hunt_over(hunt: Hunt, now) -> bool:
+    """Whether what is known of this hunt no longer counts: its hold-off has
+    passed, or nobody worked it for GIVE_UP_MINUTES.
+
+    A worked hunt moves its clock at least every HUNT_STALL_MINUTES. One whose
+    only target was tried is not worked, and without this it was never asked
+    again, for the tried mark went only with progress on the quest. A member
+    that was away as long starts a clock of its own when it comes back."""
+    if hunt.until is not None:
+        return hunt.until <= now
+    return now - hunt.since >= GIVE_UP_MINUTES * 60
+
+
 class Hunts:
     """What each member's hunt has done lately. In memory here; the bridge's
     subclass keeps it across a restart (classkept.py), because a hunt needs longer
@@ -3737,9 +3750,7 @@ class Hunts:
         """(avoid, held_off) for moves(): the packs tried for the member's
         hunt, and the quest given up while its hold-off lasts."""
         hunt = self._by.get(name)
-        if hunt is None:
-            return {}, frozenset()
-        if hunt.until is not None and hunt.until <= now:
+        if hunt is None or _hunt_over(hunt, now):
             return {}, frozenset()
         off = frozenset({hunt.quest}) if hunt.until is not None else frozenset()
         return {hunt.quest: hunt.tried}, off
@@ -3752,11 +3763,9 @@ class Hunts:
         retry, else "". Verified quest loot refreshes the clock once per row
         and keeps the tried packs until the quest counters change."""
         hunt = self._by.get(name)
-        fresh = hunt is None or hunt.quest != quest
+        fresh = hunt is None or hunt.quest != quest or _hunt_over(hunt, now)
         if not fresh and hunt.until is not None:
-            if hunt.until > now:
-                return ""
-            fresh = True
+            return ""
         if fresh:
             hunt = Hunt(quest, progress, now, loot_row=loot_row)
         elif progress != hunt.progress:
