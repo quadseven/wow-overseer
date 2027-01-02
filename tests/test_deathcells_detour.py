@@ -640,7 +640,7 @@ class TheBridgeIsParsedOnce(unittest.TestCase):
     def test_helpers_select_without_reparsing_bridge(self):
         with mock.patch.object(
             ast, "parse", side_effect=AssertionError("bridge re-parsed")
-        ):
+        ) as parse:
             consts = _cap_constants()
             fn, _me, _calls = _door("crosses lava", detour="")
             helper, _helper_consts = _detour_helper(_DetourCursor())
@@ -648,6 +648,7 @@ class TheBridgeIsParsedOnce(unittest.TestCase):
                 lambda leader, aim: "crosses lava",
                 lambda leader, aim: "",
             )
+        parse.assert_not_called()
         self.assertIn("_DETOUR_CAP", consts)
         self.assertIn("_DETOUR_CAP", live_consts)
         self.assertTrue(callable(fn))

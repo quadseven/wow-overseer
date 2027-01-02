@@ -396,7 +396,7 @@ class TheBridgeIsParsedOnce(unittest.TestCase):
     def test_bridge_methods_select_without_reparsing_bridge(self):
         with mock.patch.object(
             ast, "parse", side_effect=AssertionError("bridge re-parsed")
-        ):
+        ) as parse:
             (owns,) = bridge_methods(
                 "_queue_owns_job",
                 _ATTUNE_WALKS=set(),
@@ -404,6 +404,7 @@ class TheBridgeIsParsedOnce(unittest.TestCase):
                 _fetch_queue_rows=list,
                 campaignqueue=campaignqueue,
             )
+        parse.assert_not_called()
         self.assertTrue(callable(owns))
 
 

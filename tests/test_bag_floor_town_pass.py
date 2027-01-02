@@ -649,8 +649,9 @@ class TheBridgeIsParsedOnce(unittest.TestCase):
     def test_functions_select_without_reparsing_bridge(self):
         with mock.patch.object(
             ast, "parse", side_effect=AssertionError("bridge re-parsed")
-        ):
+        ) as parse:
             first = _functions("_vendor_once")
             second = _functions("_vendor_once")
+        parse.assert_not_called()
         self.assertEqual("_vendor_once", first[0].name)
         self.assertIsNot(first, second)
