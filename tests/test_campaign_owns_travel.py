@@ -1519,9 +1519,7 @@ class TheBridgeIsParsedOnce(unittest.TestCase):
         with mock.patch.object(
             ast, "parse", side_effect=AssertionError("bridge re-parsed")
         ):
-            constants = _constants(
-                "_STAGING_PHASE_SQL", "STAGING_PHASE_FRESH_SECONDS"
-            )
+            constants = _constants("_STAGING_PHASE_SQL", "STAGING_PHASE_FRESH_SECONDS")
             function = _function("_staging_phase")
         self.assertIn("_STAGING_PHASE_SQL", constants)
         self.assertEqual("_staging_phase", function.name)
