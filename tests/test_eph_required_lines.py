@@ -474,6 +474,45 @@ PINS = {
             ),
         ),
     ),
+    (
+        "molten-core-five-guild-seats-nobody-steers-cross",
+        "the-five-guild-seats-took-the-last-step",
+    ): Pin(
+        writers=(
+            module(
+                "INFO",
+                "overseer: raid run for family '{}' steps '{}' from the "
+                "staging point onto areatrigger {}, so it is knocked back into "
+                "{}",
+                "Jug",
+                "Stoneone",
+                3529,
+                "Molten Core",
+            ),
+        ),
+        ignores=(
+            # A seat of the family takes the same step under its own name.
+            module(
+                "INFO",
+                "overseer: raid run for family '{}' steps '{}' from the "
+                "staging point onto areatrigger {}, so it is knocked back into "
+                "{}",
+                "Jug",
+                "Frakk",
+                3529,
+                "Molten Core",
+            ),
+            module(
+                "WARN",
+                "overseer: raid run for family '{}' refuses to walk '{}' from "
+                "the staging point onto areatrigger {}: no grounded step is "
+                "proved; it stays here and retries",
+                "Jug",
+                "Stoneone",
+                3529,
+            ),
+        ),
+    ),
     ("ubrs-ten-seat-run", "the-dungeon-brain-was-accepted-in-the-spire"): Pin(
         writers=(
             module(
