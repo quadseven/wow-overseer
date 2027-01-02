@@ -30,10 +30,10 @@ Pinned here against fakes:
 import ast
 import asyncio
 import dataclasses
-import functools
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 import bag_pressure
 import campaignqueue
@@ -71,11 +71,19 @@ def retaskable(aim):
     return ("", aim)
 
 
-@functools.lru_cache(maxsize=1)
+_BRIDGE_TREE = ast.parse(BRIDGE)
+_BRIDGE_NODES = tuple(ast.walk(_BRIDGE_TREE))
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree; _bridge_nodes and _constants read it."""
+    return _BRIDGE_TREE
+
+
 def _bridge_nodes():
     """bridge.py's nodes, parsed once: a parse for each loaded function cost
     this module minutes."""
-    return tuple(ast.walk(ast.parse(BRIDGE)))
+    return _BRIDGE_NODES
 
 
 def _function(name):
@@ -1131,7 +1139,7 @@ class _Conn:
 
 def _constants(*names):
     out = {}
-    for node in ast.parse(BRIDGE).body:
+    for node in _bridge_tree().body:
         if (
             isinstance(node, ast.Assign)
             and isinstance(node.targets[0], ast.Name)
@@ -1502,6 +1510,19 @@ class ARaidOrderReleasesLeftOverMemberEconomyAims(unittest.TestCase):
             job="dungeon:ragefire",
         )
         self.assertEqual("banker", world.column["Zork"])
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each constant read."""
+
+    def test_constants_and_functions_select_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            constants = _constants("_STAGING_PHASE_SQL", "STAGING_PHASE_FRESH_SECONDS")
+            function = _function("_staging_phase")
+        self.assertIn("_STAGING_PHASE_SQL", constants)
+        self.assertEqual("_staging_phase", function.name)
 
 
 if __name__ == "__main__":
