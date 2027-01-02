@@ -31,6 +31,7 @@ from test_family_economy_parity import (  # noqa: F401
     _Log,
 )
 
+import bank  # noqa: E402
 import townslot  # noqa: E402
 
 BRIDGE = (pathlib.Path(__file__).resolve().parent.parent / "bridge.py").read_text(
@@ -296,6 +297,95 @@ class TheMasterBanksAtAVaultItPasses(unittest.TestCase):
         )
         asyncio.run(ns["_guild_bank_passing_once"](object(), HORDE))
         self.assertEqual([("Zug", "bank deposit 30000", "guildbank")], world["written"])
+
+
+class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
+    """#4485: the town errand's bank step stands beside the vault for bag room,
+    and its look put down gold alone, which frees no slot."""
+
+    def run_look(self, standing, gold=(), seen=frozenset(), kept_at_home=()):
+        world, log = {"written": [], "planned": 0}, _Log()
+        stacks = [
+            bank.Move(who, bank.DEPOSIT, guid, "Hide", 1, "", bank.GUILD, 1)
+            for who, guid in (("Zug", 11), ("Zug", 12), ("Oz", 13))
+        ]
+
+        def plan(names):
+            world["planned"] += 1
+            return bank.Plan(guild=tuple(stacks))
+
+        class Me:
+            def _jev_keep_deposits(self, names, setup, planned):
+                return []
+
+        ns = _base(world)
+        ns.update(
+            {
+                "log": log,
+                "bank": bank,
+                "GIVE_RETRY_MINUTES": 60,
+                "TOWN_COUNTER_YARDS": 8,
+                "_plan_bank": plan,
+                "_not_kept_at_home": lambda moves, names: tuple(
+                    m for m in moves if m.guid not in kept_at_home
+                ),
+                "_fetch_guild_bank_setup": lambda names: {"purchased_tabs": 2},
+                "natural": __import__("natural"),
+                "_natural_contributors": lambda candidates, family: frozenset(
+                    candidates
+                ),
+                "_fetch_guild_money": lambda names: [],
+                "guildbank": types.SimpleNamespace(
+                    gold_deposits=lambda members, **kw: [
+                        types.SimpleNamespace(name=n, copper=1000) for n in gold
+                    ],
+                ),
+                "_saving_for_tab": lambda setup, purchased: False,
+                "_fetch_positions": lambda names: {
+                    n: {"map_id": 1, "at": n in standing} for n in names
+                },
+                "_nearest_vault": lambda name: {"d2": 1.0},
+                "_recent_guild_bank_keys": lambda minutes: set(seen),
+                "_insert_guild": lambda who, command, source: (
+                    world["written"].append((who, command, source)) or 1
+                ),
+                "travel": types.SimpleNamespace(spawn_in_reach=_at(world)),
+            }
+        )
+        wanted = ["_guild_bank_passing_once", "_setup_buyer", "_guild_master"]
+        ns = _load([*wanted, "_queue_guild_items", *HELPERS], ns)
+        me = Me()
+        me._queue_guild_items = types.MethodType(ns["_queue_guild_items"], me)
+        wrote = asyncio.run(ns["_guild_bank_passing_once"](me, HORDE))
+        return world, wrote
+
+    def test_a_holder_at_the_vault_puts_its_kept_stacks_down(self):
+        world, wrote = self.run_look({"Zug"})
+        self.assertEqual(
+            [
+                ("Zug", "bank deposit-item guid:11 tab:1", "guildbank-item"),
+                ("Zug", "bank deposit-item guid:12 tab:1", "guildbank-item"),
+            ],
+            world["written"],
+        )
+        self.assertEqual(2, wrote)
+
+    def test_gold_and_stacks_go_down_on_the_same_stop(self):
+        world, wrote = self.run_look({"Oz"}, gold=("Oz",))
+        self.assertEqual(
+            {"bank deposit 1000", "bank deposit-item guid:13 tab:1"},
+            {command for _who, command, _source in world["written"]},
+        )
+        self.assertEqual(2, wrote)
+
+    def test_nobody_at_a_vault_reads_no_plan_and_writes_nothing(self):
+        world, wrote = self.run_look(set())
+        self.assertEqual(([], 0, 0), (world["written"], world["planned"], wrote))
+
+    def test_a_stack_asked_for_or_kept_at_home_is_left_alone(self):
+        asked = {("Zug", "bank deposit-item guid:11 tab:1")}
+        world, wrote = self.run_look({"Zug"}, seen=asked, kept_at_home={12})
+        self.assertEqual(([], 0), (world["written"], wrote))
 
 
 class TheLookRunsForEveryFamilyAndNeverWalks(unittest.TestCase):
