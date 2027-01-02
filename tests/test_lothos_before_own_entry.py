@@ -14,6 +14,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import attunestep
 import campaignplan
@@ -26,6 +27,17 @@ import travel
 BRIDGE = (Path(__file__).resolve().parent.parent / "bridge.py").read_text(
     encoding="utf-8"
 )
+_BRIDGE_TREE = ast.parse(BRIDGE)
+_BRIDGE_FUNCTIONS = tuple(
+    node
+    for node in ast.walk(_BRIDGE_TREE)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+)
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree; bridge_methods selects from it."""
+    return _BRIDGE_TREE
 SPAWN = (0, -7520.0, -1037.0, 178.0)
 AT_HIM = travel.ground_aim(*SPAWN)  # the aim of the last hop
 QUESTS = (attunestep.QuestRow(7487, 55, 690), attunestep.QuestRow(7848, 55, 1101))
@@ -170,11 +182,7 @@ class TheWalkThatRests(unittest.TestCase):
 
 def bridge_methods(*names, **space):
     """bridge.py's own methods of these names, over the given globals."""
-    nodes = [
-        n
-        for n in ast.walk(ast.parse(BRIDGE))
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names
-    ]
+    nodes = [n for n in _BRIDGE_FUNCTIONS if n.name in names]
     space.setdefault("log", logging.getLogger("test-lothos-first"))
     exec(  # noqa: S102 - bridge.py's own methods
         compile(ast.Module(body=nodes, type_ignores=[]), "bridge.py", "exec"), space
@@ -378,6 +386,23 @@ class TheBridge(unittest.TestCase):
         )
         asyncio.run(idle(owner, {}, fams))
         self.assertEqual(asked, ["Zed"])
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again on each bridge_methods call."""
+
+    def test_bridge_methods_select_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            (owns,) = bridge_methods(
+                "_queue_owns_job",
+                _ATTUNE_WALKS=set(),
+                _BAG_HOLD_STUCK={},
+                _fetch_queue_rows=list,
+                campaignqueue=campaignqueue,
+            )
+        self.assertTrue(callable(owns))
 
 
 if __name__ == "__main__":
