@@ -840,7 +840,23 @@ class Judge:
             if [m["name"] for m in members if m["who"] == family] != [family]:
                 raise JudgeError(f"act step {i}: raid order needs one named cast head")
             return [family]
+        if cmd["who"] in self._new_names(cmd):
+            return [cmd["who"]]
         return self._targets(cmd["who"], i)
+
+    def _new_names(self, cmd):
+        """The names that renames of the cast, timed before this plain command, give."""
+        at = lint.duration_seconds(cmd.get("at"))
+        if at is None or cmd["kind"] not in guard.COMMAND_KINDS:
+            return set()
+        cast = {m["name"] for m in self.handoff.get("members") or []}
+        names = set()
+        for act in acts.act_commands(self.decree):
+            given = lint.new_name(act)
+            when = lint.duration_seconds(act.get("at"))
+            if given and act["who"] in cast and when is not None and when < at:
+                names.add(given)
+        return names
 
     def _targets(self, who, i):
         members = self.handoff.get("members") or []

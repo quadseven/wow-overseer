@@ -1025,6 +1025,68 @@ class OffRosterTest(unittest.TestCase):
         self.assertTrue(any("no such row" in r for r in result["reasons"]))
 
 
+class RenamedSeatTest(unittest.TestCase):
+    """A seat that an act renames is reached under its new name by the acts after it."""
+
+    RENAME = {
+        "at": "0s",
+        "command": {"who": "Ugga", "kind": "job", "text": "rename-to Stoneone"},
+    }
+
+    def play(self, *acts):
+        decree = copy.deepcopy(GUZZLER)
+        decree["act"] = list(acts)
+        clock = Clock()
+        world = guzzler_world(clock)
+        return run(decree, world, clock, handoff=NAMED_HANDOFF), world
+
+    def probe(self, who, at="1m"):
+        return {
+            "at": at,
+            "command": {"who": who, "kind": "probe", "text": "strategies"},
+        }
+
+    def refused(self, *acts):
+        result, world = self.play(*acts)
+        self.assertEqual(result["verdict"], "INVALID")
+        self.assertIn("is not in the seeded cast", str(result["reasons"]))
+        self.assertEqual(world.commands, [])
+
+    def test_a_later_act_reaches_the_new_name(self):
+        result, world = self.play(self.RENAME, self.probe("Stoneone"))
+        self.assertEqual(result["verdict"], "PASS", result["reasons"])
+        self.assertEqual(
+            [c[1:] for c in world.commands],
+            [
+                ("Ugga", "job", "rename-to Stoneone"),
+                ("Stoneone", "probe", "strategies"),
+            ],
+        )
+
+    def test_a_name_no_act_gives_is_refused(self):
+        self.refused(self.RENAME, self.probe("Stonetwo"))
+        self.refused(self.probe("Stoneone"))
+
+    def test_an_act_before_the_rename_or_with_it_is_refused(self):
+        late = {**self.RENAME, "at": "2m"}
+        self.refused(late, self.probe("Stoneone", at="1m"))
+        self.refused(late, self.probe("Stoneone", at="2m"))
+
+    def test_only_the_modules_own_rename_gives_a_name(self):
+        said = {
+            "at": "0s",
+            "command": {"who": "Ugga", "kind": "chat", "text": "rename-to Stoneone"},
+        }
+        self.refused(said, self.probe("Stoneone"))
+
+    def test_a_rename_of_a_stranger_gives_no_name(self):
+        stranger = {
+            "at": "0s",
+            "command": {"who": "Nobody", "kind": "job", "text": "rename-to Stoneone"},
+        }
+        self.refused(self.probe("Stoneone"), stranger)
+
+
 class ScalarAndCreditTest(unittest.TestCase):
     def test_an_ambiguous_scalar_makes_the_run_invalid(self):
         clock = Clock()

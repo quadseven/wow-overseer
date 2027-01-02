@@ -318,6 +318,8 @@ Lessons from the runs so far:
   name and logs it in again, and the setting does not know that name. Give the
   next act a minute, for the character leaves its group on the way, and read at
   the end that the new names are online and on no roster.
+  A later `command` with a time of its own may name the new name, for example
+  `{who: <NewName>, kind: probe, text: "strategies"}`; the old name reaches nobody.
 - A roster family brings its own campaign queue along from the template, and the
   queue moves it to its next dungeon within minutes. When a decree orders a whole
   family (`who: family:<name>`) to `farm` or `farm:<what>`, the seed gives the

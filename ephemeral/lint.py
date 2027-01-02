@@ -515,14 +515,19 @@ def _off_roster(lint, doc, cast):
 
 # The module's rename of a bot rides kind `job`, but it works on any character in the world: it logs the bot
 # out, moves its rows to the new name and logs it in again. An exact match, so no other job word rides with it.
-_RENAME = re.compile(r"rename-to [A-Z][a-z]{1,11}")
+_RENAME = re.compile(r"rename-to ([A-Z][a-z]{1,11})")
+
+
+def new_name(order):
+    """The name an order of the module's own rename gives, or None."""
+    m = _RENAME.fullmatch(str(order.get("text")))
+    return m.group(1) if m and order.get("kind") == "job" else None
 
 
 def _needs_roster_row(kind, order):
     if kind != "command":
         return kind in ("roster", TRAVEL_GUARD, RAID_ORDER, QUEST_AIM)
-    renames = _RENAME.fullmatch(str(order.get("text"))) is not None
-    return order.get("kind") == "job" and not renames
+    return order.get("kind") == "job" and new_name(order) is None
 
 
 def _no_roster_act(lint, act, names):
