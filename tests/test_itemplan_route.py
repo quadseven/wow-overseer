@@ -299,6 +299,36 @@ class TheMovesJoinTheBankPlan(unittest.TestCase):
         self.assertEqual(3, len(guids))
         self.assertEqual(3, len(set(guids)))
 
+    def test_a_full_banker_trip_leaves_the_vault_trip_its_own_room(self):
+        """The banker and the guild vault are two trips, each with its own limit.
+
+        One shared count kept a holder with a full banker trip from listing
+        anything for the vault (#4485).
+        """
+        own = tuple(
+            bank.Move("Ana", bank.DEPOSIT, 900 + n, "Card", 1, "", bank.PERSONAL, 0)
+            for n in range(bank.VISIT_LIMIT)
+        )
+        vault = tuple(
+            bank.Move("Ana", bank.DEPOSIT, 100 + n, "Cowl", 1, "", bank.GUILD, 0)
+            for n in range(5)
+        )
+        late = bank.Move("Ana", bank.DEPOSIT, 200, "Card", 1, "", bank.PERSONAL, 0)
+        merged = route.merge(bank.Plan(moves=own), route.Routed((late,) + vault, ()))
+        self.assertEqual(merged.moves, own)
+        self.assertEqual(merged.guild, vault)
+
+    def test_a_full_vault_trip_leaves_the_banker_trip_its_own_room(self):
+        own = tuple(
+            bank.Move("Ana", bank.DEPOSIT, 900 + n, "Hide", 1, "", bank.GUILD, 0)
+            for n in range(bank.VISIT_LIMIT)
+        )
+        card = bank.Move("Ana", bank.DEPOSIT, 100, "Card", 1, "", bank.PERSONAL, 0)
+        late = bank.Move("Ana", bank.DEPOSIT, 200, "Cowl", 1, "", bank.GUILD, 0)
+        merged = route.merge(bank.Plan(guild=own), route.Routed((card, late), ()))
+        self.assertEqual(merged.moves, (card,))
+        self.assertEqual(merged.guild, own)
+
     def test_a_visit_carries_at_most_the_visit_limit_per_holder(self):
         added = route.Routed(self.moves(bank.VISIT_LIMIT + 5), ())
         merged = route.merge(bank.Plan(), added)
