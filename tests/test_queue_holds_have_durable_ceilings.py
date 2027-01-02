@@ -43,6 +43,8 @@ _BRIDGE_FUNCTIONS = tuple(
 def _bridge_tree():
     """The one parsed bridge.py tree; _function selects from it."""
     return _BRIDGE_TREE
+
+
 CEILING = bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS
 NAMES = ["Zug", "Oz", "Uzza", "Zork", "Zrog"]
 
