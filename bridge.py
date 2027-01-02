@@ -47796,7 +47796,7 @@ def _auction_candidates(report, by_key: dict, row_by_key: dict, extras) -> list:
         # house is empty by design, so the price is the plan_sales floor,
         # four times the vendor price, never a generated one.
         price = (int(quote[0]) if quote else
-                 stack.sell * 4 if (decision.target
+                 auction.vendor_quote(stack.sell, 1)[1] if (decision.target
                                     == itemplan.LIST_AT_VENDOR_QUOTE
                                     and stack is not None) else 0)
         if (decision.route != itemplan.AUCTION or stack is None
@@ -48405,6 +48405,7 @@ def _read_seat_bags(names):
         worn_rows = _fetch_family_equipped(names)
         extras = dataclasses.replace(
             _itemplan_reads(names, "seats", rows, gear_rows, worn_rows),
+            craft_plans=tuple(_CRAFT_PLANS.values()),
             destroy_starter=_cached_module_destroy_starter())
     except (OSError, pymysql.err.MySQLError) as exc:
         log.warning("seat bags: could not read the seats' bags: %s", exc)

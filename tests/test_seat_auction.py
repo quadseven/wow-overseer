@@ -16,12 +16,19 @@ from unittest import mock
 
 import auction
 import guildjobs
+import reagentplan
 import seatbags
 from test_guild_seat_bags import SEAT, extras_for, row, seat
 from test_guildjobs import only_step, plan
 from test_guildsocial_bridge import bridge
 
 SWORD = 301
+# One id in guildjobs.CAPITAL_ZONES. Ticket #2611 lists only there or in Dalaran.
+CITY = 1519
+# tests/test_transform.py reads zone 4395 as Dalaran. Ticket #2611 adds it.
+DALARAN = 4395
+# A zone id outside CAPITAL_ZONES and outside Dalaran.
+OUTSIDE = 12
 COUNTER = guildjobs.Spot(
     kind="creature", spawn=555, map_id=0, x=-9050.0, y=105.0, name="Auctioneer", near=4
 )
@@ -84,6 +91,77 @@ class WhatIsListed(unittest.TestCase):
             got = seatbags.plan_for([SEAT], "Cave", rows(), {SEAT: 2}, ex)
         self.assertEqual(got.auctions, {})
 
+    def test_a_soulbound_stack_is_not_listed(self):
+        # Ticket #2611: instance.flags & 1 == 0, and bonding in (0, 2, 3).
+        ex = extras()
+        bound = dict(ex.instance_soulbound)
+        bound[5] = True
+        ex = replace(ex, instance_soulbound=bound)
+        self.assertNotIn(SWORD, listed_entries(rows(), ex))
+
+    def test_a_conjured_stack_is_not_listed(self):
+        # Ticket #2611: Flags & 2 == 0. Bit 1 set means the stack is conjured.
+        self.assertNotIn(SWORD, listed_entries(sword_rows(item_flags=2), extras()))
+
+    def test_a_timed_stack_is_not_listed(self):
+        # Ticket #2611: duration == 0. Any other duration is not listed.
+        self.assertNotIn(SWORD, listed_entries(sword_rows(duration=3600), extras()))
+
+    def test_food_the_member_would_use_is_not_listed(self):
+        # Ticket #2611: never list an item the member would otherwise use.
+        # Food is class 0, subclass 5, which the item plan keeps for the run.
+        food = [row(9, 700, "Tough Jerky", sell=25, item_class=0)]
+        ex = extras_for(food)
+        templates = {k: dict(v) for k, v in ex.templates.items()}
+        templates[700]["subclass"] = 5
+        ex = replace(ex, templates=templates, market={700: (50000, 2)})
+        self.assertEqual(listed_entries(food, ex), set())
+
+    def test_a_reagent_a_crafter_still_needs_is_not_listed(self):
+        # Ticket #2611: never list what reagentplan says a crafter still needs.
+        short = reagentplan.Short(
+            reagentplan.Reagent(SWORD, "Fine Sword", 1),
+            reagentplan.Stock(),
+            reagentplan.GATHER,
+            "Crafter",
+            "the craft is short of it",
+        )
+        craft = reagentplan.Plan("Crafter", 1, True, 0, (short,))
+        ex = replace(extras(), craft_plans=(craft,))
+        self.assertNotIn(SWORD, listed_entries(rows(), ex))
+
+
+def sword_rows(**over):
+    out = []
+    for item in rows():
+        if item["entry"] == SWORD:
+            item = dict(item, **over)
+        out.append(item)
+    return out
+
+
+def listed_entries(item_rows, extra):
+    with mock.patch.dict(os.environ, {"ITEMPLAN_AUCTION": "on"}):
+        got = seatbags.plan_for([SEAT], "Cave", item_rows, {SEAT: 2}, extra)
+    return {sale.candidate.entry for sales in got.auctions.values() for sale in sales}
+
+
+class VendorQuote(unittest.TestCase):
+    def test_four_times_sell_for_twelve_hours(self):
+        # Ticket #2611: buyout = SellPrice * 4 * count,
+        # bid = max(1, buyout * 80 // 100), 12 hours.
+        bid, buyout, hours = auction.vendor_quote(3000, 2)
+        self.assertEqual(buyout, 3000 * 4 * 2)
+        self.assertEqual(bid, (3000 * 4 * 2) * 80 // 100)
+        self.assertEqual(hours, 12)
+
+    def test_bid_is_at_least_one_when_sell_is_zero(self):
+        # Ticket #2611: bid = max(1, buyout * 80 // 100).
+        bid, buyout, hours = auction.vendor_quote(0, 1)
+        self.assertEqual(buyout, 0)
+        self.assertEqual(bid, 1)
+        self.assertEqual(hours, 12)
+
 
 class TheCounter(unittest.TestCase):
     def test_a_counter_the_team_can_shop_at_is_the_nearest_chosen(self):
@@ -124,7 +202,7 @@ class TheCounter(unittest.TestCase):
 def listing_seat(**over):
     with mock.patch.dict(os.environ, {"ITEMPLAN_AUCTION": "on"}):
         got = plan_for()
-    base = dict(race=1, free_slots=30, money=1_000_000)
+    base = dict(race=1, free_slots=30, money=1_000_000, zone_id=CITY)
     base.update(over)
     (out,) = seatbags.attach(
         [seat(**base)], got, (), 5000, True, [(COUNTER, ALLIANCE_FACTION)]
@@ -146,6 +224,11 @@ def nothing_before(test):
         test.addCleanup(patch.stop)
 
 
+def town_stop(age=1):
+    # Ticket #2611: `_on_town_stop` is a town action inside TOWN_STOP_MINUTES.
+    return guildjobs.Recent(name=SEAT, action="sell", age_minutes=age, status="applied")
+
+
 def recent_auction(age, **over):
     base = dict(
         name=SEAT,
@@ -162,11 +245,17 @@ class TheStep(unittest.TestCase):
     def setUp(self):
         nothing_before(self)
 
-    def step(self, m, recent=()):
-        return only_step(plan([m], recent=tuple(recent)), SEAT)
+    def step(self, m, recent=(), *, stopped=True):
+        rows_ = tuple(recent)
+        if stopped:
+            rows_ = rows_ + (town_stop(),)
+        return only_step(plan([m], recent=rows_), SEAT)
 
     def test_a_seat_away_from_the_counter_walks_there_then_lists(self):
-        step = self.step(listing_seat())
+        # Ticket #2611: the step runs on a town stop in CAPITAL_ZONES.
+        seated = listing_seat()
+        self.assertIn(seated.zone_id, guildjobs.CAPITAL_ZONES)
+        step = self.step(seated)
         self.assertEqual(step.action, guildjobs.SEAT_AUCTION_ACTION)
         self.assertIn("walk-to-spawn creature:555", step.walk.command)
         self.assertEqual(len(step.rows), 1)
@@ -216,8 +305,38 @@ class TheStep(unittest.TestCase):
         self.assertEqual(len(step.rows), guildjobs.SEAT_AUCTION_BATCH)
 
     def test_a_seat_with_no_listings_gets_no_step(self):
-        step = self.step(seat(free_slots=30))
+        step = self.step(seat(free_slots=30, zone_id=CITY))
         self.assertNotEqual(getattr(step, "action", ""), guildjobs.SEAT_AUCTION_ACTION)
+
+    def test_a_seat_off_a_town_stop_is_not_sent(self):
+        # Ticket #2611: the member must be on `_on_town_stop`.
+        step = self.step(listing_seat(), stopped=False)
+        self.assertNotEqual(getattr(step, "action", ""), guildjobs.SEAT_AUCTION_ACTION)
+
+    def test_a_seat_outside_a_city_is_not_sent(self):
+        # Ticket #2611: CAPITAL_ZONES plus Dalaran, and nowhere else.
+        self.assertIn(CITY, guildjobs.CAPITAL_ZONES)
+        self.assertNotIn(OUTSIDE, guildjobs.CAPITAL_ZONES)
+        self.assertNotEqual(OUTSIDE, DALARAN)
+        step = self.step(listing_seat(zone_id=OUTSIDE))
+        self.assertNotEqual(getattr(step, "action", ""), guildjobs.SEAT_AUCTION_ACTION)
+
+    def test_a_seat_on_a_town_stop_in_dalaran_lists(self):
+        # Ticket #2611: Dalaran counts with the capitals.
+        self.assertNotIn(DALARAN, guildjobs.CAPITAL_ZONES)
+        step = self.step(listing_seat(zone_id=DALARAN))
+        self.assertEqual(step.action, guildjobs.SEAT_AUCTION_ACTION)
+
+    def test_an_offline_or_ineligible_seat_is_not_sent(self):
+        # Ticket #2611: online and eligible.
+        offline = self.step(listing_seat(online=False))
+        ineligible = self.step(listing_seat(eligible=False))
+        self.assertNotEqual(
+            getattr(offline, "action", ""), guildjobs.SEAT_AUCTION_ACTION
+        )
+        self.assertNotEqual(
+            getattr(ineligible, "action", ""), guildjobs.SEAT_AUCTION_ACTION
+        )
 
 
 class FakeCursor:
@@ -293,11 +412,11 @@ class TheBridgePass(unittest.TestCase):
             ),
         ):
             (m,), _ = bridge._seat_bag_relief(
-                [seat(race=1, free_slots=2, money=1_000_000)], 5000
+                [seat(race=1, free_slots=2, money=1_000_000, zone_id=CITY)], 5000
             )
         self.assertEqual(len(m.plan_auctions), 1)
         self.assertEqual(m.auctioneer.spawn, 555)
-        step = only_step(plan([replace(m, free_slots=30)]), SEAT)
+        step = only_step(plan([replace(m, free_slots=30)], recent=(town_stop(),)), SEAT)
         self.assertEqual(step.action, guildjobs.SEAT_AUCTION_ACTION)
 
 

@@ -47,6 +47,7 @@ import itemplan
 import itemplan_shadow
 import itemplan_vendor
 import raidteams
+import reagentplan
 import bankerloop
 import situation
 
@@ -333,6 +334,7 @@ def auction_sales(plan, row_of, stacks, extras, names, environ=None) -> dict:
     if not itemplan_shadow.auction_enabled(environ):
         return {}
     by_key = {stack.key: stack for stack in stacks}
+    needed = reagentplan.needed_entries(getattr(extras, "craft_plans", ()))
     candidates = []
     for d in plan.decisions:
         if d.route != itemplan.AUCTION or d.from_loc not in itemplan.CARRIED:
@@ -340,11 +342,14 @@ def auction_sales(plan, row_of, stacks, extras, names, environ=None) -> dict:
         stack, row = by_key.get(d.key), row_of.get(d.key)
         if stack is None or row is None or not stack.tradable or d.stuck:
             continue
+        if d.entry in needed:
+            continue
         quote = (extras.market or {}).get(d.entry)
+        unit_vendor = auction.vendor_quote(stack.sell, 1)[1]
         price = (
             int(quote[0])
             if quote
-            else stack.sell * 4
+            else unit_vendor
             if d.target == itemplan.LIST_AT_VENDOR_QUOTE
             else 0
         )

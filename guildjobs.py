@@ -2334,6 +2334,10 @@ ARRIVED_STATUSES = frozenset({"applied", "delivered"})
 # The six classic capitals, each with a trainer for every trade: a seat standing
 # in one needs no stop of its own to be there.
 CAPITAL_ZONES = frozenset({1519, 1537, 1497, 1637, 1638, 1657})
+# Dalaran is zone 4395 (the id tests/test_transform.py names). Ticket #2611
+# lists in the classic capitals or there, and nowhere else.
+AUCTION_DALARAN_ZONE = 4395
+AUCTION_CITY_ZONES = CAPITAL_ZONES | frozenset({AUCTION_DALARAN_ZONE})
 # How long a row still going keeps a seat from a dedicated errand, and the
 # statuses that mean a walk has not ended.
 WALK_IN_FLIGHT_MINUTES = 30
@@ -3482,11 +3486,24 @@ def _auction_cooling(m, recent) -> bool:
     return False
 
 
+def _auction_ready(m, recent) -> bool:
+    """Whether this seat may list now (#2611).
+
+    Online, eligible, out of combat, on a town stop, in a capital or Dalaran,
+    with listings and a counter, and not cooling.
+    """
+    if not m.plan_auctions or m.auctioneer is None or m.in_combat:
+        return False
+    if not m.online or not m.eligible:
+        return False
+    if m.zone_id not in AUCTION_CITY_ZONES or not _on_town_stop(m, recent):
+        return False
+    return not _auction_cooling(m, recent)
+
+
 def _seat_auction_step(m, cap, recent):
     """The walk to the auctioneer and the list rows, or None."""
-    if not m.plan_auctions or m.auctioneer is None or m.in_combat:
-        return None
-    if _auction_cooling(m, recent):
+    if not _auction_ready(m, recent):
         return None
     spot = m.auctioneer
     rows, spent = [], 0
