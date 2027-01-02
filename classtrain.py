@@ -1215,6 +1215,13 @@ def is_stranded_knight(trainee: Trainee, walker) -> bool:
     )
 
 
+def _in_acherus(walker) -> bool:
+    """Whether a knight on the start map stands on a deck of Acherus. One whose
+    place was not read does not count."""
+    at = getattr(walker, "at", None)
+    return at is not None and at[2] > ACHERUS_DECK_Z
+
+
 def _plan_walk_step(
     trainee: Trainee,
     walker,
@@ -1258,6 +1265,11 @@ def _step_for_trainee(
         # The module's class walk is the only caller of its gryphon click for
         # a knight whose class step and crossing are walled; it does not wait
         # on a purchase, so the knight needs neither a due spell nor gold.
+        if _in_acherus(state["walkers"][t.name]) and not t.due.affords(t.money):
+            return None, (
+                "%s is up in Acherus already: no walk to the gryphon that "
+                "brings it there" % t.name
+            )
         if t.name in state["refused_here"]:
             return None, ""  # held_knight_notes says why
         if t.name in state["busy"]:
@@ -1335,7 +1347,9 @@ def plan(
 
     A death knight on the start map takes no boat, so its strand alone holds
     nothing: it waits while it is in `refused_here` (the function of that name),
-    and held_knight_notes names it.
+    and held_knight_notes names it. One that stands up in Acherus with no spell
+    to buy is not walked either: the gryphon would only bring it there again. One
+    that can pay keeps its walk, for its trainers stand up there.
 
     A member in `bad_ground` (see bad_ground_here) is not walked, and
     bad_ground_notes names it. A stranded one still crosses.
