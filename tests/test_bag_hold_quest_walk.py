@@ -32,6 +32,7 @@ import asyncio
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 import bag_pressure
 import claims
@@ -45,6 +46,17 @@ import vendor_stall
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
 )
+_BRIDGE_TREE = ast.parse(BRIDGE)
+_BRIDGE_FUNCTIONS = tuple(
+    node
+    for node in ast.walk(_BRIDGE_TREE)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+)
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree; _function selects from it."""
+    return _BRIDGE_TREE
 
 # The level pass's walk to Nijel's Point, as the log names it.
 QUEST_WALK = "at:1:139.2,1325.8,193.5"
@@ -54,11 +66,8 @@ FREE = {"Bork": 1, "Grog": 3, "Grug": 13, "Og": 11, "Ugga": 3}
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
             return node
     raise AssertionError("%s not found in bridge.py" % name)
 
@@ -308,6 +317,19 @@ class TheReleasedReading(unittest.TestCase):
     def test_no_released_hold_is_not_released(self):
         self.assertFalse(self._released({"Zug": ("Oz",)}, FAMILY))
         self.assertFalse(self._released({}, FAMILY))
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each loaded function."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_vendor_once")
+            second = _function("_vendor_once")
+        self.assertEqual("_vendor_once", first.name)
+        self.assertIs(first, second)
 
 
 if __name__ == "__main__":
