@@ -844,9 +844,15 @@ Role must grant exactly these verbs and no others:
 - `configmaps`: `list`, `get`, `create`, `patch`, `delete` (`patch` and `get`
   are for the free-memory map `eph-node-memory`, see below)
 - `pods`, `resourcequotas`: `list`, in the ephemeral namespace only
-- `nodes`, `nodes/proxy`: `get`, on the configured nodes only (the node's
-  allocatable memory, and through the proxy its kubelet stats summary, which
+- `nodes`, `nodes/stats`, `nodes/proxy`: `get`, on the configured nodes only (the
+  node's allocatable memory and address, and its kubelet's stats summary, which
   gives its disk and the working set of every pod on it)
+
+In the cluster the dispatcher asks each kubelet for that summary itself, with
+`nodes/stats` and a verified certificate (`ephemeral/kubelet.py`), and goes through
+the node proxy when that fails. It logs which way each node is read when that
+changes. The proxy's right reaches every pod on a node, so it goes once every node
+is read directly.
 
 The dispatcher reads each configured node's free memory once per tick, under the
 lease, and publishes it to ConfigMap `eph-node-memory` (`free.json` holds `at`
