@@ -5,7 +5,7 @@ setting names. This file pins what makes the five guild seats of the decree unst
 roster and is renamed before the raid is ordered, its new name is nobody's name in the cast, and the
 end check asks for exactly the new names.
 
-The names the seats get are invented. The decree itself carries the realm's own names.
+The names the seats get are invented, here and in the decree.
 """
 
 import contextlib
