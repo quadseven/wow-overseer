@@ -3979,7 +3979,7 @@ def _craft_or_room(m, kept, recent, cap, crafters, master):
     )
     if _cooling(m, ROOM_ACTION, recent):
         return None, ""
-    room = _room_ladder(m, said, 1, kept, None, cap, crafters, master)
+    room = _room_ladder(m, said, 1, kept, None, cap, crafters, master, recent)
     if room is None:
         return (
             None,
@@ -4008,7 +4008,7 @@ def _reagent_or_room(m, kept, recent, cap, crafters, master):
         m.name,
         _reagent_name(step),
     )
-    return _room_ladder(m, said, 1, kept, None, cap, crafters, master)
+    return _room_ladder(m, said, 1, kept, None, cap, crafters, master, recent)
 
 
 def _reagent_name(step) -> str:
@@ -4805,7 +4805,7 @@ def _buy_room(m, action, item, recent, cap, kept, book, crafters, master):
             % (m.name, ROOM_STEPS_PER_STATE, item)
         )
     if not _cooling(m, ROOM_ACTION, recent):
-        step = _room_ladder(m, said, 1, kept, book, cap, crafters, master)
+        step = _room_ladder(m, said, 1, kept, book, cap, crafters, master, recent)
         if step is not None:
             return step, ""
         return None, (
@@ -14906,12 +14906,15 @@ def _room_plan_step(m, kept, book, cap, recent):
     return None
 
 
-def _room_ladder(m, said, need, kept, book, cap, crafters, master, recent=()):
+def _room_ladder(m, said, need, kept, book, cap, crafters, master, recent):
     """The first make-room step the member can take, or None: sell what it has
     no use for, mail its materials to the guild, sell its lowest value priced
     materials, destroy a material no vendor buys, then fall back to the seat
     bag plan (sell, bank, destroy; #4431). A rung held by the retry gate
-    (bridge_hold) is passed over (class_room_step has the order's why)."""
+    (bridge_hold) is passed over (class_room_step has the order's why).
+
+    `recent` has no default: three callers left it out, so for them no refusal
+    for good, cooldown or retry hold was ever read."""
     for build in (
         lambda: _room_sale(m, said, kept, book, cap, recent),
         lambda: _room_mail(m, said, kept, crafters, master, cap),
