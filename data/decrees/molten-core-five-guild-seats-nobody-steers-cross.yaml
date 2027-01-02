@@ -1,0 +1,209 @@
+# Five of a family and five guild seats that the module does not steer are ordered into Molten Core: do all ten
+# go through the door?
+#
+# The two stone trials before this one walked ten seats that the module steers. A proving world sets
+# Overseer.RequireClient to 0, and then every bot in it is steered. A live raid is not like that: five of its seats
+# are steered, the other thirty five are guild bots on no roster and in no setting. On the build that is the control
+# here the last step onto the door's trigger was for steered characters only, so the family went in and the guild
+# stood at the landing, and no trial could show it (mod-overseer issue 2058).
+#
+# So this world has the live realm's value, 1: only whom Overseer.HeadlessRoster names is steered. The harness names
+# the whole cast there to log it in, so the five guild seats are taken off the roster and then renamed. The module's
+# own rename logs a bot out, moves its raid seat to the new name and logs it in again; the new name stands in no
+# setting and on no roster, which is a live guild seat's state. The raid is ordered 90 seconds later. The new names
+# are made up.
+#
+# Who was renamed is read at the end: five of the cast under the new names, online, with a raid seat and without a
+# roster row. If not, the run says nothing and is INVALID.
+#
+# READ THE CONTROL FIRST. The line "steps ... from the staging point onto areatrigger" must stand there for the family
+# and for none of the five new names. If it stands for one of them, the control steered its guild seats like the
+# trials before, and this trial proves nothing, whatever its colour. A world says that line once for each seat.
+#
+# Good: the raid enters, all ten are inside, and the raid clears because everybody is in, not because its five
+# minutes at the entrance are over. That last one is also red when somebody eats and drinks for five minutes inside;
+# a red run keeps its log, so read it there.
+# Forecast, so that it can be wrong. Control: at the first ENTER the five of the family go in and the guild's five do
+# not, so the first CLEAR comes from the wait and not with everybody in. In a later round some of the five may follow
+# the others in without the step of their own; a live raid on that build showed it. So all ten inside at the end
+# proves nothing alone: the first CLEAR and the step's line decide. Treatment: all ten, and the first CLEAR with
+# everybody in.
+# The family is Horde, the five are of another Horde guild, all begin beside the mountain's meeting stone with bag
+# room. The quorum is ten, without a tank or healer floor, so the raid enters only when everybody came down; it also
+# enters short of ten when its wait for stragglers is over, and the crossing then counts who made it.
+# A seat that died inside did cross. One control and two treatment worlds, for places are few.
+decree: v1
+id: molten-core-five-guild-seats-nobody-steers-cross
+proves:
+  - {repo: quadseven/mod-overseer, issue: 2037, criterion: "the raid's guild seats, which the module does not steer, go through Molten Core's door with the family"}
+fix: {repo: quadseven/mod-overseer, commit: "4c201c95fcc4b9478540a0101f56e6f531267778"}
+world:
+  class: lean
+  image: follow-dev
+  bridge: "off"
+  random_bots: 0
+  config:
+    Overseer.RequireClient: 1
+    Overseer.Raid.QuorumSeats: 10
+    Overseer.Raid.QuorumTanks: 0
+    Overseer.Raid.QuorumHealers: 0
+    Overseer.Raid.RepairFloorPct: 0
+runs: {control: 1, treatment: 2}
+duration: 1h
+cast:
+  - who: family:jug
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Bigzug
+    off_roster: true
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Fancyhair
+    off_roster: true
+    set: {alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+  - who: Dairymoo
+    off_roster: true
+    set: {level: 60, alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: brm-meeting-stone}}
+    ceiling: "level 60 and position in this throwaway world"
+  - who: Bigmon
+    off_roster: true
+    set: {level: 60, alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: brm-meeting-stone}}
+    ceiling: "level 60 and position in this throwaway world"
+  - who: Dazzlebow
+    off_roster: true
+    set: {level: 60, alive: true, health_pct: 100, free_backpack_slots: 8, at: {captured: brm-meeting-stone}}
+    ceiling: "level 60 and position in this throwaway world"
+arrange:
+  - group: {members: [family:jug, Bigzug, Fancyhair, Dairymoo, Bigmon, Dazzlebow], leader: Jug}
+  - raid_seats:
+      family: Jug
+      keyword: moltencore
+      seats:
+        - {who: family:jug, role: dps}
+        - {who: Bigzug, role: dps}
+        - {who: Fancyhair, role: dps}
+        - {who: Dairymoo, role: dps}
+        - {who: Bigmon, role: dps}
+        - {who: Dazzlebow, role: dps}
+act:
+  - at: 0s
+    command: {who: Bigzug, kind: job, text: "rename-to Stoneone"}
+  - at: 0s
+    command: {who: Fancyhair, kind: job, text: "rename-to Stonetwo"}
+  - at: 0s
+    command: {who: Dairymoo, kind: job, text: "rename-to Stonethree"}
+  - at: 0s
+    command: {who: Bigmon, kind: job, text: "rename-to Stonefour"}
+  - at: 0s
+    command: {who: Dazzlebow, kind: job, text: "rename-to Stonefive"}
+  - at: 90s
+    roster: {who: family:jug, job: "raid:moltencore"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  # An errand copied from the realm is ended by the bridge, and no bridge runs here: with one left over, the door's
+  # aim is refused for as long as the world lives, and the run would say nothing about the road or the door.
+  - name: nobody-carries-an-old-errand
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster
+      WHERE name IN (SELECT name FROM characters WHERE guid IN (@cast)) AND COALESCE(travel_npc, '') <> ''
+    expect: {scalar: "= 0"}
+  - name: ten-seats-are-the-whole-lineup
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Jug' AND keyword = 'moltencore'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 10"}
+  - name: nobody-has-a-molten-core-save
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_instance ci JOIN instance i ON i.id = ci.instance
+      WHERE ci.guid IN (@cast) AND i.map = 409
+    expect: {scalar: "= 0"}
+  - name: everybody-starts-off-the-staging-point
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.creature k ON k.map = c.map
+      JOIN acore_world.creature_template t ON t.entry = k.id
+      WHERE c.guid IN (@cast) AND t.name = 'Lothos Riftwaker'
+        AND SQRT(POW(c.position_x - k.position_x, 2) + POW(c.position_y - k.position_y, 2)) > 100
+    expect: {scalar: "= 10"}
+  # A seat that begins on the ledge north of the lava cannot walk down from it. Read each seat's own place, the
+  # way the staging-point precondition reads it, and refuse any seat that begins within 150 yards of the ledge
+  # point (-7610, -845) on map 0.
+  - name: no-seat-begins-within-150-yards-of-the-ledge
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      WHERE c.guid IN (@cast) AND c.map = 0
+        AND POW(c.position_x + 7610, 2) + POW(c.position_y + 845, 2) <= 22500
+    expect: {scalar: "= 0"}
+  - name: the-raid-came-down-and-reached-enter
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Jug' AND portal = 'moltencore' AND kind = 'phase' AND phase = 'ENTER' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-head-is-inside
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Jug' AND portal = 'moltencore' AND kind = 'phase' AND phase = 'HOLD' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  # A seat that died inside did cross, wherever its ghost stands at the end.
+  - name: all-ten-crossed
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters c WHERE c.guid IN (@cast) AND (c.map = 409 OR EXISTS (
+        SELECT 1 FROM overseer_death d
+        WHERE d.character_guid = c.guid AND d.map = 409 AND d.created_at >= @t0))
+    expect: {scalar: "= 10"}
+  - name: nobody-died-in-magma-outside
+    role: check
+    when: continuous
+    sql: |
+      SELECT character_name, created_at FROM overseer_death
+      WHERE created_at >= @t0 AND liquid_type = 'magma' AND map = 0
+    expect: {rows: 0}
+  # The raid clears either because everybody is in, alive and rested, or because its five minutes are over.
+  - name: the-raid-first-cleared-with-everybody-in
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event e
+      WHERE e.family = 'Jug' AND e.portal = 'moltencore' AND e.kind = 'phase' AND e.phase = 'CLEAR'
+        AND e.created_at >= @t0 AND e.detail LIKE '%the raid is in, alive and rested%'
+        AND NOT EXISTS (
+          SELECT 1 FROM overseer_dungeon_run_event b
+          WHERE b.family = e.family AND b.portal = e.portal AND b.kind = 'phase' AND b.phase = 'CLEAR'
+            AND b.created_at >= @t0 AND b.id < e.id)
+    expect: {scalar: "= 1"}
+  - name: five-guild-seats-were-steered-by-nobody
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN overseer_raid_seat s ON s.name = c.name AND s.family = 'Jug' AND s.keyword = 'moltencore'
+      LEFT JOIN overseer_roster r ON r.name = c.name
+      WHERE c.guid IN (@cast) AND c.online = 1 AND r.name IS NULL
+        AND c.name IN ('Stoneone', 'Stonetwo', 'Stonethree', 'Stonefour', 'Stonefive')
+    expect: {scalar: "= 5"}
+  - name: the-five-guild-seats-took-the-last-step
+    role: check
+    log:
+      pattern: "steps 'Stone(one|two|three|four|five)' from the staging point onto areatrigger"
+      expect: {at_least: 5}
