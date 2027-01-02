@@ -53,6 +53,7 @@ def _bridge_tree():
     """The one parsed bridge.py tree; _functions selects from it."""
     return _BRIDGE_TREE
 
+
 NAMES = ["Bork", "Grog", "Grug", "Og", "Ugga"]
 KEY = tuple(sorted(NAMES))
 # Grog at the floor; the rest with room.
