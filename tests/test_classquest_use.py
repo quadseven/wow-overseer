@@ -1102,6 +1102,19 @@ class TheBridgeRestartsTheClockOnADoneUse(unittest.TestCase):
 # guid 63139 on map 530.
 SYMBOL, FURBOLG, DRAENEI, PALADIN, OUTLAND = 6866, 17542, 11, 2, 530
 DRAENEI_MASK = 1 << (DRAENEI - 1)
+# The blood elf's: Claiming the Light (9684) hands over the Shimmering Vessel
+# (24157), wants the filled one (24156) that its use at a Blood Elf Magister (17845)
+# makes, and Redeeming the Dead (9685) hands over 24184 for Blood Knight Stillblade
+# (17768). Neither spell has a "near creature" row, only the implicit target.
+VESSEL, MADE, FILLED, MAGISTER, STILLBLADE, BLOOD_ELF = (
+    24157,
+    24156,
+    24184,
+    17845,
+    17768,
+    10,
+)
+OTHER_SEEKER = 32456
 
 
 def _world(conditions):
@@ -1120,7 +1133,13 @@ def _world(conditions):
     )
     con.executemany(
         "INSERT INTO acore_world.item_template VALUES (?, ?, ?)",
-        [(SYMBOL, 8593, 0), (ROD, 19548, 0)],
+        [
+            (SYMBOL, 8593, 0),
+            (ROD, 19548, 0),
+            (VESSEL, 45351, 0),
+            (FILLED, 31225, 0),
+            (OTHER_SEEKER, 999, 0),
+        ],
     )
     con.executemany(
         "INSERT INTO acore_world.conditions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1151,6 +1170,61 @@ def use_rows(conditions, items=(SYMBOL, ROD)):
     con.row_factory = sqlite3.Row
     sql = classquest.USE_ITEMS_SQL.format(items=",".join(str(i) for i in items))
     return [dict(r) for r in con.execute(sql)]
+
+
+VESSEL_SEEKS = [
+    (13, 45351, 31, 0, 3, MAGISTER, 0, 0),
+    (13, 31225, 31, 0, 3, STILLBLADE, 0, 0),
+]
+
+
+def vessel_book(rows):
+    both = dict(sort=-141, classes=2, races=1 << (BLOOD_ELF - 1), min_level=12)
+    return classquest.build(
+        quest_rows=[
+            qrow(
+                9684,
+                "Claiming the Light",
+                provided0=VESSEL,
+                item1=MADE,
+                item_count1=1,
+                **both,
+            ),
+            qrow(
+                9685,
+                "Redeeming the Dead",
+                prev=9684,
+                reward=7329,
+                display=7328,
+                npc1=STILLBLADE,
+                npc_count1=1,
+                provided0=FILLED,
+                **both,
+            ),
+        ],
+        giver_rows=[],
+        spawn_rows=[
+            spawn(96978, MAGISTER, 9845.0, -7523.0, "Blood Elf Magister", OUTLAND),
+            spawn(
+                63505, STILLBLADE, 9667.0, -7371.0, "Blood Knight Stillblade", OUTLAND
+            ),
+        ],
+        loot_rows=[],
+        use_rows=rows,
+    )
+
+
+def blood_knight(**over):
+    base = dict(
+        race=BLOOD_ELF,
+        x=9800.0,
+        y=-7500.0,
+        quests_done=frozenset(),
+        quest_log={9684: 3},
+        carried=carried((VESSEL, 1)),
+    )
+    base.update(over)
+    return paladin(**base)
 
 
 def redemption_book(rows, more_spawns=()):
@@ -1274,6 +1348,13 @@ class TheSymbolOfLife(unittest.TestCase):
         move, _blocked = classquest.next_move(book, paladin())
         self.assertEqual(move.spot.entry, FURBOLG)
 
+    def test_it_is_not_spent_at_a_creature_no_quest_counts(self):
+        # It has one charge, and serves three creatures.
+        rows = use_rows(SYMBOL_CONDITIONS + SYMBOL_SEEKS)
+        aims = (classquest._targets(rows), {}, {}, {}, {}, {}, frozenset({SYMBOL}))
+        use = classquest._item_use(SYMBOL, {SYMBOL}, aims, frozenset())
+        self.assertIsNone(use)
+
     def test_the_walk_to_it_ends_beside_it(self):
         book = redemption_book(use_rows(SYMBOL_CONDITIONS + SYMBOL_SEEKS))
         move, _blocked = classquest.next_move(book, paladin())
@@ -1290,6 +1371,63 @@ class TheSymbolOfLife(unittest.TestCase):
         book = redemption_book(use_rows(SYMBOL_CONDITIONS))
         move, _blocked = classquest.next_move(book, paladin(carried=()))
         self.assertEqual(move.kind, classquest.ABANDON)
+
+
+class TheShimmeringVessel(unittest.TestCase):
+    """Two blood elf paladins took Claiming the Light and no step of it was written."""
+
+    ITEMS = (VESSEL, FILLED)
+
+    def book(self):
+        return vessel_book(use_rows(VESSEL_SEEKS, self.ITEMS))
+
+    def test_it_is_used_beside_a_magister(self):
+        move, blocked = classquest.next_move(self.book(), blood_knight())
+        self.assertEqual(blocked, [])
+        self.assertEqual((move.kind, move.spot.entry), (classquest.USE, MAGISTER))
+        self.assertEqual(
+            classquest.use_command(move.use, move.spot), "use-item-here item:24157"
+        )
+
+    def test_the_filled_one_has_a_source(self):
+        self.assertEqual(classquest.unsourced_items(self.book().quests[9684]), ())
+
+    def test_a_filled_one_in_the_bag_is_neither_dropped_nor_made_again(self):
+        # The bags can be read before the log: 9684 still says incomplete.
+        for bag in (((MADE, 1),), ((VESSEL, 1), (MADE, 1))):
+            with self.subTest(bag=bag):
+                knight = blood_knight(carried=carried(*bag))
+                move, _blocked = classquest.next_move(self.book(), knight)
+                kind = move.kind if move is not None else None
+                self.assertNotIn(kind, (classquest.ABANDON, classquest.USE))
+
+    def test_the_last_step_is_used_beside_stillblade(self):
+        knight = blood_knight(
+            quests_done=frozenset({9684}),
+            quest_log={9685: 3},
+            carried=carried((FILLED, 1)),
+        )
+        move, blocked = classquest.next_move(self.book(), knight)
+        self.assertEqual(blocked, [])
+        self.assertEqual((move.kind, move.spot.entry), (classquest.USE, STILLBLADE))
+        self.assertEqual(
+            classquest.use_command(move.use, move.spot), "use-item-here item:24184"
+        )
+
+    def test_an_item_that_is_not_named_brings_no_row(self):
+        # The world has many such items; each is looked at before it is let in.
+        seeks = [(13, 999, 31, 0, 3, 23118, 0, 0)]
+        self.assertEqual(use_rows(seeks, (OTHER_SEEKER,)), [])
+
+    def test_the_statement_names_the_items_let_in(self):
+        named = classquest.USE_ITEMS_SQL.rsplit("it.entry IN (", 1)[1].rstrip(")")
+        self.assertEqual(
+            {int(i) for i in named.split(",")}, set(classquest.SEEKING_ITEMS)
+        )
+
+    def test_a_negated_implicit_row_brings_none(self):
+        seeks = [(13, 45351, 31, 0, 3, MAGISTER, 0, 1)]
+        self.assertEqual(use_rows(seeks, self.ITEMS), [])
 
 
 if __name__ == "__main__":
