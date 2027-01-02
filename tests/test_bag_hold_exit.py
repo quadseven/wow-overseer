@@ -401,6 +401,50 @@ class TheBankStepAsksAgainUntilTheRowsAreQueued(unittest.TestCase):
         self.assertEqual([False, False, False, True, True], done)
         self.assertEqual(5, len(looks))
 
+    def test_rows_for_the_vault_alone_keep_the_step_open(self):
+        stored = iter([2, 0])
+
+        class Family:
+            async def _town_errand_aim(self, leader, aim, cohort):
+                pass
+
+            async def _bank_passing_once(self, cohort):
+                return 0
+
+            async def _guild_bank_passing_once(self, cohort):
+                return next(stored)
+
+        ns = {
+            "asyncio": asyncio,
+            "townerrand": townerrand,
+            "_TOWN_ERRAND_MARKS": {},
+            "TOWN_ERRAND_SETTLE_SECONDS": 20.0,
+            "_fetch_town": lambda leader: types.SimpleNamespace(banker=True),
+        }
+        exec(  # noqa: S102 - bridge.py's own source
+            compile(
+                ast.Module(body=_functions("_town_errand_step"), type_ignores=[]),
+                "bridge.py",
+                "exec",
+            ),
+            ns,
+        )
+        state = townerrand.State(
+            phase=townerrand.STEPS,
+            step=townerrand.STEP_ORDER.index(townerrand.BANK),
+        )
+        done = [
+            asyncio.run(
+                ns["_town_errand_step"](
+                    Family(), state, NAMES, "Grug", {"Grug": {}}, None, now
+                )
+            )
+            for now in (100.0, 130.0, 140.0)
+        ]
+        # 30 s after a look that stored two pieces the step is still open; the
+        # next look finds nothing more, and the step ends.
+        self.assertEqual([False, False, True], done)
+
 
 class TheVendorStepAsksAgainUntilTheSalesAreQueued(unittest.TestCase):
     """The leader is read at the vendor before its followers; the single sell
