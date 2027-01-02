@@ -390,7 +390,9 @@ def _world_config(lint, doc, cfg):
         p = f"decree.world.config.{k}"
         if not _CONFIG_KEY.match(str(k)):
             lint.err(p, "schema", "not a config key name")
-        elif k in gamedata.BASELINE_CONFIG_KEYS:
+        elif k in gamedata.BASELINE_CONFIG_KEYS and not (
+            _is_int(v) and v == gamedata.LIVE_RULE_CONFIG.get(k)
+        ):
             lint.err(
                 p, "config", "owned by the world baseline; a decree may not set it"
             )
@@ -511,10 +513,16 @@ def _off_roster(lint, doc, cast):
         _no_roster_act(lint, doc.get("act"), names)
 
 
+# The module's rename of a bot rides kind `job`, but it works on any character in the world: it logs the bot
+# out, moves its rows to the new name and logs it in again. An exact match, so no other job word rides with it.
+_RENAME = re.compile(r"rename-to [A-Z][a-z]{1,11}")
+
+
 def _needs_roster_row(kind, order):
-    return kind in ("roster", TRAVEL_GUARD, RAID_ORDER, QUEST_AIM) or (
-        kind == "command" and order.get("kind") == "job"
-    )
+    if kind != "command":
+        return kind in ("roster", TRAVEL_GUARD, RAID_ORDER, QUEST_AIM)
+    renames = _RENAME.fullmatch(str(order.get("text"))) is not None
+    return order.get("kind") == "job" and not renames
 
 
 def _no_roster_act(lint, act, names):

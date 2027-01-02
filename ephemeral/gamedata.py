@@ -128,5 +128,8 @@ BASELINE_CONFIG_KEYS = {
     "Playerbots.MaxRandomBots",
     "RealmID",
 }
+# The one value of a baseline key that a decree may set: the live realm's own rule, under which the
+# module steers only whom Overseer.HeadlessRoster names. The baseline's 0 steers every bot in the world.
+LIVE_RULE_CONFIG = {"Overseer.RequireClient": 1}
 
 QUEST_STATES = {"incomplete": 3, "complete": 1}  # character_queststatus.status

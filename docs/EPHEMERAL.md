@@ -296,7 +296,7 @@ Lessons from the runs so far:
   member who is gone makes the run INVALID. Lint asks for an `online: cast`
   start precondition and refuses every act that needs a roster row for that
   character (`roster`, `quest_aim`, `travel_guard`, `raid_order`, a `job`
-  command); the bridge's own passes drive it. Read its deeds from tables that
+  command other than `rename-to <NewName>`); the bridge's own passes drive it. Read its deeds from tables that
   are written for every character, such as `overseer_command` or
   `overseer_quest_ledger`: the module fills some tables for roster names only,
   and there "nothing written" is not "nothing done". The bridge may ask for a
@@ -305,6 +305,19 @@ Lessons from the runs so far:
   `when: end` and no time bound: no `overseer_command` row of that character
   refused with "character is on the roster". Then that run is INVALID, not a
   false FAIL.
+- Off the roster is not yet unsteered. The baseline sets
+  `Overseer.RequireClient` to 0, and then the module steers every bot in the
+  world. The live realm leaves the key at 1: there it steers only whom
+  `Overseer.HeadlessRoster` names, with or without a roster row. Submit names
+  every named cast member there, or nothing would log it in. So a decree that
+  asks what the module does for a character it does not steer needs three
+  things: `config: {Overseer.RequireClient: 1}`, the only value of a baseline
+  key that a decree may set; `off_roster: true` on the entry; and a first act
+  `command: {who: <name>, kind: job, text: "rename-to <NewName>"}` with an
+  invented name. The module logs the bot out, moves its raid seat to the new
+  name and logs it in again, and the setting does not know that name. Give the
+  next act a minute, for the character leaves its group on the way, and read at
+  the end that the new names are online and on no roster.
 - A roster family brings its own campaign queue along from the template, and the
   queue moves it to its next dungeon within minutes. When a decree orders a whole
   family (`who: family:<name>`) to `farm` or `farm:<what>`, the seed gives the
