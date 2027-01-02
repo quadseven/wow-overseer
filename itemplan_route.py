@@ -203,19 +203,23 @@ def personal_room(moves) -> dict:
 def merge(plan_, routed: Routed, limit: int = bank.VISIT_LIMIT):
     """`bank.Plan` plus the routed moves, deduplicated by item guid.
 
-    A holder carries at most `limit` moves in all, the bank pass's own visit
-    cap. Banker moves join `moves`, vault moves join `guild`.
+    A holder carries at most `limit` moves on each of the two trips, the bank
+    pass's own visit cap: `bank.plan` counts the banker and the guild vault
+    apart too, and one shared count kept a holder with a full banker trip from
+    the vault (#4485). Banker moves join `moves`, vault moves join `guild`.
     """
     seen = {m.guid for m in plan_.moves} | {m.guid for m in plan_.guild}
     per = {}
     for m in tuple(plan_.moves) + tuple(plan_.guild):
-        per[m.character] = per.get(m.character, 0) + 1
+        trip = (m.character, m.to == bank.GUILD)
+        per[trip] = per.get(trip, 0) + 1
     banker, vault = [], []
     for m in routed.moves:
-        if m.guid in seen or per.get(m.character, 0) >= limit:
+        trip = (m.character, m.to == bank.GUILD)
+        if m.guid in seen or per.get(trip, 0) >= limit:
             continue
         seen.add(m.guid)
-        per[m.character] = per.get(m.character, 0) + 1
+        per[trip] = per.get(trip, 0) + 1
         (vault if m.to == bank.GUILD else banker).append(m)
     notes = list(plan_.notes)
     if banker or vault:
