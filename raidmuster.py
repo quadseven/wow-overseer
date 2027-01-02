@@ -24,7 +24,13 @@ holds the start before `overseer_raid_seat` and `raid:moltencore` are written:
      stand on the door's continent outside an instance, or after
      QUORUM_FALLBACK_SECONDS (90 min) with LATE_QUORUM (30 seats, 3 tanks, 8
      healers); otherwise it logs plainly who is missing and waits on.
-  5. One log line per pass names here, on the way, waits for a portal, in a
+  5. An order a person gave waits for no dungeon (`hurry`): LATE_QUORUM counts
+     from its first minute, the 45 minutes fall away, and a guild seat inside an
+     instance uses its own stone although its run goes on. The bridge ends no
+     run: without its tank or healer the module ends it within minutes and takes
+     the others out. Until then the seat's finder group still holds it, the raid
+     would not take it, and it does not count as here.
+  6. One log line per pass names here, on the way, waits for a portal, in a
      run, and blocked.
 
 The muster's start timestamp lives in `overseer_bridge_memo` (`MEMO_KIND`) keyed
@@ -216,6 +222,26 @@ def _should_hearth(
     return True
 
 
+def _called_out(s: Seat, backed_off: set, family_set: set) -> bool:
+    """Whether a guild seat leaves its dungeon by its own stone because a person
+    ordered the raid, be its run over or not. An inn on another continent will
+    do: the portal and the meeting stone bring it from there, and nothing brings
+    it out of an instance. The module walks the family out itself."""
+    return (
+        s.map_id is not None
+        and int(s.map_id) not in OPEN_MAPS
+        and s.name not in family_set
+        and not s.in_family_run
+        and s.online
+        and s.alive
+        and not s.in_combat
+        and s.has_stone
+        and s.hearth_ready
+        and s.home_map is not None
+        and s.name not in backed_off
+    )
+
+
 def left_inside(seats, family, lineup, raid_map, backed_off=()) -> tuple:
     """Who takes its own stone out of an instance so that a raid can form.
 
@@ -358,6 +384,7 @@ def _pending_actions(
     backed_off_leave,
     head: str,
     family_members,
+    hurry: bool,
 ) -> tuple[tuple, tuple]:
     """Return (hearths, leave_runs) for a muster that is still waiting."""
     door_map = _door_map(door)
@@ -372,8 +399,9 @@ def _pending_actions(
         s.name
         for s in seats
         if _should_hearth(s, door, backed_h, head_on_map, head, family_set)
+        or (hurry and _called_out(s, backed_h, family_set | {head}))
     )
-    if elapsed < LEAVE_RUN_SECONDS:
+    if elapsed < LEAVE_RUN_SECONDS and not hurry:
         return hearths, ()
     leave_runs = tuple(
         s.name
@@ -388,22 +416,25 @@ def _pending_actions(
     return hearths, leave_runs
 
 
-def off_dungeon(jobs_now: dict, in_a_run, elapsed: float, blocked=()) -> tuple:
+def off_dungeon(
+    jobs_now: dict, in_a_run, elapsed: float, blocked=(), hurry: bool = False
+) -> tuple:
     """The family members whose dungeon job ends because the muster waits.
 
     A person's order cancels the family's dungeon row, but the job stayed on
     the roster, and the module opened the next run of it during the muster.
     Outside, the job ends at once. While one of the family is inside, the run
     has LEAVE_RUN_SECONDS to finish; after that the job ends too, and the
-    module walks the party out through the door. A member that is not seen
-    counts as inside: after a server restart it may be loading there.
+    module walks the party out through the door. A raid a person ordered
+    (`hurry`) does not wait for that run. A member that is not seen counts as
+    inside: after a server restart it may be loading there.
 
     Another raid's job, such as the Upper Spire's, ends only outside: left on,
     its phase and its clock went over into this raid, and ended inside, the
     module lets that raid go without walking anybody out."""
     unseen = {name for name, why in blocked or () if why in UNSEEN}
     inside = bool(set(jobs_now) & (set(in_a_run or ()) | unseen))
-    if inside and elapsed < LEAVE_RUN_SECONDS:
+    if inside and elapsed < LEAVE_RUN_SECONDS and not hurry:
         return ()
     return tuple(
         name
@@ -430,8 +461,10 @@ def evaluate(
     head: str = "",
     family_members=(),
     stone_stander: bool = False,
+    hurry: bool = False,
 ) -> Decision:
-    """Judge whether a queued Molten Core order may start FORM now (#4874)."""
+    """Judge whether a queued Molten Core order may start FORM now (#4874).
+    `hurry`: a person ordered it, and it waits for nobody in a dungeon."""
     if keyword not in KEYWORDS or not door:
         return Decision(ready=True, why="")
     seats = tuple(seats or ())
@@ -445,7 +478,7 @@ def evaluate(
     by_stone_names = tuple(s.name for s in by_stone_seats)
     in_run_names = tuple(s.name for s in in_a_run)
     have = _counts((*here_seats, *by_stone_seats))
-    late_ok = elapsed >= QUORUM_FALLBACK_SECONDS or not in_a_run
+    late_ok = hurry or elapsed >= QUORUM_FALLBACK_SECONDS or not in_a_run
     want = LATE_QUORUM if late_ok else EARLY_QUORUM
     ready = _meets(have, EARLY_QUORUM) or (late_ok and _meets(have, LATE_QUORUM))
     log_line = _format_log(
@@ -486,6 +519,7 @@ def evaluate(
         backed_off_leave,
         head,
         family_members,
+        hurry,
     )
     why = (
         f"muster holds {keyword}: {have[0]}/{want[0]} ready "

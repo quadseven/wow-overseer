@@ -7687,12 +7687,13 @@ def _muster_elapsed(family: str, queue_id: int) -> float:
     return elapsed
 
 
-def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float) -> None:
+def _muster_ends_dungeon(family: str, names: list, decision, elapsed: float,
+                         hurry: bool = False) -> None:
     """Take the family off its dungeon job while its raid's muster waits
     (raidmuster.off_dungeon, #4874). What fails here holds no muster back."""
     try:
         off = raidmuster.off_dungeon(
-            _jobs_of(names), decision.in_a_run, elapsed, decision.blocked)
+            _jobs_of(names), decision.in_a_run, elapsed, decision.blocked, hurry)
         for name in off:
             _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
     except Exception:
@@ -7731,9 +7732,10 @@ def _muster_ends_walks(family: str, names: list) -> None:
 
 
 def _raid_muster_wait(cur, keyword: str, family: str, names: list,
-                      seats: list, queue_id: int = 0) -> str:
+                      seats: list, queue_id: int = 0, hurry: bool = False) -> str:
     """Hold a queued Molten Core order until seats muster on the door's
-    continent (raidmuster.py, #4874). Returns "" when FORM may start."""
+    continent (raidmuster.py, #4874). Returns "" when FORM may start. `hurry`:
+    a person ordered it, and it waits for nobody in a dungeon."""
     if keyword not in raidmuster.KEYWORDS:
         return ""
     door = guildjobs.entrances().get(str(raidrun.MAPS.get(keyword)))
@@ -7763,6 +7765,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
             head=head,
             family_members=followers,
             stone_stander=stone_stander,
+            hurry=hurry,
         )
     except Exception:
         log.exception(
@@ -7777,7 +7780,7 @@ def _raid_muster_wait(cur, keyword: str, family: str, names: list,
         log.info("%s", decision.log_line)
     if decision.ready:
         return ""
-    _muster_ends_dungeon(family, names, decision, elapsed)
+    _muster_ends_dungeon(family, names, decision, elapsed, hurry)
     _muster_ends_walks(family, names)
     by_name = {s.name: s for s in muster_seats}
     for name in decision.hearths:
@@ -7912,10 +7915,11 @@ def _raid_stone_orders() -> list:
 
 
 def _raid_gather_wait(cur, keyword: str, family: str, names: list,
-                      seats: list, queue_id: int = 0) -> str:
+                      seats: list, queue_id: int = 0, hurry: bool = False) -> str:
     """Pre-start wait for a queued raid: muster first, then meeting stone."""
     why = (
-        _raid_muster_wait(cur, keyword, family, names, seats, queue_id=queue_id)
+        _raid_muster_wait(cur, keyword, family, names, seats, queue_id=queue_id,
+                          hurry=hurry)
         or _raid_stone_wait(cur, keyword, family, names, seats)
     )
     if why:
@@ -8028,11 +8032,13 @@ def _raid_bag_wait(
 
 def _drive_raid(keyword: str, family: str, names: list, source: str,
                 withheld: list | None = None, first_kill: bool = False,
-                gather: bool = False, queue_id: int = 0) -> int:
+                gather: bool = False, queue_id: int = 0,
+                hurry: bool = False) -> int:
     """Write an ordered raid's seats, then its job. Returns jobs written.
 
     With `gather`, for an order that starts now, it first waits for two seats at
-    the door's meeting stone, who summon the rest (_raid_stone_wait).
+    the door's meeting stone, who summon the rest (_raid_stone_wait). `hurry`: a
+    person ordered it, and its muster waits for no dungeon (raidmuster.py).
 
     THE SEATS ARE THE LINEUP TAB'S OWN SELECTION: the family's guild is read
     the way the Raid tab reads it and handed to raidrun.lineup_for_order,
@@ -8053,7 +8059,8 @@ def _drive_raid(keyword: str, family: str, names: list, source: str,
             return 0
         lineup, seats = planned
         why = (
-            _raid_gather_wait(cur, keyword, family, names, seats, queue_id=queue_id)
+            _raid_gather_wait(cur, keyword, family, names, seats, queue_id=queue_id,
+                              hurry=hurry)
             if gather else ""
         )
         if why:
@@ -9514,7 +9521,9 @@ def _apply_queue_move(
             written = _drive_raid(move.keyword, family, names, campaignqueue.SOURCE,
                                   withheld=withheld, first_kill=move.first_kill,
                                   gather=bool(move.start),
-                                  queue_id=int(move.start or 0))
+                                  queue_id=int(move.start or 0),
+                                  hurry=campaignqueue.ordered_by_person(
+                                      move.order_source))
     else:
         written, _ = _drive_dungeon(move.keyword, move.wanted, names,
                                     campaignqueue.SOURCE, withheld=withheld,
