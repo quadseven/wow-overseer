@@ -23,7 +23,9 @@ at a bridge restart, a holder offline) still lets the stack be asked again.
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
+import guildcorps
 import guildjobs
 from test_guild_seat_bags import BANKER, carried
 from test_guildjobs import member, only_step, plan
@@ -158,6 +160,41 @@ class TheWholePass(unittest.TestCase):
         self.assertIsNotNone(step)
         self.assertEqual(step.action, guildjobs.SEAT_SELL_ACTION)
         self.assertEqual([r.command for r in step.rows], ["guid:5003"])
+
+
+class EveryMakeRoomStepReadsTheRefusal(unittest.TestCase):
+    """The make-room ladder ends in the same bag plan. A craft, a reagent buy
+    and a vendor buy went down it without the pass's recent rows, so a stack
+    refused for good was asked again at every one of them."""
+
+    def steps(self, rows):
+        m = seat(free_slots=0, plan_sales=(), plan_bank=())
+        buy = guildcorps.Step(m.name, "reagent", 2320, "buys Coarse Thread")
+        craft = guildcorps.Step(m.name, "craft", guildjobs.FIRST_AID, "crafts")
+        with (
+            mock.patch.object(guildjobs, "_craft_step", return_value=craft),
+            mock.patch.object(guildjobs, "reagent_buy_step", return_value=buy),
+        ):
+            return {
+                "craft": guildjobs._craft_or_room(m, None, rows, 600, {}, "")[0],
+                "reagent": guildjobs._reagent_or_room(m, None, rows, 600, {}, ""),
+                "buy": guildjobs._buy_room(
+                    m, "mount", "a mount", rows, 600, None, None, {}, ""
+                )[0],
+            }
+
+    def test_with_no_refusal_each_destroys_the_stack(self):
+        for name, step in self.steps(()).items():
+            with self.subTest(name):
+                self.assertIsNotNone(step)
+                self.assertEqual(
+                    [r.command for r in step.rows], ["destroy guid:5001 count:1"]
+                )
+
+    def test_a_stack_refused_for_good_is_not_asked_again(self):
+        for name, step in self.steps(recent(EKKA_REFUSED)).items():
+            with self.subTest(name):
+                self.assertIsNone(step)
 
 
 if __name__ == "__main__":
