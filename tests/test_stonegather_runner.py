@@ -229,6 +229,7 @@ class _Bridge:
     _raid_stone_summon = bridge.Bridge._raid_stone_summon
     _raid_stone_release = bridge.Bridge._raid_stone_release
     _raid_stone_hold = bridge.Bridge._raid_stone_hold
+    _raid_stone_recall = getattr(bridge.Bridge, "_raid_stone_recall", None)
     _raid_stone_entry = getattr(bridge.Bridge, "_raid_stone_entry", None)
     _raid_ferry_hold = bridge.Bridge._raid_ferry_hold
     _raid_ferry_free = bridge.Bridge._raid_ferry_free
@@ -291,6 +292,69 @@ class TheRaidIsSummoned(_World):
         go = "walk-to-spawn gameobject:700"
         self.assertEqual(self.rows, [("Ana", "job", go, ""), ("Bo", "job", go, "")])
         self.assertEqual(self.this._raid_ferry_names, set())
+
+    def moved(self, **walks):
+        """A new process of the bridge: nobody is remembered, the rows are."""
+        bridge._RAID_STONE_HELD.clear()
+        rows = [
+            dict(target_name=name, age=900, since=600, **row)
+            for name, row in walks.items()
+        ]
+        found = bridge._raid_stone_walks(_Cursor([], rows))
+        return mock.patch.object(bridge, "_raid_stone_active_walks", return_value=found)
+
+    def gather(self):
+        for name in ("Zed", "Lil"):
+            self.arrive(name)
+
+    STAY = dict(
+        status="applied", command="walk-to-spawn gameobject:700 max:20000 stay:2400"
+    )
+    GO = ("job", "walk-to-spawn gameobject:700", "")
+
+    def test_a_new_process_lets_the_pair_go_that_an_earlier_one_held(self):
+        self.gather()
+        with self.moved(Ana=self.STAY, Bo=self.STAY):
+            self.once()
+            self.once()
+        self.assertEqual(self.rows, [("Ana", *self.GO), ("Bo", *self.GO)])
+
+    def test_a_new_process_keeps_the_pair_off_errands_while_it_summons(self):
+        with self.moved(Ana=self.STAY, Bo=self.STAY):
+            self.assertTrue(self.once())
+        self.assertEqual(self.this._raid_ferry_names, {"Ana", "Bo"})
+
+    def test_it_lets_the_pair_go_when_the_raid_already_goes_in(self):
+        self.phase = "ENTER"
+        with self.moved(Ana=self.STAY, Bo=self.STAY):
+            self.once()
+        self.assertEqual(self.rows, [("Ana", *self.GO), ("Bo", *self.GO)])
+
+    def test_it_lets_nobody_go_who_is_not_held_at_the_stone(self):
+        self.gather()
+        far = dataclasses.replace(self.seats["Bo"], x=300.0)
+        self.seats["Bo"] = far
+        let_go = dict(self.STAY, command="walk-to-spawn gameobject:700")
+        with self.moved(
+            Ana=let_go,
+            Bo=self.STAY,
+            Spare0=dict(self.STAY, status="error"),
+            Else=self.STAY,
+        ):
+            self.once()
+        self.assertEqual(self.rows, [])
+
+    def test_a_stay_that_is_over_holds_nobody(self):
+        self.gather()
+        old = bridge._raid_stone_walks(
+            _Cursor([], [dict(target_name="Ana", age=2900, since=2400, **self.STAY)])
+        )
+        with (
+            self.moved(),
+            mock.patch.object(bridge, "_raid_stone_active_walks", return_value=old),
+        ):
+            self.once()
+        self.assertEqual(self.rows, [])
 
     def test_it_says_whom_the_stone_may_still_bring_before_it_asks(self):
         said = []

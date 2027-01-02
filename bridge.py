@@ -7168,7 +7168,7 @@ _RAID_STONE_SEATS_SQL = (
     "WHERE s.name IN ({holes}) AND s.updated_at > NOW() - INTERVAL 60 SECOND"
 )
 _RAID_STONE_WALKS_SQL = (
-    "SELECT target_name, status, detail, result, "
+    "SELECT target_name, command, status, detail, result, "
     "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
     "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS since "
     "FROM overseer_command WHERE source = %s AND kind = 'job' "
@@ -7364,6 +7364,8 @@ def _raid_stone_walks(cur) -> dict:
             ),
             nearer=stonegather.walk_nearer(status, row.get("result")),
             ended=float(row.get("since") or 0),
+            stays=stonegather.stays(
+                row.get("command"), status, float(row.get("since") or 0)),
         )
     return walks
 
@@ -18838,6 +18840,7 @@ class Bridge(discord.Client):
         asked = {name: stonegather.Ask(tries, now - at, waits)
                  for name, (tries, waits, at) in book["seats"].items()}
         walks = await asyncio.to_thread(_raid_stone_active_walks)
+        self._raid_stone_recall(family, seats, stone, book, walks)
         if await self._raid_stone_entry(family, seats, stone, book, walks):
             _RAID_STONE_CALLED.pop(family, None)
             return False
@@ -18987,6 +18990,21 @@ class Bridge(discord.Client):
             log.info("raid stone: %s: the raid gathers again; who is far from the "
                      "door may be summoned", campaignqueue._family(family))
         return False
+
+    def _raid_stone_recall(self, family: str, seats, stone, book: dict,
+                           walks: dict) -> None:
+        """Hold again who an earlier process of this bridge held at the stone.
+        _RAID_STONE_HELD is lost when the bridge moves, and the pair was then
+        never let go: it stood at the stone until its stay ran out."""
+        if book["released"] or _RAID_STONE_HELD.get(family):
+            return
+        held = stonegather.held(seats, stone, walks)
+        if not held:
+            return
+        _RAID_STONE_HELD[family] = set(held)
+        self._raid_stone_hold()
+        log.info("raid stone: %s: %s held at the stone since before this bridge "
+                 "started", campaignqueue._family(family), ", ".join(sorted(held)))
 
     async def _raid_stone_release(self, family: str, stone, book: dict, *,
                                   only: set | None = None) -> None:

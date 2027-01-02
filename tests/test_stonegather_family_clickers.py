@@ -116,6 +116,7 @@ class FamilySeatsClickMeetingStoneWithBuildFact(unittest.TestCase):
         ]
         owner = types.SimpleNamespace(
             _raid_stone_hold=lambda: None,
+            _raid_stone_recall=mock.Mock(),
             _raid_stone_entry=mock.AsyncMock(return_value=False),
             _raid_stone_release=mock.AsyncMock(),
             _raid_stone_summon=mock.AsyncMock(return_value={"status": "applied"}),
