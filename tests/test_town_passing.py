@@ -310,7 +310,15 @@ class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
     """#4485: the town errand's bank step stands beside the vault for bag room,
     and its look put down gold alone, which frees no slot."""
 
-    def run_look(self, standing, gold=(), seen=frozenset(), kept_at_home=()):
+    def run_look(
+        self,
+        standing,
+        gold=(),
+        seen=frozenset(),
+        kept_at_home=(),
+        broken=False,
+        shared=True,
+    ):
         world, log = {"written": [], "planned": 0}, _Log()
         stacks = [
             bank.Move(who, bank.DEPOSIT, guid, "Hide", 1, "", bank.GUILD, 1)
@@ -319,6 +327,8 @@ class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
 
         def plan(names):
             world["planned"] += 1
+            if broken:
+                raise RuntimeError("the plan could not be read")
             return bank.Plan(guild=tuple(stacks))
 
         class Me:
@@ -333,6 +343,7 @@ class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
                 "GIVE_RETRY_MINUTES": 60,
                 "TOWN_COUNTER_YARDS": 8,
                 "_plan_bank": plan,
+                "_pass_completed": lambda name: shared and name == "guild_share",
                 "_not_kept_at_home": lambda moves, names: tuple(
                     m for m in moves if m.guid not in kept_at_home
                 ),
@@ -367,6 +378,7 @@ class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
         for method in ("_queue_guild_items", "_vault_items_passing"):
             setattr(me, method, types.MethodType(ns[method], me))
         wrote = asyncio.run(ns["_guild_bank_passing_once"](me, HORDE))
+        world["lines"] = log.lines
         return world, wrote
 
     def test_a_holder_at_the_vault_puts_its_kept_stacks_down(self):
@@ -388,6 +400,11 @@ class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
         )
         self.assertEqual(2, wrote)
 
+    def test_an_unreadable_plan_does_not_cost_the_gold_deposit(self):
+        world, wrote = self.run_look({"Zug"}, gold=("Zug",), broken=True)
+        self.assertEqual([("Zug", "bank deposit 1000", "guildbank")], world["written"])
+        self.assertEqual((1, 1), (world["planned"], wrote))
+
     def test_nobody_at_a_vault_reads_no_plan_and_writes_nothing(self):
         world, wrote = self.run_look(set())
         self.assertEqual(([], 0, 0), (world["written"], world["planned"], wrote))
@@ -396,6 +413,12 @@ class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
         asked = {("Zug", "bank deposit-item guid:11 tab:1")}
         world, wrote = self.run_look({"Zug"}, seen=asked, kept_at_home={12})
         self.assertEqual(([], 0), (world["written"], wrote))
+        self.assertEqual([], world["lines"])
+
+    def test_the_stacks_wait_for_the_first_guild_share_pass_and_gold_does_not(self):
+        world, wrote = self.run_look({"Zug"}, gold=("Zug",), shared=False)
+        self.assertEqual([("Zug", "bank deposit 1000", "guildbank")], world["written"])
+        self.assertEqual((0, 1), (world["planned"], wrote))
 
 
 class TheLookRunsForEveryFamilyAndNeverWalks(unittest.TestCase):

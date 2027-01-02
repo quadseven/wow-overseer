@@ -26797,7 +26797,13 @@ class Bridge(discord.Client):
             buyer=_setup_buyer(setup, names, leader),
             saving=_saving_for_tab(setup, purchased_tabs))
         positions = await asyncio.to_thread(_fetch_positions, sorted(names))
-        stacks = await self._vault_items_passing(names, setup, positions)
+        # A fault in the item half costs the items alone, never the gold below.
+        try:
+            stacks = await self._vault_items_passing(names, setup, positions)
+        except Exception:
+            log.exception("guild bank passing: the kept stacks could not be "
+                          "read%s; the gold goes on", _family_label(cohort))
+            stacks = 0
         if not deposits:
             return stacks
         seen = await asyncio.to_thread(_recent_guild_bank_keys, GIVE_RETRY_MINUTES)
@@ -26826,8 +26832,12 @@ class Bridge(discord.Client):
         pass is refused it there, and its bank step asks this look instead.
         With gold alone it freed no bag slot, beside the vault or at it
         (#4485). The plan is read only when somebody stands at a vault: this
-        look runs every minute for every family.
+        look runs every minute for every family. It waits for the first guild
+        share pass the way the full pass does, and a stack already asked for
+        is dropped here, so a refused one is not logged again every minute.
         """
+        if not _pass_completed("guild_share"):
+            return 0
         at = {}
         for name in sorted(names):
             if not positions.get(name):
@@ -26840,9 +26850,11 @@ class Bridge(discord.Client):
         items = tuple((await asyncio.to_thread(_plan_bank, names)).guild)
         items += tuple(self._jev_keep_deposits(names, setup, items))
         items = await asyncio.to_thread(_not_kept_at_home, items, names)
+        seen = await asyncio.to_thread(_recent_guild_bank_keys, GIVE_RETRY_MINUTES)
         queued = 0
         for name, spawn in at.items():
-            own = [m for m in items if m.character == name]
+            own = [m for m in items if m.character == name
+                   and (name, bank.command(m)) not in seen]
             if own:
                 queued += await self._queue_guild_items(own, spawn, positions)
         return queued
