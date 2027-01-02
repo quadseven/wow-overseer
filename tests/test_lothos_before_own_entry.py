@@ -38,6 +38,8 @@ _BRIDGE_FUNCTIONS = tuple(
 def _bridge_tree():
     """The one parsed bridge.py tree; bridge_methods selects from it."""
     return _BRIDGE_TREE
+
+
 SPAWN = (0, -7520.0, -1037.0, 178.0)
 AT_HIM = travel.ground_aim(*SPAWN)  # the aim of the last hop
 QUESTS = (attunestep.QuestRow(7487, 55, 690), attunestep.QuestRow(7848, 55, 1101))
