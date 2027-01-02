@@ -13,6 +13,7 @@ What these pin, because "a raid can be queued" is not it:
 
 import ast
 import contextlib
+import copy
 import pathlib
 import types
 import unittest
@@ -28,6 +29,11 @@ import raidrun  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
+# Parse the bridge once; _function selects from this cached list instead of
+# re-parsing the full source for every extracted function.
+_BRIDGE_FUNCTIONS = [
+    node for node in ast.walk(ast.parse(BRIDGE)) if isinstance(node, ast.FunctionDef)
+]
 
 ALLIANCE = [
     {"name": n, "level": 60, "race": 1, "map_id": 0}
@@ -357,10 +363,11 @@ class TheSeatsNeedCurrentEligibility(unittest.TestCase):
 
 
 def _function(name):
-    tree = ast.parse(BRIDGE)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
+            # A fresh copy per caller, as a per-call parse gave, so no test
+            # shares a mutable node with another.
+            return copy.deepcopy(node)
     raise AssertionError("no %s in bridge.py" % name)
 
 
@@ -840,3 +847,16 @@ class TheArrivalOrderNamesHowEachRaiderComes(unittest.TestCase):
         self.assertIn("logs how each raider away from the door is to arrive", line)
         self.assertIn("Every seat is walked to the door", line)
         self.assertNotIn("Only the head is walked", line)
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each extracted function."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with unittest.mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_drive_raid")
+            second = _function("_drive_raid")
+        self.assertEqual("_drive_raid", first.name)
+        self.assertIsNot(first, second)
