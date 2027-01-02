@@ -302,29 +302,29 @@ class TheMovesJoinTheBankPlan(unittest.TestCase):
     def test_a_full_banker_trip_leaves_the_vault_trip_its_own_room(self):
         """The banker and the guild vault are two trips, each with its own limit.
 
-        On 2027-01-01 one member put eight pieces down at a banker while five
-        pieces the plan meant for the vault stayed in its bags (#4485).
+        One shared count kept a holder with a full banker trip from listing
+        anything for the vault (#4485).
         """
         own = tuple(
-            bank.Move("Oj", bank.DEPOSIT, 900 + n, "Card", 1, "", bank.PERSONAL, 0)
+            bank.Move("Ana", bank.DEPOSIT, 900 + n, "Card", 1, "", bank.PERSONAL, 0)
             for n in range(bank.VISIT_LIMIT)
         )
         vault = tuple(
-            bank.Move("Oj", bank.DEPOSIT, 100 + n, "Cowl", 1, "", bank.GUILD, 0)
+            bank.Move("Ana", bank.DEPOSIT, 100 + n, "Cowl", 1, "", bank.GUILD, 0)
             for n in range(5)
         )
-        late = bank.Move("Oj", bank.DEPOSIT, 200, "Card", 1, "", bank.PERSONAL, 0)
+        late = bank.Move("Ana", bank.DEPOSIT, 200, "Card", 1, "", bank.PERSONAL, 0)
         merged = route.merge(bank.Plan(moves=own), route.Routed((late,) + vault, ()))
         self.assertEqual(merged.moves, own)
         self.assertEqual(merged.guild, vault)
 
     def test_a_full_vault_trip_leaves_the_banker_trip_its_own_room(self):
         own = tuple(
-            bank.Move("Oj", bank.DEPOSIT, 900 + n, "Hide", 1, "", bank.GUILD, 0)
+            bank.Move("Ana", bank.DEPOSIT, 900 + n, "Hide", 1, "", bank.GUILD, 0)
             for n in range(bank.VISIT_LIMIT)
         )
-        card = bank.Move("Oj", bank.DEPOSIT, 100, "Card", 1, "", bank.PERSONAL, 0)
-        late = bank.Move("Oj", bank.DEPOSIT, 200, "Cowl", 1, "", bank.GUILD, 0)
+        card = bank.Move("Ana", bank.DEPOSIT, 100, "Card", 1, "", bank.PERSONAL, 0)
+        late = bank.Move("Ana", bank.DEPOSIT, 200, "Cowl", 1, "", bank.GUILD, 0)
         merged = route.merge(bank.Plan(guild=own), route.Routed((card, late), ()))
         self.assertEqual(merged.moves, (card,))
         self.assertEqual(merged.guild, own)
