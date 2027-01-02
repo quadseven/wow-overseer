@@ -26770,18 +26770,20 @@ class Bridge(discord.Client):
             log.info("bank forecast: %d line(s) logged before no longer hold%s",
                      gone, _family_label(cohort))
 
-    async def _guild_bank_passing_once(self, cohort=None) -> None:
+    async def _guild_bank_passing_once(self, cohort=None) -> int:
         """The quick look: deposit for whoever stands at a vault, nothing else.
 
         The gold `_guild_bank_once` would deposit, under the same float and the
         same tab reserve (`guildbank.plan_deposits`), for each depositor
-        standing in reach of their own nearest vault. It never claims the
-        column, and it leaves the tab purchase and the kept stacks to the full
-        pass, which walks for them.
+        standing in reach of their own nearest vault, and the kept stacks of
+        whoever stands at one (`_vault_items_passing`). It never claims the
+        column, and it leaves the tab purchase to the full pass, which walks
+        for it. Returns how many rows it queued, which the errand's bank step
+        reads.
         """
         names, leader = await asyncio.to_thread(_family_of, cohort)
         if not names:
-            return
+            return 0
         setup = await asyncio.to_thread(_fetch_guild_bank_setup, names)
         purchased_tabs = int(setup["purchased_tabs"]) if setup else 0
         eligible = await asyncio.to_thread(_natural_contributors, names, names)
@@ -26794,10 +26796,10 @@ class Bridge(discord.Client):
             purchased_tabs=purchased_tabs,
             buyer=_setup_buyer(setup, names, leader),
             saving=_saving_for_tab(setup, purchased_tabs))
+        positions = await asyncio.to_thread(_fetch_positions, sorted(names))
+        stacks = await self._vault_items_passing(names, setup, positions)
         if not deposits:
-            return
-        positions = await asyncio.to_thread(
-            _fetch_positions, sorted({d.name for d in deposits}))
+            return stacks
         seen = await asyncio.to_thread(_recent_guild_bank_keys, GIVE_RETRY_MINUTES)
         fresh = []
         for deposit in deposits:
@@ -26815,8 +26817,37 @@ class Bridge(discord.Client):
                      "without a trip%s",
                      ", ".join(sorted(d.name for d in fresh)), len(fresh),
                      _family_label(cohort))
+        return len(fresh) + stacks
 
-    async def _queue_guild_items(self, items, spawn, positions) -> None:
+    async def _vault_items_passing(self, names, setup, positions) -> int:
+        """Kept stacks for the guild bank, from whoever stands at a vault now.
+
+        The town errand owns the traveller for its whole stay, so the full
+        pass is refused it there, and its bank step asks this look instead.
+        With gold alone it freed no bag slot, beside the vault or at it
+        (#4485). The plan is read only when somebody stands at a vault: this
+        look runs every minute for every family.
+        """
+        at = {}
+        for name in sorted(names):
+            if not positions.get(name):
+                continue
+            spawn = await asyncio.to_thread(_nearest_vault, name)
+            if travel.spawn_in_reach(spawn, positions[name], TOWN_COUNTER_YARDS):
+                at[name] = spawn
+        if not at:
+            return 0
+        items = tuple((await asyncio.to_thread(_plan_bank, names)).guild)
+        items += tuple(self._jev_keep_deposits(names, setup, items))
+        items = await asyncio.to_thread(_not_kept_at_home, items, names)
+        queued = 0
+        for name, spawn in at.items():
+            own = [m for m in items if m.character == name]
+            if own:
+                queued += await self._queue_guild_items(own, spawn, positions)
+        return queued
+
+    async def _queue_guild_items(self, items, spawn, positions) -> int:
         """Write the keeper rule's guild deposits for holders at the vault.
 
         The item half of `_guild_bank_once` (#233), and the same two gates as
@@ -26851,6 +26882,7 @@ class Bridge(discord.Client):
             log.info("guild bank: %s", line)
         log.info("guild bank: queued %d/%d kept stack(s) for the guild bank "
                  "tab", len(fresh), len(items))
+        return len(fresh)
 
     async def _queue_guild_withdrawals(self, withdrawals, spawn, positions) -> None:
         """Write the forecast's withdrawals for members stood at the vault.
@@ -33882,8 +33914,8 @@ class Bridge(discord.Client):
                 marks.setdefault(step, now)
                 marks[step + ":run"] = now
                 queued = await self._bank_passing_once(cohort)
-                await self._guild_bank_passing_once(cohort)
-                marks[step + ":queued"] = bool(queued)
+                stored = await self._guild_bank_passing_once(cohort)
+                marks[step + ":queued"] = bool(queued or stored)
             return (ran_for >= TOWN_ERRAND_SETTLE_SECONDS
                     and not marks.get(step + ":queued"))
         if step == townerrand.TIDY:

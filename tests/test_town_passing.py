@@ -201,6 +201,13 @@ class TheBankBagSlotIsBoughtOnlyAtABanker(unittest.TestCase):
         self.assertEqual([], world["written"])
 
 
+class _NoStacks:
+    """The bridge as the gold half of the vault look sees it."""
+
+    async def _vault_items_passing(self, names, setup, positions):
+        return 0
+
+
 class TheVaultLookDepositsOnlyForWhoeverIsAtAVault(unittest.TestCase):
     def test_the_depositor_at_a_vault_is_written_and_nobody_else(self):
         world, log = {"written": []}, _Log()
@@ -241,7 +248,7 @@ class TheVaultLookDepositsOnlyForWhoeverIsAtAVault(unittest.TestCase):
         ns = _load(
             ["_guild_bank_passing_once", "_setup_buyer", "_guild_master", *HELPERS], ns
         )
-        asyncio.run(ns["_guild_bank_passing_once"](object(), HORDE))
+        asyncio.run(ns["_guild_bank_passing_once"](_NoStacks(), HORDE))
         self.assertEqual([("Zug", "bank deposit 1000", "guildbank")], world["written"])
         self.assertTrue(
             any(
@@ -295,7 +302,7 @@ class TheMasterBanksAtAVaultItPasses(unittest.TestCase):
         ns = _load(
             ["_guild_bank_passing_once", "_setup_buyer", "_guild_master", *HELPERS], ns
         )
-        asyncio.run(ns["_guild_bank_passing_once"](object(), HORDE))
+        asyncio.run(ns["_guild_bank_passing_once"](_NoStacks(), HORDE))
         self.assertEqual([("Zug", "bank deposit 30000", "guildbank")], world["written"])
 
 
@@ -353,9 +360,12 @@ class TheVaultLookTakesKeptStacksToo(unittest.TestCase):
             }
         )
         wanted = ["_guild_bank_passing_once", "_setup_buyer", "_guild_master"]
-        ns = _load([*wanted, "_queue_guild_items", *HELPERS], ns)
+        ns = _load(
+            [*wanted, "_queue_guild_items", "_vault_items_passing", *HELPERS], ns
+        )
         me = Me()
-        me._queue_guild_items = types.MethodType(ns["_queue_guild_items"], me)
+        for method in ("_queue_guild_items", "_vault_items_passing"):
+            setattr(me, method, types.MethodType(ns[method], me))
         wrote = asyncio.run(ns["_guild_bank_passing_once"](me, HORDE))
         return world, wrote
 
