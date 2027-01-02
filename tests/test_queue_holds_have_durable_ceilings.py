@@ -32,6 +32,19 @@ with stub_modules(pymysql=PYMYSQL):
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (ROOT / "bridge.py").read_text(encoding="utf-8")
+_BRIDGE_TREE = ast.parse(BRIDGE)
+_BRIDGE_FUNCTIONS = tuple(
+    node
+    for node in ast.walk(_BRIDGE_TREE)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+)
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree; _function selects from it."""
+    return _BRIDGE_TREE
+
+
 CEILING = bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS
 NAMES = ["Zug", "Oz", "Uzza", "Zork", "Zrog"]
 
@@ -149,11 +162,8 @@ class QuestPassCeilingTest(unittest.TestCase):
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
             return node
     raise AssertionError("%s not found in bridge.py" % name)
 
@@ -248,6 +258,19 @@ class StallFloorTest(unittest.TestCase):
         self.assertIn(
             "town first", self.ns["_town_first"]("dungeon:ragefire", NAMES, free)
         )
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each loaded function."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("_queue_stall_floor")
+            second = _function("_queue_stall_floor")
+        self.assertEqual("_queue_stall_floor", first.name)
+        self.assertIs(first, second)
 
 
 if __name__ == "__main__":

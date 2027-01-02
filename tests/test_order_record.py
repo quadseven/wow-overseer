@@ -16,6 +16,7 @@ import json
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 from test_decree_order import FakeConn, FakeCursor  # noqa: F401
 
@@ -33,14 +34,22 @@ from test_campaign_queue import ORDER, FakeWorld, roster_rows  # noqa: E402
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
 TYPED = "queue Zug: ragefire 50 times, then wailing caverns 50 times"
+_BRIDGE_TREE = ast.parse(BRIDGE)
+_BRIDGE_FUNCTIONS = tuple(
+    node
+    for node in ast.walk(_BRIDGE_TREE)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+)
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree; _function selects from it."""
+    return _BRIDGE_TREE
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
+    for node in _BRIDGE_FUNCTIONS:
+        if node.name == name:
             return node
     raise AssertionError("%s not found in bridge.py" % name)
 
@@ -383,3 +392,16 @@ class TheWiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each loaded handler."""
+
+    def test_function_selects_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _function("on_message")
+            second = _function("on_message")
+        self.assertEqual("on_message", first.name)
+        self.assertIs(first, second)

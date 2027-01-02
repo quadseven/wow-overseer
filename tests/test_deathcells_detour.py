@@ -14,6 +14,7 @@ import pathlib
 import time
 import types
 import unittest
+from unittest import mock
 
 import deathcells as dc
 import places
@@ -23,6 +24,12 @@ import travel
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (ROOT / "bridge.py").read_text(encoding="utf-8")
+_BRIDGE_TREE = ast.parse(BRIDGE)
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree, built once at module import."""
+    return _BRIDGE_TREE
 
 
 def row(x, y, z=128.0, liquid="magma", killer="self", fell=0.0, map_id=0):
@@ -175,7 +182,7 @@ class CrossingsNamesEveryDiscInTheWay(unittest.TestCase):
 def _cap_constants():
     """The real `_DETOUR_CAP` / `_DETOUR_WINDOW_SECONDS` from bridge.py."""
     consts = {}
-    for top in ast.parse(BRIDGE).body:
+    for top in _bridge_tree().body:
         if (
             isinstance(top, ast.Assign)
             and isinstance(top.targets[0], ast.Name)
@@ -201,7 +208,7 @@ def _door(refusal, detour=None, with_detour=True, crossed=()):
     `with_detour=False` leaves the helper out of the namespace entirely, as
     the adapter tests that load the door in isolation see it.
     """
-    tree = ast.parse(BRIDGE)
+    tree = _bridge_tree()
     node = next(
         n
         for n in ast.walk(tree)
@@ -285,7 +292,7 @@ class TheDoorDetoursAroundADisc(unittest.TestCase):
         self.assertIn(discs[1].said(), text)
 
     def test_the_helper_the_door_looks_up_is_a_module_level_function(self):
-        top = {n.name for n in ast.parse(BRIDGE).body if isinstance(n, ast.FunctionDef)}
+        top = {n.name for n in _bridge_tree().body if isinstance(n, ast.FunctionDef)}
         self.assertIn("_death_disc_detour", top)
 
 
@@ -345,7 +352,7 @@ def _detour_helper(cursor):
     """The real `_death_disc_detour` and its `_DETOUR_*` constants, run
     against the fake cursor, with the disc and position reads stubbed to
     the lava disc and the Stormwind end of the walk."""
-    tree = ast.parse(BRIDGE)
+    tree = _bridge_tree()
     ns = {"towntrip": towntrip}
     for node in tree.body:
         if (
@@ -477,7 +484,7 @@ def _door_live(refuse, detour, yielding=False):
     clock, and the real `_DETOUR_CAP` / `_DETOUR_WINDOW_SECONDS` constants.
     Returns (fn, me, consts); the same `me` is reused across asks so the
     door's own per-errand state carries the way it does in the process."""
-    tree = ast.parse(BRIDGE)
+    tree = _bridge_tree()
     node = next(
         n
         for n in ast.walk(tree)
@@ -625,6 +632,28 @@ class TheDoorCapsDetoursPerErrand(unittest.TestCase):
             for _ in range(cap + 2):
                 self.assertIs(asyncio.run(fn(me, "gather", "Lead", self.AIM)), False)
         self.assertNotIn("already been routed around", repr(me.__dict__))
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each helper call."""
+
+    def test_helpers_select_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ) as parse:
+            consts = _cap_constants()
+            fn, _me, _calls = _door("crosses lava", detour="")
+            helper, _helper_consts = _detour_helper(_DetourCursor())
+            live, _live_me, live_consts, _clock = _door_live(
+                lambda leader, aim: "crosses lava",
+                lambda leader, aim: "",
+            )
+        parse.assert_not_called()
+        self.assertIn("_DETOUR_CAP", consts)
+        self.assertIn("_DETOUR_CAP", live_consts)
+        self.assertTrue(callable(fn))
+        self.assertTrue(callable(helper))
+        self.assertTrue(callable(live))
 
 
 if __name__ == "__main__":

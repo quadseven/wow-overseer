@@ -31,6 +31,7 @@ import contextlib
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 import bag_pressure
 import bank
@@ -50,13 +51,21 @@ TOWN_FIRST = "overseer:town-first"
 TOWN_ERRAND = "overseer:town-errand"
 
 
+_BRIDGE_TREE = ast.parse(BRIDGE)
+_BRIDGE_FUNCTIONS = {
+    node.name: node
+    for node in ast.walk(_BRIDGE_TREE)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+}
+
+
+def _bridge_tree():
+    """The one parsed bridge.py tree; _functions selects from it."""
+    return _BRIDGE_TREE
+
+
 def _functions(*names):
-    found = {
-        node.name: node
-        for node in ast.walk(ast.parse(BRIDGE))
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name in names
-    }
+    found = {n: _BRIDGE_FUNCTIONS[n] for n in names if n in _BRIDGE_FUNCTIONS}
     missing = set(names) - set(found)
     if missing:
         raise AssertionError("not found in bridge.py: %s" % sorted(missing))
@@ -662,6 +671,19 @@ class TheReleasedHoldSells(unittest.TestCase):
 
     def test_an_unread_member_does_not(self):
         self.assertFalse(self._reopens({"Zrog": 1, "Zug": 15}, {"Zug": 0}))
+
+
+class TheBridgeIsParsedOnce(unittest.TestCase):
+    """The bridge source is parsed once, not again for each helper call."""
+
+    def test_functions_select_without_reparsing_bridge(self):
+        with mock.patch.object(
+            ast, "parse", side_effect=AssertionError("bridge re-parsed")
+        ):
+            first = _functions("_plan_bank")
+            second = _functions("_plan_bank")
+        self.assertEqual("_plan_bank", first[0].name)
+        self.assertIsNot(first, second)
 
 
 if __name__ == "__main__":
