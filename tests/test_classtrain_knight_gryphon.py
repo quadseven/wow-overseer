@@ -16,7 +16,7 @@ def knight(name="Knight", money=0, class_id=classquest.DEATH_KNIGHT):
 
 
 GROUND = (2398.0, -5727.0, 154.0)  # beside the gryphon
-DECK = (2397.0, -5572.0, 421.0)  # a knight refused there on 2026-12-31
+DECK = (2397.0, -5572.0, 421.0)  # an Acherus deck, above the line
 
 
 def walker(name, map_id, at=None):
