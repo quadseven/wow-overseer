@@ -14,11 +14,13 @@ Every expected value below is derived directly from the muster specification:
   - Hold: all 40 planned seats counted as called from minute 0.
 """
 
+import dataclasses
 from pathlib import Path
 import re
 import unittest
 from unittest import mock
 
+import campaignqueue
 import raidferry
 import raidmuster
 import raidrun
@@ -274,7 +276,7 @@ class MusterReadsItsSeats(unittest.TestCase):
                 (one,) = bridge._raid_muster_seats([(0, 0, "Guest", 0, "dps")], [])
                 self.assertFalse(getattr(one, fact))
 
-    def _pass(self, realm, minute=0):
+    def _pass(self, realm, minute=0, **order):
         """One whole muster pass, `minute` minutes after the order: every read
         and every row goes through the realm's statements."""
         picked = [("Mog", "moltencore", n, 0, r) for n, r in self._roles(realm.seats)]
@@ -288,7 +290,13 @@ class MusterReadsItsSeats(unittest.TestCase):
             mock.patch.dict(bridge._RAID_MUSTER_WAIT, clear=True),
         ):
             why = bridge._raid_muster_wait(
-                realm, raidrun.MOLTEN_CORE, "Mog", ["Mog", "Tib"], picked, queue_id=7
+                realm,
+                raidrun.MOLTEN_CORE,
+                "Mog",
+                ["Mog", "Tib"],
+                picked,
+                queue_id=7,
+                **order,
             )
             failed.assert_not_called()
             self.assertEqual(bridge._RAID_MUSTER_HELD["Mog"], set(realm.seats))
@@ -326,6 +334,15 @@ class MusterReadsItsSeats(unittest.TestCase):
         self.assertEqual(sent, [("Runner", "leave-group")])
         # 33 seats, 3 tanks and 8 healers are enough after 90 minutes.
         self.assertEqual(self._pass(realm, minute=91), ("", []))
+
+    def test_a_persons_order_calls_a_run_out_in_its_first_pass(self):
+        seats = self._forty(healers=7, Runner=standing(289, group_leader=7))
+        realm = Realm(seats)
+        realm.runs = "Runner:healer:priest:60"
+        self.assertEqual(self._pass(realm)[1], [])
+        why, sent = self._pass(realm, hurry=True)
+        self.assertIn("32/30 ready", why)
+        self.assertEqual(sent, [("Runner", "use")])
 
     def test_a_clock_that_was_not_read_is_not_started_anew(self):
         realm = Realm(self._forty(healers=8))
@@ -584,6 +601,105 @@ class MusterRunExitGrace(unittest.TestCase):
 
         self.assertEqual(late.leave_runs, ())
         self.assertIn("Inside", late.in_a_run)
+
+
+class APersonsOrderWaitsForNoDungeon(unittest.TestCase):
+    """A raid a person orders calls its people out of their dungeons at once and
+    starts with the late quorum from its first minute (#4874)."""
+
+    def _inside(self, name="Inside", **facts):
+        return seat(
+            name, "healer", **{"map_id": 289, "in_run": True, "grouped": True, **facts}
+        )
+
+    def _judge(self, seats, hurry=True, **more):
+        return raidmuster.evaluate(
+            "Oak", raidrun.MOLTEN_CORE, seats, MC_DOOR, 0.0, hurry=hurry, **more
+        )
+
+    def test_thirty_start_in_the_first_minute_while_others_are_inside(self):
+        seats = roster(3, 8, 19, extra=[self._inside()])
+        self.assertTrue(self._judge(seats).ready)
+        self.assertFalse(self._judge(seats, hurry=False).ready)
+
+    def test_fewer_than_the_late_quorum_still_wait(self):
+        for count in ((3, 7, 22), (2, 8, 22), (3, 8, 18)):
+            with self.subTest(count):
+                seats = roster(*count, extra=[self._inside()])
+                self.assertFalse(self._judge(seats).ready)
+
+    def test_who_is_inside_with_its_run_uses_its_own_stone_at_once(self):
+        seats = roster(3, 7, 15, extra=[self._inside()])
+        self.assertEqual(self._judge(seats).hearths, ("Inside",))
+        self.assertEqual(self._judge(seats, hurry=False).hearths, ())
+
+    def test_an_inn_on_another_continent_is_a_way_out_too(self):
+        seats = roster(3, 7, 15, extra=[self._inside(home_map=1)])
+        self.assertEqual(self._judge(seats).hearths, ("Inside",))
+
+    def test_nobody_is_sent_who_cannot_go(self):
+        for facts in (
+            {"in_combat": True},
+            {"alive": False},
+            {"has_stone": False},
+            {"hearth_ready": False},
+            {"home_map": None},
+            {"in_family_run": True},
+        ):
+            with self.subTest(facts):
+                seats = roster(3, 7, 15, extra=[self._inside(**facts)])
+                self.assertEqual(self._judge(seats).hearths, ())
+        seats = roster(3, 7, 15, extra=[self._inside()])
+        self.assertEqual(self._judge(seats, backed_off_hearth=("Inside",)).hearths, ())
+
+    def test_the_family_is_walked_out_by_the_module(self):
+        seats = roster(3, 7, 15, extra=[self._inside("Mog"), self._inside("Tib")])
+        judged = self._judge(seats, head="Mog", family_members=("Tib",))
+        self.assertEqual(judged.hearths, ())
+
+    def test_who_stands_outside_leaves_its_group_at_once_and_does_not_count(self):
+        # The raid takes nobody whose finder group still has people inside.
+        outside = self._inside("Outside", map_id=0)
+        judged = self._judge(roster(3, 7, 22, extra=[outside]))
+        self.assertFalse(judged.ready)
+        self.assertEqual(judged.leave_runs, ("Outside",))
+
+    def test_the_familys_own_dungeon_job_ends_at_once(self):
+        jobs_now = {"Mog": "dungeon:scholomance", "Tib": "dungeon"}
+        self.assertEqual(
+            raidmuster.off_dungeon(jobs_now, ("Tib",), 0.0, hurry=True), ("Mog", "Tib")
+        )
+        self.assertEqual(raidmuster.off_dungeon(jobs_now, ("Tib",), 0.0), ())
+
+    def test_a_person_orders_and_the_overseer_does_not(self):
+        for source, person in (
+            ("web:overseer", True),
+            ("discord:someone", True),
+            ("overseer:mc-first-kill", False),
+            ("overseer:spire", False),
+            ("", False),
+        ):
+            with self.subTest(source):
+                self.assertIs(campaignqueue.ordered_by_person(source), person)
+
+    def test_the_bridge_hands_the_orders_source_to_the_muster(self):
+        move = campaignqueue.Move(
+            why="starts",
+            keyword=raidrun.MOLTEN_CORE,
+            start=7,
+            order_source="web:overseer",
+        )
+        for source, hurry in (("web:overseer", True), ("overseer:spire", False)):
+            with (
+                self.subTest(source),
+                mock.patch.object(bridge, "_raid_bag_wait", return_value=""),
+                mock.patch.object(bridge, "_class_trip_withholds", return_value=""),
+                mock.patch.object(bridge, "_drive_raid", return_value=0) as drive,
+            ):
+                bridge._apply_queue_move(
+                    dataclasses.replace(move, order_source=source), ["Mog"], "Mog"
+                )
+                self.assertIs(drive.call_args.kwargs["hurry"], hurry)
 
 
 class MusterEndsTheFamilysDungeonJob(unittest.TestCase):

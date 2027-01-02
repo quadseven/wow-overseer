@@ -221,11 +221,17 @@ TURN_END_SQL = (
 )
 
 
-def ends_trade_turn(source: str) -> bool:
-    """Whether a queue written by `source` ends the family's live trade turn:
-    a person's order does; the overseer's own writers ("overseer:...") do not."""
+def ordered_by_person(source: str) -> bool:
+    """Whether a person wrote the queue row with this `source`: the overseer's
+    own writers are all named "overseer:..."."""
     text = str(source or "")
     return bool(text) and not text.startswith("overseer:")
+
+
+def ends_trade_turn(source: str) -> bool:
+    """Whether a queue written by `source` ends the family's live trade turn:
+    a person's order does; the overseer's own writers do not."""
+    return ordered_by_person(source)
 
 
 # The newest finished run of a leader, as epoch seconds; NULL with none.
