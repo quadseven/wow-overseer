@@ -52,7 +52,12 @@ class LeakScanCallerTest(unittest.TestCase):
 
     def test_the_public_module_repos_are_listed_owner_qualified(self):
         refs = allowed_repo_refs()
-        for name in ("mod-overseer", "mod-playerbots", "infra-public"):
+        for name in (
+            "mod-overseer",
+            "mod-playerbots",
+            "mod-dungeon-clear",
+            "infra-public",
+        ):
             with self.subTest(name=name):
                 self.assertIn(f"quadseven/{name}", refs)
                 self.assertNotIn(name, refs)
