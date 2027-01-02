@@ -58,6 +58,7 @@ def _bridge_tree():
     """The one parsed bridge.py tree; _function selects from it."""
     return _BRIDGE_TREE
 
+
 # The level pass's walk to Nijel's Point, as the log names it.
 QUEST_WALK = "at:1:139.2,1325.8,193.5"
 FAMILY = ("Bork", "Grog", "Grug", "Og", "Ugga")
